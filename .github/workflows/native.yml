@@ -66,12 +66,15 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          flags=(--release --no-pub --no-tree-shake-icons)
+          # --no-pub also skips release plugin registration, leaving
+          # Android's Java registrant pointing at integration_test.
+          flags=(--release --no-tree-shake-icons)
           case "$TARGET" in
             ios) flags+=(--no-codesign) ;;
             apk) flags+=(--target-platform android-arm64) ;;
           esac
           flutter build "$TARGET" "${flags[@]}"
+          git diff --exit-code -- pubspec.lock
       - name: Check the installed Linux bundle
         if: matrix.target == 'linux'
         working-directory: app/build/linux/x64/release/bundle
