@@ -15,6 +15,19 @@ ordinary chat, previews, replies, reactions, offline shared notes,
 [synchronized playback controls](doc/watch.md).
 See [native platforms](doc/platforms.md) for current support and port plans.
 
+## Native build checks
+
+[GitHub Actions](.github/workflows/native.yml) tests the Rust core,
+encrypted storage and selected Flutter suites on Ubuntu, then checks the
+Linux app with both drivers. The macOS, Windows, iOS and Android jobs
+compile the Flutter runners in release mode. Those four ports still need
+the native peer and media integration described in [the platform plan](doc/platforms.md).
+The iOS check skips signing; the Android project uses a debug key.
+These checks do not upload binaries, publish releases or deploy services.
+
+For a distributable Linux build use the [pinned Guix release process](doc/linux-distribution.md).
+It also checks relocation, playback, notices and the matching source kit.
+
 ## License
 
 Copyright (C) 2026 Will Kelly.

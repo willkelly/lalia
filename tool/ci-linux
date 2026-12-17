@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Hosted Ubuntu compile check only. Keep the Guix release gates independent.
+set -euo pipefail
+work=$(mktemp -d "$RUNNER_TEMP/lalia.XXXXXXXX")
+prefix=$work/prefix
+
+(
+  cd "$work"
+  # The Ubuntu packages have older APIs. Use the same SQLCipher source
+  # and digest as tool/sqlcipher.scm and the Guix channel's WebRTC fixes.
+  patches=https://codeberg.org/guix/guix/raw/commit/43b0611cb932939a78c697963e9d999036ed771d/gnu/packages/patches
+  curl -fsSL -o sqlcipher.tar.gz \
+    https://codeload.github.com/sqlcipher/sqlcipher/tar.gz/refs/tags/v4.22.0
+  curl -fsSL -o apm.tar.gz \
+    https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/webrtc-audio-processing-2.1.tar.gz
+  curl -fsSL -o abseil.patch "$patches/webrtc-audio-processing-abseil-cpp.patch"
+  curl -fsSL -o gcc.patch "$patches/webrtc-audio-processing-gcc-14.patch"
+  sha256sum --check <<'SUMS'
+da37fa00352b7f95fbea49edbe564bceb6279ba780fe011caf6c3bf4d9807089  sqlcipher.tar.gz
+35e86b986d02ea15f3d04741a1a5a735ba399bc0fac0ee089c39480e35fc3253  apm.tar.gz
+1f448ff6e073e7ae560d7c3c186a3f715f12aaf56faa70d91f0efee923770251  abseil.patch
+73c2f88d6589bd2f8a3e89cdd5d68f8b020c188b93e5fcc063e0060c42b2f8a5  gcc.patch
+SUMS
+  tar -xzf apm.tar.gz
+  patch -d webrtc-audio-processing-2.1 -p1 < abseil.patch
+  patch -d webrtc-audio-processing-2.1 -p1 < gcc.patch
+  meson setup apm webrtc-audio-processing-2.1 --prefix="$prefix" --libdir=lib \
+    --buildtype=release --wrap-mode=nofallback
+  meson compile -C apm -j 3
+  meson install -C apm --no-rebuild
+
+  tar -xzf sqlcipher.tar.gz
+  cd sqlcipher-4.22.0
+  ./configure --with-tempstore=always --enable-fts5 --disable-readline --disable-load-extension \
+    'CFLAGS=-O2 -DSQLITE_HAS_CODEC -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown' \
+    LDFLAGS=-lcrypto
+  make libsqlcipher.so libsqlite3.DLL=libsqlcipher.so OPTS=-DSQLCIPHER_OMIT_LOG
+  install -m 755 libsqlcipher.so "$prefix/lib/"
+  install -m 644 sqlite3.h sqlite3ext.h "$prefix/include/"
+)
+
+export SQLCIPHER_LIB_DIR="$prefix/lib" SQLCIPHER_INCLUDE_DIR="$prefix/include"
+export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+{
+  echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig"
+  echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+  echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN"
+} >> "$GITHUB_ENV"
+
+cargo test --release --locked -p lalia-core --lib
+cargo test --release --locked -p lalia --lib -- network_log::database::tests:: --test-threads=3
+cargo build --release --locked -p lalia --bins
