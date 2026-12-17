@@ -1,0 +1,137 @@
+#!/bin/sh
+# Run frontend properties or paired stores headlessly, or build and exercise
+# the desktop app on a display. See the repository README.
+set -eu
+# A checked linux-build already holds this lock on the same open file.
+if ! [ "$(dirname "$0")/.." -ef /proc/self/fd/9 ]; then
+    exec 9<"$(dirname "$0")/.."
+fi
+flock 9
+# Only the bundled core, and no state from outside the test.
+unset LALIA_CORE LALIA_STATE LALIA_PEER LALIA_NEXT_PEER LALIA_PROFILE LALIA_SIMULATE_SETUP
+unset LALIA_PAIR_PROFILE LALIA_EMBEDDED_SIM
+unset LALIA_RELAY LALIA_RELAY_ONLY LALIA_RELAY_CA
+unset LALIA_RECOVERY_ORIGIN LALIA_RECOVERY_SERVICE LALIA_RECOVERY_CA
+if [ "${1:-}" = --properties ] || [ "${1:-}" = --paired ]; then
+    # Hegel's native engine needs libgcc_s. Expose just that library,
+    # not all of the build profile, to Flutter and the packaged drivers.
+    if [ -n "${GUIX_ENVIRONMENT:-}" ] && [ -f "$GUIX_ENVIRONMENT/lib/libgcc_s.so.1" ]; then
+        native=$(realpath "$(dirname "$0")/..")/.dart_tool/hegel-native
+        mkdir -p "$native"
+        ln -sf "$(realpath "$GUIX_ENVIRONMENT/lib/libgcc_s.so.1")" "$native/libgcc_s.so.1"
+        export LD_LIBRARY_PATH="$native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    export HEGEL_DATABASE=disabled
+fi
+ui_tests() (
+    if [ "${1:-}" != --run-skipped ]; then
+        # A development bundle may not have the upgrade driver.
+        exec ../tool/linux-loopback "$flutter" --no-version-check --suppress-analytics \
+            test --no-pub --concurrency=1 --reporter=expanded "$@"
+    fi
+    shift
+    report=$(mktemp "$TMPDIR/lalia-ui.XXXXXXXX")
+    trap 'rm -f "$report"' EXIT
+    ../tool/linux-loopback "$flutter" --no-version-check --suppress-analytics \
+        test --no-pub --concurrency=1 --reporter=expanded --run-skipped \
+        --file-reporter="json:$report" "$@"
+    # A successful suite load doesn't prove that any of its tests ran.
+    python3 - "$report" "$@" <<'PY'
+import json, sys
+from pathlib import Path
+missing = {Path(name).resolve() for name in sys.argv[2:]}
+suites, tests = {}, {}
+complete = False
+with open(sys.argv[1]) as report:
+    for event in map(json.loads, report):
+        if event["type"] == "suite":
+            suite = event["suite"]
+            suites[suite["id"]] = Path(suite["path"]).resolve()
+        elif event["type"] == "testStart":
+            test = event["test"]
+            tests[test["id"]] = suites[test["suiteID"]]
+        elif event["type"] == "testDone" and not event["hidden"]:
+            path = tests[event["testID"]]
+            if event["skipped"] or event["result"] != "success":
+                sys.exit(f"Skipped or failed UI test in {path}")
+            missing.discard(path)
+        elif event["type"] == "done":
+            complete = event["success"] is True
+if missing:
+    sys.exit(f"Missing UI tests: {sorted(missing)}")
+if not complete:
+    sys.exit("Incomplete UI test report")
+PY
+)
+if [ "${1:-}" = --properties ]; then
+    flutter=${2:-flutter}
+    cd "$(dirname "$0")/.."
+    ui_tests --run-skipped test/ux_property_test.dart test/model_test.dart test/enter_test.dart test/stack_test.dart \
+        test/key_fence_test.dart test/addressed_test.dart test/composer_isolation_test.dart \
+        test/composer_emoji_test.dart test/keyboard_test.dart \
+        test/pointer_test.dart test/display_test.dart test/ident_test.dart \
+        test/network_ui_test.dart test/direct_messages_test.dart test/transcript_test.dart test/discord_test.dart \
+        test/density_test.dart test/message_line_test.dart test/discord_channels_test.dart \
+        test/members_test.dart test/friend_networks_test.dart test/voice_test.dart \
+        test/commands_test.dart test/command_model_test.dart \
+        test/native_protocol_test.dart test/native_channels_test.dart \
+        test/network_connection_test.dart test/network_drafts_test.dart test/network_files_test.dart \
+        test/network_folders_test.dart test/network_watch_test.dart \
+        test/file_view_test.dart test/file_offer_test.dart test/file_card_test.dart \
+        test/calendar_test.dart test/notes_app_test.dart test/account_screen_test.dart \
+        test/safe_mode_test.dart test/player_test.dart \
+        test/player_property_test.dart test/media_controls_test.dart \
+        test/sidebar_test.dart test/channel_preferences_test.dart test/private_fonts_test.dart \
+        test/licenses_test.dart test/gap_property_test.dart \
+        test/links_test.dart test/markdown_view_test.dart test/notes_writer_test.dart
+    # Exercise text scaling in its own Flutter process.
+    ui_tests --run-skipped test/scale_test.dart
+    exit
+fi
+if [ "${1:-}" = --paired ]; then
+    if [ "$#" -lt 2 ] || [ "$#" -gt 4 ]; then
+        echo "Usage: app/tool/linux-test --paired BUNDLE [FLUTTER [NEXT_PEER]]" >&2
+        exit 2
+    fi
+    peer() {
+        if [ ! -f "$1" ] || [ ! -x "$1" ]; then
+            echo "Expected an executable peer: $1" >&2
+            exit 1
+        fi
+        realpath -e -- "$1"
+    }
+    LALIA_PEER=$(peer "$2/lalia-peer")
+    LALIA_CORE=$(peer "$2/lalia-core")
+    flutter=${3:-flutter}
+    if [ "$#" = 4 ]; then
+        LALIA_NEXT_PEER=$(peer "$4")
+        export LALIA_NEXT_PEER
+        # The release gate supplies both drivers. Force even skipped tests
+        # so losing either path in the test process fails the gate.
+        set -- --run-skipped test/text_peers_test.dart
+    else
+        set --
+    fi
+    export LALIA_PEER LALIA_CORE
+    cd "$(dirname "$0")/.."
+    ui_tests "$@" \
+        test/peers_test.dart test/calendar_peers_test.dart test/network_peers_test.dart \
+        test/network_notes_peers_test.dart test/network_calendar_peers_test.dart \
+        test/network_watch_peers_test.dart \
+        test/network_pairing_test.dart test/network_signup_test.dart \
+        test/process_core_test.dart test/voice_process_test.dart test/network_pairing_screen_test.dart \
+        test/differential_test.dart
+    exit
+fi
+cd "$(dirname "$0")/.."
+CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
+LDFLAGS=$(pkg-config --libs gtk+-3.0 epoxy fontconfig)
+PATH="$PWD/tool/toolchain:$PATH"
+export CPLUS_INCLUDE_PATH LDFLAGS PATH
+# Arguments go to `flutter test`.  LALIA_TESTS names the files to run,
+# by default all of them.  Each file gets a run of its own: Flutter fails
+# to start the app for a second file in the same run ("Unable to start
+# the app on the device").
+for file in ${LALIA_TESTS:-integration_test/*_test.dart}; do
+    flutter test -d linux "$@" "$file"
+done

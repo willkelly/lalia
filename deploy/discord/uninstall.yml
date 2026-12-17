@@ -1,0 +1,81 @@
+---
+- name: Require explicit collector removal and a separate state decision
+  hosts: discord_collectors
+  gather_facts: false
+  any_errors_fatal: true
+  tags: always
+  tasks:
+    - name: Default to preserving the signing identities and spools
+      ansible.builtin.assert:
+        that:
+          - discord_uninstall | default(false) is sameas true
+          - discord_purge_state | default(false) is boolean
+        quiet: true
+
+- name: Remove Discord collectors
+  hosts: discord_collectors
+  gather_facts: false
+  serial: 1
+  order: sorted
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Check for an installed service
+      ansible.builtin.stat:
+        path: /etc/systemd/system/lalia-discord.service
+      register: unit
+
+    - name: Disable and stop the collector
+      ansible.builtin.systemd_service:
+        name: lalia-discord.service
+        enabled: false
+        state: stopped
+      when: unit.stat.exists
+
+    - name: Remove SSH authorization, credentials, unit and installed code
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/lalia-outbox
+        - /etc/lalia-discord
+        - /etc/systemd/system/lalia-discord.service
+        - /run/lalia-discord
+        - /opt/lalia-discord
+      diff: false
+      no_log: true
+
+    - name: Reload the system manager
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: unit.stat.exists and not ansible_check_mode
+
+    - name: Remove the transport login
+      ansible.builtin.user:
+        name: lalia-outbox
+        state: absent
+
+    - name: Remove the transport group
+      ansible.builtin.group:
+        name: lalia-outbox
+        state: absent
+
+    - name: Permanently erase the identity and all pending deliveries only on explicit request
+      when: discord_purge_state | default(false) is sameas true
+      block:
+        - name: Remove the private signing key and spool
+          ansible.builtin.file:
+            path: /var/lib/lalia-discord
+            state: absent
+          no_log: true
+          diff: false
+
+        - name: Remove the collector account
+          ansible.builtin.user:
+            name: lalia-discord
+            state: absent
+
+        - name: Remove the collector group
+          ansible.builtin.group:
+            name: lalia-discord
+            state: absent

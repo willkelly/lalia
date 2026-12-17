@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs `flutter test` with libgcc_s on the library path.  The Hegel engine
+# (libhegel_c.so, bundled by package:hegeltest) links against libgcc_s, which
+# a Guix-provided Flutter does not have on its default search path.
+set -eu
+cd "$(dirname "$0")/.."
+exec 9<.
+flock 9
+lib=$(guix shell gcc-toolchain -- sh -c 'readlink -f "$GUIX_ENVIRONMENT/lib/libgcc_s.so.1"')
+mkdir -p .dart_tool/hegel-native
+ln -sf "$lib" .dart_tool/hegel-native/libgcc_s.so.1
+LD_LIBRARY_PATH="$PWD/.dart_tool/hegel-native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  exec flutter test "$@"

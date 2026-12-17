@@ -1,0 +1,23 @@
+Lalia, Copyright (C) 2026 Will Kelly
+
+You may redistribute and modify Lalia under the GNU Affero General
+Public License, either version 3 or (at your option) any later version.
+Lalia comes without any warranty. See LICENSE for the full terms.
+
+The matching source archive is distributed alongside each release:
+for <release>.tar.gz, get <release>-src.tar.gz. See SOURCE.sha256 at
+the top of the release for its exact name and checksum. After unpacking
+the source, start with materials/BUILD.md and materials/lalia.tar.gz.
+The build revision is recorded beside this file in lalia-build.txt.
+
+Third-party libraries and assets have their own licenses. See
+notices/THIRD-PARTY.txt in the release, or materials/notices/ in the
+source archive. The app also shows licenses offline in Overview.
+
+You may modify Lalia for your own use and reverse engineer it to debug
+those modifications. To use a modified, interface-compatible LGPL shared
+library, replace the library file in the extracted gnu/store tree. See
+"Replacing a shared library" in materials/BUILD.md for instructions.
+For the Guix launchers, PRoot and static Bash, see "Relinking static
+executables" in the same file. You may also modify their libraries,
+relink these programs and reverse engineer them to debug your changes.

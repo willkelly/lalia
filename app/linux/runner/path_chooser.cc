@@ -1,0 +1,243 @@
+#include "path_chooser.h"
+
+#include <ctime>
+
+namespace {
+
+void zone_changed(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent event,
+                  gpointer data) {
+  if (event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT &&
+      event != G_FILE_MONITOR_EVENT_CREATED &&
+      event != G_FILE_MONITOR_EVENT_DELETED)
+    return;
+  // localtime_r need not reload the system zone on its own.
+  tzset();
+  fl_method_channel_invoke_method(FL_METHOD_CHANNEL(data), "timeZoneChanged",
+                                  nullptr, nullptr, nullptr, nullptr);
+}
+
+// Only ask for a file manager's structured selection. Plain text, even
+// when it looks like a local path, belongs to Flutter's text editor.
+constexpr const char* kTypes[] = {"x-special/gnome-copied-files",
+                                  "text/uri-list"};
+
+FlValue* file_selection(GtkSelectionData* selection) {
+  gint length;
+  auto* bytes = gtk_selection_data_get_data_with_length(selection, &length);
+  auto* text = reinterpret_cast<const gchar*>(bytes);
+  if (!text || length <= 0 || length > 1024 * 1024 ||
+      !g_utf8_validate(text, length, nullptr))
+    return nullptr;
+  return fl_value_new_string_sized(text, length);
+}
+
+void clipboard_targets(GtkClipboard* clipboard, GdkAtom* targets, gint count,
+                       gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  for (const char* type : kTypes) {
+    auto target = gdk_atom_intern_static_string(type);
+    for (int i = 0; i < count; ++i) {
+      if (targets[i] != target) continue;
+      gtk_clipboard_request_contents(
+          clipboard, target,
+          [](GtkClipboard*, GtkSelectionData* selection, gpointer data) {
+            g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+            g_autoptr(FlValue) value = file_selection(selection);
+            if (value)
+              fl_method_call_respond_success(call, value, nullptr);
+            else
+              fl_method_call_respond_error(call, "path", nullptr, nullptr,
+                                           nullptr);
+          },
+          g_object_ref(call));
+      return;
+    }
+  }
+  fl_method_call_respond_success(call, nullptr, nullptr);
+}
+
+void files_dropped(GtkWidget*, GdkDragContext*, gint x, gint y,
+                   GtkSelectionData* selection, guint, guint, gpointer data) {
+  g_autoptr(FlValue) args = fl_value_new_list();
+  fl_value_append_take(args, fl_value_new_int(x));
+  fl_value_append_take(args, fl_value_new_int(y));
+  auto* files = file_selection(selection);
+  fl_value_append_take(args, files ? files : fl_value_new_string(""));
+  fl_method_channel_invoke_method(FL_METHOD_CHANNEL(data), "drop", args,
+                                  nullptr, nullptr, nullptr);
+}
+
+// File names are bytes on Linux. Don't substitute characters: that could
+// make the core open an entirely different file.
+void path_chosen(GtkDialog* dialog, gint response, gpointer data) {
+  auto* call = FL_METHOD_CALL(data);
+  if (response == GTK_RESPONSE_ACCEPT &&
+      g_str_equal(fl_method_call_get_name(call), "openFiles")) {
+    auto* paths = gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog));
+    g_autoptr(FlValue) list = fl_value_new_list();
+    for (auto* item = paths; item; item = item->next) {
+      auto* path = static_cast<const char*>(item->data);
+      if (!g_path_is_absolute(path) || !g_utf8_validate(path, -1, nullptr))
+        break;
+      fl_value_append_take(list, fl_value_new_string(path));
+    }
+    if (paths && fl_value_get_length(list) == g_slist_length(paths))
+      fl_method_call_respond_success(call, list, nullptr);
+    else
+      fl_method_call_respond_error(call, "path", nullptr, nullptr, nullptr);
+    g_slist_free_full(paths, g_free);
+  } else if (response == GTK_RESPONSE_ACCEPT) {
+    g_autofree char* path =
+        gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+    // This is early feedback only. The core must still publish the new
+    // copy without replacing anything, even if the path changes meanwhile.
+    if (path && g_str_equal(fl_method_call_get_name(call), "save") &&
+        (g_file_test(path, G_FILE_TEST_EXISTS) ||
+         g_file_test(path, G_FILE_TEST_IS_SYMLINK))) {
+      fl_method_call_respond_error(call, "exists", nullptr, nullptr, nullptr);
+    } else if (path && g_path_is_absolute(path) &&
+               g_utf8_validate(path, -1, nullptr)) {
+      g_autoptr(FlValue) value = fl_value_new_string(path);
+      fl_method_call_respond_success(call, value, nullptr);
+    } else {
+      fl_method_call_respond_error(call, "path", nullptr, nullptr, nullptr);
+    }
+  } else {
+    fl_method_call_respond_success(call, nullptr, nullptr);
+  }
+  gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
+// GTK forgets the owner when another application takes PRIMARY. Never
+// unconditionally clear the display's selection on a profile switch.
+constexpr const char* kPrimary = "lalia-primary";
+
+void primary_text(GtkClipboard*, GtkSelectionData* selection, guint,
+                  gpointer owner) {
+  const auto* text = static_cast<const char*>(
+      g_object_get_data(G_OBJECT(owner), kPrimary));
+  if (text) gtk_selection_data_set_text(selection, text, -1);
+}
+
+void primary_lost(GtkClipboard*, gpointer owner) {
+  g_object_set_data(G_OBJECT(owner), kPrimary, nullptr);
+}
+
+// Pick a local path only. A separate confirmation in Flutter authorizes
+// sharing, browsing or exporting. Never give GTK a peer-supplied filename.
+void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+  const char* method = fl_method_call_get_name(call);
+  GtkFileChooserAction action;
+  const char* title;
+  const bool multiple = g_str_equal(method, "openFiles");
+  const bool refresh = g_str_equal(method, "refreshPrimary");
+  if (refresh || g_str_equal(method, "setPrimary")) {
+    auto* text = fl_method_call_get_args(call);
+    if (fl_value_get_type(text) != FL_VALUE_TYPE_STRING) {
+      fl_method_call_respond_error(call, "text", nullptr, nullptr, nullptr);
+      return;
+    }
+    auto* primary = gtk_clipboard_get(GDK_SELECTION_PRIMARY);
+    if (refresh) {
+      // Change the data offered by our existing callback only. A new
+      // clipboard claim here would steal another client's selection.
+      if (gtk_clipboard_get_owner(primary) == G_OBJECT(data) &&
+          g_object_get_data(G_OBJECT(data), kPrimary))
+        g_object_set_data_full(G_OBJECT(data), kPrimary,
+                               g_strdup(fl_value_get_string(text)), g_free);
+      fl_method_call_respond_success(call, nullptr, nullptr);
+      return;
+    }
+    auto* list = gtk_target_list_new(nullptr, 0);
+    gtk_target_list_add_text_targets(list, 0);
+    gint count;
+    auto* targets = gtk_target_table_new_from_list(list, &count);
+    gtk_target_list_unref(list);
+    if (gtk_clipboard_set_with_owner(primary, targets, count, primary_text,
+                                     primary_lost, G_OBJECT(data))) {
+      g_object_set_data_full(G_OBJECT(data), kPrimary,
+                             g_strdup(fl_value_get_string(text)), g_free);
+    }
+    gtk_target_table_free(targets, count);
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  } else if (g_str_equal(method, "clearPrimary")) {
+    auto* primary = gtk_clipboard_get(GDK_SELECTION_PRIMARY);
+    if (gtk_clipboard_get_owner(primary) == G_OBJECT(data) &&
+        g_object_get_data(G_OBJECT(data), kPrimary))
+      gtk_clipboard_clear(primary);
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  } else if (g_str_equal(method, "getPrimary")) {
+    gtk_clipboard_request_text(
+        gtk_clipboard_get(GDK_SELECTION_PRIMARY),
+        [](GtkClipboard*, const gchar* text, gpointer data) {
+          g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+          g_autoptr(FlValue) value = text ? fl_value_new_string(text) : nullptr;
+          fl_method_call_respond_success(call, value, nullptr);
+        },
+        g_object_ref(call));
+    return;
+  } else if (g_str_equal(method, "clipboardFiles")) {
+    gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                  clipboard_targets, g_object_ref(call));
+    return;
+  } else if (multiple || g_str_equal(method, "open")) {
+    action = GTK_FILE_CHOOSER_ACTION_OPEN;
+    title = multiple ? "Choose files to share" : "Choose a file to share";
+  } else if (g_str_equal(method, "save")) {
+    action = GTK_FILE_CHOOSER_ACTION_SAVE;
+    title = "Choose where to save a copy";
+  } else if (g_str_equal(method, "folder")) {
+    action = GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER;
+    title = "Choose a folder";
+  } else {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  auto* dialog = gtk_file_chooser_dialog_new(
+      title, GTK_WINDOW(data), action, "_Cancel", GTK_RESPONSE_CANCEL,
+      "Ch_oose", GTK_RESPONSE_ACCEPT, nullptr);
+  gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(dialog), TRUE);
+  if (multiple)
+    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
+  // Start in a real directory. In Recent, GTK 3 can focus a still-hidden
+  // location entry on '/' and then drop keys while revealing the header.
+  gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog),
+                                      g_get_home_dir());
+  gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+  gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+  gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
+  // Keep the main loop running normally, including incoming snapshots.
+  g_signal_connect_data(
+      dialog, "response", G_CALLBACK(path_chosen), g_object_ref(call),
+      [](gpointer p, GClosure*) { g_object_unref(p); }, G_CONNECT_DEFAULT);
+  gtk_widget_show(dialog);
+}
+
+}  // namespace
+
+void register_path_chooser(FlView* view, GtkWindow* parent) {
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), "lalia/path",
+      FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(channel, choose_path, parent,
+                                            nullptr);
+  // Watch the path (including replacement of the symlink), not the
+  // particular zoneinfo file to which it points today.
+  g_autoptr(GFile) zone = g_file_new_for_path("/etc/localtime");
+  auto* monitor = g_file_monitor_file(zone, G_FILE_MONITOR_NONE, nullptr, nullptr);
+  if (monitor) {
+    g_signal_connect_object(monitor, "changed", G_CALLBACK(zone_changed),
+                            channel, G_CONNECT_DEFAULT);
+    g_object_set_data_full(G_OBJECT(view), "lalia-zone", monitor, g_object_unref);
+  }
+  // GTK reports logical coordinates relative to the view. Copy only:
+  // even an accepted drop just opens a review and may be cancelled.
+  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, nullptr, 0,
+                    GDK_ACTION_COPY);
+  gtk_drag_dest_add_uri_targets(GTK_WIDGET(view));
+  g_signal_connect_object(view, "drag-data-received", G_CALLBACK(files_dropped),
+                          channel, G_CONNECT_DEFAULT);
+}

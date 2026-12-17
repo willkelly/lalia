@@ -1,0 +1,3 @@
+this software is based in part on the work of the Independent JPEG Group
+
+The image crate identifies fdct in src/codecs/jpeg/transform.rs as a Rust translation of jfdctint.c from IJG libjpeg 9a.

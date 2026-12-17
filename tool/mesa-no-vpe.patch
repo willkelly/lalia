@@ -1,0 +1,53 @@
+Mesa 26.2.6: omit AMD video post-processing from RadeonSI. The Meson
+build adds VPE and its two helper libraries even without a VA frontend.
+Keep hardware discovery intact for other drivers, but do not advertise a
+processor on the RadeonSI screen or fall through to the decoder for it.
+
+--- a/src/amd/meson.build
++++ b/src/amd/meson.build
+@@ -26,7 +26 @@
+ endif
+-
+-if with_gallium_radeonsi
+-  subdir('vpelib')
+-  subdir('gmlib')
+-  subdir('lanczoslib')
+-endif
+--- a/src/gallium/drivers/radeonsi/meson.build
++++ b/src/gallium/drivers/radeonsi/meson.build
+@@ -79,4 +79,2 @@
+   'mm/si_video.h',
+-  'mm/si_vpe.c',
+-  'mm/si_vpe.h',
+ )
+@@ -84,3 +82,3 @@
+ radeonsi_include_dirs = [inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_amd_common,
+-                         inc_gallium_drivers, inc_compiler, inc_amd, inc_amd_vpe, inc_virtio_gpu]
++                         inc_gallium_drivers, inc_compiler, inc_amd, inc_virtio_gpu]
+ radeonsi_deps = [dep_clock, dep_libdrm, idep_nir_headers, idep_amd_generated_headers,
+@@ -191,3 +189,3 @@
+   link_with : radeonsi_gfx_libs + [
+-    libradeonsi, libradeonwinsys, libamdgpuwinsys, amd_common_libs, libvpe, libgm, liblanczos
++    libradeonsi, libradeonwinsys, libamdgpuwinsys, amd_common_libs
+   ],
+--- a/src/gallium/drivers/radeonsi/mm/si_mm_screen.c
++++ b/src/gallium/drivers/radeonsi/mm/si_mm_screen.c
+@@ -423,4 +423,6 @@
+ bool si_init_mm_screen(struct si_screen *sscreen)
+ {
++   sscreen->info.video_caps.proc.supported = false;
++   sscreen->info.video_caps.queue[AMD_IP_VPE].proc = 0;
+    sscreen->multimedia_debug_flags =
+       debug_get_flags_option("AMD_DEBUG", radeonsi_multimedia_debug_options, 0);
+--- a/src/gallium/drivers/radeonsi/mm/si_video.c
++++ b/src/gallium/drivers/radeonsi/mm/si_video.c
+@@ -14,3 +14,2 @@
+ #include "si_pipe.h"
+-#include "si_vpe.h"
+ #include "util/u_video.h"
+@@ -254,3 +253,2 @@
+-   } else if (((struct si_screen *)(context->screen))->info.ip[AMD_IP_VPE].num_queues &&
+-              templ->entrypoint == PIPE_VIDEO_ENTRYPOINT_PROCESSING)
+-      return si_vpe_create_processor(context, templ);
++   } else if (templ->entrypoint == PIPE_VIDEO_ENTRYPOINT_PROCESSING)
++      return NULL;

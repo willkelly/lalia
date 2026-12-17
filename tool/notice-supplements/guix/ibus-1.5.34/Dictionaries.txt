@@ -1,0 +1,17 @@
+IBus converts the following data to its own dictionary format:
+
+CLDR 36 annotations and derived annotations: Copyright © 1991-2019 Unicode, Inc.
+https://unicode.org/Public/cldr/36/cldr-common-36.0.zip
+See CLDR-unicode-license.txt from that archive.
+
+Emoji 12.0 test data: © 2019 Unicode®, Inc.
+https://www.unicode.org/Public/emoji/12.0/emoji-test.txt
+
+Unicode Character Database 15.1.0 names and blocks: © 2023 Unicode®, Inc.
+https://www.unicode.org/Public/zipped/15.1.0/UCD.zip
+
+Unicode and the Unicode Logo are registered trademarks of Unicode, Inc.
+in the U.S. and other countries. See https://www.unicode.org/terms_of_use.html
+and the supplemental Unicode-V3.txt. IBus's own COPYING.unicode covers
+its older bundled annotations. The English ASCII additions are copyright
+(C) 2017 Takao Fujiwara and Red Hat, Inc.

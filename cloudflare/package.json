@@ -1,0 +1,27 @@
+{
+  "name": "lalia-registration",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "cf build",
+    "deploy:checked": "node deploy.mjs",
+    "notices": "node notices.mjs",
+    "notices:check": "node notices.mjs --check",
+    "test:runtime": "node check-runtime.mjs",
+    "test:rebuild": "unshare --user --map-current-user --keep-caps --net sh -ec 'ip link set lo up\nexec node tests/rebuild.mjs'"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.3",
+    "cf": "1.1.0",
+    "fast-check": "4.11.0",
+    "miniflare": "5.20261208.1",
+    "playwright-core": "1.66.0",
+    "vite": "8.4.2"
+  },
+  "dependencies": {
+    "@better-auth/passkey": "1.7.30",
+    "better-auth": "1.7.30"
+  }
+}

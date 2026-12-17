@@ -1,0 +1,54 @@
+{
+  "unsupported": {
+    "seq": null,
+    "error": "unsupported",
+    "error_kind": "unsupported",
+    "watch_retry_notice": "unsupported",
+    "watch_retry_error": "unsupported",
+    "watch_stream": "offline",
+    "watch_available": false,
+    "watch_can_retry": false
+  },
+  "unsupported_later": {
+    "seq": 14,
+    "error": null,
+    "watch_retry_error": "unsupported",
+    "watch_stream": "offline",
+    "watch_available": false,
+    "watch_can_retry": false
+  },
+  "busy_reply": {
+    "seq": 13,
+    "error": "busy",
+    "error_kind": "busy",
+    "watch_stream": "negotiating",
+    "watch_available": false,
+    "watch_can_retry": false
+  },
+  "unrelated": {
+    "seq": null,
+    "error": "busy",
+    "error_kind": "busy",
+    "watch_stream": "offline",
+    "watch_available": false,
+    "watch_can_retry": true
+  },
+  "disconnected": {
+    "seq": null,
+    "error": "disconnected",
+    "error_kind": "disconnected",
+    "watch_retry_notice": "disconnected",
+    "watch_stream": "offline",
+    "watch_available": false,
+    "watch_can_retry": true
+  },
+  "busy": {
+    "seq": null,
+    "error": "busy",
+    "error_kind": "busy",
+    "watch_retry_notice": "busy",
+    "watch_stream": "offline",
+    "watch_available": false,
+    "watch_can_retry": true
+  }
+}

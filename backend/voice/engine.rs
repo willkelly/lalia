@@ -1,0 +1,398 @@
+//! Single-owner C boundary. The worker serializes controls, packet input
+//! and 10 ms ticks. Only controls allocate or release state. All pointers
+//! are caller-owned borrows except the opaque Box returned by create.
+use crate::{
+    BLOCK,
+    codec::Encoder,
+    jitter::Playout,
+    mix::{Layout, Limiter, Mixer, Seats, Stereo, Talker},
+    rate::Rate,
+};
+use std::collections::BTreeMap;
+
+#[cfg(unix)]
+mod device;
+
+type Id = [u8; 32];
+
+struct Stream {
+    account: Id,
+    // First peer arrival (µs since bind) and corresponding render sample.
+    anchor: Option<(u64, u64)>,
+    playout: Playout,
+    talker: Talker,
+}
+
+struct Voice {
+    generation: u64,
+    layout: Layout,
+    seats: Seats,
+    mixer: Mixer,
+    streams: BTreeMap<u64, Stream>,
+    last_stream: u64,
+    request: u64,
+    mic: Mic,
+    next: Option<u64>,
+    earliest: u64,
+    failed: bool,
+    deafened: bool,
+}
+
+enum Mic {
+    Idle,
+    Prepared,
+    Open(Encoder),
+    // Hold the retired codec until the next control operation. Never
+    // free codec memory or reuse prediction state on an audio tick.
+    Closed { _retired: Encoder },
+}
+
+impl Voice {
+    fn capture(
+        &mut self,
+        at: u64,
+        request: u64,
+        input: Option<&[f32; BLOCK]>,
+        packet: &mut Packet,
+    ) -> bool {
+        let Mic::Open(encoder) = &mut self.mic else {
+            return input.is_none() && request == 0;
+        };
+        // A freshly uncorked device can take several render periods to
+        // produce its first block. Never bridge a gap once capture starts.
+        if request == 0 && input.is_none() && !encoder.started() {
+            return true;
+        }
+        let Some(samples) = input.filter(|_| request == self.request) else {
+            return false;
+        };
+        let Ok(encoded) = encoder.capture(at, samples) else {
+            return false;
+        };
+        if let Some(bytes) = encoded {
+            // Sequence by the first block, including across mute.
+            let Ok(seq) = u32::try_from((at - 480) / 960) else {
+                return false;
+            };
+            if seq == u32::MAX {
+                return false;
+            }
+            packet.sequence = seq;
+            packet.size = u32::try_from(bytes.len()).unwrap();
+            packet.data[..bytes.len()].copy_from_slice(bytes);
+        }
+        true
+    }
+}
+
+#[repr(C)]
+struct Packet {
+    sequence: u32,
+    size: u32,
+    data: [u8; 80],
+}
+
+fn layout(headphones: bool) -> Layout {
+    // Until stereo AEC is verified, all other routes are mono.
+    if headphones {
+        Layout::Headphones
+    } else {
+        Layout::Mono
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_latency() -> usize {
+    Limiter::LATENCY
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_create(
+    generation: u64,
+    genesis: Option<&Id>,
+    call: Option<&Id>,
+    headphones: bool,
+) -> Option<Box<Voice>> {
+    let layout = layout(headphones);
+    Some(Box::new(Voice {
+        generation,
+        layout,
+        seats: Seats::new(*genesis?, *call?),
+        mixer: Mixer::new(layout),
+        streams: BTreeMap::new(),
+        last_stream: 0,
+        request: 0,
+        mic: Mic::Idle,
+        next: None,
+        earliest: 0,
+        failed: false,
+        deafened: false,
+    }))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_destroy(_voice: Option<Box<Voice>>) {}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_route(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    headphones: bool,
+) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation {
+        return false;
+    }
+    voice.streams.clear();
+    voice.mic = Mic::Idle;
+    voice.layout = layout(headphones);
+    voice.mixer = Mixer::new(voice.layout);
+    if let Some(next) = voice.next.take() {
+        voice.earliest = next;
+    }
+    voice.failed = false;
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_deafen(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    deafened: bool,
+) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation {
+        return false;
+    }
+    if deafened {
+        voice.mic = Mic::Idle;
+        voice.streams.clear();
+        voice.mixer.flush();
+    }
+    voice.deafened = deafened;
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_bind(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    id: u64,
+    account: Option<&Id>,
+) -> bool {
+    let (Some(voice), Some(account)) = (voice, account) else {
+        return false;
+    };
+    if generation != voice.generation
+        || voice.failed
+        || voice.deafened
+        || id <= voice.last_stream
+        || voice.streams.len() >= crate::wire::MAX_STREAMS
+        || voice.streams.values().any(|s| s.account == *account)
+    {
+        return false;
+    }
+    let Ok(playout) = Playout::new() else {
+        return false;
+    };
+    let talker = Talker::new(voice.seats.reserve(*account), voice.layout);
+    voice.streams.insert(
+        id,
+        Stream {
+            account: *account,
+            anchor: None,
+            playout,
+            talker,
+        },
+    );
+    voice.last_stream = id;
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_flush(voice: Option<&mut Voice>, generation: u64, id: u64) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation || voice.streams.remove(&id).is_none() {
+        return false;
+    }
+    voice
+        .mixer
+        .rebuild(voice.streams.values().map(|s| &s.talker));
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_receive(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    id: u64,
+    arrival: u64,
+    packet: Option<&Packet>,
+) -> bool {
+    let (Some(voice), Some(packet)) = (voice, packet) else {
+        return false;
+    };
+    if generation != voice.generation || voice.failed {
+        return false;
+    }
+    let Some(stream) = voice.streams.get_mut(&id) else {
+        return false;
+    };
+    let Ok(size) = usize::try_from(packet.size) else {
+        return false;
+    };
+    let Some(bytes) = packet.data.get(..size) else {
+        return false;
+    };
+    stream
+        .playout
+        .push(packet.sequence, arrival, bytes)
+        .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_prepare(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    request: u64,
+) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation
+        || voice.failed
+        || voice.deafened
+        || request <= voice.request
+        || matches!(voice.mic, Mic::Open(_))
+    {
+        return false;
+    }
+    voice.request = request;
+    voice.mic = Mic::Prepared;
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_gate(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    request: u64,
+    open: bool,
+) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation || request != voice.request || request == 0 {
+        return false;
+    }
+    if open && (!matches!(voice.mic, Mic::Prepared) || voice.failed) {
+        return false;
+    }
+    // Closing a still-pending request also burns its serial. A delayed
+    // grant cannot resurrect that encoder or its first half frame.
+    voice.mic = Mic::Idle;
+    if open {
+        let Ok(encoder) = Encoder::new() else {
+            return false;
+        };
+        voice.mic = Mic::Open(encoder);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_rate(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    request: u64,
+    kbps: u32,
+    loss: u32,
+) -> bool {
+    let Some(voice) = voice else { return false };
+    if generation != voice.generation || request != voice.request || voice.failed {
+        return false;
+    }
+    let Mic::Open(encoder) = &mut voice.mic else {
+        return false;
+    };
+    let rate = match kbps {
+        16 => Rate::Low,
+        24 => Rate::Medium,
+        32 => Rate::High,
+        _ => {
+            voice.mic = Mic::Idle;
+            return false;
+        }
+    };
+    if encoder.configure(rate, loss).is_err() {
+        voice.mic = Mic::Idle;
+        return false;
+    }
+    true
+}
+
+#[repr(u8)]
+enum Tick {
+    Failed,
+    Rendered,
+    CaptureClosed,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_voice_tick(
+    voice: Option<&mut Voice>,
+    generation: u64,
+    at: u64,
+    media: Option<&Stereo>,
+    request: u64,
+    capture: Option<&[f32; BLOCK]>,
+    mut output: Option<&mut Stereo>,
+    mut packet: Option<&mut Packet>,
+) -> Tick {
+    if let Some(output) = output.as_deref_mut() {
+        output.fill([0.; 2]);
+    }
+    if let Some(packet) = packet.as_deref_mut() {
+        *packet = Packet {
+            sequence: 0,
+            size: 0,
+            data: [0; 80],
+        };
+    }
+    let Some(voice) = voice else {
+        return Tick::Failed;
+    };
+    if generation != voice.generation || voice.failed {
+        return Tick::Failed;
+    }
+    // Fail closed without freeing memory in a tick. The control path
+    // handles interruption, resets devices and constructs fresh state.
+    voice.failed = true;
+    let (Some(media), Some(output), Some(packet)) = (media, output, packet) else {
+        return Tick::Failed;
+    };
+    if at < voice.earliest || voice.next.is_some_and(|expected| expected != at) {
+        return Tick::Failed;
+    }
+    let Some(next) = at.checked_add(480) else {
+        return Tick::Failed;
+    };
+    voice.next = Some(next);
+    let mut block = [0.; BLOCK];
+    for stream in voice.streams.values_mut() {
+        let Ok(source) = stream.playout.render(at, &mut block) else {
+            return Tick::Failed;
+        };
+        voice.mixer.remote(&mut stream.talker, source, &block);
+    }
+    let status = if voice.capture(at, request, capture, packet) {
+        voice.mixer.render(media, capture, output);
+        Tick::Rendered
+    } else {
+        voice.mic = match std::mem::replace(&mut voice.mic, Mic::Idle) {
+            Mic::Open(encoder) => Mic::Closed { _retired: encoder },
+            closed @ Mic::Closed { .. } => closed,
+            Mic::Idle | Mic::Prepared => Mic::Idle,
+        };
+        voice.mixer.render(media, None, output);
+        Tick::CaptureClosed
+    };
+    voice.failed = false;
+    status
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "text": "No links: example.org, ftp://example.org/ and https://",
+    "tokens": []
+  },
+  {
+    "text": "Read (HtTpS://Example.org/wiki/Test_(foo)). Then [http://site/p[x]]!?",
+    "tokens": ["HtTpS://Example.org/wiki/Test_(foo)", "http://site/p[x]"]
+  },
+  {
+    "text": "📎<https://one.example/a,b;c:>\"http://two.example\"'https://one.example/a,b;c'",
+    "tokens": ["https://one.example/a,b;c", "http://two.example", "https://one.example/a,b;c"]
+  },
+  {
+    "text": "https://one.example/\u00a0https://two.example/\ufeffhttp://three.example/\n",
+    "tokens": ["https://one.example/", "https://two.example/", "http://three.example/"]
+  },
+  {
+    "text": "https://example.org.evil/ https://outer.example/?next=http://inner.example/p#part",
+    "tokens": ["https://example.org.evil/", "https://outer.example/?next=http://inner.example/p#part"]
+  },
+  {
+    "text": "https:///broken/https://inner.example/ https://good.example/path/@me?q=a:b",
+    "tokens": ["https://good.example/path/@me?q=a:b"]
+  },
+  {
+    "text": "https://例え.テスト/道?名前=茶#章 http://MÜNCHEN.example/straße https://xn--bcher-kva.example/",
+    "tokens": ["https://例え.テスト/道?名前=茶#章", "http://MÜNCHEN.example/straße", "https://xn--bcher-kva.example/"]
+  },
+  {
+    "text": "[http://[::1]] https://[2001:db8::a]:443/a https://[::ffff:192.0.2.1]/",
+    "tokens": ["http://[::1]", "https://[2001:db8::a]:443/a", "https://[::ffff:192.0.2.1]/"]
+  },
+  {
+    "text": "http://::1/ https://[::1 https://[:::1]/ http://[::1]tail/ http://[bad]/ http://[::1]:80:90/",
+    "tokens": []
+  },
+  {
+    "text": "http://[fe80::1%25eth0]/ http://[v1.a]/ http://[::ffff:300.0.0.1]/",
+    "tokens": []
+  },
+  {
+    "text": "http://a:0/ https://b:65535?q=1 http://c:00080#x https://d:443.",
+    "tokens": ["http://a:0/", "https://b:65535?q=1", "http://c:00080#x", "https://d:443"]
+  },
+  {
+    "text": "http://a:65536/ http://a:-1/ http://a:+80/ http://a:0x50/ http://a:/ http://a:port/ http://[::1]:/ http://a:18446744073709551616/",
+    "tokens": []
+  },
+  {
+    "text": "https:///path https://?query http://#fragment http://:80/ http://@host/ https://user:pass@host/",
+    "tokens": []
+  },
+  {
+    "text": "https://bad\\host/path https://host/a\u0000b https://host/a\u007fb http://bad|host/ http://bad%xx/",
+    "tokens": []
+  },
+  {
+    "text": "http://caf%C3%A9.example/a%20b?msg=hi%21 https://host: (http://site/a(b[c])]).",
+    "tokens": ["http://caf%C3%A9.example/a%20b?msg=hi%21", "https://host", "http://site/a(b[c])"]
+  }
+]

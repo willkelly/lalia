@@ -1,0 +1,6 @@
+libxml2: review Copyright and the separate dictionary, list and sorting grants
+7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a  yqcy8751zy7rnfiw4pd8qczwnnsg1588-libxml2-2.14.6.tar.xz
+5d4873884a890122a4b9b20ad56ac6f7da1d796a5bfcf04a427970ac96217626  libxml2-2.14.6/Copyright
+a3b2725bfa5d14eaade702d2023c97a6e744a3a8e5f0e8eb0da29d77a11f96c8  libxml2-2.14.6/dict.c  704
+b3b090ffa88200a97a60feda84ebeec4894e139edc4fc9749eb1efeb2686c786  libxml2-2.14.6/list.c  659
+f6f9e534fbc8012d3c254ac55042526e9fa72a093eb84e5ff29d9581ae756ead  libxml2-2.14.6/timsort.h  1462

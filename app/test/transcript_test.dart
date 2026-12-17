@@ -1,0 +1,978 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart' show Focus, Scrollable, ScrollableState;
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show booleans, integers, sampled;
+import 'package:lalia/core/protocol.dart' show Command, Snapshot;
+import 'package:lalia/ui/calendar_time.dart' show transcriptDivider;
+import 'package:lalia/ui/desktop_files.dart';
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/pane.dart' show Log, clock;
+
+import 'support/app.dart';
+import 'support/hegel.dart';
+
+const chat = '#general';
+
+Future<void> drag(WidgetTester t, Offset from, Offset to) async {
+  final g = await t.startGesture(from, kind: PointerDeviceKind.mouse);
+  await g.moveTo(to);
+  await t.pump();
+  await g.up();
+  await g.removePointer();
+  await t.pump();
+}
+
+Future<void> copy(WidgetTester t) async {
+  await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await t.sendKeyEvent(LogicalKeyboardKey.keyC);
+  await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await t.pump();
+}
+
+Offset glyph(WidgetTester t, Finder text, int start, [int length = 1]) {
+  final p = t.renderObject<RenderParagraph>(text);
+  final box = p
+      .getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: start + length),
+      )
+      .first
+      .toRect();
+  return p.localToGlobal(box.center);
+}
+
+Future<void> clickAt(WidgetTester t, Offset at) async {
+  await t.tapAt(at, kind: PointerDeviceKind.mouse);
+  await t.pump(kDoubleTapMinTime);
+}
+
+void main() {
+  property(
+    'dividers follow local dates in log order across either DST change',
+    (tc) {
+      const hour = Duration.millisecondsPerHour;
+      const day = Duration.millisecondsPerDay;
+      final spring = tc.draw(booleans());
+      final midnight = spring
+          ? DateTime.utc(2026, 3, 8, 5).millisecondsSinceEpoch
+          : DateTime.utc(2026, 11, 1, 4).millisecondsSinceEpoch;
+      final next = midnight + (spring ? 23 : 25) * hour;
+      int offset(int ms) => ms < midnight + 2 * hour
+          ? (spring ? -5 : -4) * hour
+          : (spring ? -4 : -5) * hour;
+      int localDay(int ms) => ms < midnight
+          ? -1
+          : ms < next
+          ? 0
+          : 1;
+      int? previous;
+      for (final current in [
+        midnight - 1,
+        midnight,
+        midnight + 2 * hour - 1,
+        midnight + 2 * hour,
+        next - 1,
+        next,
+        midnight,
+        for (var i = 0; i < 16; i++)
+          tc.draw(integers(min: midnight - day, max: next + day - 1)),
+      ]) {
+        expect(
+          transcriptDivider(previous, current, offset) != null,
+          previous == null || localDay(previous) != localDay(current),
+        );
+        previous = current;
+      }
+    },
+  );
+
+  test(
+    'undated and invalid rows break a dated run without inventing a day',
+    () {
+      final instant = DateTime.utc(2026, 12, 15).millisecondsSinceEpoch;
+      int offset(int ms) {
+        expect(ms, instant);
+        return 0;
+      }
+
+      for (final invalid in [null, -8640000000000001, 8640000000000001]) {
+        expect(transcriptDivider(instant, invalid, offset), isNull);
+        expect(clock(invalid, offset), isEmpty);
+        expect(
+          transcriptDivider(invalid, instant, offset),
+          'Tuesday, 15 December 2026',
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'a composer mouse selection owns PRIMARY until its draft changes',
+    (t) async {
+      await pumpApp(t);
+      String? primary;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        expect(call.method, anyOf('setPrimary', 'clearPrimary'));
+        primary = call.arguments;
+        return null;
+      });
+      await t.enterText(composer(chat), 'draft selection');
+      await t.pumpAndSettle();
+      final rect = t.getRect(composer(chat));
+      final g = await t.startGesture(
+        rect.centerLeft + const Offset(1, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      await g.moveTo(rect.centerRight - const Offset(1, 0));
+      await t.pump();
+      expect(primary, isNull);
+      await g.up();
+      await t.pump();
+      expect(primary, 'draft selection');
+      await t.enterText(composer(chat), 'other');
+      await t.pump();
+      expect(primary, isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'only mouse selection claims a draft and a file nick cannot copy a hidden body',
+    (t) async {
+      final store = await pumpApp(t);
+      const dev = '#dev';
+      store.dispatch(const SelectChat(dev));
+      store.dispatch(
+        Inject(Command.fileOffer(filename: 'sea otter.zip', ts: 2)),
+      );
+      await t.pumpAndSettle();
+      String? primary;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        expect(call.method, anyOf('setPrimary', 'clearPrimary'));
+        primary = call.arguments;
+        return null;
+      });
+      await t.enterText(composer(dev), 'private draft');
+      await t.pumpAndSettle();
+      final rect = t.getRect(composer(dev));
+      final start = rect.centerLeft + const Offset(1, 0);
+      final end = rect.centerRight - const Offset(1, 0);
+      await drag(t, start, end);
+      expect(primary, 'private draft');
+      await clickAt(t, end);
+      expect(primary, isNull);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pump();
+      expect(
+        store.state.conv(dev).selBase,
+        isNot(store.state.conv(dev).selExtent),
+      );
+      expect(primary, isNull);
+      final nick = glyph(t, find.text('<mira>').last, 2);
+      await clickAt(t, nick);
+      await clickAt(t, nick);
+      expect(primary, 'mira');
+      await clickAt(t, nick);
+      expect(primary, isNull);
+      await t.pump(kDoubleTapTimeout);
+      await clickAt(t, nick);
+      await clickAt(t, nick);
+      expect(primary, 'mira');
+      await drag(t, start, end);
+      expect(primary, 'private draft');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'independent clicks open links; touch and keyboard never wait for a mouse click',
+    (t) async {
+      final opened = <Uri>[];
+      final store = await pumpApp(
+        t,
+        launch: (uri) async {
+          opened.add(uri);
+          return true;
+        },
+      );
+      const url = 'https://example.org/article';
+      say(store, chat, 'first', url);
+      say(store, chat, 'second', url);
+      await t.pumpAndSettle();
+      final first = textIn('msg:$chat:first', url);
+      final point = glyph(t, first, 5);
+      await clickAt(t, point);
+      await clickAt(t, point + const Offset(8, 0));
+      await clickAt(t, glyph(t, textIn('msg:$chat:second', url), 5));
+      expect(opened, isEmpty);
+      await t.pump(kDoubleTapTimeout);
+      expect(opened, List.filled(3, Uri.parse(url)));
+      opened.clear();
+      await t.tap(first);
+      await t.pump();
+      expect(opened, [Uri.parse(url)]);
+      Focus.of(t.element(first)).requestFocus();
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(opened, List.filled(2, Uri.parse(url)));
+      await t.pumpAndSettle();
+    },
+  );
+
+  for (final edit in [false, true]) {
+    testWidgets('pending link is cancelled by ${edit ? 'edit' : 'deletion'}', (
+      t,
+    ) async {
+      final store = await pumpApp(t);
+      const url = 'https://example.org/article';
+      say(store, chat, 'web', url);
+      await t.pumpAndSettle();
+      await clickAt(t, glyph(t, textIn('msg:$chat:web', url), 5));
+      final core = store.state.core;
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ...core.toJson(),
+            'rev': core.rev + 1,
+            'rows': [
+              for (final row in core.rows)
+                if (row.id != 'web')
+                  row.toJson()
+                else if (edit)
+                  {...row.toJson(), 'text': 'different $url'},
+            ],
+          }),
+        ),
+      );
+      await t.pump();
+      await t.pump(kDoubleTapTimeout);
+      expect(byId('msg:$chat:web'), edit ? findsOneWidget : findsNothing);
+    });
+  }
+
+  testWidgets(
+    'mouse link waits for a single click; double selects a word and triple the body',
+    (t) async {
+      final launched = <Uri>[];
+      final store = await pumpApp(
+        t,
+        launch: (uri) async {
+          launched.add(uri);
+          return true;
+        },
+      );
+      String? primary;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        expect(call.method, anyOf('setPrimary', 'clearPrimary'));
+        primary = call.arguments;
+        return null;
+      });
+      const url = 'https://example.org/planet';
+      const body = 'see $url for more\n\nsecond paragraph';
+      say(store, chat, 'web', body);
+      await t.pumpAndSettle();
+      final link = glyph(
+        t,
+        textIn('msg:$chat:web', url),
+        url.indexOf('planet') + 2,
+      );
+      await clickAt(t, link);
+      expect(launched, isEmpty);
+      await t.pump(kDoubleTapTimeout);
+      expect(launched, [Uri.parse(url)]);
+      launched.clear();
+      await clickAt(t, link);
+      await clickAt(t, link);
+      expect(primary, 'planet');
+      await clickAt(t, link);
+      expect(primary, body);
+      await t.pump(kDoubleTapTimeout);
+      expect(launched, isEmpty);
+      final nick = glyph(t, find.text('<mira>'), 2);
+      await clickAt(t, nick);
+      await clickAt(t, nick);
+      expect(primary, 'mira');
+      await t.pump(kDoubleTapTimeout);
+      await clickAt(t, nick);
+      expect(primary, isNull);
+      await t.pump(kDoubleTapTimeout);
+      await clickAt(t, link);
+      store.dispatch(const SelectChat('#dev'));
+      await t.pumpAndSettle();
+      await t.pump(kDoubleTapTimeout);
+      expect(launched, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'word and block selection follow Unicode clusters and drag direction',
+    (t) async {
+      final store = await pumpApp(t, size: const Size(610, 660));
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      var serial = 0;
+      Future<void> select(String word, bool reverse, int prefix) async {
+        final id = 'word${serial++}';
+        final left = 'left ' * prefix;
+        final body = '$left$word end\n\nlast line';
+        say(store, chat, id, body);
+        await t.pumpAndSettle();
+        final text = find.descendant(
+          of: byId('msg:$chat:$id'),
+          matching: find.textContaining('last line', findRichText: true),
+        );
+        // The phrase can wrap between Japanese characters. The centre
+        // of its first line box is not necessarily the middle character.
+        final a = word == 'こんにちは'
+            ? glyph(t, text, left.length + 2)
+            : glyph(t, text, left.length, word.length);
+        final b = glyph(t, text, body.indexOf('last') + 1);
+        await clickAt(t, a);
+        await clickAt(t, a);
+        await copy(t);
+        // Flutter's ICU dictionary may split a Japanese phrase. Use the
+        // platform boundary at the central character in that case.
+        final start = word == 'こんにちは'
+            ? t
+                  .renderObject<RenderParagraph>(text)
+                  .getWordBoundary(TextPosition(offset: left.length + 2))
+            : TextRange(start: left.length, end: left.length + word.length);
+        expect(copied, start.textInside(body));
+        await clickAt(t, a);
+        await copy(t);
+        expect(copied, body);
+        await t.pump(kDoubleTapTimeout);
+        await clickAt(t, reverse ? b : a);
+        await drag(t, reverse ? b : a, reverse ? a : b);
+        await copy(t);
+        expect(copied, body.substring(start.start, body.indexOf(' line')));
+      }
+
+      await select('こんにちは', false, 4);
+      await checkProperty(
+        (tc) => select(
+          tc.draw(
+            sampled([
+              'e\u0301clair',
+              '👩🏾‍💻',
+              '猫',
+              'こんにちは',
+              '🌱',
+              'français',
+            ]),
+          ),
+          tc.draw(booleans()),
+          tc.draw(integers(min: 1, max: 6)),
+        ),
+        testCases: 18,
+      );
+    },
+  );
+
+  testWidgets(
+    'dragging after the second or third press extends by words or posts',
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      say(store, chat, 'one', 'first small post');
+      say(store, chat, 'two', 'second longer post');
+      await t.pumpAndSettle();
+      final a = glyph(
+        t,
+        find.text('first small post', findRichText: true).last,
+        7,
+      );
+      final b = glyph(
+        t,
+        find.text('second longer post', findRichText: true).last,
+        9,
+      );
+      final prefix = '${clock(1)} <mira>';
+      for (final (start, end) in [(a, b), (b, a)]) {
+        await clickAt(t, start);
+        await drag(t, start, end);
+        await copy(t);
+        expect(copied, '$prefix small post\n$prefix second longer');
+        await clickAt(t, start);
+        await clickAt(t, start);
+        await drag(t, start, end);
+        await copy(t);
+        expect(copied, '$prefix first small post\n$prefix second longer post');
+      }
+    },
+  );
+
+  testWidgets(
+    'successive partial selections keep copying as the same log scrolls',
+    (t) async {
+      final store = await pumpApp(t, size: const Size(900, 480));
+      final writes = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            writes.add(call.arguments['text']);
+          }
+          return null;
+        },
+      );
+      for (var i = 0; i < 32; i++) {
+        final selected = 'part $i https://a.io/';
+        final id = 'line$i';
+        say(store, chat, id, 'aa $selected zz');
+        await t.pumpAndSettle();
+        final p = t.renderObject<RenderParagraph>(
+          find.descendant(
+            of: byId('msg:$chat:$id'),
+            matching: find.textContaining('aa ', findRichText: true),
+          ),
+        );
+        final boxes = p.getBoxesForSelection(
+          TextSelection(baseOffset: 3, extentOffset: 'aa part $i '.length + 1),
+        );
+        final a = p.localToGlobal(boxes.first.toRect().centerLeft);
+        final b = p.localToGlobal(boxes.last.toRect().centerRight);
+        await drag(t, i.isEven ? a : b, i.isEven ? b : a);
+        await copy(t);
+        expect(writes, hasLength(i + 1));
+        expect(writes.last, selected);
+      }
+    },
+  );
+
+  testWidgets(
+    'partial selections copy exact graphemes and complete inline links',
+    (t) async {
+      await checkProperty((tc) async {
+        // Each example must replay at the same scroll position with no
+        // previous drag, hovered link or active clipboard shortcut.
+        final store = await pumpApp(t, key: Object());
+        final writes = <String>[];
+        t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              writes.add(call.arguments['text']);
+            }
+            return null;
+          },
+        );
+        const url = 'https://a.io/';
+        final cluster = tc.draw(sampled(['👩🏾‍💻', '🌱', 'e\u0301', 'cats']));
+        final left = 'a' * tc.draw(integers(min: 1, max: 4));
+        final right = 'z' * tc.draw(integers(min: 1, max: 4));
+        final inside = tc.draw(booleans()) ? '$cluster $url' : '$url $cluster';
+        const id = 'part';
+        final before = tc.draw(integers(min: 0, max: 24));
+        for (var i = 0; i < before; i++) {
+          say(store, chat, 'before$i', 'earlier line');
+        }
+        say(store, chat, id, '$left $inside $right');
+        await t.pumpAndSettle();
+        final body = find.descendant(
+          of: byId('msg:$chat:$id'),
+          matching: find.textContaining('$left ', findRichText: true),
+        );
+        final paragraph = t.renderObject<RenderParagraph>(body);
+        final start = left.length + 1;
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(
+            baseOffset: start,
+            extentOffset: start + cluster.length + 2,
+          ),
+        );
+        final a = paragraph.localToGlobal(boxes.first.toRect().centerLeft);
+        final b = paragraph.localToGlobal(boxes.last.toRect().centerRight);
+        final reverse = tc.draw(booleans());
+        await drag(t, reverse ? b : a, reverse ? a : b);
+        await copy(t);
+        expect(
+          writes,
+          [inside],
+          reason: '$id: from $a to $b, ${t.getRect(byId('msg:$chat:$id'))}',
+        );
+      }, testCases: 24);
+    },
+  );
+
+  testWidgets(
+    'reverse drags expand links and retain whole emoji; editor shortcuts recover',
+    (t) async {
+      final store = await pumpApp(t);
+      final claims = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        claims.add(call.method);
+        return null;
+      });
+      final writes = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            writes.add(call.arguments['text']);
+          }
+          return null;
+        },
+      );
+      const url = 'https://example.org/';
+      const emoji = '👩🏾‍💻';
+      say(store, chat, 'rich', 'aa $emoji $url zz');
+      await t.pumpAndSettle();
+      final body = find.descendant(
+        of: byId('msg:$chat:rich'),
+        matching: find.textContaining('aa ', findRichText: true),
+      );
+      final paragraph = t.renderObject<RenderParagraph>(body);
+      final rect = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 3, extentOffset: 3 + emoji.length + 2),
+      );
+      await drag(
+        t,
+        paragraph.localToGlobal(rect.last.toRect().centerRight),
+        paragraph.localToGlobal(rect.first.toRect().centerLeft),
+      );
+      for (final (modifier, key) in [
+        (LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.insert),
+        (LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.keyC),
+      ]) {
+        await t.sendKeyDownEvent(modifier);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(modifier);
+        await t.pump();
+        expect(writes.single, '$emoji $url');
+        writes.clear();
+      }
+      store.dispatch(const SelectChat('#dev'));
+      await t.pumpAndSettle();
+      await copy(t);
+      expect(writes, isEmpty);
+      expect(claims, ['setPrimary', 'clearPrimary']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'desktop scrollbar drags scroll rather than selecting messages',
+    (t) async {
+      final store = await pumpApp(t, size: const Size(1000, 490));
+      for (var i = 0; i < 60; i++) {
+        say(store, chat, 'm$i', 'line $i');
+      }
+      await t.pumpAndSettle();
+      final calls = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        calls.add(call.method);
+        return null;
+      });
+      final scrollable = find
+          .ancestor(
+            of: byId('msg:$chat:m59'),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final position = t.state<ScrollableState>(scrollable).position;
+      final before = position.pixels;
+      final thumb = t.getBottomRight(scrollable) - const Offset(5, 16);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: thumb);
+      await mouse.moveTo(thumb);
+      await t.pumpAndSettle();
+      await mouse.down(thumb);
+      await mouse.moveBy(const Offset(0, -10));
+      await mouse.moveBy(const Offset(0, -70));
+      await mouse.up();
+      await t.pumpAndSettle();
+      expect(position.pixels, lessThan(before));
+      expect(calls, isNot(contains('setPrimary')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'drag any run in either direction; copy only the attributed posts',
+    (t) async {
+      final store = await pumpApp(t);
+      final writes = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            writes.add(call.arguments['text']);
+          }
+          return null;
+        },
+      );
+      for (var i = 0; i < 6; i++) {
+        say(store, chat, 'm$i', 'line $i', author: i < 3 ? 'Kim' : 'Jo');
+      }
+      store.dispatch(const ToggleReaction(chat, 'm2', '🎉'));
+      await t.pumpAndSettle();
+      Offset at(int i) => t.getCenter(byId('msg:$chat:m$i'));
+      for (var a = 0; a < 6; a++) {
+        for (var b = 0; b < 6; b++) {
+          if (a == b) continue;
+          await drag(t, at(a), at(b));
+          expect(writes, isEmpty);
+          await copy(t);
+          expect(writes.single, matches(RegExp(r'^\d\d:\d\d ')));
+          expect(
+            writes.single,
+            [
+              for (var i = a < b ? a : b; i <= (a > b ? a : b); i++)
+                '${clock(1)} <${i < 3 ? 'Kim' : 'Jo'}> line $i',
+            ].join('\n'),
+            reason: '$a → $b',
+          );
+          writes.clear();
+        }
+      }
+      await click(t, byId('reaction:$chat:m2:🎉'));
+      await t.pumpAndSettle();
+      expect(byId('reaction:$chat:m2:🎉'), findsNothing);
+      expect(typingGoesTo(t, chat), isTrue);
+      await click(t, byId('actions:$chat:m1'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy text'));
+      await t.pumpAndSettle();
+      expect(writes.single, 'line 1');
+    },
+  );
+
+  testWidgets(
+    'right click keeps the selected reply and link, not later arrivals',
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      const url = 'https://example.org/';
+      // Hovering the link also paints its URL in a tooltip.
+      final link = textIn('msg:$chat:a', url).hitTestable();
+      say(store, chat, 'a', 'look $url');
+      say(store, chat, 'b', 'yes\nindeed', reply: 'a');
+      await t.pumpAndSettle();
+      await drag(t, t.getCenter(byId('msg:$chat:b')), t.getCenter(link));
+      say(store, chat, 'c', 'after');
+      await t.pumpAndSettle();
+      await t.tap(
+        link,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy'));
+      await t.pumpAndSettle();
+      expect(
+        copied,
+        '${clock(1)} <mira> look $url\n${clock(1)} <mira> ↳ mira: look $url yes indeed',
+      );
+      await t.tap(composer(chat));
+      await t.pump();
+      await t.tap(
+        link,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await t.pumpAndSettle();
+      expect(copied, url);
+    },
+  );
+
+  testWidgets('copy a wrapped post and just the name of a file card', (
+    t,
+  ) async {
+    final store = await pumpApp(t);
+    const dev = '#dev';
+    store.dispatch(const SelectChat(dev));
+    final words = List.filled(40, 'a word').join(' ');
+    say(store, dev, 'before', words);
+    store.dispatch(Inject(Command.fileOffer(filename: 'sea otter.zip', ts: 2)));
+    await t.pumpAndSettle();
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    await drag(
+      t,
+      t.getCenter(byId('msg:$dev:before')),
+      t.getCenter(byId('file:$dev:mira:case')),
+    );
+    await copy(t);
+    expect(
+      copied,
+      '${clock(1)} <mira> $words\n${clock(2)} <mira> sea otter.zip',
+    );
+  });
+
+  testWidgets(
+    'only painted continuation names can be selected',
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      say(store, chat, 'a', 'A first message to read.');
+      say(
+        store,
+        chat,
+        'b',
+        'The next message needs to wrap when the pane narrows.',
+      );
+      for (final width in [900.0, 370.0]) {
+        t.view.physicalSize = Size(width, 720);
+        await t.pumpAndSettle();
+        final point = glyph(t, textIn('msg:$chat:b', '<mira>'), 2);
+        await clickAt(t, point);
+        await clickAt(t, point);
+        await copy(t);
+        expect(copied, width == 370 ? 'mira' : isNull);
+      }
+      // Widening puts this name back in a continuation gutter. Keep
+      // the selected letters painted until the selection goes away.
+      t.view.physicalSize = const Size(900, 720);
+      await t.pumpAndSettle();
+      final name = textIn('msg:$chat:b', '<mira>');
+      expect(unpainted(t, name), isFalse);
+      copied = null;
+      await copy(t);
+      expect(copied, 'mira');
+      await clickAt(t, glyph(t, find.text('A first message to read.'), 2));
+      expect(unpainted(t, name), isTrue);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('reflow keeps the reading position and selected source text', (
+    t,
+  ) async {
+    final store = await pumpApp(t, size: const Size(900, 720));
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    String post(int i) => 'Message $i: ${'another word ' * 4}';
+    for (var i = 0; i < 65; i++) {
+      say(store, chat, 'm$i', post(i));
+    }
+    await t.pumpAndSettle();
+    final log = find.byType(Log);
+    final list = find.descendant(of: log, matching: find.byType(Scrollable));
+    final scroll = t.state<ScrollableState>(list).position;
+    scroll.jumpTo(scroll.maxScrollExtent / 2);
+    await t.pumpAndSettle();
+    final first = List.generate(65, (i) => i).firstWhere((i) {
+      final row = byId('msg:$chat:m$i');
+      return row.evaluate().isNotEmpty &&
+          t.getBottomLeft(row).dy > t.getTopLeft(log).dy;
+    });
+    double offset() =>
+        t.getTopLeft(byId('msg:$chat:m$first')).dy - t.getTopLeft(log).dy;
+    final top = offset();
+    final body = find.text(post(first + 1));
+    final at = glyph(t, body, 2);
+    await clickAt(t, at);
+    await clickAt(t, at);
+    for (final (width, scale) in [(370.0, 1.0), (370.0, 1.3), (900.0, 1.0)]) {
+      t.view.physicalSize = Size(width, 720);
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      await t.pumpAndSettle();
+      expect(offset(), moreOrLessEquals(top), reason: '$width at $scale');
+      copied = null;
+      await copy(t);
+      expect(copied, 'Message');
+    }
+  });
+
+  testWidgets('widening cannot scroll past the paragraph being read', (
+    t,
+  ) async {
+    final store = await pumpApp(t, size: const Size(370, 720));
+    say(store, chat, 'first', 'A few more words about the plans. ' * 32);
+    for (var i = 0; i < 50; i++) {
+      say(store, chat, 'm$i', 'Reply $i');
+    }
+    await t.pumpAndSettle();
+    final log = find.byType(Log);
+    final list = find.descendant(of: log, matching: find.byType(Scrollable));
+    final scroll = t.state<ScrollableState>(list).position;
+    scroll.jumpTo(0);
+    await t.pumpAndSettle();
+    final first = byId('msg:$chat:first');
+    double remaining() => t.getBottomLeft(first).dy - t.getTopLeft(log).dy;
+    scroll.jumpTo(remaining() - 100);
+    await t.pumpAndSettle();
+    expect(remaining(), 100);
+    t.view.physicalSize = const Size(1400, 720);
+    await t.pumpAndSettle();
+    expect(remaining(), 100);
+    expect(t.getTopLeft(first).dy, lessThanOrEqualTo(t.getTopLeft(log).dy));
+  });
+
+  testWidgets('edge drag keeps the anchor after lazy rows are recycled', (
+    t,
+  ) async {
+    final store = await pumpApp(t, size: const Size(1000, 490));
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    for (var i = 0; i < 48; i++) {
+      say(store, chat, 'm$i', 'line $i');
+    }
+    await t.pumpAndSettle();
+    final gesture = await t.startGesture(
+      t.getCenter(byId('msg:$chat:m47')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.moveTo(t.getTopLeft(byId('pane:$chat')));
+    await t.pumpAndSettle();
+    expect(byId('msg:$chat:m47'), findsNothing);
+    expect(byId('msg:$chat:m0'), findsOneWidget);
+    await gesture.up();
+    await copy(t);
+    expect(
+      copied,
+      [for (var i = 0; i < 48; i++) '${clock(1)} <mira> line $i'].join('\n'),
+    );
+  });
+
+  testWidgets(
+    'GTK PRIMARY survives repeated paste and typing but not a log click',
+    (t) async {
+      final store = await pumpApp(t);
+      String? primary;
+      final clipboard = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard.add(call.arguments['text']);
+          }
+          return null;
+        },
+      );
+      final late = Completer<String>();
+      var reads = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
+        call,
+      ) async {
+        if (call.method == 'setPrimary') {
+          primary = call.arguments;
+          return null;
+        }
+        if (call.method == 'clearPrimary') {
+          primary = null;
+          return null;
+        }
+        expect(call.method, 'getPrimary');
+        if (++reads <= 3) return primary;
+        return late.future;
+      });
+      say(store, chat, 'a', 'abcd');
+      await t.enterText(composer(chat), 'z');
+      await t.pumpAndSettle();
+      final body = t.getRect(find.text('abcd', findRichText: true).last);
+      await drag(
+        t,
+        body.centerLeft + Offset(body.width / 4, 0),
+        body.centerRight - Offset(body.width / 4, 0),
+      );
+      expect(primary, 'bc');
+      Future<void> middle() async {
+        await t.tapAt(
+          t.getTopLeft(composer(chat)) + const Offset(1, 5),
+          kind: PointerDeviceKind.mouse,
+          buttons: kMiddleMouseButton,
+        );
+        await t.pump();
+      }
+
+      await middle();
+      expect(store.state.conv(chat).draft, 'bcz');
+      expect(primary, 'bc');
+      await middle();
+      expect(store.state.conv(chat).draft, 'bcbcz');
+      await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await t.enterText(composer(chat), 'typed');
+      await t.pump();
+      await copy(t);
+      expect(clipboard, isEmpty);
+      await middle();
+      expect(store.state.conv(chat).draft, 'bctyped');
+      await middle();
+      expect(reads, 4);
+      await t.enterText(composer(chat), 'new draft');
+      late.complete('stale');
+      await t.pumpAndSettle();
+      expect(store.state.conv(chat).draft, 'new draft');
+      expect(primary, 'bc');
+      await t.tapAt(body.center, kind: PointerDeviceKind.mouse);
+      await t.pump();
+      expect(primary, isNull);
+      expect(store.state.rowsOf(chat), hasLength(1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+}

@@ -1,0 +1,209 @@
+/// The player a watch room shows its media with, as this app sees one.
+///
+/// A device opens one verified file, is told where it should be by
+/// targets, and says what it then did in events.  Every target has a
+/// revision that grows; an event names the revision it is about, so that
+/// what a player says of an older target is known to be old.
+library;
+
+/// What a player is told to be doing: at [positionMs], moving at
+/// [rateMilli] thousandths of normal speed or standing still.  One
+/// target replaces the last, whatever that was.
+class PlayerTarget {
+  const PlayerTarget({
+    required this.revision,
+    required this.positionMs,
+    required this.rateMilli,
+    required this.playing,
+  });
+
+  final int revision;
+  final int positionMs;
+  final int rateMilli;
+  final bool playing;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlayerTarget &&
+      other.revision == revision &&
+      other.positionMs == positionMs &&
+      other.rateMilli == rateMilli &&
+      other.playing == playing;
+
+  @override
+  int get hashCode => Object.hash(revision, positionMs, rateMilli, playing);
+
+  Map<String, Object?> toJson() => {
+    'revision': revision,
+    'position_ms': positionMs,
+    'rate_milli': rateMilli,
+    'playing': playing,
+  };
+
+  @override
+  String toString() => 'PlayerTarget(${toJson()})';
+}
+
+/// What `open` answers: where the picture is drawn and what it is.
+class PlayerSurface {
+  const PlayerSurface({
+    required this.texture,
+    required this.durationMs,
+    required this.width,
+    required this.height,
+    this.audio,
+  });
+
+  final int texture;
+  final int durationMs;
+  final int width;
+  final int height;
+
+  /// What became of the file's sound: `available`, `silent` (it has
+  /// sound and this device has nothing to play it on), `none`, or null
+  /// from a device that does not say; another value is kept as it came
+  /// and means as little as null.
+  final String? audio;
+}
+
+/// Something a player said, about [player] while [revision] was the
+/// newest target it had taken.
+sealed class PlayerEvent {
+  const PlayerEvent(this.player, this.revision);
+  final int player;
+  final int revision;
+}
+
+/// Something a player said that says where it is: at [positionMs] at
+/// [atMs] on this device's monotonic clock, moving at [rateMilli] or
+/// not [playing].
+sealed class PlayerReport extends PlayerEvent {
+  const PlayerReport(
+    super.player,
+    super.revision, {
+    required this.positionMs,
+    required this.atMs,
+    this.rateMilli = 1000,
+    this.playing = false,
+  });
+  final int positionMs;
+  final int atMs;
+  final int rateMilli;
+  final bool playing;
+}
+
+/// The player has reached the target [revision].  Said once for each
+/// target it reaches (one replaced on the way is never reached), and
+/// the one thing that can make a room `ready`.
+class PlayerAligned extends PlayerReport {
+  const PlayerAligned(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
+/// Where the player is, said as its picture moves.
+class PlayerPosition extends PlayerReport {
+  const PlayerPosition(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
+/// The player waits for data, and no longer does.
+class PlayerStalled extends PlayerReport {
+  const PlayerStalled(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
+class PlayerResumed extends PlayerReport {
+  const PlayerResumed(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
+/// The player has played to the end of the media.
+class PlayerEnded extends PlayerReport {
+  const PlayerEnded(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
+/// The player failed and is gone; [kind] is one of [PlayerFailure]'s.
+class PlayerBroke extends PlayerEvent {
+  const PlayerBroke(super.player, super.revision, this.kind);
+  final String kind;
+}
+
+/// Something said of a player that this version does not know: a newer
+/// runner's.  It means nothing but that the player said something.
+class PlayerOther extends PlayerEvent {
+  const PlayerOther(super.player, super.revision);
+}
+
+/// Why a player did not do what it was asked.  [kind] is the device's
+/// code (`unreadable`, `unsupported`, `invalid`, `busy`, `closed`,
+/// `playback`), [absent] where there is no player on this device, or
+/// one this version does not know, kept as it came.  Nothing else of the
+/// failure is kept: what a device says beside its code is for its own
+/// log.
+class PlayerFailure implements Exception {
+  const PlayerFailure(this.kind);
+  final String kind;
+
+  static const String absent = 'absent';
+
+  @override
+  String toString() => 'PlayerFailure($kind)';
+}
+
+/// A player.  Every failure is a [PlayerFailure].
+abstract interface class PlayerDevice {
+  /// What the players say.  Listened to from before anything is opened
+  /// for as long as the app runs: a device closes its players when
+  /// nobody listens, and keeps nothing said to nobody.
+  Stream<PlayerEvent> get events;
+
+  /// Opens the file at [path], paused, as [player]: a positive number
+  /// never used before.  [path] is a verified copy or stream capability;
+  /// it is for playing here and is handed to nothing else. [stamp] is what
+  /// the core knows that copy by, from the same answer as [path], if it
+  /// gave one: the device refuses a file that is not the one stamped
+  /// (`unreadable`).
+  Future<PlayerSurface> open(
+    int player,
+    String path,
+    int revision, {
+    String? stamp,
+  });
+
+  /// Where [player] should be.  Revisions grow; an older one that comes
+  /// late is ignored by the device.
+  Future<void> target(int player, PlayerTarget target);
+
+  Future<void> close(int player);
+}

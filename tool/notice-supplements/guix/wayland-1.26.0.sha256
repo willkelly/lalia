@@ -1,0 +1,32 @@
+wayland: review per-file grants including the fallback cursor data
+64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3  pyscq6r78d86zdff4d78x2iikqia26ib-wayland-1.26.0.tar.xz
+4405d583f006b056ef61ca8ba3546679ed1ea4533c8c5271a16aca2043deb80f  wayland-1.26.0/cursor/cursor-data.h  1168
+037b7aec269ef3810e7aa7acf4a45bcc4e0768e99bd706c9510551e0a1aa5fd4  wayland-1.26.0/cursor/os-compatibility.c  1160
+037b7aec269ef3810e7aa7acf4a45bcc4e0768e99bd706c9510551e0a1aa5fd4  wayland-1.26.0/cursor/os-compatibility.h  1160
+5925afb9e1212c89718508f392de6cbf838016cf81f3a4a913868fdbefc22f77  wayland-1.26.0/cursor/wayland-cursor.c  1162
+5925afb9e1212c89718508f392de6cbf838016cf81f3a4a913868fdbefc22f77  wayland-1.26.0/cursor/wayland-cursor.h  1162
+6d06abb80f3559915b8c7815d4b3aaeb8d14adfbc212a52a0ffb14756774b895  wayland-1.26.0/cursor/xcursor.c  1158
+6d06abb80f3559915b8c7815d4b3aaeb8d14adfbc212a52a0ffb14756774b895  wayland-1.26.0/cursor/xcursor.h  1158
+1a534eb6a24f48d1ce41c988eee0898c5e7050037470ad97f514464b98e988ca  wayland-1.26.0/egl/wayland-egl-backend.h  1229
+82804f6113e7bb65c66b751e942f41672f2f204ccf3e6106cd591f02b2e930fb  wayland-1.26.0/egl/wayland-egl-core.h  1201
+20084b4775c893eadc975fcfbbbd377dbfe6b84c7444839f81e5fc79cb2db93b  wayland-1.26.0/egl/wayland-egl.c  1314
+82804f6113e7bb65c66b751e942f41672f2f204ccf3e6106cd591f02b2e930fb  wayland-1.26.0/egl/wayland-egl.h  1201
+d56cf096ef1bc9c2c6030dd329037c6a52723edd89eab006bfba42d86c5136db  wayland-1.26.0/src/connection.c  1199
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/event-loop.c  1163
+a974c0234111ba854590547703a73f2dc1f95496427b3a0ab1da9557615b1385  wayland-1.26.0/src/scanner.c  1242,40938:41880
+fd5e2ceafa3119ea9e2a4c52c74bff55baece5ff30f18cffbad61f188749d19a  wayland-1.26.0/src/timespec-util.h  1167
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-client-core.h  1163
+7b20a546b8387a92ee81b6549c212d3fe5f530b5035287ff7aa00bb56f66ba30  wayland-1.26.0/src/wayland-client.c  1212
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-client.h  1163
+037b7aec269ef3810e7aa7acf4a45bcc4e0768e99bd706c9510551e0a1aa5fd4  wayland-1.26.0/src/wayland-os.c  1160
+037b7aec269ef3810e7aa7acf4a45bcc4e0768e99bd706c9510551e0a1aa5fd4  wayland-1.26.0/src/wayland-os.h  1160
+ea61ba5d1f3502e39f2f24ed7b5e892639d236f478bd09998d55a2b7c29a1d9c  wayland-1.26.0/src/wayland-private.h  1243
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-server-core.h  1163
+ea61ba5d1f3502e39f2f24ed7b5e892639d236f478bd09998d55a2b7c29a1d9c  wayland-1.26.0/src/wayland-server-private.h  1243
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-server.c  1163
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-server.h  1163
+e3a64e1024b60bf203d145e5b34be531a9cd9badecff88fa3cb853e89a9bc112  wayland-1.26.0/src/wayland-shm.c  1282
+abfdecc8b322ecacfd703256425610bedf972a397755e425145d2c24978a2ed7  wayland-1.26.0/src/wayland-util.c  1207
+af846ebc40fd3fe21a2c40e93cc54f18cdaedb3f369cc9eeae979819727f8618  wayland-1.26.0/src/wayland-util.h  1163
+5925afb9e1212c89718508f392de6cbf838016cf81f3a4a913868fdbefc22f77  wayland-1.26.0/src/wayland-version.h.in  1162
+5b6558ccbd10cfb8d3335348170c068cd78b7524e341f49347d16004aab4d454  wayland-1.26.0/protocol/wayland.xml  68:1357

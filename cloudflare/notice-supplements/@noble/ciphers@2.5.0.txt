@@ -1,0 +1,5 @@
+@noble/ciphers@2.5.0 — utils.js
+
+Additional credit from the locked npm archive, under the MIT terms in LICENSE:
+
+/*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */

@@ -1,0 +1,67 @@
+---
+# Imported with no_log and diff suppression. Record the requested generation
+# only after the token is installed, so an interrupted rotation retries.
+- name: Check the root-only credential
+  ansible.builtin.stat:
+    path: /etc/lalia-discord/token
+    get_checksum: false
+    get_mime: false
+  register: previous
+  failed_when: previous.stat.exists and not previous.stat.isreg
+
+- name: Check the installed password-store selection
+  ansible.builtin.stat:
+    path: /etc/lalia-discord/token.generation
+    checksum_algorithm: sha256
+  register: generation
+
+- name: Initialize or rotate the bot token
+  vars:
+    selection: "{{ discord_token_entry }}:{{ discord_token_generation }}"
+  when: >-
+    not previous.stat.exists or previous.stat.size == 0 or
+    generation.stat.checksum | default('') != selection | hash('sha256')
+  block:
+    - name: Read a single raw bot token from the controller password store
+      ansible.builtin.command:
+        argv: [pass, show, "{{ discord_token_entry }}"]
+        expand_argument_vars: false
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: secret
+      changed_when: false
+      failed_when: secret.rc != 0 or secret.stdout is not match('^[!-~]{1,4096}\Z')
+
+    - name: Replace the root-only token atomically
+      ansible.builtin.copy:
+        content: "{{ secret.stdout }}"
+        dest: /etc/lalia-discord/token
+        decrypt: false
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Release the controller's copy of the token
+      ansible.builtin.set_fact:
+        secret: null
+
+    - name: Record the selected entry and generation
+      ansible.builtin.copy:
+        content: "{{ selection }}"
+        dest: /etc/lalia-discord/token.generation
+        owner: root
+        group: root
+        mode: "0600"
+
+- name: Verify the private token and detect changes for restart
+  ansible.builtin.stat:
+    path: /etc/lalia-discord/token
+    get_mime: false
+    checksum_algorithm: sha256
+  register: token
+  failed_when: >-
+    not token.stat.isreg | default(false) or token.stat.size == 0 or
+    token.stat.size > 4096 or token.stat.uid != 0 or token.stat.gid != 0 or
+    token.stat.mode != '0600'

@@ -1,0 +1,12 @@
+[Unit]
+Description=Fair queuing on {{ relay_fq_interface }} for Iroh relay
+Wants=network-online.target
+After=network-online.target
+Before=iroh-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/iroh-relay-fq {{ relay_fq_interface }}
+
+[Install]
+WantedBy=multi-user.target

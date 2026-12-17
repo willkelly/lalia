@@ -1,0 +1,30 @@
+GTK fallback drawings for Lalia
+
+On 2026-12-14 Lalia replaced eight GTK fallback icons. The four drawings
+for drive-harddisk, folder, media-optical and media-removable and the four
+pan arrows (up, end, down and start) in tool/gtk-icons.py, including
+their generated PNG and SVG images, are also available under the following
+terms (0BSD). This grant covers only those drawings. The generator code
+and the separate file chooser icons in tool/linux-icons remain under
+AGPL-3.0-or-later.
+
+Copyright (C) 2026 Will Kelly
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The original GTK sources retain the following artwork under its own terms:
+the GNOME Design Team's “Adwaita Icon Template” (drive-harddisk,
+media-optical and media-removable), Lapo Calamandrei's “Adwaita Folder
+Icons” (folder) and “Gnome Symbolic Icons” (scalable pan arrows).
+See https://gitlab.gnome.org/GNOME/gtk/-/tree/3.24.52/gtk/icons and
+https://creativecommons.org/licenses/by-sa/4.0/ (CC BY-SA 4.0).
+The replacement drawings are independent of that artwork.

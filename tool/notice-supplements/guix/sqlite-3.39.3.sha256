@@ -1,0 +1,6 @@
+SQLite: review copyright disclaimers for the library and shell
+7868fb3082be3f2cf4491c6fba6de2bddcbc293a35fefb0624ee3c13f01422b9  cpxrkfnk8sl251ydlxc8byi5nigfdsbq-sqlite-autoconf-3390300.tar.gz
+3c513b473ef8bba4046c81220b462533cf3859a07e0c715451c87068dafc3e7a  sqlite-autoconf-3390300/sqlite3.c  1434:1734
+0765fc375725388364d2b92ff4fc4ef2760b873031e0ad767b641d4d52ed5c1a  sqlite-autoconf-3390300/sqlite3.h  293
+2a9ecad3dedde2637149549d7cd5aae6f1eee29c4c95175b467c672818f832eb  sqlite-autoconf-3390300/sqlite3ext.h  295
+3c513b473ef8bba4046c81220b462533cf3859a07e0c715451c87068dafc3e7a  sqlite-autoconf-3390300/shell.c  948:1248

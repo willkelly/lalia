@@ -1,0 +1,536 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart';
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/reference_core.dart';
+import 'package:lalia/ui/model.dart';
+
+import 'support/app.dart';
+import 'support/hegel.dart';
+import 'support/wire.dart';
+
+final _id = '#native-${'1' * 64}';
+final _chat = Chat(id: _id, name: '#studio', kind: 'channel', encrypted: true);
+final _other = '#native-${'2' * 64}';
+
+CoreSnapshot _view(
+  int rev, {
+  int? seq,
+  bool enabled = true,
+  bool listed = false,
+  bool created = false,
+  bool paused = false,
+  String? error,
+  String? before,
+  String? searchKey,
+  String? creationKey,
+  bool incoming = false,
+  Row? echo,
+}) => CoreSnapshot(
+  Snapshot.fromJson({
+    'rev': rev,
+    'seq': ?seq,
+    'error': ?error,
+    'network_id': 'a' * 64,
+    'local_endpoint': 'b' * 64,
+    'network_member_count': 3,
+    'routes': <String, Object?>{},
+    if (paused) 'network_read_only': 'Update Lalia to keep sending.',
+    if (enabled) 'native_channels': true,
+    if (created) 'created_channel': _id,
+    'default_chat': '#general',
+    'chats': [
+      generalChannel.toJson(),
+      safeChannel.toJson(),
+      if (before != null)
+        {
+          'id': _other,
+          'name': before,
+          'kind': 'channel',
+          'encrypted': true,
+          'search_key': ?searchKey,
+          'creation_key': ?creationKey,
+        },
+      if (listed) _chat.toJson(),
+    ],
+    'online': false,
+    'rows': [
+      ?echo?.toJson(),
+      if (incoming)
+        Row(
+          chat: _id,
+          author: 'c' * 64,
+          eventId: 'd' * 64,
+          id: 'incoming',
+          text: 'Hi',
+          status: 'received',
+        ).toJson(),
+    ],
+  }),
+);
+
+void main() {
+  property('search aliases reveal a channel but never choose it', (tc) {
+    var s = UiState(clientId: 'test');
+    void apply(UiEvent event) => s = step(s, event).state;
+    final (name, key) = tc.draw(
+      sampled([
+        ('#oﬃce', '#office'),
+        ('#Cafe\u0301', '#café'),
+        ('#Ｓtudio', '#studio'),
+      ]),
+    );
+    final query = tc.draw(booleans()) ? key : key.substring(1);
+    apply(_view(1, before: name, searchKey: key));
+    apply(const SelectChat('#general'));
+    apply(const OpenPicker());
+    apply(PickerQuery(query));
+    expect(s.pickerMatches.single.name, name);
+    apply(const PickerChoose());
+    expect(s.activeChat, '#general');
+    expect(s.dialog, isA<PickerDialog>());
+    if (tc.draw(booleans())) {
+      apply(_view(2));
+      apply(PickerChoose(chat: _other));
+      expect(s.activeChat, '#general');
+    } else {
+      apply(PickerChoose(chat: _other));
+      expect(s.activeChat, _other);
+    }
+  });
+
+  property('only the live creation receipt can consume the retry ID', (tc) {
+    var s = UiState(clientId: 'test');
+    var rev = 0;
+    SendCommand? apply(UiEvent event) {
+      final result = step(s, event);
+      s = result.state;
+      return result.effects.whereType<SendCommand>().singleOrNull;
+    }
+
+    apply(_view(++rev));
+    apply(const SelectChat('#general'));
+    apply(const OpenNewChannel());
+    apply(const ChannelNameChanged('studio'));
+    final original = apply(const CreateChannel())!;
+    var request = original;
+    final attempts = tc.draw(integers(min: 1, max: 5));
+    for (var i = 0; i < attempts; i++) {
+      final hidden = tc.draw(booleans());
+      if (hidden) apply(const Escape());
+      final answer = _view(
+        ++rev,
+        seq: request.seq,
+        error: tc.draw(booleans()) ? 'Try again' : null,
+      );
+      if (tc.draw(booleans())) apply(_view(++rev, listed: true));
+      apply(answer);
+      expect(s.activeChat, '#general');
+      if (hidden) {
+        expect(s.lastError, contains('Channel creation'));
+        apply(const OpenNewChannel());
+      }
+      // Seeing a refusal doesn't settle a possibly signed creation.
+      apply(const Escape());
+      apply(const OpenNewChannel());
+      apply(const ChannelNameChanged(' #studio '));
+      final next = apply(const CreateChannel())!;
+      expect(next.seq, greaterThan(request.seq));
+      expect(next.command.args, original.command.args);
+      request = next;
+      apply(answer);
+      apply(const ChannelNameChanged('different'));
+      expect(apply(const CreateChannel()), isNull);
+    }
+    final hidden = tc.draw(booleans());
+    if (hidden) apply(const Escape());
+    apply(_view(++rev, seq: request.seq, listed: true, created: true));
+    expect(s.activeChat, hidden ? '#general' : _id);
+    expect(s.dialog, isNull);
+    expect(s.lastError, isNull);
+    apply(const OpenNewChannel());
+    apply(const ChannelNameChanged('studio'));
+    final fresh = apply(const CreateChannel())!;
+    expect(fresh.command.args['id'], isNot(original.command.args['id']));
+  });
+
+  test('a General echo cannot acknowledge or redirect a native submission', () {
+    var s = UiState(clientId: 'test');
+    void apply(UiEvent event) => s = step(s, event).state;
+    apply(_view(1, listed: true));
+    apply(SelectChat(_id));
+    apply(DraftChanged(_id, 'same text', 9, 9));
+    apply(Submit(_id));
+    final sent = s.pending.entries.single;
+    apply(
+      _view(
+        2,
+        listed: true,
+        seq: sent.key,
+        echo: Row(
+          chat: '#general',
+          author: localMember,
+          id: sent.value.id,
+          eventId: 'f' * 64,
+          text: 'same text',
+          status: 'queued',
+        ),
+      ),
+    );
+    expect(s.conv(_id).otherDrafts.single.text, 'same text');
+    expect(s.conv('#general').hasDraft, isFalse);
+    apply(NextDraft(_id));
+    apply(Submit(_id));
+    final retry = s.pending.values.single;
+    expect(retry.chat, _id);
+    expect(retry.id, isNot(sent.value.id));
+  });
+
+  test('reject malformed, reserved and overlong names before sending', () {
+    var s = UiState(clientId: 'test');
+    List<SendCommand> apply(UiEvent event) {
+      final result = step(s, event);
+      s = result.state;
+      return result.effects.whereType<SendCommand>().toList();
+    }
+
+    apply(_view(1));
+    apply(const OpenNewChannel());
+    for (final name in [
+      '',
+      ' # ',
+      '##two',
+      'General',
+      'Ｇeneral',
+      'Ｓafe　Mode',
+      'ｄiscord-12',
+      'ＮＡＴＩＶＥ－1',
+      '＃name',
+      '＠name',
+      '#safe mode',
+      '@name',
+      'discord-12',
+      'NATIVE-1',
+      'hi\nthere',
+      'a\u2069b',
+      'a\ud800',
+      'é' * 65,
+    ]) {
+      apply(ChannelNameChanged(name));
+      expect(apply(const CreateChannel()), isEmpty);
+      expect(s.dialog, isA<NewChannelDialog>());
+      expect(s.creation.error, isNotNull);
+    }
+    apply(ChannelNameChanged('é' * 64));
+    expect(apply(const CreateChannel()), hasLength(1));
+  });
+
+  test(
+    'a withdrawn native channel does not accumulate duplicate unread messages',
+    () {
+      var s = UiState(clientId: 'test');
+      for (final (event, count) in [
+        (_view(1, listed: true), 0),
+        (_view(2, listed: true, incoming: true), 1),
+        (_view(3), 0),
+        (_view(4, listed: true, incoming: true), 1),
+      ]) {
+        s = step(s, event).state;
+        expect(s.conv(_id).unread, count);
+      }
+    },
+  );
+
+  testWidgets(
+    'duplicate warning follows live titles without blocking creation',
+    (tester) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      store.dispatch(_view(1, before: '#studio-planning'));
+      store.dispatch(const OpenNewChannel());
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText(' #Ｓtudio ');
+      await tester.pump();
+      final warning = find.textContaining('A channel already has this name');
+      expect(warning, findsNothing);
+      store.dispatch(_view(2, listed: true));
+      await tester.pump();
+      expect(warning, findsOneWidget);
+      store.dispatch(
+        _view(3, before: '#studio (22222222)', creationKey: 'studio'),
+      );
+      await tester.pump();
+      expect(warning, findsOneWidget);
+      tester.testTextInput.enterText('Studios');
+      await tester.pump();
+      expect(warning, findsNothing);
+      store.dispatch(_view(4, before: '#Cafe\u0301', searchKey: '#café'));
+      for (final name in ['Cafe\u0301', 'Café']) {
+        tester.testTextInput.enterText(name);
+        await tester.pump();
+        expect(warning, findsOneWidget);
+      }
+      store.dispatch(_view(5, listed: true));
+      tester.testTextInput.enterText('Ｓtudio');
+      await tester.pump();
+      await click(tester, find.text('Create'));
+      expect(wire.ops('create_channel').single['name'], 'Ｓtudio');
+    },
+  );
+
+  testWidgets('a live directory update cannot retarget a tap or picker Enter', (
+    tester,
+  ) async {
+    final wire = Wire(ReferenceMachine())..hold = true;
+    final store = await pumpApp(tester, core: wire);
+    store.dispatch(_view(1, listed: true));
+    store.dispatch(const SelectChat('#general'));
+    await tester.pumpAndSettle();
+    final tap = await tester.startGesture(tester.getCenter(byId('chat:$_id')));
+    store.dispatch(_view(2, before: '#studio-planning', listed: true));
+    await tester.pump();
+    await tap.up();
+    await tester.pumpAndSettle();
+    expect(store.state.activeChat, isNot(_other));
+    store.dispatch(const SelectChat('#general'));
+    store.dispatch(const OpenPicker());
+    store.dispatch(const PickerQuery('#studio'));
+    expect(store.state.pickerMatches.first.id, _id);
+    store.dispatch(_view(3, before: '#studio'));
+    store.dispatch(const PickerChoose());
+    expect(store.state.activeChat, '#general');
+    expect(store.state.dialog, isA<PickerDialog>());
+    store.dispatch(_view(4, before: '#studio', listed: true));
+    store.dispatch(const PickerQuery('studio'));
+    store.dispatch(const PickerChoose());
+    expect(store.state.dialog, isA<PickerDialog>());
+    store.dispatch(PickerChoose(chat: _other));
+    expect(store.state.activeChat, _other);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'create selects only the receipt’s channel and keeps the original draft',
+    (tester) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      store.dispatch(_view(1));
+      store.dispatch(const SelectChat('#general'));
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('keep here');
+      await tester.pump();
+      await click(tester, byId('new-channel'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Channel name'), findsOneWidget);
+      tester.testTextInput.enterText('#studio');
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      store.dispatch(const CreateChannel());
+      final request = wire.ops('create_channel').single;
+      expect(request['name'], 'studio');
+      expect(wire.ops('submit'), isEmpty);
+      // A push and a similarly named channel are not command receipts.
+      store.dispatch(_view(3, listed: true));
+      expect(store.state.activeChat, '#general');
+      expect(store.state.dialog, isA<NewChannelDialog>());
+      store.dispatch(
+        _view(
+          2,
+          listed: true,
+          created: true,
+          seq: wire.seqs('create_channel').single,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, _id);
+      expect(typingIn(tester), [_id]);
+      expect(store.state.conv('#general').draft, 'keep here');
+      expect(textIn('destination:$_id', '#studio'), findsOneWidget);
+      expect(byId('members:$_id'), findsOneWidget);
+      expect(store.state.canAttachIn(_id), isFalse);
+      expect(store.state.canShare(_id), isFalse);
+      tester.testTextInput.enterText('message');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(wire.ops('submit').single['chat'], _id);
+      expect(wire.ops('submit').single['text'], 'message');
+    },
+  );
+
+  testWidgets(
+    'refusal preserves the name and retry ID; closing never steals focus',
+    (tester) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      store.dispatch(_view(1, enabled: false));
+      store.dispatch(const SelectChat('#general'));
+      store.dispatch(const OpenNewChannel());
+      expect(store.state.dialog, isNull);
+      store.dispatch(_view(2));
+      store.dispatch(const OpenNewChannel());
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('studio');
+      await tester.pump();
+      store.dispatch(_view(3, paused: true));
+      store.dispatch(const CreateChannel());
+      expect(wire.ops('create_channel'), isEmpty);
+      store.dispatch(_view(4));
+      store.dispatch(const CreateChannel());
+      store.dispatch(
+        _view(5, error: 'Try again', seq: wire.seqs('create_channel').single),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('studio'), findsOneWidget);
+      tester.testTextInput.enterText(' #studio ');
+      await tester.pump();
+      await click(tester, find.text('Create'));
+      final ops = wire.ops('create_channel');
+      expect(ops, hasLength(2));
+      expect(ops.last['id'], ops.first['id']);
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+      store.dispatch(const OpenNewChannel());
+      await tester.pumpAndSettle();
+      expect(find.text(' #studio '), findsOneWidget);
+      expect(find.text('Creating…'), findsOneWidget);
+      store.dispatch(const CreateChannel());
+      expect(wire.ops('create_channel'), hasLength(2));
+      store.dispatch(const Escape());
+      store.dispatch(
+        _view(
+          6,
+          listed: true,
+          created: true,
+          seq: wire.seqs('create_channel').last,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, '#general');
+      expect(typingIn(tester), ['#general']);
+    },
+  );
+
+  testWidgets(
+    'a delayed refusal after dismissal keeps the name and exact retry',
+    (tester) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      store.dispatch(_view(1));
+      store.dispatch(const SelectChat('#general'));
+      store.dispatch(const OpenNewChannel());
+      store.dispatch(const ChannelNameChanged('studio'));
+      store.dispatch(const CreateChannel());
+      store.dispatch(const Escape());
+      store.dispatch(
+        _view(2, seq: wire.seqs('create_channel').single, error: 'Try again'),
+      );
+      await tester.pumpAndSettle();
+      expect(store.state.dialog, isNull);
+      expect(store.state.lastError, contains('Try again'));
+      expect(typingIn(tester), ['#general']);
+      store.dispatch(const OpenNewChannel());
+      await tester.pumpAndSettle();
+      expect(find.text('studio'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      await click(tester, find.text('Create'));
+      final ops = wire.ops('create_channel');
+      expect(ops, hasLength(2));
+      expect(ops.last['id'], ops.first['id']);
+      store.dispatch(const CoreStopped('Connection ended.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Creating…'), findsNothing);
+      expect(find.text('studio'), findsOneWidget);
+      expect(store.state.canCreateChannel, isFalse);
+      store.dispatch(const CreateChannel());
+      expect(wire.ops('create_channel'), hasLength(2));
+    },
+  );
+
+  property('new channels and reordering never displace numbered shortcuts', (
+    tc,
+  ) {
+    final count = tc.draw(integers(min: primaryChannels + 1, max: 24));
+    final extra = tc.draw(integers(min: 1, max: 10));
+    final shift = tc.draw(integers(min: 0, max: count - 1));
+    final chats = [
+      for (var n = 0; n < count + extra; n++)
+        Chat(
+          id: '#native-${n.toRadixString(16).padLeft(64, '0')}',
+          name: '#room $n',
+          kind: 'channel',
+          encrypted: true,
+        ),
+    ];
+    var s = UiState(clientId: 'test');
+    void install(int rev, Iterable<Chat> order) {
+      s = step(
+        s,
+        CoreSnapshot(
+          Snapshot(
+            rev: rev,
+            online: false,
+            networkId: 'a' * 64,
+            localEndpoint: 'b' * 64,
+            extensions: const {'native_channels': true},
+            chats: [generalChannel, safeChannel, ...order],
+            rows: const [],
+          ),
+        ),
+      ).state;
+    }
+
+    final initial = chats.take(count).toList();
+    install(1, initial);
+    final shown = s.primary.map((c) => c.id).toList();
+    final numbers = Map.of(s.numbers);
+    install(2, [
+      ...chats.skip(count),
+      ...initial.skip(shift),
+      ...initial.take(shift),
+    ]);
+    expect(s.primary.map((c) => c.id), shown);
+    final shortcuts = s.sidebarOrder.map((c) => s.numbers[c.id]!).toList();
+    expect(shortcuts, orderedEquals(shortcuts.toList()..sort()));
+    expect(shortcuts.toSet(), hasLength(chats.length + 2));
+    for (final e in numbers.entries) {
+      expect(s.numbers[e.key], e.value);
+    }
+    final newest = chats.last.id;
+    s = step(s, SelectChat(newest)).state;
+    expect(s.activeChat, newest);
+    expect(s.moreExpanded, isTrue);
+  });
+
+  testWidgets(
+    'withdrawing a channel preserves only the addressed local draft',
+    (tester) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      store.dispatch(_view(1, listed: true));
+      store.dispatch(SelectChat(_id));
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('local only');
+      store.dispatch(_view(2));
+      await tester.pumpAndSettle();
+      expect(store.state.name(_id), _id);
+      expect(store.state.activeChat, _id);
+      expect(
+        find.text('Channel unavailable. Your draft stays here.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byTooltip('Channel unavailable. Draft only.'),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(wire.ops('submit'), isEmpty);
+      expect(store.state.conv(_id).draft, 'local only');
+      store.dispatch(_view(3, listed: true));
+      await tester.pumpAndSettle();
+      expect(store.state.name(_id), '#studio');
+      expect(store.state.conv(_id).draft, 'local only');
+      expect(store.state.canSubmit(_id), isTrue);
+    },
+  );
+}

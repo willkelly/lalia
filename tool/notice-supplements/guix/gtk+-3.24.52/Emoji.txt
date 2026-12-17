@@ -1,0 +1,12 @@
+GTK's emoji chooser uses Emojibase Data 17.0.0, converted from JSON to
+GVariant by gtk/emoji/convert-emoji.c. See Emojibase-LICENSE.txt for
+Miles Johnson's MIT license. The conversion inputs are the locale files
+packages/data/{locale}/data.raw.json at the following revision:
+https://github.com/milesj/emojibase/tree/a5fc630a91ca42cddf3f4a66492965600fd3bce8/packages/data
+
+Unicode Emoji 17.0: © 2025 Unicode®, Inc.
+CLDR 48 annotations and derived annotations: Copyright © 1991-2025 Unicode, Inc.
+Unicode and the Unicode Logo are registered trademarks of Unicode, Inc.
+in the U.S. and other countries. See CLDR48-LICENSE.txt for Unicode
+License v3, as supplied in cldr-annotations-full and
+cldr-annotations-derived-full 48.0.0.

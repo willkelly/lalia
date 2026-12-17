@@ -1,0 +1,6 @@
+shared-mime-info: review GPL terms for the database and generator
+checkout  96rsn4rjij9ghw41mkrvwsbzzyq6hnnb-shared-mime-info-2.3-checkout
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643  COPYING
+99a5287e2b23709a68a1b291e82420695f97d773a12b654432fffdd727bd9fbe  data/freedesktop.org.xml.in  2640:3336  bc43dee950b003d246a499102c2471bbc36cbf16dabbc82f76243e6708776cc2
+a6786c00feba89db49d3cba7ba2fa9d6b788b56fb4808af1dede5b7a43e14d20  data/update-mime-database.1  1333:1490  feaf4c9ebddd4be47dcca2bc09cda93bb1381dbb187b5a245ad7a77d1804aedb
+ed0f3bda339e90bef55df66d9cd6a287926a612469fb661cc5cb146c7c11c3bd  src/update-mime-database.cpp  683:1070  898fa2dc039ccac415e1039fa309eb57dfcf6a7a13448474ebc2f3fee6a0c2fd

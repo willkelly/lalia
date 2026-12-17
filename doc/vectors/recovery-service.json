@@ -1,0 +1,141 @@
+{
+  "service": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "cases": [
+    {
+      "request": {
+        "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+        "device": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "tip": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+        "signer": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+        "root": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+        "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+        "recipient": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d",
+        "wraps": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "attempt": 1
+      },
+      "binding": "b55eb0f6436c44f3a69d9440877a7d123eb2098199112e43459565f79c7b3c4e",
+      "begin": {
+        "device": "14b4efd65c1b6d9f711a26e6adc0a183dff156241db361c89708cfabc1c8db7d5862b32dbf46033b6a9895db0fbfba3146c45af81157da1e1a24d0367f8e9208",
+        "replacement": "c0e95ba4078da587053296604e35cd4addd8c5b1950653dfffee055c926730711f29e36e0a3228a6e4311d013eb8aeb77b41b06a29d315b51ce7efb7d31a260c",
+        "root": "612c0e7cd28aaaf2a8c9e0acc842cb1707c84ebeaed9590a15631420a2f1e37fec5e98aced99a2c94e57b28fb7945fa953b364b14259afc57f1d96abd4f35f05"
+      },
+      "pending": {
+        "row": {
+          "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "attempt": 1,
+          "binding": "b55eb0f6436c44f3a69d9440877a7d123eb2098199112e43459565f79c7b3c4e",
+          "device": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "authorizer": "original_root",
+          "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+          "phase": "pending",
+          "started": 1800000000123,
+          "eligible": 1800604800123,
+          "changed": 1800000000123
+        },
+        "signature": "bca8070c4289d087c0cc152f38d101694e9030b4a2ff18159eef7ebaef677d211c7ca4459188207984783a4779e5f042a91c32f5cd02d2053e41237ff345fc0f"
+      },
+      "cancel": {
+        "old_code": "0052258a4af2a3954397e6032bde727e8f1024f98a1bc086f3c1d5cbbb559142c9e5f588c85194f23861b52ed132811fd3770328d6252f0efdb4ce5f5033bd08",
+        "signed_in_device": "3de4b1da3dbf4f16f26cfafc88d469b7e4e0eda63448631ed5f8b929ad4f84ec36db5c469d974c288ecdb895693bc83d2eeccf57e5cb8728c0d013ef3a426709",
+        "other": {
+          "signer": "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca",
+          "device": "1010101010101010101010101010101010101010101010101010101010101010",
+          "signature": "649dd3db9139cd1732b542fde86f3d9782a4c3eb734724d0e4589fd7f0b746ec0610bba8c0f7741e986c67635507e4afd3522cb1f8d5c5cf5e204288c1b25406"
+        }
+      },
+      "finalize": {
+        "device": "a7ec5c95c8466e67949a9028fbce6f6f1197c9f7399162ca21861fca09f87cae7d9f1f523aa33db1b6ac59480777c7718b4f5326fd073f57d8443e0fdeb48c08",
+        "replacement": "e1737b913db5efd931e845bb86e5db90a00117bf0c85bfbe0d12a4f1f9bac548661859fab9af177579c363c0dfe270642f91d42f414ca0b6605eaaedfef40108",
+        "root": "e086995139e9af1c09c423e6d66b1810195a01b80e08d2465355637766b62ca09803dbf445d579f0b77d2d77ee8e56420653adee6202923d2edd0cb6cd65e80b"
+      },
+      "finalized": {
+        "row": {
+          "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "attempt": 1,
+          "binding": "b55eb0f6436c44f3a69d9440877a7d123eb2098199112e43459565f79c7b3c4e",
+          "device": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "authorizer": "original_root",
+          "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+          "phase": "finalized",
+          "started": 1800000000123,
+          "eligible": 1800604800123,
+          "changed": 1800604800123
+        },
+        "signature": "86536b754ac4214cbdf68e968990670860992f80c5a4582faa3ced6ea8236195971f95ebe47688584a87b881a130977df2038c75aebd265410cd53fd98c55405"
+      }
+    },
+    {
+      "request": {
+        "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+        "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+        "tip": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+        "signer": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+        "root": "0000000000000000000000000000000000000000000000000000000000000000",
+        "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+        "recipient": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d",
+        "wraps": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "attempt": 1
+      },
+      "binding": "cbf52831c0c8be2e210a58f05c8d2997b7ac062db8a49d6093e1daa264d30e5e",
+      "begin": {
+        "device": "17b9fba4952fb53950577e5c56e0ab8d97794a14ca7369bc8e753a596e5cc9abdec55cf7c65289ca638d33f51aa7ac5599cb97c57654416907be0e4a56c32f08",
+        "replacement": "104870a361d4ddb6ae33c42451846df9b19c972f08f5b58bc39a8572c3e47970ef4026229afbd9464bc69ec336d749f63852282fd68a7b04eb63c93a8b8bf500"
+      },
+      "pending": {
+        "row": {
+          "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "attempt": 1,
+          "binding": "cbf52831c0c8be2e210a58f05c8d2997b7ac062db8a49d6093e1daa264d30e5e",
+          "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+          "authorizer": "active_paired",
+          "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+          "phase": "pending",
+          "started": 1800000000123,
+          "eligible": 1801209600123,
+          "changed": 1800000000123
+        },
+        "signature": "57373dba3e17b659c8c918b77686aaf38577a00930f5d9dc14a609af124f72555ab6c9afc0f93c42f8da0c68bfcf39da1d2aae019b3aaf18cf760dd9ebb4de01"
+      },
+      "cancel": {
+        "old_code": "8717fc72ee4e3df0e02d82dfd9b3ee7b477b9d5ca6e9b0896bb564ed9181d857f3c34062d623a22f897cd5f6e31b5ee5b8e49bf7648e50ced12a5214341ea009",
+        "signed_in_device": "56d5bb4bc858d778d3a7d6f14eeea5a7e46d66f0fa44553e50f2de251d705883de53b492053984d2e42425ffdb35f06ae999d66a7e662321098a19e37087220d",
+        "other": {
+          "signer": "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca",
+          "device": "1010101010101010101010101010101010101010101010101010101010101010",
+          "signature": "15cd451bcf1fa1ee86757fa79d05e244313662534b35d9cdc52c4fb17186e2d5880fcbf492e9b872566f0065bea6dfb6cd2d78df569f60f4418b53cdfabe8300"
+        }
+      },
+      "finalize": {
+        "device": "417c2a9606758584d3280fbc98be2758736f09cb8218d337139aa6460e5eaf1cd5a9a9aea08dd061746ada45a2d2f6d8d1419a46ccb7786bdef4b35b0950610d",
+        "replacement": "155764ea09058f1b0dfc98131bba08f7c75045b11b724e86eb48d839446066c964320450ccd1fc5ecfd9cf1562aaf744bd51357fd2e0fab529a705bf108e4c02"
+      },
+      "finalized": {
+        "row": {
+          "network": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "account": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "authority": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "attempt": 1,
+          "binding": "cbf52831c0c8be2e210a58f05c8d2997b7ac062db8a49d6093e1daa264d30e5e",
+          "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+          "authorizer": "active_paired",
+          "replacement": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+          "phase": "finalized",
+          "started": 1800000000123,
+          "eligible": 1801209600123,
+          "changed": 1801209601357
+        },
+        "signature": "124a23216d2a9101316fc037e6ec5cc60a28b20bc6e286a24c516109cac8d87725be3bd0dd248e5d3f22bb2921505e3b8c0b7e71e2d7bc0f9247c30ebdece80c"
+      }
+    }
+  ]
+}

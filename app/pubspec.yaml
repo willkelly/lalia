@@ -1,0 +1,99 @@
+name: lalia
+description: "Lalia, a peer to peer chat and collaboration network."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.11.1
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  characters: ^1.4.0
+  crypto: ^3.0.8
+  ffi: ^2.2.0
+  html: ^0.15.6
+  http: ^1.7.0
+  pool: ^1.5.2
+  url_launcher: ^6.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+  hegeltest: ^0.12.0
+  hegeltest_flutter: ^0.12.0
+  yaml: ^3.1.0
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+# hegeltest's build hook needs meta 1.19, and Flutter 3.41 pins 1.17.
+# Remove this once the Flutter in use ships meta 1.19 or later.
+dependency_overrides:
+  meta: ^1.19.0
+
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+
+  assets:
+    - fonts/DejaVu-LICENSE.txt
+    - fonts/MaterialIcons-LICENSE.txt
+    - fonts/NotoColorEmoji-LICENSE.txt
+    - fonts/Roboto-LICENSE.txt
+
+  # Every font the theme names (lib/ui/theme.dart), so no build asks
+  # anyone else for one; fonts/README.md says where each came from.
+  # The web engine downloads Roboto unless a family of that name is here.
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: fonts/Roboto-Regular.ttf
+        - asset: fonts/Roboto-Bold.ttf
+          weight: 700
+    - family: DejaVu Sans Mono
+      fonts:
+        - asset: fonts/DejaVuSansMono.ttf
+        - asset: fonts/DejaVuSansMono-Bold.ttf
+          weight: 700
+    - family: DejaVu Sans
+      fonts:
+        - asset: fonts/DejaVuSans.ttf
+    - family: Noto Color Emoji
+      fonts:
+        - asset: fonts/NotoColorEmoji.ttf

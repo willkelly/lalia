@@ -1,0 +1,23 @@
+[Unit]
+Description=Lalia General writer for both Discord collectors
+Wants=lalia-discord-pull@a.service lalia-discord-pull@b.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+UMask=0077
+RuntimeDirectory=lalia-discord
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+LimitCORE=0
+ExecStart=/usr/bin/python3 -E -s -B %h/.local/share/lalia/discord-writer/writer.py serve %h/.config/lalia/discord-writer/writer.json
+# Let asyncio close the peer's stdin and wait for it on an orderly stop.
+KillMode=mixed
+KillSignal=SIGINT
+Restart=always
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=1min
+
+[Install]
+WantedBy=default.target

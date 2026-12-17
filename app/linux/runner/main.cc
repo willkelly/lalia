@@ -1,0 +1,21 @@
+#include "my_application.h"
+#include "player.h"
+
+int main(int argc, char** argv) {
+  // glibc caches a named TZ even across tzset(). Both spellings mean
+  // the system default. Use its reloadable form before starting threads.
+  const char* zone = g_getenv("TZ");
+  if (g_strcmp0(zone, ":/etc/localtime") == 0 ||
+      g_strcmp0(zone, "/etc/localtime") == 0)
+    g_unsetenv("TZ");
+  // Let GTK 3's IBus module handle keys synchronously in the view's
+  // input filter. Its snooper runs before the view can queue the keys.
+  // Set both overrides before starting any threads.
+  g_autofree char* sync_mode = g_strdup(g_getenv("IBUS_ENABLE_SYNC_MODE"));
+  g_autofree char* snooper = g_strdup(g_getenv("IBUS_DISABLE_SNOOPER"));
+  g_setenv("IBUS_ENABLE_SYNC_MODE", "1", TRUE);
+  g_setenv("IBUS_DISABLE_SNOOPER", "1", TRUE);
+  init_player();
+  g_autoptr(MyApplication) app = my_application_new(sync_mode, snooper);
+  return g_application_run(G_APPLICATION(app), argc, argv);
+}

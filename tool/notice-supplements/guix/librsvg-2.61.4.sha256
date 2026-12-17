@@ -1,0 +1,17 @@
+librsvg: review LGPL-2.1-or-later, loader, converter, MIT bindings and incorporated Rust code including MPL sources
+fca0ea28d1f28f95c8407d2579f4702dac085e7c758644daca8b40d1e072ca0c  llxmk7v53b19crzcrxa3mrabxnfwpmg1-librsvg-2.61.4.tar.xz
+14e765b9c1097d93f4b842a6ad23172b530cc00dfe7a5aae1b9afefdca54531b  librsvg-2.61.4/AUTHORS
+dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551  librsvg-2.61.4/COPYING.LIB
+84cbce2b18a5bb7c5a9c56dc72b79110f0f7719191de0e809e3eae3efc29426d  librsvg-2.61.4/gdk-pixbuf-loader/io-svg.c  78:1042
+be33cdd1875331c1bbb2e956657cf039d908ad1dc1813ff929c72e5acc27169f  librsvg-2.61.4/gdk-pixbuf-loader/test.c  781
+c122910880f42d08bca8bdd845299cf321b4425fca3dd63e8e5b174dde8fc419  librsvg-2.61.4/include/librsvg/rsvg-cairo.h  101:992
+08ccb675c6ef8b9d855c1ee33798d978bd0ff1fc570b1c646000788b1008c840  librsvg-2.61.4/include/librsvg/rsvg-pixbuf.h  101:993
+fb343e53fde5e61d8a5f50707b240c5c9877c7b8ba539c5b52795d075c0c0fe7  librsvg-2.61.4/include/librsvg/rsvg.h  101:995
+f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d  librsvg-2.61.4/librsvg-rebind/LICENSE
+061aa92e8aa228628501c80c0561c72b25ba834ab341437010a960bd86e44ea6  librsvg-2.61.4/librsvg-rebind/librsvg-rebind/Cargo.toml  211
+23c22e8a4b7f62f6fdd35719b757d07698bbe8e074a2323abd28a1c7cffa5b90  librsvg-2.61.4/librsvg-rebind/librsvg-rebind/sys/Cargo.toml  211
+
+supplied
+554f5b72e52d28f96e6468838c59279380d84c5652c7f41c7384e849a53d5854  RUST-NOTICES.txt
+e41196ce7b3cae746dede516f42382ab89f1162f108f1f6411a500ed0162deca  RUST-SOURCES.json
+6e60c35c846a35397de0123064bd0197bee727fda18fe5e9ff3d02819e216276  IJG.txt

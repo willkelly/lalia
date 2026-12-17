@@ -1,0 +1,11 @@
+#!/bin/sh
+# Give a check its own loopback and process tree. If the supervisor dies,
+# the kernel tears down the entire PID namespace, including both peers.
+set -eu
+program=$(command -v "$1")
+shift
+exec unshare --user --map-current-user --net --keep-caps \
+    --pid --fork --kill-child --mount-proc sh -ec '
+    ip link set lo up
+    exec capsh --inh= --shell="$0" -- "$@"
+' "$program" "$@"

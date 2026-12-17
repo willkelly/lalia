@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+"""Install fair queuing only on an unconfigured egress queue."""
+
+import json
+import subprocess
+import sys
+
+
+_, device = sys.argv
+links = subprocess.check_output(["ip", "-j", "link", "show", "dev", device])
+[link] = json.loads(links)
+if link["ifname"] != device or "LOOPBACK" in link["flags"]:
+    sys.exit("Expected a non-loopback interface by its primary name")
+
+output = subprocess.check_output(["tc", "-j", "qdisc", "show", "dev", device])
+queues = json.loads(output)
+roots = [q for q in queues if q.get("root") is True]
+children = [q for q in queues if q.get("root") is not True]
+match roots, children:
+    case [{"handle": "0:", "kind": "pfifo_fast" | "noqueue"}], []:
+        # Use add, not replace, so an intervening custom qdisc wins.
+        subprocess.check_call(["tc", "qdisc", "add", "dev", device, "root", "fq_codel"])
+        print(f"Installed fq_codel on {device}")
+    case [{"kind": "fq" | "fq_codel"}], []:
+        pass
+    case [{"kind": "mq"}], leaves if leaves and all(
+        q.get("parent") and q.get("kind") in ("fq", "fq_codel") for q in leaves
+    ):
+        pass
+    case _:
+        sys.exit(f"Unsupported queue tree; inspect with 'tc qdisc show dev {device}'")

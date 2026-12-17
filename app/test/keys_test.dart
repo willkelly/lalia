@@ -1,0 +1,605 @@
+// What each window-level keyboard shortcut does, and which key presses
+// are left to whatever has focus.
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/ui/keys.dart';
+import 'package:lalia/ui/model.dart';
+
+/// A key press: where the key is, what it types, and what is held.
+class Press {
+  const Press(
+    this.name,
+    this.physical,
+    this.logical, {
+    this.alt = false,
+    this.control = false,
+    this.meta = false,
+    this.shift = false,
+  });
+
+  final String name;
+  final PhysicalKeyboardKey physical;
+  final LogicalKeyboardKey logical;
+  final bool alt;
+  final bool control;
+  final bool meta;
+  final bool shift;
+
+  /// The same key with nothing held.
+  Press get bare => Press('$name, bare', physical, logical);
+
+  /// The same key with each one of the held modifiers let go in turn.
+  List<Press> get oneLess => [
+    if (alt) _with('Alt', alt: false),
+    if (control) _with('Ctrl', control: false),
+    if (meta) _with('Cmd', meta: false),
+    if (shift) _with('Shift', shift: false),
+  ];
+
+  Press _with(
+    String gone, {
+    bool? alt,
+    bool? control,
+    bool? meta,
+    bool? shift,
+  }) => Press(
+    '$name without $gone',
+    physical,
+    logical,
+    alt: alt ?? this.alt,
+    control: control ?? this.control,
+    meta: meta ?? this.meta,
+    shift: shift ?? this.shift,
+  );
+
+  /// What the press means in [state], in words.
+  String? on(UiState state) => show(
+    eventForKey(
+      state,
+      physical: physical,
+      logical: logical,
+      alt: alt,
+      control: control,
+      meta: meta,
+      shift: shift,
+    ),
+  );
+}
+
+String? show(UiEvent? e) => switch (e) {
+  null => null,
+  Escape() => 'escape',
+  OpenPicker(:final beside) => 'picker beside=$beside',
+  OpenOverview() => 'overview',
+  JumpStart() => 'jump',
+  JumpDigit(:final digit, :final beside) => 'digit $digit beside=$beside',
+  JumpCancel() => 'cancel jump',
+  Navigate(:final nav) => 'go ${nav.name}',
+  GoToNumber(:final number, :final beside) => 'number $number beside=$beside',
+  Consume() => 'consume',
+  Expel() => 'expel',
+  FocusInStack(:final delta) => 'focus in stack $delta',
+  FocusColumn(:final delta) => 'focus column $delta',
+  MoveDivider(:final lines, above: null) => 'divider $lines',
+  SwitchSpace(:final delta) => 'space $delta',
+  MoveColumn(:final delta) => 'move column $delta',
+  _ => 'unexpected ${e.runtimeType}',
+};
+
+const escape = Press(
+  'Escape',
+  PhysicalKeyboardKey.escape,
+  LogicalKeyboardKey.escape,
+);
+
+/// Every documented shortcut except Escape and the digits, with what it
+/// does.
+const shortcuts = <(Press, String)>[
+  (
+    Press(
+      'Ctrl+K',
+      PhysicalKeyboardKey.keyK,
+      LogicalKeyboardKey.keyK,
+      control: true,
+    ),
+    'picker beside=false',
+  ),
+  (
+    Press(
+      'Cmd+K',
+      PhysicalKeyboardKey.keyK,
+      LogicalKeyboardKey.keyK,
+      meta: true,
+    ),
+    'picker beside=false',
+  ),
+  (
+    Press(
+      'Ctrl+Space',
+      PhysicalKeyboardKey.space,
+      LogicalKeyboardKey.space,
+      control: true,
+    ),
+    'overview',
+  ),
+  (
+    Press(
+      'Alt+J',
+      PhysicalKeyboardKey.keyJ,
+      LogicalKeyboardKey.keyJ,
+      alt: true,
+    ),
+    'jump',
+  ),
+  (
+    Press(
+      'Alt+A',
+      PhysicalKeyboardKey.keyA,
+      LogicalKeyboardKey.keyA,
+      alt: true,
+    ),
+    'go nextUnread',
+  ),
+  (
+    Press(
+      'Alt+Shift+,',
+      PhysicalKeyboardKey.comma,
+      LogicalKeyboardKey.less,
+      alt: true,
+      shift: true,
+    ),
+    'go back',
+  ),
+  (
+    Press(
+      'Alt+Shift+.',
+      PhysicalKeyboardKey.period,
+      LogicalKeyboardKey.greater,
+      alt: true,
+      shift: true,
+    ),
+    'go forward',
+  ),
+  (
+    Press(
+      'Alt+/',
+      PhysicalKeyboardKey.slash,
+      LogicalKeyboardKey.slash,
+      alt: true,
+    ),
+    'go lastBuffer',
+  ),
+  (
+    Press(
+      'Alt+-',
+      PhysicalKeyboardKey.minus,
+      LogicalKeyboardKey.minus,
+      alt: true,
+    ),
+    'go previousChannel',
+  ),
+  (
+    Press(
+      'Alt+=',
+      PhysicalKeyboardKey.equal,
+      LogicalKeyboardKey.equal,
+      alt: true,
+    ),
+    'go nextChannel',
+  ),
+  (
+    Press(
+      'Alt+[',
+      PhysicalKeyboardKey.bracketLeft,
+      LogicalKeyboardKey.bracketLeft,
+      alt: true,
+    ),
+    'consume',
+  ),
+  (
+    Press(
+      'Alt+]',
+      PhysicalKeyboardKey.bracketRight,
+      LogicalKeyboardKey.bracketRight,
+      alt: true,
+    ),
+    'expel',
+  ),
+  (
+    Press(
+      'Alt+Left',
+      PhysicalKeyboardKey.arrowLeft,
+      LogicalKeyboardKey.arrowLeft,
+      alt: true,
+    ),
+    'focus column -1',
+  ),
+  (
+    Press(
+      'Alt+Right',
+      PhysicalKeyboardKey.arrowRight,
+      LogicalKeyboardKey.arrowRight,
+      alt: true,
+    ),
+    'focus column 1',
+  ),
+  (
+    Press(
+      'Alt+Up',
+      PhysicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.arrowUp,
+      alt: true,
+    ),
+    'focus in stack -1',
+  ),
+  (
+    Press(
+      'Alt+Down',
+      PhysicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.arrowDown,
+      alt: true,
+    ),
+    'focus in stack 1',
+  ),
+  (
+    Press(
+      'Alt+Shift+Up',
+      PhysicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.arrowUp,
+      alt: true,
+      shift: true,
+    ),
+    'divider -1',
+  ),
+  (
+    Press(
+      'Alt+Shift+Down',
+      PhysicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.arrowDown,
+      alt: true,
+      shift: true,
+    ),
+    'divider 1',
+  ),
+  (
+    Press(
+      'Alt+Page Up',
+      PhysicalKeyboardKey.pageUp,
+      LogicalKeyboardKey.pageUp,
+      alt: true,
+    ),
+    'space -1',
+  ),
+  (
+    Press(
+      'Alt+Page Down',
+      PhysicalKeyboardKey.pageDown,
+      LogicalKeyboardKey.pageDown,
+      alt: true,
+    ),
+    'space 1',
+  ),
+  (
+    Press(
+      'Alt+Shift+Page Up',
+      PhysicalKeyboardKey.pageUp,
+      LogicalKeyboardKey.pageUp,
+      alt: true,
+      shift: true,
+    ),
+    'move column -1',
+  ),
+  (
+    Press(
+      'Alt+Shift+Page Down',
+      PhysicalKeyboardKey.pageDown,
+      LogicalKeyboardKey.pageDown,
+      alt: true,
+      shift: true,
+    ),
+    'move column 1',
+  ),
+];
+
+/// What the table says [press] means: a shortcut less one modifier may
+/// be another shortcut, as Alt+Shift+Up without Shift is Alt+Up.
+String? listed(Press press) {
+  for (final (other, meaning) in shortcuts) {
+    if (other.physical == press.physical &&
+        other.alt == press.alt &&
+        other.control == press.control &&
+        other.meta == press.meta &&
+        other.shift == press.shift) {
+      return meaning;
+    }
+  }
+  return null;
+}
+
+const digitKeys =
+    <(PhysicalKeyboardKey, LogicalKeyboardKey, LogicalKeyboardKey)>[
+      (
+        PhysicalKeyboardKey.digit0,
+        LogicalKeyboardKey.digit0,
+        LogicalKeyboardKey.parenthesisRight,
+      ),
+      (
+        PhysicalKeyboardKey.digit1,
+        LogicalKeyboardKey.digit1,
+        LogicalKeyboardKey.exclamation,
+      ),
+      (
+        PhysicalKeyboardKey.digit2,
+        LogicalKeyboardKey.digit2,
+        LogicalKeyboardKey.at,
+      ),
+      (
+        PhysicalKeyboardKey.digit3,
+        LogicalKeyboardKey.digit3,
+        LogicalKeyboardKey.numberSign,
+      ),
+      (
+        PhysicalKeyboardKey.digit4,
+        LogicalKeyboardKey.digit4,
+        LogicalKeyboardKey.dollar,
+      ),
+      (
+        PhysicalKeyboardKey.digit5,
+        LogicalKeyboardKey.digit5,
+        LogicalKeyboardKey.percent,
+      ),
+      (
+        PhysicalKeyboardKey.digit6,
+        LogicalKeyboardKey.digit6,
+        LogicalKeyboardKey.caret,
+      ),
+      (
+        PhysicalKeyboardKey.digit7,
+        LogicalKeyboardKey.digit7,
+        LogicalKeyboardKey.ampersand,
+      ),
+      (
+        PhysicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.asterisk,
+      ),
+      (
+        PhysicalKeyboardKey.digit9,
+        LogicalKeyboardKey.digit9,
+        LogicalKeyboardKey.parenthesisLeft,
+      ),
+    ];
+
+/// A digit key as a press: Shift changes what it types, not where it is.
+Press digit(int d, {bool alt = false, bool shift = false}) {
+  final (physical, plain, shifted) = digitKeys[d];
+  return Press(
+    '${alt ? 'Alt+' : ''}${shift ? 'Shift+' : ''}$d',
+    physical,
+    shift ? shifted : plain,
+    alt: alt,
+    shift: shift,
+  );
+}
+
+const modifierKeys = <(PhysicalKeyboardKey, LogicalKeyboardKey)>[
+  (PhysicalKeyboardKey.shiftLeft, LogicalKeyboardKey.shiftLeft),
+  (PhysicalKeyboardKey.shiftRight, LogicalKeyboardKey.shiftRight),
+  (PhysicalKeyboardKey.altLeft, LogicalKeyboardKey.altLeft),
+  (PhysicalKeyboardKey.altRight, LogicalKeyboardKey.altRight),
+  (PhysicalKeyboardKey.controlLeft, LogicalKeyboardKey.controlLeft),
+  (PhysicalKeyboardKey.controlRight, LogicalKeyboardKey.controlRight),
+  (PhysicalKeyboardKey.metaLeft, LogicalKeyboardKey.metaLeft),
+  (PhysicalKeyboardKey.metaRight, LogicalKeyboardKey.metaRight),
+];
+
+void main() {
+  UiState idle() => UiState(clientId: 'k');
+  UiState jumping([String typed = '']) => idle()..jump = typed;
+  UiState inDialog(Dialog dialog) => idle()..dialog = dialog;
+
+  group('with nothing in the way', () {
+    test('Escape is always the window\'s', () {
+      expect(escape.on(idle()), 'escape');
+    });
+
+    for (final (press, meaning) in shortcuts) {
+      test('${press.name} means "$meaning"', () {
+        expect(press.on(idle()), meaning);
+      });
+
+      test('${press.name} needs every one of its modifiers', () {
+        for (final less in [press.bare, ...press.oneLess]) {
+          expect(less.on(idle()), isNot(meaning), reason: less.name);
+          expect(less.on(idle()), listed(less), reason: less.name);
+        }
+      });
+    }
+
+    test('Alt+digit goes to that number, and 0 means ten', () {
+      for (var d = 0; d <= 9; d++) {
+        final number = d == 0 ? 10 : d;
+        expect(digit(d, alt: true).on(idle()), 'number $number beside=false');
+        expect(
+          digit(d, alt: true, shift: true).on(idle()),
+          'number $number beside=true',
+          reason: 'Alt+Shift+$d',
+        );
+        // Without Alt a digit is just typing.
+        expect(digit(d).on(idle()), isNull, reason: '$d');
+        expect(digit(d, shift: true).on(idle()), isNull, reason: 'Shift+$d');
+      }
+    });
+
+    test('Alt+digit also works where digits are not on the digit row', () {
+      const press = Press(
+        'Alt+numpad 3 typing 3',
+        PhysicalKeyboardKey.numpad3,
+        LogicalKeyboardKey.digit3,
+        alt: true,
+      );
+      expect(press.on(idle()), 'number 3 beside=false');
+    });
+
+    test('a shortcut with a further modifier held is not that shortcut', () {
+      for (final (press, _) in shortcuts) {
+        if (!press.alt) {
+          final more = Press(
+            'Alt+${press.name}',
+            press.physical,
+            press.logical,
+            alt: true,
+            control: press.control,
+            meta: press.meta,
+          );
+          expect(more.on(idle()), isNull, reason: more.name);
+          continue;
+        }
+        for (final held in const ['Ctrl', 'Cmd']) {
+          final more = Press(
+            '$held+${press.name}',
+            press.physical,
+            press.logical,
+            alt: true,
+            shift: press.shift,
+            control: held == 'Ctrl',
+            meta: held == 'Cmd',
+          );
+          expect(more.on(idle()), isNull, reason: more.name);
+        }
+      }
+    });
+
+    test('Shift makes the stacking and column keys mean nothing', () {
+      for (final (press, meaning) in shortcuts) {
+        if (meaning != 'consume' &&
+            meaning != 'expel' &&
+            !meaning.startsWith('focus column')) {
+          continue;
+        }
+        final shifted = Press(
+          'Alt+Shift+${press.name.substring(4)}',
+          press.physical,
+          press.logical,
+          alt: true,
+          shift: true,
+        );
+        expect(shifted.on(idle()), isNull, reason: shifted.name);
+      }
+    });
+
+    test('the arrows of a numeric keypad work as arrows', () {
+      const press = Press(
+        'Alt+numpad 8 as Up',
+        PhysicalKeyboardKey.numpad8,
+        LogicalKeyboardKey.arrowUp,
+        alt: true,
+      );
+      expect(press.on(idle()), 'focus in stack -1');
+      // With Num Lock on it types 8, which is a number to go to.
+      const digit = Press(
+        'Alt+numpad 8 as 8',
+        PhysicalKeyboardKey.numpad8,
+        LogicalKeyboardKey.digit8,
+        alt: true,
+      );
+      expect(digit.on(idle()), 'number 8 beside=false');
+    });
+
+    test('modifiers on their own mean nothing', () {
+      for (final (physical, logical) in modifierKeys) {
+        final press = Press(
+          logical.debugName!,
+          physical,
+          logical,
+          alt: true,
+          control: true,
+          meta: true,
+          shift: true,
+        );
+        expect(press.on(idle()), isNull, reason: press.name);
+        expect(press.bare.on(idle()), isNull, reason: press.name);
+      }
+    });
+  });
+
+  group('under a dialog', () {
+    const dialogs = <Dialog>[
+      OverviewDialog(),
+      PickerDialog(),
+      LinkDialog('https://example.org/'),
+    ];
+
+    test('Escape still reaches the window', () {
+      for (final d in dialogs) {
+        expect(escape.on(inDialog(d)), 'escape');
+      }
+    });
+
+    test('every other shortcut is left to the dialog', () {
+      for (final d in dialogs) {
+        for (final (press, _) in shortcuts) {
+          expect(press.on(inDialog(d)), isNull, reason: press.name);
+        }
+        for (var n = 0; n <= 9; n++) {
+          expect(digit(n, alt: true).on(inDialog(d)), isNull);
+          expect(digit(n, alt: true, shift: true).on(inDialog(d)), isNull);
+        }
+      }
+    });
+  });
+
+  group('while a jump waits for digits', () {
+    test('a digit is taken for the jump, with or without modifiers', () {
+      for (final state in [jumping(), jumping('1')]) {
+        for (var d = 0; d <= 9; d++) {
+          expect(digit(d).on(state), 'digit $d beside=false');
+          expect(digit(d, alt: true).on(state), 'digit $d beside=false');
+          expect(digit(d, shift: true).on(state), 'digit $d beside=true');
+          expect(
+            digit(d, alt: true, shift: true).on(state),
+            'digit $d beside=true',
+          );
+        }
+      }
+    });
+
+    test('any other key cancels the jump and is not typed', () {
+      const typing = [
+        Press('a', PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA),
+        Press('space', PhysicalKeyboardKey.space, LogicalKeyboardKey.space),
+        Press('Enter', PhysicalKeyboardKey.enter, LogicalKeyboardKey.enter),
+        Press('/', PhysicalKeyboardKey.slash, LogicalKeyboardKey.slash),
+      ];
+      final presses = [
+        escape,
+        ...typing,
+        for (final (press, _) in shortcuts) ...[press, press.bare],
+      ];
+      for (final press in presses) {
+        expect(press.on(jumping()), 'cancel jump', reason: press.name);
+        expect(press.on(jumping('2')), 'cancel jump', reason: press.name);
+      }
+      // A dialog that appeared meanwhile changes nothing about that.
+      final covered = jumping()..dialog = const LinkDialog('https://x.example');
+      expect(escape.on(covered), 'cancel jump');
+      expect(typing.first.on(covered), 'cancel jump');
+    });
+
+    test('pressing a modifier on its own does not cancel the jump', () {
+      for (final (physical, logical) in modifierKeys) {
+        final name = logical.debugName!;
+        for (final press in [
+          Press(name, physical, logical),
+          Press(name, physical, logical, shift: true),
+          Press(name, physical, logical, alt: true),
+          Press(name, physical, logical, control: true),
+          Press(name, physical, logical, meta: true),
+        ]) {
+          expect(press.on(jumping()), isNull, reason: name);
+        }
+      }
+    });
+  });
+}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Linux simulator gate: build both implementations, including the opt-in
+# native library, and require both to participate in each differential test.
+set -eu
+cd "$(dirname "$0")/../.."
+test "$(uname -s)" = Linux
+DART_SDK=${DART_SDK:-$(dart app/tool/dart_sdk.dart)}
+export DART_SDK
+test -r "$DART_SDK/include/dart_native_api.h"
+CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+export CARGO_TARGET_DIR
+cargo build --locked -p lalia --bin lalia-core
+cargo build --locked -p lalia-sim --features embedded-sim
+cargo test --locked -p lalia-sim --features embedded-sim --lib
+cargo test --locked -p lalia --test embedded_sim
+export LALIA_CORE="$CARGO_TARGET_DIR/debug/lalia-core"
+export LALIA_EMBEDDED_SIM="$CARGO_TARGET_DIR/debug/liblalia_sim.so"
+test -x "$LALIA_CORE"
+test -s "$LALIA_EMBEDDED_SIM"
+exec app/tool/test --concurrency=1 --reporter=expanded \
+  --dart-define=LALIA_REQUIRE_EMBEDDED=true \
+  test/embedded_core_test.dart test/differential_test.dart \
+  test/setup_differential_test.dart test/watch_differential_test.dart \
+  test/process_core_test.dart test/errors_test.dart

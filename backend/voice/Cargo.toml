@@ -1,0 +1,18 @@
+[package]
+name = "lalia-voice"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+# Only the native audio runner links libopus. The peer and the offline
+# verifier can resolve the workspace without a desktop development kit.
+opus = []
+
+[dev-dependencies]
+hegeltest = "0.54.5"

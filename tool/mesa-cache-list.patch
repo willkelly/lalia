@@ -1,0 +1,26 @@
+Mesa 26.2.6 test change for Lalia, 2026-12-14.
+
+Some Guix build sandboxes deny inotify_add_watch, even for the build
+directory. Cache.List relies on two watches; its close_and_wait_for_list
+returns without even closing the writer if it cannot add the second
+watch. Report that missing prerequisite before changing cache settings.
+Leave the cache implementation and all test assertions intact.
+
+--- a/src/util/tests/cache_test.cpp
++++ b/src/util/tests/cache_test.cpp
+@@ -1092,6 +1092,15 @@
+ #ifndef FOZ_DB_UTIL_DYNAMIC_LIST
+    GTEST_SKIP() << "FOZ_DB_UTIL_DYNAMIC_LIST not supported";
+ #else
++   int fd = inotify_init1(IN_CLOEXEC);
++   ASSERT_GE(fd, 0);
++   int wd = inotify_add_watch(fd, ".", IN_CLOSE_WRITE | IN_CLOSE_NOWRITE);
++   int watch_errno = errno;
++   close(fd);
++   if (wd < 0 && watch_errno == EACCES)
++      GTEST_SKIP() << "Build sandbox denied inotify_add_watch";
++   ASSERT_GE(wd, 0) << strerror(watch_errno);
++
+    const char *driver_id = "make_check";
+    char blob[] = "This is a RO blob";
+    uint8_t blob_key[BLAKE3_KEY_LEN];

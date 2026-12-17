@@ -1,0 +1,34 @@
+#!/bin/sh
+# Run the native Wayland tests on a private software-rendered seat.
+set -eu
+dir=$(mktemp -d "${TMPDIR:-/tmp}/lalia-wayland.XXXXXXXX")
+trap 'rm -rf "$dir"' EXIT
+export TMPDIR="$dir"
+tool=$(dirname "$0")
+xml=${VIRTUAL_KEYBOARD_XML:?set VIRTUAL_KEYBOARD_XML to virtual-keyboard-unstable-v1.xml}
+wayland-scanner client-header "$xml" "$dir/virtual-keyboard.h"
+wayland-scanner private-code "$xml" "$dir/virtual-keyboard.c"
+flags=$(pkg-config --cflags --libs wayland-client xkbcommon)
+${CC:-cc} -I"$dir" "$tool/wayland-keyboard.c" "$dir/virtual-keyboard.c" $flags -o "$dir/keyboard"
+flags=$(pkg-config --cflags --libs gtk+-3.0)
+${CC:-cc} "$tool/gtk-entry.c" $flags -o "$dir/entry"
+for arg do
+    if [ "$arg" = --reuse ]; then
+        ${CC:-cc} -fPIC -shared "$tool/gtk-reuse.c" $flags -o "$dir/reuse.so"
+        printf '"%s/reuse.so"\n"reuse" "reuse" "" "" ""\n\n' "$dir" > "$dir/reuse.cache"
+    fi
+done
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK I3SOCK GTK_IM_MODULE LALIA_WAYLAND_IBUS
+unset XDG_CURRENT_DESKTOP XMODIFIERS QT_IM_MODULE
+unset DBUS_SESSION_BUS_ADDRESS DBUS_STARTER_ADDRESS IBUS_ADDRESS LALIA_PROFILE LALIA_SIMULATE_SETUP
+unset NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
+export HOME="$dir" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
+export XDG_DATA_HOME="$dir/data" XDG_STATE_HOME="$dir/state"
+export XDG_RUNTIME_DIR="$dir" GSETTINGS_BACKEND=keyfile
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
+export LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=wayland
+if [ -n "${GUIX_ENVIRONMENT:-}" ]; then
+    export IBUS_COMPONENT_PATH="$GUIX_ENVIRONMENT/share/ibus/component"
+    export IBUS_WAYLAND="$GUIX_ENVIRONMENT/libexec/ibus-wayland"
+fi
+dbus-run-session -- python3 -I "$tool/linux-typing.py" --wayland "$@"

@@ -1,0 +1,451 @@
+part of 'model.dart';
+
+/// One open conversation with its visit history: what a pane is.  A
+/// shared note is open in an item as a conversation is, under its
+/// [noteLink] in place of a chat's id.
+class Item {
+  Item(String chat) : visits = [chat], cursor = 0;
+  Item._(this.visits, this.cursor, this.last, this.weight);
+
+  /// The conversations shown in this item, oldest first.
+  final List<String> visits;
+
+  /// The position of the current conversation in [visits].
+  int cursor;
+
+  /// The conversation this item showed before the current one.
+  String? last;
+
+  /// This item's share of its column's height, against the weights of
+  /// the items stacked with it.  Equal weights split the column evenly.
+  int weight = 1;
+
+  String get chat => visits[cursor];
+
+  void visit(String id) {
+    if (id == chat) return;
+    last = chat;
+    visits.removeRange(cursor + 1, visits.length);
+    visits.add(id);
+    cursor += 1;
+  }
+
+  Item copy() => Item._([...visits], cursor, last, weight);
+
+  Map<String, Object?> toJson() => {
+    'visits': visits,
+    'cursor': cursor,
+    'last': last,
+    'weight': weight,
+  };
+}
+
+/// A column of the strip: one to [maxStack] items, one above the other.
+class Col {
+  Col(Item item) : items = [item];
+  Col._(this.items, this.focus);
+
+  final List<Item> items;
+
+  /// The position in [items] of the item that has, or last had, focus.
+  int focus = 0;
+
+  Item get item => items[focus];
+
+  Col copy() => Col._([for (final i in items) i.copy()], focus);
+
+  Map<String, Object?> toJson() => {
+    'items': [for (final i in items) i.toJson()],
+    'focus': focus,
+  };
+}
+
+/// A row of the window with its own strip of columns (N03).
+class Space {
+  Space();
+  Space._(this.name, this.columns, this.focus, this.first);
+
+  /// The optional name chosen in Overview.
+  String? name;
+  List<Col> columns = [];
+
+  /// The position in [columns] of the column that has, or last had,
+  /// focus.
+  int focus = 0;
+
+  /// The leftmost column on screen: how far the strip is scrolled.
+  int first = 0;
+
+  /// The focused column, or null in an empty space.
+  Col? get column => columns.isEmpty ? null : columns[focus];
+
+  Space copy() =>
+      Space._(name, [for (final c in columns) c.copy()], focus, first);
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'columns': [for (final c in columns) c.toJson()],
+    'focus': focus,
+    'first': first,
+  };
+}
+
+/// Where a conversation is open: positions in [UiState.spaces],
+/// [Space.columns] and [Col.items].
+typedef Place = ({int space, int column, int item});
+
+void _select(UiState s, String id, {required bool beside}) {
+  if (s.isDirect(id) &&
+      !s.convs.containsKey(id) &&
+      s.canMessage(id.substring(1))) {
+    s.convs[id] = Conv();
+    s.numberChats();
+  }
+  if (!s.known(id)) return;
+  if (s.isMore(id)) s.moreExpanded = true;
+  s.drawerOpen = false;
+  // Open anywhere, in any space: go there.  Otherwise it opens here.
+  if (_focus(s, id)) return;
+  final sp = s.activeSpace;
+  final item = s.activeItem;
+  if (item == null) {
+    sp.columns.add(Col(Item(id)));
+  } else if (!beside) {
+    item.visit(id);
+  } else {
+    sp.columns.insert(sp.focus + 1, Col(Item(id)));
+    // What was just opened is shown, beside the column it was opened
+    // from, wherever a strip of two or more had been scrolled to.
+    sp.first = max(sp.first, sp.focus + 2 - s.fit);
+  }
+}
+
+/// Makes the item showing [id] the active one, switching space if it is
+/// in another.  False when [id] is not open.
+bool _focus(UiState s, String id) {
+  final at = s.place(id);
+  if (at == null) return false;
+  s.space = at.space;
+  final sp = s.spaces[at.space]..focus = at.column;
+  sp.columns[at.column].focus = at.item;
+  return true;
+}
+
+/// Removes `list[i]` and returns where a focus at [focus] points
+/// afterwards: at what it pointed at before, and from the removed
+/// element at the one before it, or after it when it was the first.
+int _without<T>(List<T> list, int i, int focus) {
+  list.removeAt(i);
+  return focus > i || (focus == i && i > 0) ? focus - 1 : focus;
+}
+
+Col _takeColumn(Space sp, int i) {
+  final column = sp.columns[i];
+  sp.focus = _without(sp.columns, i, sp.focus);
+  return column;
+}
+
+/// Takes the item at [at] out of its column.  The items left behind
+/// fill the column, and a column left empty goes.
+Item _takeItem(UiState s, Place at) {
+  final sp = s.spaces[at.space];
+  final column = sp.columns[at.column];
+  final item = column.items[at.item]..weight = 1;
+  column.focus = _without(column.items, at.item, column.focus);
+  if (column.items.isEmpty) _takeColumn(sp, at.column);
+  if (column.items.length == 1) column.items.single.weight = 1;
+  return item;
+}
+
+/// Moves the items of the column holding [chat] under those of the
+/// column holding [under], top first, for as long as that one has room,
+/// and splits its height evenly.  The active item stays the active one.
+void _stack(UiState s, String chat, String under) {
+  final a = s.place(chat);
+  final b = s.place(under);
+  if (a == null || b == null) return;
+  final from = s.spaces[a.space].columns[a.column];
+  final onto = s.spaces[b.space].columns[b.column];
+  if (from == onto || onto.items.length == maxStack) return;
+  final active = s.activeChat;
+  while (onto.items.length < maxStack && from.items.isNotEmpty) {
+    onto.items.add(_takeItem(s, s.place(from.items.first.chat)!));
+  }
+  for (final item in onto.items) {
+    item.weight = 1;
+  }
+  if (active != null) _focus(s, active);
+}
+
+/// Moves the column holding [chat] to the space at [to], to the right
+/// of that space's focused column.  The active item stays the active
+/// one, so a column that holds it takes the window along.
+void _moveColumn(UiState s, String chat, int to) {
+  final at = s.place(chat);
+  if (at == null || !s.moveTargets(chat).contains(to)) return;
+  final from = s.spaces[at.space];
+  final onto = s.spaces[to];
+  final active = s.activeChat;
+  final column = _takeColumn(from, at.column);
+  onto.columns.insert(onto.columns.isEmpty ? 0 : onto.focus + 1, column);
+  if (active != null) _focus(s, active);
+}
+
+/// Restores what every layout change must leave true: one empty space
+/// waits at the bottom and no other space is empty, the space on screen
+/// has an item if any has, and every strip shows its focused column.
+void _settle(UiState s) {
+  for (var i = s.spaces.length - 1; i >= 0; i--) {
+    if (s.spaces[i].columns.isEmpty) {
+      s.space = _without(s.spaces, i, s.space);
+    }
+  }
+  s.spaces.add(Space());
+  for (final sp in s.spaces) {
+    sp.first = _first(sp, s.fit);
+  }
+}
+
+bool _openElsewhere(UiState s, String id) => id != s.activeChat && s.isOpen(id);
+
+void _navigate(UiState s, Nav nav) {
+  final item = s.activeItem;
+  if (item == null) return;
+  final order = [for (final c in s.sidebarOrder) c.id];
+  final at = order.indexOf(item.chat);
+  switch (nav) {
+    case Nav.previousChannel || Nav.nextChannel:
+      final dir = nav == Nav.nextChannel ? 1 : -1;
+      for (var k = 1; k < order.length; k++) {
+        final id = order[(at + dir * k) % order.length];
+        if (!_openElsewhere(s, id)) {
+          _select(s, id, beside: false);
+          return;
+        }
+      }
+    case Nav.nextUnread:
+      for (var k = 1; k < order.length; k++) {
+        final id = order[(at + k) % order.length];
+        if (s.conv(id).unread > 0) {
+          _select(s, id, beside: false);
+          return;
+        }
+      }
+    case Nav.lastBuffer:
+      final last = item.last;
+      if (last != null && s.known(last) && !_openElsewhere(s, last)) {
+        _select(s, last, beside: false);
+      }
+    case Nav.back || Nav.forward:
+      final dir = nav == Nav.forward ? 1 : -1;
+      for (
+        var j = item.cursor + dir;
+        j >= 0 && j < item.visits.length;
+        j += dir
+      ) {
+        final id = item.visits[j];
+        if (id != item.chat && s.known(id) && !_openElsewhere(s, id)) {
+          item.last = item.chat;
+          item.cursor = j;
+          if (s.isMore(id)) s.moreExpanded = true;
+          s.drawerOpen = false;
+          return;
+        }
+      }
+  }
+}
+
+sealed class LayoutEvent extends UiEvent {
+  const LayoutEvent();
+}
+
+/// A sidebar row, a number shortcut or a picker result was chosen.
+class SelectChat extends LayoutEvent {
+  const SelectChat(this.chat, {this.beside = false});
+  final String chat;
+  final bool beside;
+}
+
+class GoToNumber extends LayoutEvent {
+  const GoToNumber(this.number, {this.beside = false});
+  final int number;
+  final bool beside;
+}
+
+/// The item showing [chat] was clicked: it becomes the active one.
+class FocusItem extends LayoutEvent {
+  const FocusItem(this.chat);
+  final String chat;
+}
+
+/// Closes the item showing [chat].  The last item in the window stays.
+class CloseItem extends LayoutEvent {
+  const CloseItem(this.chat);
+  final String chat;
+}
+
+/// Alt+Up (-1) or Alt+Down (1): focus moves within the focused column.
+class FocusInStack extends LayoutEvent {
+  const FocusInStack(this.delta);
+  final int delta;
+}
+
+/// Alt+Left (-1) or Alt+Right (1): focus moves to the neighbouring
+/// column, and the strip scrolls only as far as shows it.
+class FocusColumn extends LayoutEvent {
+  const FocusColumn(this.delta);
+  final int delta;
+}
+
+/// The strip of the space on screen was scrolled [columns] columns to
+/// the right, or to the left when negative.  Focus moves only as far as
+/// keeps it on screen.
+class ScrollStrip extends LayoutEvent {
+  const ScrollStrip(this.columns);
+  final int columns;
+}
+
+/// Alt+[: the column to the right joins the focused one, below it.
+class Consume extends LayoutEvent {
+  const Consume();
+}
+
+/// The column holding [chat] was dropped on the lower edge of the one
+/// holding [under].
+class StackColumn extends LayoutEvent {
+  const StackColumn(this.chat, {required this.under});
+  final String chat;
+  final String under;
+}
+
+/// Alt+]: the focused item leaves its stack for a column of its own.
+class Expel extends LayoutEvent {
+  const Expel();
+}
+
+/// Moves a divider of a stack down by [lines] lines, or up when
+/// negative: the one below the item showing [above] when it was dragged,
+/// and the focused item's own (Alt+Shift+Up or Down) when [above] is
+/// null, which is the one below it, or above it for the lowest item.
+class MoveDivider extends LayoutEvent {
+  const MoveDivider(this.lines, {this.above});
+  final int lines;
+  final String? above;
+}
+
+/// Alt+Page Up (-1) or Alt+Page Down (1): shows the adjacent space.
+class SwitchSpace extends LayoutEvent {
+  const SwitchSpace(this.delta);
+  final int delta;
+}
+
+/// Alt+Shift+Page Up (-1) or Alt+Shift+Page Down (1): the focused column
+/// moves to the adjacent space, and focus with it.
+class MoveColumn extends LayoutEvent {
+  const MoveColumn(this.delta);
+  final int delta;
+}
+
+/// The column holding [chat] was dragged to the space at [space] in
+/// Overview.
+class DragColumn extends LayoutEvent {
+  const DragColumn(this.chat, this.space);
+  final String chat;
+  final int space;
+}
+
+/// Names the space at [space]; clearing it restores the summary.
+class RenameSpace extends LayoutEvent {
+  const RenameSpace(this.space, this.name);
+  final int space;
+  final String name;
+}
+
+void _layoutEvent(UiState s, LayoutEvent event) {
+  switch (event) {
+    case SelectChat(:final chat, :final beside):
+      _select(s, chat, beside: beside);
+    case GoToNumber(:final number, :final beside):
+      if (s.dialog != null) return;
+      for (final e in s.numbers.entries) {
+        if (e.value == number) _select(s, e.key, beside: beside);
+      }
+    case FocusInStack() ||
+            FocusColumn() ||
+            Consume() ||
+            Expel() ||
+            SwitchSpace() ||
+            MoveColumn() ||
+            MoveDivider(above: null)
+        when s.dialog != null:
+      // A dialog has the keyboard.
+      return;
+    case FocusItem(:final chat):
+      _focus(s, chat);
+    case CloseItem(:final chat):
+      final at = s.place(chat);
+      if (at != null && s.items.length > 1) _takeItem(s, at);
+    case FocusInStack(:final delta):
+      final column = s.activeSpace.column;
+      if (column == null) return;
+      final to = column.focus + delta;
+      if (to >= 0 && to < column.items.length) column.focus = to;
+    case FocusColumn(:final delta):
+      final sp = s.activeSpace;
+      final to = sp.focus + delta;
+      if (to >= 0 && to < sp.columns.length) sp.focus = to;
+    case ScrollStrip(:final columns):
+      final sp = s.activeSpace;
+      sp.first = (sp.first + columns).clamp(
+        0,
+        max(0, sp.columns.length - s.fit),
+      );
+      sp.focus = sp.focus.clamp(sp.first, sp.first + s.fit - 1);
+    case Consume():
+      final sp = s.activeSpace;
+      final active = s.activeChat;
+      if (active == null || sp.focus + 1 >= sp.columns.length) return;
+      _stack(s, sp.columns[sp.focus + 1].item.chat, active);
+    case StackColumn(:final chat, :final under):
+      _stack(s, chat, under);
+    case Expel():
+      final sp = s.activeSpace;
+      final column = sp.column;
+      if (column == null || column.items.length < 2) return;
+      final item = _takeItem(s, s.place(column.item.chat)!);
+      sp.columns.insert(sp.focus + 1, Col(item));
+      sp.focus += 1;
+    case MoveDivider(:final lines, :final above):
+      final at = s.place(above ?? s.activeChat ?? '');
+      if (at == null) return;
+      final column = s.spaces[at.space].columns[at.column];
+      // The lowest item has no divider below: the keys move the one
+      // above it.
+      final i = above == null ? min(at.item, column.items.length - 2) : at.item;
+      final h = s.heights(column);
+      if (h == null || i < 0 || i + 1 >= h.length) return;
+      final by = lines.clamp(minItemLines - h[i], h[i + 1] - minItemLines);
+      if (by == 0) return;
+      h[i] += by;
+      h[i + 1] -= by;
+      for (var j = 0; j < h.length; j++) {
+        column.items[j].weight = h[j];
+      }
+    case SwitchSpace(:final delta):
+      final to = s.space + delta;
+      if (to >= 0 && to < s.spaces.length && s.spaces[to].columns.isNotEmpty) {
+        s.space = to;
+      }
+    case MoveColumn(:final delta):
+      final active = s.activeChat;
+      if (active != null) _moveColumn(s, active, s.space + delta);
+    case DragColumn(:final chat, :final space):
+      _moveColumn(s, chat, space);
+    case RenameSpace(:final space, :final name):
+      if (space < 0 || space >= s.spaces.length) return;
+      // The empty space at the bottom is not yet anyone's to name.
+      if (s.spaces[space].columns.isEmpty) return;
+      final trimmed = name.trim();
+      s.spaces[space].name = trimmed.isEmpty ? null : trimmed;
+  }
+}

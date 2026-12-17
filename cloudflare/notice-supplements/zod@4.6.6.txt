@@ -1,0 +1,40 @@
+zod@4.6.6 — additional attributions for the supplied npm source
+
+Datetime validation
+
+From v4/core/regexes.js and v3/types.js in the locked npm archive:
+// Adapted from https://stackoverflow.com/a/3143231
+
+Brock Adams, answer 3143231 to question 3143070, June 2010
+https://stackoverflow.com/users/331508/brock-adams
+Creative Commons Attribution-ShareAlike 2.5 Generic (CC BY-SA 2.5)
+https://creativecommons.org/licenses/by-sa/2.5/
+
+Zod adapts the approach to build patterns from calendar and time checks
+with configurable precision and zone options. The license above refers to
+the answer. Zod supplies its own MIT license in LICENSE.
+
+Credit card validation
+
+From v4/core/schemas.js in the same archive:
+/** Luhn checksum on a digit-only string. Adapted from valibot (MIT). */
+
+Zod handles separators separately and reads digits by character code.
+For comparison, see Fabian Hiller's _isLuhnAlgo:
+https://github.com/fabian-hiller/valibot/blob/2f59f25b2d0dee65da2661a70af680effe7a4c4b/library/src/utils/_isLuhnAlgo/_isLuhnAlgo.ts
+
+Earlier credit: Copyright (c) 2023 Fabian Hiller
+https://github.com/fabian-hiller/valibot/blob/745c34d8cfd166f50987cd7cc336ed4972b5f8b7/LICENSE.md
+
+Valibot license at the comparison revision:
+https://github.com/fabian-hiller/valibot/blob/2f59f25b2d0dee65da2661a70af680effe7a4c4b/LICENSE.md
+
+MIT License
+
+Copyright (c) Fabian Hiller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

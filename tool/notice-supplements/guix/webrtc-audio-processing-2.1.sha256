@@ -1,0 +1,10 @@
+WebRTC Audio Processing: review BSD terms, patent grant and bundled FFT, square root and RNNoise notices
+35e86b986d02ea15f3d04741a1a5a735ba399bc0fac0ee089c39480e35fc3253  7ysgl3k3vf0qzc783p6wg7rjj4hw66rw-webrtc-audio-processing-2.1.tar.gz
+9b79539028e216e813e152d45f5c1ed5fdd0554426ad50270fb03134e7082dac  webrtc-audio-processing-2.1/COPYING
+ab00a482b6a3902e40211b43c5d0441962ea99b6cc7c25c0f243fa270b78d482  webrtc-audio-processing-2.1/webrtc/LICENSE
+01462e2068d1a04c2274f3389773014c14ed9bc3446b28303543bd3e3c064145  webrtc-audio-processing-2.1/webrtc/PATENTS
+25b7731b70c77ecd5f3bb19303fbaa99be18860f81d44f71da670fdcd04829db  webrtc-audio-processing-2.1/webrtc/common_audio/third_party/ooura/LICENSE
+41d791701e3e1c1073470403de7e342442d1e6a2af72681023b13a2f45f2125c  webrtc-audio-processing-2.1/webrtc/common_audio/third_party/spl_sqrt_floor/LICENSE
+6fdbabd2c95c5efc6f1e46175278239afb9343120a3022ed0e0cb04267a6aeb3  webrtc-audio-processing-2.1/webrtc/modules/third_party/fft/LICENSE
+a46200592eb193853527250da098e6bb0c75424e7a2c7db8da526c4f301c3d88  webrtc-audio-processing-2.1/webrtc/third_party/pffft/LICENSE
+e2f59ff41d9d03adc3dcf3deff170f8c8cf4a6eb4a9b174762a7656d23200ffa  webrtc-audio-processing-2.1/webrtc/third_party/rnnoise/COPYING

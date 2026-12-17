@@ -1,0 +1,262 @@
+#!/bin/sh
+# Pass the absolute path to Flutter when using a pure Guix shell.
+set -eu
+cd "$(dirname "$0")/.."
+# Flutter rewrites loaded native assets in place. Keep the build, tests
+# and playback rebuilds together; linux-test inherits the directory lock.
+exec 9<app
+flock 9
+case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo "Unsupported Flutter Linux target" >&2; exit 1 ;;
+esac
+flutter=${1:-flutter}
+mode=${2:-debug}
+case "$mode:${3:-}" in
+    debug:|release:|release:--check-playback) ;;
+    *) echo "Usage: tool/linux-build [FLUTTER [debug|release [--check-playback [VIDEO...]]]]" >&2; exit 1 ;;
+esac
+bundle=app/build/linux/$arch/$mode/bundle
+stamp=$bundle/data/lalia-build.txt
+# Invalidate a previous check even if the SDK or Cargo fails before CMake
+# gets a chance to replace the bundle.
+if [ "$mode" = release ]; then
+    rm -f -- "$stamp"
+fi
+unset LALIA_TEST_NEXT_CHAT LALIA_NEXT_PEER LALIA_PEER
+# An SDK update banner on stdout would hide the pinned version.
+sdk() {
+    "$flutter" --no-version-check --suppress-analytics "$@"
+}
+version=$(sdk --version)
+case "$version" in
+    "Flutter 3.41.4 "*) ;;
+    *) echo "Expected Flutter 3.41.4, got: $version" >&2; exit 1 ;;
+esac
+case ${CARGO_TARGET_DIR:-target} in
+    /*) ;;
+    *) export CARGO_TARGET_DIR="$PWD/${CARGO_TARGET_DIR:-target}" ;;
+esac
+# Exported sources and local edits are buildable, but cannot be presented
+# as a clean release by the materials collector.
+revision() {
+    if [ -e .git ]; then
+        status=$(git status --porcelain)
+        if [ -z "$status" ]; then
+            git rev-parse --verify HEAD
+            return
+        fi
+    fi
+    echo unverified
+}
+# Cargo succeeds even if a named target or filter runs no tests.
+rust_checks() (
+    suites=$1
+    shift
+    log=$(mktemp "$TMPDIR/lalia-rust-checks.XXXXXXXX")
+    trap 'rm -f "$log"' EXIT
+    if ! tool/linux-loopback cargo test --frozen --release "$@" > "$log"; then
+        cat "$log"
+        exit 1
+    fi
+    cat "$log"
+    python3 - "$log" "$suites" "$@" <<'PY'
+from pathlib import Path
+import re, sys
+output = Path(sys.argv[1]).read_text()
+counts = re.findall(r"^test result: ok\. (\d+) passed;", output, re.M)
+if len(counts) != int(sys.argv[2]) or "0" in counts:
+    sys.exit("Missing or empty Rust test suite")
+if "--lib" in sys.argv[3:]:
+    if "lalia-core" in sys.argv[3:]:
+        names = ("signed", "history", "roster", "folders::tests", "folders::pages", "voice")
+        if "test document::tests::note_run_seed_heads ... ok" not in output.splitlines():
+            sys.exit("Missing noteRun seed vectors")
+    elif "lalia-voice" in sys.argv[3:]:
+        names = ("codec", "rate", "jitter", "mix", "wire", "capture", "engine::device")
+    else:
+        names = ("blob", "network_sync", "network_log::database", "blob::network::reviewed::tests",
+                 "blob::network::reviewed::archive", "folder_pages", "library::tree::index",
+                 "network::attachments::live::provider_tests")
+    for name in names:
+        if not re.search(rf"^test {name}::.* \.\.\. ok$", output, re.M):
+            sys.exit(f"Missing Rust tests: {name}")
+PY
+)
+if [ "$mode" = release ]; then
+    commit=$(revision)
+    RUSTC=$(realpath "$(command -v "${RUSTC:-rustc}")")
+    export RUSTC
+    compiler=$("$RUSTC" -vV)
+    # Rust diagnostics embed crate paths. Cargo names the extracted source
+    # directory after the registry, including a hash of its location for a
+    # restored local registry. Remap the actual directory, not just CARGO_HOME.
+    CARGO_ENCODED_RUSTFLAGS=$(python3 - <<'PY'
+import json, os, subprocess
+from pathlib import Path
+
+target = os.uname().machine + "-unknown-linux-gnu"
+metadata = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--frozen", "--format-version=1", "--filter-platform", target]))
+registries = {Path(p["manifest_path"]).parent.parent for p in metadata["packages"] if p["source"]}
+if len(registries) != 1:
+    raise SystemExit("Expected a single Linux Cargo registry")
+registry, = registries
+flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
+args = flags.split("\x1f") if flags else os.environ.get("RUSTFLAGS", "").split()
+args.extend([f"--remap-path-prefix={metadata['workspace_root']}=/lalia",
+             f"--remap-path-prefix={registry}=/cargo/src"])
+print("\x1f".join(args))
+PY
+    )
+    export CARGO_ENCODED_RUSTFLAGS
+    if [ "${3:-}" = --check-playback ]; then
+        # Inside the stable build mount, PWD alone cannot tell the path
+        # scanner what the original source directory was called.
+        if [ "$PWD" = /opt/lalia ] || [ -n "${LALIA_CHECKOUT:-}" ]; then
+            case ${LALIA_CHECKOUT:-} in
+                /opt/lalia|/opt/lalia/*) false ;;
+                /*) test "$LALIA_CHECKOUT" -ef . ;;
+                *) false ;;
+            esac || {
+                echo "Set LALIA_CHECKOUT to the absolute checkout path outside /opt/lalia" >&2
+                exit 1
+            }
+        fi
+        : "${LALIA_TEST_RELAY:?Set LALIA_TEST_RELAY to the iroh-relay 1.7.0 executable}"
+        case ${LALIA_PRE_REACTION_PEER:-} in
+            /*) test -f "$LALIA_PRE_REACTION_PEER" && test -x "$LALIA_PRE_REACTION_PEER" ;;
+            *) false ;;
+        esac || {
+            echo "Set LALIA_PRE_REACTION_PEER to the absolute path of the lalia-peer executable from 223eb809" >&2
+            exit 1
+        }
+        case ${LALIA_LEVEL_2_PEER:-} in
+            /*) test -f "$LALIA_LEVEL_2_PEER" && test -x "$LALIA_LEVEL_2_PEER" ;;
+            *) false ;;
+        esac || {
+            echo "Set LALIA_LEVEL_2_PEER to the absolute path of the lalia-peer executable from d660bd18" >&2
+            exit 1
+        }
+        case ${LALIA_PRE_IMPORT_PEER:-} in
+            /*) test -f "$LALIA_PRE_IMPORT_PEER" && test -x "$LALIA_PRE_IMPORT_PEER" ;;
+            *) false ;;
+        esac || {
+            echo "Set LALIA_PRE_IMPORT_PEER to the absolute path of the lalia-peer executable from b724e3c4" >&2
+            exit 1
+        }
+        # Cache.List may skip in Guix's build sandbox. A successful Google
+        # Test exit status alone can also mean the filter matched nothing.
+        python3 - <<'PY'
+import json, os, subprocess, tempfile
+from pathlib import Path
+
+tests = Path(os.environ["GUIX_ENVIRONMENT"]) / "bin/util_tests"
+with tempfile.TemporaryDirectory() as work:
+    subprocess.run([tests, "--gtest_filter=Cache.List", "--gtest_output=json:report.json"],
+                   cwd=work, check=True)
+    report = json.loads((Path(work) / "report.json").read_bytes())
+    results = [(suite["name"], test["name"], test["result"])
+               for suite in report["testsuites"] for test in suite["testsuite"]]
+    if results != [("Cache", "List", "COMPLETED")]:
+        raise SystemExit("Missing or skipped Mesa Cache.List test")
+PY
+        python3 doc/vectors/safe-event.py --check
+        python3 doc/vectors/general.py --check
+        python3 doc/vectors/general-seal.py --check
+        python3 doc/vectors/removal.py --check
+        rust_checks 3 -p lalia-core --test safe_event_vectors --test general_vectors --test removal_vectors
+        rust_checks 1 -p lalia-core --lib \
+            -- signed:: history:: roster:: folders:: voice:: document::tests::note_run_seed_heads --test-threads=1
+        rust_checks 1 -p lalia-voice --lib --features opus -- --test-threads=1
+        # Share Cargo's dependency cache, never the installed binaries.
+        export CARGO_BUILD_BUILD_DIR=${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}
+        next=$CARGO_TARGET_DIR/upgrade
+        LALIA_TEST_NEXT_CHAT=1 cargo build --frozen --release --bin lalia-peer \
+            --target-dir "$next"
+    fi
+    # Build the shipping drivers last, without test features or dev dependencies.
+    cargo build --frozen --bins --release
+else
+    cargo build --frozen --bins
+fi
+# Flutter finds the native-assets linker beside the resolved clang++.
+# The Guix tools live in separate store directories.
+export PATH="$PWD/app/tool/toolchain:$PATH"
+CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
+LDFLAGS=$(pkg-config --libs gtk+-3.0 epoxy fontconfig)
+export CPLUS_INCLUDE_PATH LDFLAGS
+(
+    cd app
+    sdk pub get --offline --enforce-lockfile
+    # Keep the SDK's licensed font byte-identical through packaging.
+    sdk build linux "--$mode" --no-pub --no-tree-shake-icons
+)
+for driver in lalia-core lalia-peer; do
+    test -x "$bundle/$driver" || { echo "Missing $bundle/$driver" >&2; exit 1; }
+done
+if [ "$mode" = release ]; then
+    (
+        icons=$PWD/app/fonts/MaterialIcons.sha256
+        cd "$bundle/data/flutter_assets/fonts"
+        sha256sum --check "$icons"
+    )
+    if [ "${3:-}" = --check-playback ]; then
+        hashes=$(python3 tool/linux-stamp.py --prepare --check-paths "$bundle")
+    else
+        hashes=$(python3 tool/linux-stamp.py --prepare "$bundle")
+    fi
+    checks=none
+    if [ "${3:-}" = --check-playback ]; then
+        shift 3
+        tool/linux-loopback python3 -B tool/private-fonts.py check-linux "$flutter"
+        cmake --build "app/build/linux/$arch/$mode" --target check_voice
+        tool/linux-loopback python3 -B tool/linux-voice.py "app/build/linux/$arch/$mode/runner/worker_check"
+        LALIA_PEER="$PWD/$bundle/lalia-peer" LALIA_NEXT_PEER="$next/release/lalia-peer" \
+            rust_checks 7 -p lalia \
+                --target-dir "$CARGO_TARGET_DIR/checks" --lib --bin lalia-peer \
+                --test text_only --test text_routes --test network_peers --test network_sync \
+                --test network_governance \
+                -- --test-threads=1
+        LALIA_PEER="$PWD/$bundle/lalia-peer" \
+            rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+                --test network_peers -- --ignored --exact \
+                ordinary::an_older_courier_forwards_the_grant_and_opaque_reaction
+        LALIA_PEER="$PWD/$bundle/lalia-peer" \
+            rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+                --test network_peers -- --ignored --exact \
+                controls::holder_grant_pauses_level_two_readers
+        rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+            --bin lalia-peer -- --ignored --exact \
+            network::direct::blocks::historical::historical_reader_pauses_on_a_pending_import_without_replacing_the_head
+        LALIA_PEER="$PWD/$bundle/lalia-peer" \
+            rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+                --test network_peers -- --ignored --exact \
+                notes::single_note_reader_never_merges_another_document_into_notes
+        LALIA_PRE_SEGMENT_PEER="$LALIA_PRE_IMPORT_PEER" \
+            rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+                --test network_peers -- --ignored --exact \
+                local_history::historical_writers_refuse_sqlite_profiles
+        OPENSSL_CONF=/dev/null OPENSSL_MODULES=/dev/null OPENSSL_ENGINES=/dev/null \
+            rust_checks 1 -p lalia --target-dir "$CARGO_TARGET_DIR/checks" \
+                --test sqlcipher -- --ignored --exact packaged_sqlcipher
+        LALIA_PEER="$PWD/$bundle/lalia-peer" \
+            tool/linux-loopback python3 tool/test-member-relay.py "$LALIA_TEST_RELAY" --release
+        app/tool/linux-test --paired "$bundle" "$flutter" "$next/release/lalia-peer"
+        app/tool/linux-test --properties "$flutter"
+        FLUTTER="$flutter" tool/linux-loopback python3 ux/test.py
+        FLUTTER="$flutter" tool/linux-loopback python3 ux/test.py --network
+        tool/linux-loopback python3 -B tool/linux-player.py "$bundle" --gate "$flutter" --media "$@"
+        checks="mesa-cache signed-text safe-vectors general-vectors removal-vectors history roster folder-pages network-governance network-peers network-sync reaction-courier holder-upgrade block-import named-notes sqlcipher member-relay paired upgrade ui-properties bombadil voice voice-apm voice-opus voice-pulse native-stage playback"
+        tested=$(python3 tool/linux-stamp.py "$bundle")
+        test "$tested" = "$hashes" || { echo "Bundle changed during release checks" >&2; exit 1; }
+    fi
+    after=$(revision)
+    test "$after" = "$commit" || { echo "Checkout changed during release build" >&2; exit 1; }
+    cp LICENSE tool/SOURCE.txt "$bundle/data/"
+    printf 'revision %s\nrustc %s\n%s\nsha256\n%s\nchecks %s\n' \
+        "$commit" "$RUSTC" "$compiler" "$hashes" "$checks" > "$bundle/../lalia-build.txt"
+    mv -fT -- "$bundle/../lalia-build.txt" "$stamp"
+fi
+echo "Run $bundle/lalia"

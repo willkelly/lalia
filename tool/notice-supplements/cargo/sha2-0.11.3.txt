@@ -1,0 +1,51 @@
+sha2 0.11.3 — MIT for the RustCrypto code
+
+The following Mbed TLS adaptations are under Apache License 2.0.
+See adaptations/LICENSE-APACHE. Both backends are AArch64 only:
+not in the x86_64 build. AArch64 selects them according to CPU support.
+
+The Rust implementations in src/sha256/aarch64_sha2.rs and
+src/sha512/aarch64_sha3.rs adapt the ARM intrinsics to RustCrypto's
+compression interface. Both identify Mbed TLS in the source. The
+following notices are from library/sha256.c and library/sha512.c at
+v3.4.0, a comparison revision, not a claim of an exact donor revision.
+https://github.com/Mbed-TLS/mbedtls/tree/v3.4.0/library
+https://github.com/RustCrypto/hashes/pull/490
+
+/*
+ *  FIPS-180-2 compliant SHA-256 implementation
+ *
+ *  Copyright The Mbed TLS Contributors
+ *  SPDX-License-Identifier: Apache-2.0
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *  not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+/*
+ *  FIPS-180-2 compliant SHA-384/512 implementation
+ *
+ *  Copyright The Mbed TLS Contributors
+ *  SPDX-License-Identifier: Apache-2.0
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *  not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */

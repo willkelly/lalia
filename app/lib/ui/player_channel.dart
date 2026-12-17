@@ -1,0 +1,227 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../core/player_device.dart';
+
+/// The player the runner provides, over the method channel
+/// `lalia/player` and the event channel `lalia/player/events`.
+///
+/// Both carry maps of the standard codec.  A key this side does not
+/// know is ignored, and so is an event it does not know; a value of the
+/// wrong type is refused.  A runner without a player answers nothing,
+/// which is [PlayerFailure.absent].
+class ChannelPlayerDevice implements PlayerDevice {
+  ChannelPlayerDevice({BinaryMessenger? messenger})
+    : _messenger = messenger,
+      _methods = MethodChannel(
+        'lalia/player',
+        const StandardMethodCodec(),
+        messenger,
+      ),
+      _stream = MethodChannel(
+        _eventsName,
+        const StandardMethodCodec(),
+        messenger,
+      );
+
+  static const String _eventsName = 'lalia/player/events';
+  static const MethodCodec _codec = StandardMethodCodec();
+
+  final BinaryMessenger? _messenger;
+  final MethodChannel _methods;
+  final MethodChannel _stream;
+
+  // The room and the host preview share one player at a time. Keep this
+  // preference on the device, separate from any room or playback target.
+  int? _opening;
+  int? _audible;
+  final _sound = ValueNotifier((level: 100, muted: false, failed: false));
+  ValueListenable<({int level, bool muted, bool failed})>? get sound =>
+      _audible == null ? null : _sound;
+
+  Future<void> volume(int level, {required bool muted}) async {
+    final player = _audible;
+    if (player == null) return;
+    final next = (level: level.clamp(0, 100), muted: muted, failed: false);
+    _sound.value = next;
+    try {
+      await _call<void>('volume', {
+        'player': player,
+        'level': next.level,
+        'muted': muted,
+      });
+    } on PlayerFailure {
+      // A late refusal must not undo a later drag or a new player.
+      if (player == _audible && _sound.value == next) {
+        _sound.value = (level: next.level, muted: muted, failed: true);
+      }
+    }
+  }
+
+  BinaryMessenger get _binary =>
+      _messenger ?? ServicesBinding.instance.defaultBinaryMessenger;
+
+  /// The event channel's own protocol (`listen` and `cancel`, and
+  /// envelopes back), spoken here because a runner without a player
+  /// must be a typed answer to `open` and not an error reported from
+  /// inside the framework.
+  late final StreamController<PlayerEvent> _events = StreamController.broadcast(
+    onListen: () {
+      _binary.setMessageHandler(_eventsName, _receive);
+      unawaited(_tell('listen'));
+    },
+    onCancel: () {
+      _binary.setMessageHandler(_eventsName, null);
+      unawaited(_tell('cancel'));
+    },
+  );
+
+  Future<void> _tell(String method) async {
+    try {
+      await _stream.invokeMethod<void>(method);
+    } on MissingPluginException {
+      // No player: `open` says so.
+    } on PlatformException catch (e) {
+      if (_events.hasListener) _events.addError(PlayerFailure(_kind(e.code)));
+    }
+  }
+
+  Future<ByteData?> _receive(ByteData? message) async {
+    if (message == null) {
+      // The runner ended the stream.
+      _events.addError(const PlayerFailure('closed'));
+      return null;
+    }
+    try {
+      final event = decodeEvent(_codec.decodeEnvelope(message));
+      if (event != null) _events.add(event);
+    } on PlatformException catch (e) {
+      _events.addError(PlayerFailure(_kind(e.code)));
+    } on FormatException {
+      _events.addError(const PlayerFailure('unknown'));
+    }
+    return null;
+  }
+
+  @override
+  Stream<PlayerEvent> get events => _events.stream;
+
+  Future<T?> _call<T>(String method, Map<String, Object?> arguments) async {
+    try {
+      return await _methods.invokeMethod<T>(method, arguments);
+    } on MissingPluginException {
+      throw const PlayerFailure(PlayerFailure.absent);
+    } on PlatformException catch (e) {
+      throw PlayerFailure(_kind(e.code));
+    }
+  }
+
+  @override
+  Future<PlayerSurface> open(
+    int player,
+    String path,
+    int revision, {
+    String? stamp,
+  }) async {
+    _opening = player;
+    _audible = null;
+    final answer = await _call<Map<Object?, Object?>>('open', {
+      'player': player,
+      'path': path,
+      'revision': revision,
+      // Absent when the core gave none: the runner takes no null.
+      'stamp': ?stamp,
+    });
+    try {
+      final surface = PlayerSurface(
+        texture: _need<int>(answer, 'texture'),
+        durationMs: _need<int>(answer, 'duration_ms'),
+        width: _need<int>(answer, 'width'),
+        height: _need<int>(answer, 'height'),
+        audio: switch (answer?['audio']) {
+          null => null,
+          final value => _need<String>({'audio': value}, 'audio'),
+        },
+      );
+      if (_opening == player && surface.audio == 'available') {
+        _audible = player;
+        // Restore before the first target can start playback.
+        final sound = _sound.value;
+        if (sound.level != 100 || sound.muted || sound.failed) {
+          await volume(sound.level, muted: sound.muted);
+        }
+      }
+      return surface;
+    } on FormatException {
+      throw const PlayerFailure('unknown');
+    }
+  }
+
+  @override
+  Future<void> target(int player, PlayerTarget target) =>
+      _call<void>('target', {'player': player, ...target.toJson()});
+
+  @override
+  Future<void> close(int player) {
+    if (_opening == player) _opening = null;
+    if (_audible == player) _audible = null;
+    return _call<void>('close', {'player': player});
+  }
+}
+
+/// A failure's code as a kind: the device's own word, never empty.
+String _kind(String code) => code.isEmpty ? 'unknown' : code;
+
+T _need<T>(Map<Object?, Object?>? map, String key) => switch (map?[key]) {
+  final T value => value,
+  final other => throw FormatException('$key is ${other.runtimeType}, not $T'),
+};
+
+const Set<String> _known = {
+  'aligned', 'position', 'stalled', 'resumed', 'ended', 'error', //
+};
+
+/// One event of `lalia/player/events`, or null for one this version does
+/// not know.  Throws [FormatException] on one that is not what it says.
+PlayerEvent? decodeEvent(Object? message) {
+  if (message is! Map<Object?, Object?>) {
+    throw FormatException('event is ${message.runtimeType}, not a map');
+  }
+  final name = _need<String>(message, 'event');
+  if (!_known.contains(name)) {
+    // One a newer runner adds.  Of a player, it is heard as no more
+    // than that the player said something; of none, it is nothing.
+    return switch ((message['player'], message['revision'])) {
+      (final int player, final int revision) => PlayerOther(player, revision),
+      _ => null,
+    };
+  }
+  final player = _need<int>(message, 'player');
+  final revision = _need<int>(message, 'revision');
+  if (name == 'error') {
+    return PlayerBroke(player, revision, _kind(_need<String>(message, 'kind')));
+  }
+  // Every other event says where the player is, and when: `at_us` is
+  // microseconds of the monotonic clock, kept here as milliseconds.
+  final positionMs = _need<int>(message, 'position_ms');
+  final atMs = _need<int>(message, 'at_us') ~/ 1000;
+  final rateMilli = _need<int>(message, 'rate_milli');
+  final playing = _need<bool>(message, 'playing');
+  final make = switch (name) {
+    'aligned' => PlayerAligned.new,
+    'position' => PlayerPosition.new,
+    'stalled' => PlayerStalled.new,
+    'resumed' => PlayerResumed.new,
+    _ => PlayerEnded.new,
+  };
+  return make(
+    player,
+    revision,
+    positionMs: positionMs,
+    atMs: atMs,
+    rateMilli: rateMilli,
+    playing: playing,
+  );
+}

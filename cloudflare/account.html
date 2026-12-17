@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lalia · Account</title>
+<link rel="stylesheet" href="/account/style.css">
+<script type="module" src="/account/client.js"></script>
+<main>
+  <header><strong>Lalia</strong> · Account</header>
+  <p id="status" role="status">Checking your sign-in…</p>
+  <section id="native" hidden>
+    <h1>Sign in to Lalia on this computer</h1>
+    <p>Continue only if you opened this page from Lalia. This computer will be able to send and receive your messages.</p>
+    <button id="native-discord" class="primary">Sign in with Discord</button>
+  </section>
+  <section id="login" hidden>
+    <h1>Sign in to Lalia</h1>
+    <p>First time here? Sign in with Discord. You’ll need the required role in the community server.</p>
+    <p id="recovery-login" hidden>To link recovery, manage a code replacement or catch up an enrolled device, sign in with your own Discord account. Never enter a recovery code in this browser.</p>
+    <button id="discord" class="primary">Continue with Discord</button>
+    <h2>Use a backup sign-in</h2>
+    <p>These work once you’ve added them to your account.</p>
+    <button id="passkey">Use a passkey</button>
+    <button id="google" hidden>Sign in with Google</button>
+    <form id="password-login">
+      <label>Username <input name="username" autocomplete="username" required></label>
+      <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+      <button>Sign in</button>
+    </form>
+    <details id="password-recovery" hidden>
+      <summary>Forgot your password?</summary>
+      <p>You can also sign in with Discord to change your password without waiting for email.</p>
+      <form id="request-reset">
+        <label>Verified account email <input type="email" name="email" autocomplete="email" required></label>
+        <button>Email a reset link</button>
+      </form>
+    </details>
+  </section>
+  <section id="manage" hidden>
+    <h1 id="name"></h1>
+    <p id="identity"></p>
+    <p id="username"></p>
+    <p id="recovery-status" hidden></p>
+    <p id="reauth" role="alert" hidden>Changes require a sign-in within the last 10 minutes. Sign out and sign in again to continue.</p>
+    <button id="sign-out">Sign out</button>
+    <fieldset id="changes">
+      <legend>Manage your account</legend>
+      <form id="device" method="post" action="/register/confirm" hidden>
+        <h2>Connect your device</h2>
+        <p>Compare this endpoint with the one in Lalia. Only continue if you started registration yourself.</p>
+        <code id="endpoint"></code>
+        <input type="hidden" name="ticket">
+        <button class="primary">Get a code for this device</button>
+      </form>
+      <section id="recovery" hidden>
+        <h2>Discord-linked recovery</h2>
+        <p><strong>Never enter a recovery code in this browser.</strong> Only exchange JSON with your own local copy of Lalia. Don’t paste anyone else’s request.</p>
+        <p id="recovery-reauth" hidden>Sign out and sign in again with Discord to link recovery, manage a code replacement or catch up an enrolled device.</p>
+        <nav id="recovery-links" hidden>
+          <a href="#replacement">Replace a lost code</a>
+          <a href="#catch-up">Catch up an enrolled device</a>
+          <a href="#cancellation">Stop a pending code replacement</a>
+        </nav>
+        <fieldset id="signup" hidden>
+          <legend>New account</legend>
+          <p>Link a new network account during sign-up. The recovery service will know which Discord account belongs to it.</p>
+          <p>Get a challenge and paste it into Lalia. Complete the link within 10 minutes of signing in.</p>
+          <button id="get-challenge">Get sign-up challenge</button>
+          <label id="challenge-result" hidden>Public challenge JSON
+            <textarea id="challenge" rows="5" readonly></textarea>
+          </label>
+          <p>Lost the receipt? Sign in with the same Discord account and submit the exact original signed request without getting a new challenge.</p>
+          <form id="enroll" autocomplete="off">
+            <label>Signed sign-up request JSON
+              <textarea id="signup-request" rows="5" spellcheck="false" autocapitalize="off" required></textarea>
+            </label>
+            <label><input id="signup-consent" type="checkbox" required> I created this request in my own Lalia and agree to link my network account to Discord ID <span id="signup-owner"></span>.</label>
+            <button class="primary">Link recovery to Discord</button>
+          </form>
+        </fieldset>
+        <div id="receipt-result" hidden>
+          <p>Paste this receipt into the same Lalia to finish sign-up.</p>
+          <label>Public receipt JSON
+            <textarea id="receipt" rows="6" readonly></textarea>
+          </label>
+        </div>
+        <section id="replacement" hidden>
+          <fieldset id="replacement-controls">
+            <legend>Replace a lost code</legend>
+            <p>Prepare the replacement or final approval in your own Lalia. Keep the new code offline. Paste only the public request here, never the code.</p>
+            <form id="review-replacement" autocomplete="off">
+              <label>Signed replacement request JSON
+                <textarea id="replacement-request" rows="4" spellcheck="false" autocapitalize="off" required></textarea>
+              </label>
+              <button>Review replacement locally</button>
+            </form>
+            <div id="replacement-review" hidden>
+              <p id="replacement-summary"></p>
+              <dl>
+                <dt>Network</dt><dd><code id="replacement-network"></code></dd>
+                <dt>Account</dt><dd><code id="replacement-account"></code></dd>
+                <dt>Initiating device</dt><dd><code id="replacement-device"></code></dd>
+              </dl>
+              <div id="replacement-consent">
+                <p>Compare these IDs with Lalia. Sharing lets the recovery service keep the network pin and signed membership history, including other members’ names, public keys, device changes, encrypted key backups and message header evidence. It checks the status using Discord ID <span id="replacement-owner"></span>.</p>
+                <p>Share only a request you prepared yourself. This step does not approve the replacement.</p>
+                <button id="advance-replacement">Share directory and check status</button>
+              </div>
+              <div id="replacement-confirm" hidden>
+                <p id="replacement-effect"></p>
+                <p>Confirm only if you saved the new code offline. This uses your current Discord sign-in.</p>
+                <button id="apply-replacement" class="primary"></button>
+              </div>
+            </div>
+          </fieldset>
+          <button id="stop-advance" hidden>Stop checking the directory</button>
+          <p id="advance-help" hidden>If this device is behind, <a href="#catch-up">get the saved directory</a> before preparing a fresh request.</p>
+          <div id="replacement-status-result" hidden>
+            <p id="replacement-outcome"></p>
+            <p>Paste this complete signed status into Lalia to verify it and continue there.</p>
+            <label>Signed replacement status JSON
+              <textarea id="replacement-status" rows="6" readonly></textarea>
+            </label>
+          </div>
+        </section>
+        <fieldset id="catch-up" hidden>
+          <legend>Catch up an enrolled device</legend>
+          <p>In Lalia, choose <strong>Replacement alerts → Catch up directory → Copy scope</strong>. From the command line, close chat and run:</p>
+          <code>lalia-peer DIR network replacement-scope</code>
+          <p>Paste only the JSON with the two public IDs, never a recovery code or profile.</p>
+          <form id="review-catch-up" autocomplete="off">
+            <label>Network and account JSON
+              <textarea id="catch-up-scope" rows="4" spellcheck="false" autocapitalize="off" required></textarea>
+            </label>
+            <button>Review IDs locally</button>
+          </form>
+          <div id="catch-up-review" hidden>
+            <p>Nothing sent yet. Compare both IDs with your own Lalia.</p>
+            <dl>
+              <dt>Network (genesis)</dt><dd><code id="catch-up-network"></code></dd>
+              <dt>Account</dt><dd><code id="catch-up-account"></code></dd>
+            </dl>
+            <p>Send these IDs to the recovery service using Discord ID <span id="catch-up-owner"></span>? This brings the network’s membership history, including names, device changes and encrypted key backups, into this browser. It does not approve a replacement.</p>
+            <button id="confirm-catch-up">Send IDs and get saved directory</button>
+          </div>
+          <div id="catch-up-directory-result" hidden>
+            <p>Keep this directory private. Copy the complete JSON and choose <strong>Paste directory</strong> in the same Lalia, then confirm the merge. From the command line, save the JSON in a private file and run:</p>
+            <code>lalia-peer DIR network merge-replacement-view FILE</code>
+            <p>After a successful merge, retry with the same paper code.</p>
+            <label>Saved directory JSON
+              <textarea id="catch-up-directory" rows="6" autocomplete="off" spellcheck="false" readonly></textarea>
+            </label>
+            <button type="reset" form="review-catch-up">Clear directory and IDs</button>
+          </div>
+        </fieldset>
+        <fieldset id="cancellation" hidden>
+          <legend>Stop a pending code replacement</legend>
+          <p>Copy the device-signed cancellation from Replacement alerts in your own Lalia. Review checks the current status without sending the cancellation.</p>
+          <form id="review-cancellation" autocomplete="off">
+            <label>Device-signed cancellation JSON
+              <textarea id="cancel-request" rows="5" spellcheck="false" autocapitalize="off" required></textarea>
+            </label>
+            <button>Review cancellation</button>
+          </form>
+          <div id="cancel-review" hidden>
+            <p>Compare this pending attempt with the alert in Lalia before confirming.</p>
+            <dl>
+              <dt>Attempt</dt><dd id="cancel-attempt"></dd>
+              <dt>Initiating device</dt><dd><code id="cancel-initiator"></code></dd>
+              <dt>Started</dt><dd id="cancel-started"></dd>
+              <dt>Eligible for final approval</dt><dd id="cancel-eligible"></dd>
+              <dt>Attempt binding</dt><dd><code id="cancel-binding"></code></dd>
+              <dt>Cancelling device</dt><dd><code id="cancel-device"></code></dd>
+            </dl>
+            <p>Confirming uses this Discord sign-in (ID <span id="cancel-owner"></span>) to stop this attempt. Your current recovery code stays in use.</p>
+            <button id="confirm-cancellation">Confirm cancellation</button>
+          </div>
+          <div id="cancel-status-result" hidden>
+            <p>Paste the complete signed status into Replacement alerts in Lalia. Confirm there that this attempt is cancelled.</p>
+            <label>Current signed status JSON
+              <textarea id="cancel-status" rows="6" readonly></textarea>
+            </label>
+          </div>
+        </fieldset>
+      </section>
+      <h2>Passkeys</h2>
+      <p id="key-count"></p>
+      <ul id="keys"></ul>
+      <form id="new-passkey">
+        <label>Passkey name (optional) <input name="name" maxlength="80" placeholder="e.g. Work laptop"></label>
+        <button>Add a passkey</button>
+      </form>
+      <section id="google-links" hidden>
+        <h2>Google accounts</h2>
+        <p>Google is a backup sign-in. Your Discord account is always required.</p>
+        <ul id="google-accounts"></ul>
+        <button id="link-google" hidden>Link a Google account</button>
+      </section>
+      <form id="credentials" hidden>
+        <h2>Username and password</h2>
+        <p id="reset-address"></p>
+        <p id="password-effect">Adding password sign-in signs you out of all other browser sessions and cancels pending device codes.</p>
+        <label>Unique username <input name="username" autocomplete="username" required></label>
+        <p>Use 15–128 characters. Avoid common passwords and repeated patterns.</p>
+        <label>New password <input type="password" name="newPassword" autocomplete="new-password" minlength="15" maxlength="128" required></label>
+        <button>Add password sign-in</button>
+      </form>
+      <section id="pending" hidden>
+        <h2>Pending device codes</h2>
+        <p>Cancel any code you did not request. A cancelled code cannot link a device.</p>
+        <ul id="codes"></ul>
+      </section>
+      <h2>Registered endpoints</h2>
+      <p id="endpoint-status">Loading endpoints…</p>
+      <ul id="endpoints"></ul>
+      <h2>Browser sessions</h2>
+      <p id="session-status">Loading browser sessions…</p>
+      <ul id="sessions"></ul>
+      <p>Signing out of all sessions includes this browser. Your registered endpoints stay connected.</p>
+      <button id="sign-out-all">Sign out of all sessions</button>
+    </fieldset>
+  </section>
+  <section id="reset" hidden>
+    <h1>Reset your password</h1>
+    <p>Resetting your password signs you out of all sessions and cancels all pending device codes.</p>
+    <form id="new-password">
+      <p>Use 15–128 characters. Avoid common passwords and repeated patterns.</p>
+      <label>New password <input type="password" name="newPassword" autocomplete="new-password" minlength="15" maxlength="128" required></label>
+      <button class="primary">Save password</button>
+    </form>
+    <a href="/account">Back to sign-in</a>
+  </section>
+  <noscript>Enable JavaScript to manage your Lalia account.</noscript>
+</main>
+</html>

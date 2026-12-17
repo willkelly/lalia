@@ -1,0 +1,4 @@
+# Python >=3.11 (asyncio.TaskGroup and asyncio.timeout)
+# The redirect guard overrides websockets.legacy.client.Connect.handle_redirect.
+# Universal pure Python wheel; do not install a different platform build.
+websockets==15.0.1 --hash=sha256:f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f

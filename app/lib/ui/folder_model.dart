@@ -1,0 +1,797 @@
+part of 'model.dart';
+
+String? _folderRefusal(Snapshot snap) {
+  final error = snap.error ?? snap.errorKind;
+  if (error == null || !RegExp(r'^[a-z_]+$').hasMatch(error)) return error;
+  return switch (error) {
+    'stale_folder' || 'folder_unavailable' =>
+      'That folder is no longer available. Check the device connection.',
+    'stale_review' || 'folder_changed' || 'invalid_page' =>
+      'The folder changed. Check the latest listing and review again.',
+    'folder_busy' => 'Wait for the folder operation to finish or cancel it.',
+    'invalid_path' || 'invalid_folder' =>
+      'Check the folder name and path. Use a full path without links.',
+    'not_trusted' => 'Folder sharing is no longer available here.',
+    'storage' || 'destination_exists' => fileErrorText(error),
+    _ =>
+      'Could not complete the folder operation. Check the folder and try again.',
+  };
+}
+
+String? folderPathProblem(String path, {required bool source}) {
+  if (!source && path.endsWith('/')) {
+    return 'End the path with a new directory name, without a trailing /.';
+  }
+  if (pathProblem(path, folder: source) case final error?) return error;
+  final name = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+  if (!safeLibraryLabel(path) || !validFolderComponent(name.split('/').last)) {
+    return 'Use a visible folder name without control characters.';
+  }
+  return null;
+}
+
+extension SharedFolders on UiState {
+  bool hasFolders(String id) =>
+      (id == generalChannel.id ||
+          core.folders?.publicChannels == true && isNative(id)) &&
+      core.folders != null &&
+      core.networkId != null &&
+      core.localEndpoint != null &&
+      core.filePeer == null &&
+      coreStopped == null &&
+      canAttachIn(id) &&
+      chat(id)?.kind == 'channel' &&
+      chat(id)?.encrypted == true;
+
+  FolderShare? get myFolder => core.folders?.shares[core.localEndpoint];
+
+  // Reopening the directory elsewhere cannot retarget the private review.
+  // Once approved, a root belongs to the network, not the launch channel.
+  String? get _reviewChat {
+    final view = core.folders!;
+    final chat = view.publicChannels
+        ? (myFolder == null ? view.reviewChat : activeChat)
+        : generalChannel.id;
+    return chat != null && hasFolders(chat) ? chat : null;
+  }
+
+  FolderShare? liveFolder(String sender) {
+    final share = core.folders?.shares[sender];
+    return sender == core.localEndpoint || online && share?.online == true
+        ? share
+        : null;
+  }
+
+  FolderShare? retrySource(FolderSubscription follow) {
+    if (core.folders?.supportsSync != true ||
+        core.folders?.canRetry != true ||
+        follow.status != FolderSync.failed ||
+        follow.sender == core.localEndpoint) {
+      return null;
+    }
+    final share = liveFolder(follow.sender);
+    return share?.name == follow.name ? share : null;
+  }
+
+  FolderShare? restoreSource(FolderSubscription follow, {bool folder = false}) {
+    final supported = folder
+        ? core.folders?.canRestoreFolder == true
+        : core.folders?.canRestore == true && follow.removed != null;
+    if (!supported ||
+        follow.status != FolderSync.current ||
+        follow.sender == core.localEndpoint) {
+      return null;
+    }
+    final share = liveFolder(follow.sender);
+    return share?.name == follow.name ? share : null;
+  }
+
+  Iterable<FolderShare> get liveFolders => core.folders!.shares.values.where(
+    (share) => liveFolder(share.sender) != null,
+  );
+
+  String? folderNotice(String id) {
+    if (!hasFolders(id)) return null;
+    final view = core.folders!;
+    if (view.busy) return 'Scanning shared folder';
+    if (view.problem != null) return 'Shared folder needs attention';
+    if (view.review != null) return 'Review folder changes';
+    if (view.save != null) return 'Downloading folder';
+    if (view.follows.any((f) => f.status == FolderSync.failed)) {
+      return 'Folder sync failed';
+    }
+    if (view.follows.any((f) => f.status == FolderSync.syncing)) {
+      return 'Syncing folders';
+    }
+    if (view.saved != null) return 'Download complete';
+    return null;
+  }
+
+  String? folderRevision(FileRow f) =>
+      f.folder ? core.folders?.shares[f.sender]?.revision : null;
+
+  /// Do not weaken the signed post join for ordinary General offers.
+  /// A folder card is independently addressed by its sender and file ID.
+  FileRow? folderFile(FileKey key) {
+    if (key.chat != generalChannel.id || !hasFolders(key.chat)) return null;
+    final view = core.folders!;
+    final share = liveFolder(key.sender);
+    if (share == null) return null;
+    FileRow? card;
+    for (final row in core.files ?? const <FileRow>[]) {
+      if (!row.sameKey(key.chat, key.sender, key.id)) continue;
+      if (card != null ||
+          !row.folder ||
+          row.postId != null ||
+          row.recipient != key.chat ||
+          row.outgoing != (key.sender == core.localEndpoint) ||
+          !isEndpointId(row.id) ||
+          !validFolderComponent(row.filename)) {
+        return null;
+      }
+      card = row;
+    }
+    if (card == null) return null;
+    final page = view.page;
+    if (page != null &&
+        page.sender == key.sender &&
+        page.revision == share.revision) {
+      for (final entry in page.entries) {
+        if (entry.id == key.id) {
+          return entry.size == card.blob.size &&
+                  entry.path.split('/').last == card.filename
+              ? card
+              : null;
+        }
+      }
+    }
+    // Transfers and saved copies can outlive the selected page.
+    return card.folderDownload ? card : null;
+  }
+}
+
+extension FolderTransfer on FileRow {
+  bool get folderDownload =>
+      folder &&
+      !outgoing &&
+      const {
+        'waiting',
+        'fetching',
+        'verifying',
+        'publishing',
+        'cached',
+        'failed',
+      }.contains(download);
+}
+
+enum FolderPanel {
+  home,
+  choose,
+  scan,
+  review,
+  stop,
+  rebind,
+  browse,
+  destination,
+  save,
+  downloads,
+}
+
+const removedPageSize = 5;
+
+extension Removals on FolderSubscription {
+  (String, String, String) get _key => (sender, name, prefix);
+
+  int get removedCount => removedFolders.length + (removed?.length ?? 0);
+
+  bool get canRestoreAll =>
+      removed?.where((file) => file.available).skip(1).isNotEmpty ?? false;
+}
+
+class FolderDialog extends Dialog {
+  FolderDialog(
+    this.panel, {
+    this.path = '',
+    this.target,
+    this.rebind,
+    this.replacementEmpty,
+    this.autoPublish = false,
+    this.directory,
+    this.offset = 0,
+    this.parent,
+    this.removedOffsets = const {},
+  });
+  final FolderPanel panel;
+  final String path;
+  final FolderShare? target;
+  final FolderRebind? rebind;
+  final bool? replacementEmpty;
+  final bool autoPublish;
+  final FolderEntry? directory;
+  String get prefix => directory?.path ?? '';
+  final int offset;
+  final Map<(String, String, String), int> removedOffsets;
+
+  int removedOffset(FolderSubscription follow) {
+    final start = removedOffsets[follow._key] ?? 0;
+    return start < follow.removedCount ? start : 0;
+  }
+
+  // Folders come first, even when none of their files are currently offered.
+  Iterable<String> removedFolderPage(FolderSubscription follow) =>
+      follow.removedFolders.skip(removedOffset(follow)).take(removedPageSize);
+
+  Iterable<FolderRemoval> removedFilePage(FolderSubscription follow) {
+    final start = removedOffset(follow) - follow.removedFolders.length;
+    return (follow.removed ?? const [])
+        .skip(start < 0 ? 0 : start)
+        .take(removedPageSize - removedFolderPage(follow).length);
+  }
+
+  /// Remember the page on which each directory was opened.
+  final FolderDialog? parent;
+
+  FolderDialog _withShare(FolderShare share) => FolderDialog(
+    FolderPanel.browse,
+    target: share,
+    directory: directory,
+    offset: offset,
+    parent: parent?._withShare(share),
+  );
+
+  FolderPage? pageIn(FolderView view) {
+    final page = view.page;
+    return panel == FolderPanel.browse &&
+            page != null &&
+            page.sender == target!.sender &&
+            page.revision == target!.revision &&
+            page.prefix == prefix &&
+            page.offset == offset &&
+            page.total <= (directory?.count ?? target!.count)
+        ? page
+        : null;
+  }
+
+  @override
+  Map<String, Object?> toJson() => {'dialog': 'folders', 'panel': panel.name};
+}
+
+sealed class FolderEvent extends UiEvent {
+  const FolderEvent();
+}
+
+/// Enter from a public channel's header, attachment picker or shared files.
+class ShowFolders extends FolderEvent {
+  const ShowFolders([this.from]) : choose = false, chat = null;
+  const ShowFolders.header(this.chat, {this.choose = false}) : from = null;
+  final Dialog? from;
+  final String? chat;
+  final bool choose;
+}
+
+class FolderPath extends FolderEvent {
+  const FolderPath(this.path);
+  final String path;
+}
+
+class FolderNavigate extends FolderEvent {
+  const FolderNavigate(this.dialog, this.panel);
+  final FolderDialog dialog;
+  final FolderPanel panel;
+}
+
+class FolderReviewChoice extends FolderEvent {
+  const FolderReviewChoice(this.dialog, this.enabled);
+  final FolderDialog dialog;
+  final bool enabled;
+}
+
+class FolderReviewReplacement extends FolderEvent {
+  const FolderReviewReplacement(this.dialog, this.view, this.follow);
+  final FolderDialog dialog;
+  final FolderView view;
+  final FolderSubscription follow;
+}
+
+class FolderRemovedPage extends FolderEvent {
+  const FolderRemovedPage(this.dialog, this.follow, this.offset);
+  final FolderDialog dialog;
+  final FolderSubscription follow;
+  final int offset;
+}
+
+/// Bind even an unaddressed cancel or rescan to what was on the screen.
+class FolderAct extends FolderEvent {
+  const FolderAct(this.dialog, this.view, this.action);
+  final FolderDialog dialog;
+  final FolderView view;
+  final FolderAction action;
+}
+
+bool _validOffset(int offset, int total) =>
+    offset >= 0 &&
+    offset % folderPageSize == 0 &&
+    (offset == 0 || offset < total);
+
+FolderDialog? _browseTarget(
+  FolderDialog dialog,
+  FolderView view,
+  FolderShare share,
+  FolderBrowse action,
+) {
+  final prefix = action.prefix;
+  final offset = action.offset;
+  if (prefix == null || !view.supportsSync && prefix.isNotEmpty) return null;
+  if (dialog.panel == FolderPanel.home && prefix.isEmpty && offset == 0) {
+    return FolderDialog(FolderPanel.browse, target: share);
+  }
+  final page = dialog.pageIn(view);
+  if (page == null || dialog.target != share) return null;
+  if (prefix == page.prefix && _validOffset(offset, page.total)) {
+    return FolderDialog(
+      FolderPanel.browse,
+      target: share,
+      directory: dialog.directory,
+      offset: offset,
+      parent: dialog.parent,
+    );
+  }
+  for (final entry in page.entries) {
+    if (offset == 0 && entry.directory && entry.path == prefix) {
+      return FolderDialog(
+        FolderPanel.browse,
+        target: share,
+        directory: entry,
+        parent: dialog,
+      );
+    }
+  }
+  for (var up = dialog.parent; up != null; up = up.parent) {
+    if (up.prefix == prefix && up.offset == offset) return up;
+  }
+  return null;
+}
+
+bool _listedTarget(
+  FolderDialog d,
+  FolderView view,
+  FolderShare share,
+  String prefix, {
+  required bool file,
+}) {
+  if (d.panel == FolderPanel.home) return !file && prefix.isEmpty;
+  final page = d.pageIn(view);
+  return d.target == share &&
+      page != null &&
+      (!file && page.prefix == prefix ||
+          page.entries.any((e) => e.path == prefix && e.directory != file));
+}
+
+// A refreshed snapshot may keep the confirmation open, but never change
+// which local directory or source revision the person is approving.
+bool _currentReplacement(UiState s, FolderDialog dialog) {
+  final action = dialog.rebind!;
+  final follow = s.core.folders!.following(dialog.target!, action.prefix);
+  return follow != null &&
+      follow.path == dialog.path &&
+      follow.replacement == action.replacement &&
+      follow.replacementEmpty == dialog.replacementEmpty &&
+      s.retrySource(follow)?.revision == action.revision;
+}
+
+void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
+  final chat = s.activeChat;
+  if (chat == null || !s.hasFolders(chat) || s.folderSeq != null) {
+    return;
+  }
+  final view = s.core.folders!;
+  final mine = s.myFolder;
+  final autoPublish = view.supportsSync && mine != null && view.autoPublish;
+  final d = s.dialog;
+  final canChoose = mine == null && !view.busy && view.review == null;
+  if (event is ShowFolders) {
+    if (event.chat != null && event.chat != chat ||
+        d != event.from ||
+        !(d == null ||
+            d is FileOfferDialog && d.chat == chat && d.sent == null ||
+            d is FilesDialog && d.chat == chat)) {
+      return;
+    }
+    s.dialog = FolderDialog(
+      (event.choose || d is FileOfferDialog) && canChoose
+          ? FolderPanel.choose
+          : d == null && view.review != null && !view.busy
+          ? FolderPanel.review
+          : FolderPanel.home,
+      autoPublish: autoPublish,
+    );
+    s.folderError = null;
+    return;
+  }
+  if (d is! FolderDialog) return;
+  switch (event) {
+    case ShowFolders():
+      return;
+    case FolderReviewReplacement(
+      :final dialog,
+      view: final seen,
+      :final follow,
+    ):
+      final share = s.retrySource(follow);
+      final token = follow.replacement;
+      if (dialog != d ||
+          d.panel != FolderPanel.home ||
+          seen != view ||
+          !view.follows.contains(follow) ||
+          share == null ||
+          token == null) {
+        return;
+      }
+      s.dialog = FolderDialog(
+        FolderPanel.rebind,
+        target: share,
+        path: follow.path,
+        replacementEmpty: follow.replacementEmpty,
+        rebind: FolderRebind(
+          share.sender,
+          share.revision,
+          follow.prefix,
+          token,
+        ),
+      );
+    case FolderRemovedPage(:final dialog, :final follow, :final offset):
+      if (dialog != d ||
+          d.panel != FolderPanel.home ||
+          !view.follows.contains(follow) ||
+          offset < 0 ||
+          offset % removedPageSize != 0 ||
+          offset >= follow.removedCount) {
+        return;
+      }
+      s.dialog = FolderDialog(
+        FolderPanel.home,
+        removedOffsets: {...d.removedOffsets, follow._key: offset},
+      );
+      return;
+    case FolderReviewChoice(:final dialog, :final enabled):
+      if (!view.supportsSync ||
+          dialog != d ||
+          d.panel != FolderPanel.review ||
+          view.review == null) {
+        return;
+      }
+      s.dialog = FolderDialog(FolderPanel.review, autoPublish: enabled);
+    case FolderPath(:final path):
+      if (d.panel != FolderPanel.destination &&
+          d.panel != FolderPanel.downloads &&
+          !(d.panel == FolderPanel.choose && canChoose)) {
+        return;
+      }
+      s.dialog = FolderDialog(d.panel, path: path, target: d.target);
+    case FolderNavigate(:final dialog, :final panel):
+      if (dialog != d) return;
+      switch (panel) {
+        case FolderPanel.home:
+          break;
+        case FolderPanel.downloads:
+          if (!view.supportsSync || d.panel != FolderPanel.home) return;
+          s.dialog = FolderDialog(panel, path: view.destination ?? '');
+          s.folderError = null;
+          return;
+        case FolderPanel.choose:
+          if (!canChoose) return;
+        case FolderPanel.review:
+          if (view.busy || view.review == null) return;
+        case FolderPanel.stop:
+          if (mine == null || view.busy) return;
+        case FolderPanel.destination || FolderPanel.save:
+          final target = d.target;
+          if (target == null ||
+              target.sender == s.core.localEndpoint ||
+              !target.online ||
+              view.save != null ||
+              s.liveFolder(target.sender) != target) {
+            return;
+          }
+          if (panel == FolderPanel.save &&
+              (d.panel != FolderPanel.destination ||
+                  folderPathProblem(d.path, source: false) != null)) {
+            return;
+          }
+          if (panel == FolderPanel.destination &&
+              !(d.panel == FolderPanel.browse && d.prefix.isEmpty) &&
+              d.panel != FolderPanel.save) {
+            return;
+          }
+          s.dialog = FolderDialog(panel, target: target, path: d.path);
+          s.folderError = null;
+          return;
+        case FolderPanel.scan || FolderPanel.browse || FolderPanel.rebind:
+          return;
+      }
+      s.dialog = FolderDialog(
+        panel,
+        target: panel == FolderPanel.stop ? mine : null,
+        autoPublish: panel == FolderPanel.review && autoPublish,
+      );
+    case FolderAct(:final dialog, view: final seen, :var action):
+      if (dialog != d || view != seen) return;
+      final review = view.review;
+      final target = action is FolderReviewPage || action is FolderConfirm
+          ? s._reviewChat
+          : chat;
+      if (target == null) return;
+      switch (action) {
+        case FolderDownload() ||
+                FolderFollow() ||
+                FolderCheck() ||
+                FolderRestore() ||
+                FolderRestoreSubfolder() ||
+                FolderRetry() ||
+                FolderRebind() ||
+                FolderUnfollow() ||
+                FolderDestination() ||
+                FolderReshare() ||
+                FolderAutoPublish() ||
+                FolderConfirm(autoPublish: true)
+            when !view.supportsSync:
+          return;
+        case FolderChoose(:final path):
+          if (d.panel != FolderPanel.choose ||
+              !canChoose ||
+              path != d.path ||
+              folderPathProblem(path, source: true) != null) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.scan, path: path);
+        case FolderRescan():
+          if (d.panel != FolderPanel.home ||
+              mine == null ||
+              review != null ||
+              view.busy) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.scan);
+        case FolderCancel():
+          if (!view.busy && review == null) return;
+          s.dialog = FolderDialog(FolderPanel.home);
+        case FolderReviewPage(:final id, :final offset):
+          if (d.panel != FolderPanel.review ||
+              view.busy ||
+              review == null ||
+              review.id != id ||
+              !_validOffset(offset, review.total)) {
+            return;
+          }
+        case FolderConfirm(:final id, :final autoPublish):
+          if (d.panel != FolderPanel.review ||
+              view.busy ||
+              review?.id != id ||
+              autoPublish != d.autoPublish) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.home);
+        case FolderStop(:final revision):
+          if (d.panel != FolderPanel.stop ||
+              view.busy ||
+              mine?.revision != revision ||
+              d.target?.revision != revision) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.home);
+        case FolderBrowse(:final sender, :final revision):
+          final share = s.liveFolder(sender);
+          if (share == null || share.revision != revision) return;
+          final next = _browseTarget(d, view, share, action);
+          if (next == null) return;
+          s.dialog = next;
+          if (!view.supportsSync) {
+            // Older cores reject unknown command fields, even an empty prefix.
+            action = FolderBrowse(
+              sender,
+              revision,
+              action.offset,
+              prefix: null,
+            );
+          }
+        case FolderDownload(:final sender, :final revision, :final prefix) ||
+            FolderFollow(:final sender, :final revision, :final prefix):
+          final share = s.liveFolder(sender);
+          if (share == null ||
+              sender == s.core.localEndpoint ||
+              share.revision != revision ||
+              !_listedTarget(
+                d,
+                view,
+                share,
+                prefix,
+                file: action is FolderDownload && action.file,
+              )) {
+            return;
+          }
+          if (action is FolderDownload && view.save != null) return;
+          if (action is FolderFollow &&
+              (share.name == null || view.following(share, prefix) != null)) {
+            return;
+          }
+        case FolderRetry(:final sender, :final revision, :final prefix):
+          final share = view.shares[sender];
+          if (d.panel != FolderPanel.home || share == null) return;
+          final follow = view.following(share, prefix);
+          if (follow == null || s.retrySource(follow)?.revision != revision) {
+            return;
+          }
+        case FolderRebind():
+          if (d.panel != FolderPanel.rebind ||
+              action != d.rebind ||
+              !_currentReplacement(s, d)) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.home);
+        case FolderCheck(:final sender, :final revision, :final prefix) ||
+            FolderRestore(:final sender, :final revision, :final prefix) ||
+            FolderRestoreSubfolder(
+              :final sender,
+              :final revision,
+              :final prefix,
+            ):
+          final share = view.shares[sender];
+          if (d.panel != FolderPanel.home ||
+              share == null ||
+              share.revision != revision) {
+            return;
+          }
+          final follow = view.following(share, prefix);
+          final folder = action is FolderRestoreSubfolder;
+          if (follow == null ||
+              s.restoreSource(follow, folder: folder) == null) {
+            return;
+          }
+          if (action is FolderRestoreSubfolder) {
+            if (!d.removedFolderPage(follow).contains(action.path)) return;
+          } else if (action is FolderRestore) {
+            final path = action.path;
+            if (path == null) {
+              if (!follow.canRestoreAll) return;
+            } else if (!d
+                .removedFilePage(follow)
+                .any((file) => file.path == path && file.available)) {
+              return;
+            }
+          }
+        case FolderUnfollow(:final sender, :final name, :final prefix):
+          if (!view.follows.any(
+            (f) => f.sender == sender && f.name == name && f.prefix == prefix,
+          )) {
+            return;
+          }
+          if (d.panel != FolderPanel.home &&
+              (d.target?.sender != sender ||
+                  d.target?.name != name ||
+                  !_listedTarget(d, view, d.target!, prefix, file: false))) {
+            return;
+          }
+        case FolderDestination(:final path):
+          if (d.panel != FolderPanel.downloads ||
+              d.path != path ||
+              pathProblem(path, folder: true) != null) {
+            return;
+          }
+        case FolderReshare(:final enabled):
+          if (d.panel != FolderPanel.home || view.reshare == enabled) return;
+        case FolderAutoPublish(:final revision, :final enabled):
+          if (d.panel != FolderPanel.home ||
+              mine?.revision != revision ||
+              view.autoPublish == enabled ||
+              enabled && (review != null || view.busy)) {
+            return;
+          }
+        case FolderSave(:final sender, :final revision, :final path):
+          final share = s.liveFolder(sender);
+          if (d.panel != FolderPanel.save ||
+              view.save != null ||
+              sender == s.core.localEndpoint ||
+              share == null ||
+              !share.online ||
+              share != d.target ||
+              share.revision != revision ||
+              path != d.path ||
+              folderPathProblem(path, source: false) != null) {
+            return;
+          }
+          s.dialog = FolderDialog(FolderPanel.home);
+        case FolderCancelSave():
+          if (view.save == null) return;
+          s.dialog = FolderDialog(FolderPanel.home);
+      }
+      s.folderSeq = s.nextSeq;
+      _send(s, effects, Command.folder(target, action));
+  }
+  s.folderError = null;
+}
+
+/// Closing the dialog never answers a review. A fresh snapshot can carry
+/// a review even if no dialog is open, including on the first view.
+void _settleFolders(UiState before, UiState s) {
+  final d = s.dialog;
+  if (d is! FolderDialog) {
+    s.folderError = null;
+    return;
+  }
+  final chat = s.activeChat;
+  if (chat == null ||
+      before.activeChat != chat ||
+      !s.hasFolders(chat) ||
+      s.core.folders?.review != null && s._reviewChat == null) {
+    s.dialog = null;
+    s.folderError = null;
+    return;
+  }
+  final view = s.core.folders!;
+  final review = view.review;
+  final waiting = s.folderSeq != null;
+  switch (d.panel) {
+    case FolderPanel.home:
+      return;
+    case FolderPanel.downloads:
+      if (!view.supportsSync ||
+          before.folderSeq != null && !waiting && s.folderError == null) {
+        s.dialog = FolderDialog(FolderPanel.home);
+      }
+      return;
+    case FolderPanel.choose:
+      if (s.myFolder == null && review == null && !view.busy) return;
+    case FolderPanel.scan:
+      if (waiting || view.busy) return;
+      s.dialog = review != null && s.folderError == null
+          ? FolderDialog(
+              FolderPanel.review,
+              autoPublish:
+                  view.supportsSync && s.myFolder != null && view.autoPublish,
+            )
+          : d.path.isNotEmpty && s.myFolder == null && review == null
+          ? FolderDialog(FolderPanel.choose, path: d.path)
+          : FolderDialog(FolderPanel.home);
+      return;
+    case FolderPanel.review:
+      if (!view.busy &&
+          review != null &&
+          before._reviewChat == s._reviewChat &&
+          before.core.folders?.review?.id == review.id &&
+          before.myFolder?.revision == s.myFolder?.revision) {
+        if (!view.supportsSync && d.autoPublish) {
+          s.dialog = FolderDialog(FolderPanel.review);
+        }
+        return;
+      }
+    case FolderPanel.stop:
+      if (!view.busy &&
+          d.target?.revision == s.myFolder?.revision &&
+          before.core.folders?.review?.id == review?.id) {
+        return;
+      }
+    case FolderPanel.rebind:
+      if (_currentReplacement(s, d)) return;
+    case FolderPanel.browse:
+      final target = d.target!;
+      final share = s.liveFolder(target.sender);
+      // A change to the publisher's review policy need not change the tree.
+      if (share != null &&
+          share.revision == target.revision &&
+          share.name == target.name &&
+          share.count == target.count &&
+          share.bytes == target.bytes &&
+          share.online == target.online &&
+          (view.supportsSync || d.prefix.isEmpty) &&
+          (waiting || d.pageIn(view) != null)) {
+        if (share != target) s.dialog = d._withShare(share);
+        return;
+      }
+    case FolderPanel.destination || FolderPanel.save:
+      final target = d.target!;
+      if (s.liveFolder(target.sender) == target && view.save == null) return;
+  }
+  s.dialog = FolderDialog(FolderPanel.home);
+  s.folderError ??=
+      view.problem ?? 'The folder changed. Check the latest listing.';
+}

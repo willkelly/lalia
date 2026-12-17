@@ -1,0 +1,12 @@
+FreeType: use the FreeType License for the engine; retain separate driver, hash table, zlib and HarfBuzz notices
+0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289  sjn5ckgcy91x91j5v3x7325jny4175ym-freetype-2.13.3.tar.xz
+2e3bbb7d7c5c396368dd0853a790ec29ce5b8647163dde42a0493fb0d6556b2b  freetype-2.13.3/LICENSE.TXT
+08c135755dd589039470f1fdbb400daaabaaa50d0b366d19cebff4d22986baa1  freetype-2.13.3/docs/FTL.TXT
+8d94bb5f174d165b9ddb427330f66df7a100ab11bf388a2dfb2ec9631a80dec3  freetype-2.13.3/include/freetype/freetype.h  565
+92aa10c09827816273eca796497e7c9ebbd8afd3120168d07c993cd2cf1ecd25  freetype-2.13.3/include/freetype/internal/fthash.h  1376
+9eb9395c70e884f61081775892fae5949ad7762461bea5753dc5478b0c080302  freetype-2.13.3/src/autofit/ft-hb.c  1148
+9eb9395c70e884f61081775892fae5949ad7762461bea5753dc5478b0c080302  freetype-2.13.3/src/autofit/ft-hb.h  1148
+180939ebfe3b23a864b4ed529b46fd81a200c6907454f7f99a370674a4f8bff6  freetype-2.13.3/src/base/fthash.c  1367
+7984455e7e5a9faba3797c8bf095fbe10cc846316b7320aff8c58402e22b82fe  freetype-2.13.3/src/bdf/README
+871024b2721f77d335ed79d10a7f90f47a14502cf8f1aa6e9ae7448e06ff7988  freetype-2.13.3/src/gzip/zlib.h  1325
+18d9782898d9eac04476e2f744678137b2a889689ed3e923e052fc396a86f86b  freetype-2.13.3/src/pcf/README

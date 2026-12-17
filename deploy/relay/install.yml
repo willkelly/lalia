@@ -1,0 +1,228 @@
+---
+- name: Validate both relays before changing either VPS
+  hosts: relays
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require the two named hosts and explicit operator inputs
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | sort == ['relay1.wilk.dev', 'relay2.wilk.dev']
+          - relay_binary is string and relay_binary.startswith('/')
+          - relay_sha256 is string and relay_sha256 is match('^[0-9a-f]{64}\Z')
+          - relay_qad | default(true) is boolean
+          - relay_fq | default(false) is boolean
+          - >-
+            not (relay_fq | default(false)) or
+            (relay_fq_interface is defined and relay_fq_interface is string and
+             relay_fq_interface is match('^[a-z][a-z0-9_-]{0,14}\Z') and
+             relay_fq_interface != 'lo')
+          - relay_allowlist is defined and relay_allowlist is relay_endpoint_list
+        quiet: true
+
+    - name: Hash the controller artifact before executing it
+      ansible.builtin.stat:
+        path: "{{ relay_binary }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      register: artifact
+      failed_when: not artifact.stat.isreg | default(false) or artifact.stat.checksum != relay_sha256
+
+    - name: Check the pinned CLI version on the controller
+      ansible.builtin.command:
+        argv: ["{{ relay_binary }}", --version]
+        expand_argument_vars: false
+      delegate_to: localhost
+      check_mode: false
+      changed_when: false
+      register: version
+      failed_when: version.rc != 0 or version.stdout != 'iroh-relay 1.7.0'
+
+    - name: Render exactly the bytes that systemd will verify
+      ansible.builtin.set_fact:
+        relay_toml: "{{ lookup('ansible.builtin.template', 'relay.toml.j2') }}"
+      no_log: true
+
+- name: Install Iroh relay 1.7.0
+  hosts: relays
+  order: sorted
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Require Ubuntu 26.04 with systemd
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '26.04'
+          - ansible_facts.service_mgr == 'systemd'
+
+    - name: Install Ubuntu's Certbot
+      ansible.builtin.apt:
+        name: [certbot, ca-certificates]
+        state: present
+
+    - name: Enable fair queuing on the reviewed egress interface
+      when: relay_fq | default(false)
+      block:
+        - name: Install the queue guard
+          ansible.builtin.copy:
+            src: iroh-relay-fq
+            dest: /usr/local/sbin/iroh-relay-fq
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Apply fair queuing only to a default root
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/iroh-relay-fq, "{{ relay_fq_interface }}"]
+          register: queue
+          changed_when: queue.stdout != ''
+
+        - name: Install the boot-time queue guard
+          ansible.builtin.template:
+            src: iroh-relay-fq.service.j2
+            dest: /etc/systemd/system/iroh-relay-fq.service
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Recheck the queue on each boot
+          ansible.builtin.systemd_service:
+            name: iroh-relay-fq.service
+            daemon_reload: true
+            enabled: true
+          when: not ansible_check_mode
+
+    - name: Obtain the initial Let's Encrypt certificate without an email
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/certbot
+          - certonly
+          - --non-interactive
+          - --agree-tos
+          - --register-unsafely-without-email
+          - --standalone
+          - --preferred-challenges
+          - http-01
+          - --server
+          - https://acme-v02.api.letsencrypt.org/directory
+          - --cert-name
+          - "{{ inventory_hostname }}"
+          - --domains
+          - "{{ inventory_hostname }}"
+        creates: "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
+      register: certificate
+
+    - name: Ensure the Certbot deploy hook directory exists
+      ansible.builtin.file:
+        path: /etc/letsencrypt/renewal-hooks/deploy
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Refresh systemd's read-only TLS credentials on renewal
+      ansible.builtin.copy:
+        dest: /etc/letsencrypt/renewal-hooks/deploy/iroh-relay
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          set -eu
+          if [ "${RENEWED_LINEAGE:-}" = "/etc/letsencrypt/live/{{ inventory_hostname }}" ]; then
+              /usr/bin/systemctl try-restart iroh-relay.service
+          fi
+
+    - name: Enable automatic renewal
+      ansible.builtin.systemd_service:
+        name: certbot.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
+    - name: Install the verified binary
+      ansible.builtin.copy:
+        src: "{{ relay_binary }}"
+        dest: /usr/local/bin/iroh-relay
+        owner: root
+        group: root
+        mode: "0755"
+      register: binary
+
+    - name: Install the private configuration
+      ansible.builtin.copy:
+        content: "{{ relay_toml }}"
+        dest: /etc/iroh-relay.toml
+        owner: root
+        group: root
+        mode: "0600"
+      register: config
+      no_log: true
+      diff: false
+
+    - name: Pin the binary and configuration in the unit
+      ansible.builtin.template:
+        src: iroh-relay.service.j2
+        dest: /etc/systemd/system/iroh-relay.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: unit
+
+    # A previous run may have stopped after writing the files but before
+    # restarting. Remember the unit revision only after the TLS health check.
+    - name: Check the last applied revision
+      ansible.builtin.stat:
+        path: /etc/iroh-relay.applied
+        checksum_algorithm: sha256
+      register: applied
+
+    - name: Activate changes once and enable on boot
+      vars:
+        pending: >-
+          {{ unit.changed or binary.changed or config.changed or certificate.changed or
+             applied.stat.checksum | default('') != unit.checksum | hash('sha256') }}
+      ansible.builtin.systemd_service:
+        name: iroh-relay.service
+        enabled: true
+        daemon_reload: "{{ pending }}"
+        state: "{{ 'restarted' if pending else 'started' }}"
+      when: not ansible_check_mode
+
+    - name: Require a healthy relay before advancing
+      when: not ansible_check_mode
+      block:
+        # Type=exec confirms execve, not that the HTTPS socket is listening.
+        - name: Wait for the local HTTPS listener
+          ansible.builtin.wait_for:
+            host: "::1"
+            port: 443
+            state: started
+
+        - name: Check the public HTTPS endpoint from the controller
+          ansible.builtin.uri:
+            url: "https://{{ inventory_hostname }}/healthz"
+            validate_certs: true
+            follow_redirects: none
+            use_proxy: false
+            use_netrc: false
+            status_code: 200
+          delegate_to: localhost
+          become: false
+          register: relay_health
+
+        - name: Require the expected relay status and version
+          ansible.builtin.assert:
+            that:
+              - relay_health.json.status == 'ok'
+              - relay_health.json.version == '1.7.0'
+
+        - name: Record the applied revision
+          ansible.builtin.copy:
+            content: "{{ unit.checksum }}"
+            dest: /etc/iroh-relay.applied
+            owner: root
+            group: root
+            mode: "0600"

@@ -1,0 +1,32 @@
+util-linux: review the split libraries and the GPL-2.0-or-later helper in libcommon
+03a05d3adf9602ef128f2da05b84b3205ce60c351e5737c0370f74000679ce8a  p9xqah94pf71klh3z4fgi9h24mflxw99-util-linux-2.42.2.tar.xz
+4c2db318192bda62f3f8fcf71488bb5e602ae4385eba281d711b46cc13a40bb3  util-linux-2.42.2/README.licensing
+9b718a9460fed5952466421235bc79eb49d4e9eacc920d7a9dd6285ab8fd6c6d  util-linux-2.42.2/Documentation/licenses/COPYING.BSD-3-Clause
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643  util-linux-2.42.2/Documentation/licenses/COPYING.GPL-2.0-or-later
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  util-linux-2.42.2/Documentation/licenses/COPYING.GPL-3.0-or-later
+dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551  util-linux-2.42.2/Documentation/licenses/COPYING.LGPL-2.1-or-later
+72e49591da6adc10ebcca995e3ea51ece68024f35a63f1976e7678a02b041e50  util-linux-2.42.2/lib/default_shell.c  52
+773c77da41e68465d85e699fff30185dcb02d963ed8d0a9f2ef5106c77c7e48f  util-linux-2.42.2/lib/md5.c  704
+523500c9ce28e089465de42e5a50b5a45b64db50dbe7eb25c2e0add9cce83837  util-linux-2.42.2/lib/randutils.c  340
+60c238e2d3f8da825777f4ea51afebc11166cea3fd4a93e949e67a7463ebe49f  util-linux-2.42.2/lib/sha1.c  465
+f03b01c1251bc3bfee959aea99ed7906a0b08a2ff132d55a1ece18ee573a52a1  util-linux-2.42.2/libblkid/COPYING
+f03b01c1251bc3bfee959aea99ed7906a0b08a2ff132d55a1ece18ee573a52a1  util-linux-2.42.2/libfdisk/COPYING
+d0a359f02d74adc85263c88a1f2e9911e96619fef67067e832ef7936b0606863  util-linux-2.42.2/liblastlog2/COPYING
+5f12c2408a84be40fbff8ad7e281aa4e884fb92ee3f9a61aedf886a9503d3500  util-linux-2.42.2/libmount/COPYING
+f03b01c1251bc3bfee959aea99ed7906a0b08a2ff132d55a1ece18ee573a52a1  util-linux-2.42.2/libsmartcols/COPYING
+47db0792b66dd6025894c7fce39fce9e5304345230f584e167473bca62788d5e  util-linux-2.42.2/libsmartcols/src/filter-parser.c  1533
+5068749ee9c2f2c545af4a4de9fde3c39dc8d90af47cc0b3a42700116f9b7e71  util-linux-2.42.2/libuuid/COPYING
+755affb871a81f5d6905b0be9a1be3852c4e079a290b45c3d2ac9d040522c7e4  util-linux-2.42.2/libuuid/src/uuid.h  1605
+61687bab1c1335b27308804a813253b5d777368d7477236502d47e3719513e9e  util-linux-2.42.2/libuuid/src/uuidP.h  1598
+9e032c118eef32025acaac58a739b103ce71f04009d63f66de545da3b871f25d  util-linux-2.42.2/libuuid/src/clear.c  1582
+521357993c8b9dc89e86920c75fb04ae11c9bc9ba5e1e3e1384209747e462214  util-linux-2.42.2/libuuid/src/compare.c  1694
+c927f9daa9f7383e3e1966b949d3dee33db591a311487c04729759507b584df0  util-linux-2.42.2/libuuid/src/copy.c  1580
+cec46b50cb4759dce813452a14fd0450b9f1ff92e867ccb65f42aa8da201fc11  util-linux-2.42.2/libuuid/src/gen_uuid.c  1616
+1068a98ede39dcfc2ea8e96321a90d490ceab494ec06360d61bcbf57e1983bf2  util-linux-2.42.2/libuuid/src/isnull.c  1609
+1078de5871b4fcfe306ef78834a80166300be15cb23094777f14e43d28be17f7  util-linux-2.42.2/libuuid/src/pack.c  1593
+94074abc99b079b2b59f08166bb6d0a0fe6c8d0abe2523a3bc3c0a821a60b32d  util-linux-2.42.2/libuuid/src/parse.c  1583
+3b43c85a63b2952acdb5e1fad0d59f2c1c1f3e640e3caf31a50be4a60fff8559  util-linux-2.42.2/libuuid/src/predefined.c  1618
+41dff400c19512c1ce4822916158083916228d3cc8877f1cb696a48e45b9e601  util-linux-2.42.2/libuuid/src/unpack.c  1594
+32291508732895361bb1f7ddc1255065cc8bbca4d5031645c730f2b996adb6f3  util-linux-2.42.2/libuuid/src/unparse.c  1596
+b0d09fca5707cc49921505df795baa0cf38226d7979dd5a1886a886afb6e1bdf  util-linux-2.42.2/libuuid/src/uuid_time.c  1728
+aac9e24f2cedb00c027787257228d3644d4722dda518670edcd5cf494e433145  util-linux-2.42.2/libuuid/src/uuidd.h  1589

@@ -1,0 +1,73 @@
+#!/bin/sh
+# Make both artifacts visible together, only after all release gates pass.
+set -eu
+if [ "$#" -ne 6 ]; then
+    echo "Usage: tool/linux-release ORIGINAL.tar.gz MATERIALS OUTPUT/RELEASE SDK LINKED-KIT REVIEWED-LINKS" >&2
+    exit 2
+fi
+parent=$(dirname -- "$3")
+parent=$(realpath -e -- "$parent")
+release=$(basename -- "$3")
+output=$parent/$release
+if [ -e "$output" ] || [ -L "$output" ]; then
+    echo "Output already exists: $output" >&2
+    exit 1
+fi
+
+private=$(mktemp -d -- "$parent/.linux-release.XXXXXXXX")
+trap 'rm -rf -- "$private"' EXIT
+trap 'exit 1' HUP INT TERM
+export TMPDIR="$private/tmp"
+pair=$private/pair
+mkdir -m 700 "$TMPDIR"
+mkdir "$pair"
+
+run_python() {
+    # Reproduction compares compressed bytes. Pin Python and its zlib too.
+    guix time-machine -C channels.scm -- shell --pure --preserve='^TMPDIR$' \
+        python python-pyyaml python-packaging git coreutils tar util-linux \
+        -- python3 "$@"
+}
+
+check_pack() {
+    # One argument runs both userns and proot in separate roots.
+    guix time-machine -C channels.scm -- shell --pure --preserve='^TMPDIR$' \
+        python python-pyyaml python-xlib python-pygobject gobject-introspection glib \
+        bubblewrap xorg-server xdotool setxkbmap dbus at-spi2-core \
+        ffmpeg openssl coreutils tar gzip bash-static git \
+        -- tool/linux-pack-check "$1"
+}
+
+run_python tool/linux-materials-test.py --guix "$(command -v guix)"
+run_python tool/linux-distribution-test.py
+kit=$private/checked-preview.tar.gz
+# Use the same Python and zlib for both downloads. The linked check also
+# needs the builder's Guix (whose channel it checks) and a CA bundle.
+ln -s "$(command -v guix)" "$TMPDIR/guix"
+guix time-machine -C channels.scm -- shell --pure --preserve='^(TMPDIR|CARGO_HOME)$' \
+    -m manifest.scm python python-pyyaml python-packaging git nss-certs xz zstd coreutils tar gzip bash \
+    -- sh -ec '
+        export PATH="$PATH:$TMPDIR"
+        export SSL_CERT_FILE="$GUIX_ENVIRONMENT/etc/ssl/certs/ca-certificates.crt"
+        export GIT_SSL_CAINFO="$SSL_CERT_FILE"
+        exec python3 tool/linux-links.py "$@"
+    ' linux-links "$1" "$4" "$5" "$6" --live --archive "$kit"
+made=$(run_python tool/linux-distribution.py make "$1" "$2" "$pair/$release" \
+    --linked "$kit" --guix "$(command -v guix)")
+check_pack "$1"
+check_pack "$pair/$release.tar.gz"
+verified=$(run_python tool/linux-distribution.py verify "$pair/$release.tar.gz" --guix "$(command -v guix)")
+if [ -z "$made" ] || [ "$verified" != "$made" ]; then
+    echo "The release archives changed during checks" >&2
+    exit 1
+fi
+run_python tool/linux-distribution.py check-rebuild "$1" "$pair/$release.tar.gz" >/dev/null
+
+# On the same filesystem this is a single rename. Some versions of GNU
+# mv -n return success on a collision, leaving the source in place.
+mv -nT -- "$pair" "$output"
+if [ -d "$pair" ]; then
+    echo "Output already exists: $output" >&2
+    exit 1
+fi
+printf '%s\n' "$verified"

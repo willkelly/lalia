@@ -1,0 +1,13 @@
+PulseAudio: review client libraries and D-Bus terms; daemon and modules excluded
+053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5  psxcdkncj24pzq93kzak3bvy99m019wx-pulseaudio-17.0.tar.xz
+c38aee9e3c8c4d5d594ff548a1be05453023016d6286931f6512db215ec1fd42  pulseaudio-17.0/GPL
+a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861  pulseaudio-17.0/LGPL
+2df406a163cff224d58ea5cbe8b65577173d9d52d1f97be909f21203f2db1e80  pulseaudio-17.0/src/modules/echo-cancel/adrian-license.txt
+af2383c384e623ae3feda0897317a633714c188dd8a02aeae2d5cfce01e06500  pulseaudio-17.0/src/modules/reserve-monitor.c  1165
+87d286b51b579fe449eb8e00108e6f04962a7bc5ec706f6f05415c9306e508cb  pulseaudio-17.0/src/modules/reserve-monitor.h  1226
+af2383c384e623ae3feda0897317a633714c188dd8a02aeae2d5cfce01e06500  pulseaudio-17.0/src/modules/reserve.c  1165
+8985a803bc8d11c2a17b676b21347fea679330d546c4d797a00571e780bc9ab5  pulseaudio-17.0/src/modules/reserve.h  1212
+70f0b37e54712965e64de494fc26003ee6bd978718cdbdfe1c32b0f754a1f0b2  pulseaudio-17.0/src/pulsecore/filter/LICENSE.WEBKIT
+4647b6cc906edc577e16b8984357f94adb1439b7abe72afe8d353422cfab7085  pulseaudio-17.0/src/pulsecore/g711.c  1056
+ca97a34e127a3038f92f05fc90d99529fae0a1dec8713e3d0636766e83868d4d  pulseaudio-17.0/src/pulsecore/rtkit.c  1198
+6fd52713d680dce95519ea504f73ca2b74f92d354a51575f963f9ed89233def2  pulseaudio-17.0/src/pulsecore/rtkit.h  1241

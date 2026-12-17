@@ -1,0 +1,579 @@
+"""Private, single-guild collector state. Only REST pages move the cursor.
+
+Send pending() as one backfill page. Pass its original rows to ack() only
+after the receiver accepts them. An uncertain delivery is replayed with
+the same source IDs; the receiver must also upsert by those IDs.
+Acknowledging replaces the payload with timestamps and hashes, or a
+tombstone. A subsequent partial edit may need a fresh REST fetch.
+"""
+
+from contextlib import contextmanager
+from datetime import datetime
+from enum import IntEnum
+from hashlib import sha256
+import json
+import logging
+import os
+from pathlib import Path
+import sqlite3
+import stat
+
+if __package__:
+    from .channels import discord_id as _id, valid_title
+else:
+    from channels import discord_id as _id, valid_title
+
+
+# Leave space for a backfill envelope and line terminator on stdin.
+_PAGE_BYTES = 256 * 1024 - 128
+_PER_CHANNEL = 64
+_MAX_ID = 2**64 - 1
+
+
+class _TitleState(IntEnum):
+    """Values on disk in channel_titles.pending, independent of messages.pending."""
+
+    QUARANTINED = -1
+    STORED = 0
+    QUEUED = 1
+
+
+def _text(value):
+    if not isinstance(value, str):
+        raise ValueError("Invalid message text field")
+    try:
+        value.encode()
+    except UnicodeError:
+        raise ValueError("Invalid message text encoding") from None
+    return value
+
+
+def _number(value):
+    if type(value) is not int or not 0 <= value <= _MAX_ID:
+        raise ValueError("Invalid message number")
+    return value
+
+
+def _bound(value):
+    if type(value) is int:
+        return str(_number(value))
+    return "0" if value == "0" else _id(value)
+
+
+def _time(value):
+    try:
+        result = datetime.fromisoformat(_text(value))
+    except ValueError:
+        raise ValueError("Invalid message timestamp") from None
+    if result.tzinfo is None:
+        raise ValueError("Missing message timezone")
+    return result
+
+
+def _object(value):
+    if not isinstance(value, dict):
+        raise ValueError("Invalid message object")
+    return value
+
+
+def _array(value):
+    if not isinstance(value, list):
+        raise ValueError("Invalid message array")
+    return value
+
+
+def _attachment(raw):
+    item = _object(raw)
+    mime = item.get("content_type")
+    return {
+        "id": _id(item.get("id")),
+        "filename": _text(item.get("filename")),
+        "size": _number(item.get("size")),
+        "content_type": None if mime is None else _text(mime),
+    }
+
+
+def _reaction(raw):
+    item = _object(raw)
+    emoji = _object(item.get("emoji"))
+    name = "" if emoji.get("name") is None else _text(emoji["name"])
+    if emoji.get("id") is not None:
+        name += ":" + _id(emoji["id"])
+    return {"emoji": name, "count": _number(item.get("count"))}
+
+
+def _digest(row):
+    return sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+
+def _receipt(row):
+    if row["deleted"]:
+        return {"deleted": True}
+    # A full-row digest alone cannot distinguish an unversioned metadata
+    # update from a conflicting author or body at the same edit time.
+    return {
+        "timestamp": row["timestamp"],
+        "edited_timestamp": row["edited_timestamp"],
+        "author_hash": sha256(row["author_id"].encode()).hexdigest(),
+        "content_hash": sha256(row["content"].encode()).hexdigest(),
+        # Discord renders the author's current display name even on old
+        # messages. A profile rename isn't a new message observation.
+        "message_hash": _digest({k: v for k, v in row.items() if k != "author_name"}),
+    }
+
+
+def _compact(payload):
+    return json.dumps(_receipt(json.loads(payload)))
+
+
+def _normalize(key, raw, previous, pending):
+    author = _object(raw.get("author", {}))
+    name = author.get("global_name") or author.get("username")
+    if (raw.get("content") is None or raw.get("timestamp") is None
+            or "id" not in author or name is None):
+        return None  # Partial gateway event: fetch by ID.
+
+    # Only a pending revision can supply omitted fields. Never put a local
+    # receipt on the wire.
+    base = previous if pending else {}
+    created = _time(raw["timestamp"])
+    author_id = _id(author["id"])
+    edited = raw.get("edited_timestamp")
+    edit_time = _time(edited) if edited is not None else None
+    content = _text(raw["content"])
+    row = {
+        **key,
+        **base,
+        "author_id": author_id,
+        "author_name": _text(name),
+        "content": content,
+        "timestamp": previous.get("timestamp", raw["timestamp"]),
+        "edited_timestamp": edited,
+        "reference_id": base.get("reference_id"),
+        "type": _number(raw.get("type", base.get("type", 0))),
+        "flags": _number(raw.get("flags", base.get("flags", 0))),
+        "attachments": base.get("attachments", []),
+        "deleted": False,
+    }
+    if "message_reference" in raw:
+        ref = _object(raw["message_reference"]).get("message_id")
+        row["reference_id"] = None if ref is None else _id(ref)
+    if "attachments" in raw:
+        row["attachments"] = [_attachment(a) for a in _array(raw["attachments"])]
+    for field in ("message_count", "member_count"):
+        if field in raw:
+            row[field] = _number(raw[field])
+    if "pinned" in raw:
+        if type(raw["pinned"]) is not bool:
+            raise ValueError("Invalid pinned flag")
+        row["pinned"] = raw["pinned"]
+    if "reactions" in raw:
+        row["reactions"] = [_reaction(r) for r in _array(raw["reactions"])]
+
+    if previous:
+        old = previous["edited_timestamp"]
+        old_time = _time(old) if old is not None else None
+        if edit_time == old_time:
+            row["edited_timestamp"] = old  # Keep equivalent time zones hash-stable.
+            if pending:
+                row["author_name"] = previous["author_name"]
+        receipt = _receipt(previous) if pending else previous
+        current = _receipt(row)
+        if (current["author_hash"] != receipt["author_hash"]
+                or created != _time(previous["timestamp"])):
+            raise ValueError("Conflicting message identity")
+        if old_time and (not edit_time or edit_time < old_time):
+            return previous
+        # Only metadata may change at the same revision.
+        if edit_time == old_time and current["content_hash"] != receipt["content_hash"]:
+            return previous
+        if current == receipt:
+            return previous
+        if not pending and "attachments" not in raw:
+            return None  # Cannot reconstruct omitted attachments from a receipt.
+    return row
+
+
+class _Pending(dict):
+    """Keep the local delivery token out of the JSON record."""
+
+    def __init__(self, sequence, payload):
+        super().__init__(json.loads(payload))
+        self.sequence = sequence
+
+
+class _PendingTitle(_Pending):
+    """Title tokens belong to a separate sequence space from messages."""
+
+
+def _private_database(directory):
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory_info = directory.lstat()
+        if (not stat.S_ISDIR(directory_info.st_mode)
+                or directory_info.st_uid != os.geteuid()
+                or stat.S_IMODE(directory_info.st_mode) != 0o700):
+            raise PermissionError
+        path = directory / "spool.sqlite3"
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        except FileExistsError:
+            pass
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise PermissionError
+        return path, directory_info, info
+    except OSError:
+        raise PermissionError("Cannot open private spool storage") from None
+
+
+def _check_database_location(db, path, directory_info, file_info):
+    """Reject detectable replacement or SQLite canonicalization to another file.
+
+    These path checks do not prove the identity of SQLite's open descriptor:
+    Python's sqlite3 interface does not expose it. The private directory is
+    owned by the dedicated service user, not writable by other users.
+    """
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        main, = (filename for _, name, filename in rows if name == "main")
+        directory = path.parent.lstat()
+        if (main != os.path.realpath(path)
+                or (directory_info.st_dev, directory_info.st_ino)
+                != (directory.st_dev, directory.st_ino)):
+            raise PermissionError
+        file = path.lstat()
+        if ((file_info.st_dev, file_info.st_ino) != (file.st_dev, file.st_ino)
+                or not stat.S_ISDIR(directory.st_mode)
+                or directory.st_uid != os.geteuid()
+                or stat.S_IMODE(directory.st_mode) != 0o700
+                or not stat.S_ISREG(file.st_mode) or file.st_nlink != 1
+                or file.st_uid != os.geteuid() or stat.S_IMODE(file.st_mode) != 0o600):
+            raise PermissionError
+    except (OSError, ValueError):
+        raise PermissionError("Cannot open private spool storage") from None
+
+
+@contextmanager
+def _transaction(db):
+    # Reserve the writer before reading state for a read-modify-write.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
+
+
+class Spool:
+    def __init__(self, directory: Path, guild: str, *, title_channels=()):
+        self._guild = _id(guild)
+        self._title_channels = frozenset(_id(channel) for channel in title_channels)
+        self._prefer_title = False
+        path, directory_info, file_info = _private_database(directory)
+        db = self._db = sqlite3.connect(path)
+        try:
+            _check_database_location(db, path, directory_info, file_info)
+            mode, = db.execute("PRAGMA journal_mode = DELETE").fetchone()
+            if mode != "delete":
+                raise sqlite3.OperationalError("Cannot enable spool rollback journal")
+            db.execute("PRAGMA synchronous = EXTRA")
+            db.execute("PRAGMA secure_delete = ON")
+            db.create_function("compact", 1, _compact)
+            with _transaction(db):
+                db.execute("CREATE TABLE IF NOT EXISTS binding (guild TEXT NOT NULL)")
+                binding = db.execute("SELECT guild FROM binding").fetchone()
+                if binding is None:
+                    db.execute("INSERT INTO binding VALUES (?)", (guild,))
+                elif binding != (guild,):
+                    raise ValueError("Spool belongs to another guild")
+                if self._title_channels:
+                    db.execute("""
+                        CREATE TABLE IF NOT EXISTS channel_titles (
+                            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                            channel TEXT UNIQUE NOT NULL, seen_ms INTEGER NOT NULL,
+                            payload TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 1
+                        )
+                    """)
+                    db.execute("""
+                        CREATE INDEX IF NOT EXISTS title_outbox ON channel_titles(sequence)
+                        WHERE pending = 1
+                    """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS cursors (
+                        channel TEXT PRIMARY KEY, last_id TEXT NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS sweeps (
+                        channel TEXT PRIMARY KEY, next_high TEXT NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS messages (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        channel TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        payload TEXT NOT NULL,
+                        pending INTEGER NOT NULL DEFAULT 1,
+                        deleted INTEGER NOT NULL,
+                        UNIQUE (channel, message)
+                    )
+                """)
+                if "deleted" not in {col[1] for col in db.execute("PRAGMA table_info(messages)")}:
+                    # Older spools kept whole acknowledged records. Compact
+                    # them atomically without changing any delivery tokens.
+                    db.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+                    db.execute("""
+                        UPDATE messages SET deleted = json_extract(payload, '$.deleted'),
+                            payload = CASE WHEN pending THEN payload ELSE compact(payload) END
+                    """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS outbox ON messages(sequence)
+                    WHERE pending = 1
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS delivery ON messages(channel, length(message), message)
+                    WHERE pending = 1
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS live ON messages(channel, length(message), message)
+                    WHERE deleted = 0
+                """)
+        except BaseException:
+            db.close()
+            raise
+
+    def cursor(self, channel: str) -> str:
+        row = self._db.execute(
+            "SELECT last_id FROM cursors WHERE channel = ?", (_id(channel),)
+        ).fetchone()
+        return row[0] if row else "0"
+
+    def watermark(self) -> int:
+        """All subsequent inserts and revisions get strictly higher sequences."""
+        return self._db.execute("SELECT coalesce(max(sequence), 0) FROM messages").fetchone()[0]
+
+    def sweep_high(self, channel: str) -> int:
+        """Inclusive upper bound of the next descending reconciliation batch."""
+        row = self._db.execute(
+            "SELECT next_high FROM sweeps WHERE channel = ?", (_id(channel),)
+        ).fetchone()
+        return int(_id(row[0])) if row else _MAX_ID
+
+    def known_page(self, channel: str, low: int | str, high: int | str,
+                   limit: int) -> list[tuple[str, int]]:
+        """Newest live IDs and revisions in an inclusive numeric interval."""
+        _id(channel)
+        _number(limit)
+        low, high = _bound(low), _bound(high)
+        # A tuple comparison on (length(message), message) can scan the whole
+        # channel on each page. Seek within each decimal width in the live
+        # index, including for snowflakes above SQLite's signed integer range.
+        rows = []
+        for width in range(len(high), len(low) - 1, -1):
+            rows.extend(self._db.execute("""
+                SELECT message, sequence FROM messages WHERE channel = ? AND deleted = 0
+                    AND length(message) = ? AND message BETWEEN ? AND ?
+                ORDER BY message DESC LIMIT ?
+            """, (channel, width, low if width == len(low) else "",
+                  high if width == len(high) else "9" * width, limit - len(rows))))
+            if len(rows) == limit:
+                break
+        return rows
+
+    def _store(self, channel, message_id, raw, through=None):
+        key = {"guild_id": self._guild, "channel_id": channel, "message_id": message_id}
+        if raw is not None:
+            if (_id(raw.get("guild_id", self._guild)) != self._guild
+                    or _id(raw.get("channel_id", channel)) != channel):
+                raise ValueError("Message belongs to another source")
+        payload, pending, sequence = self._db.execute(
+            "SELECT payload, pending, sequence FROM messages WHERE channel = ? AND message = ?",
+            (channel, message_id),
+        ).fetchone() or (None, False, None)
+        # A newer local observation wins over an outstanding REST read,
+        # even for metadata updates with identical Discord edit times.
+        if through is not None:
+            if sequence is None and raw is None:
+                return True  # Never infer a deletion of an unknown message.
+            if sequence is not None and sequence > through:
+                return True
+        previous = json.loads(payload) if payload is not None else {}
+        if previous.get("deleted"):
+            return True
+        row = ({**key, "deleted": True} if raw is None
+               else _normalize(key, raw, previous, pending))
+        if row is None:
+            return False
+        if row != previous:
+            if (raw is not None and not pending and "row_hash" in previous
+                    and _digest(row) == previous["row_hash"]):
+                # Older receipts hashed the name and metadata together.
+                # Upgrade exact replays without touching the delivery token.
+                # A mismatch could be a real change, e.g. an attachment.
+                self._db.execute(
+                    "UPDATE messages SET payload = ? WHERE sequence = ?",
+                    (json.dumps(_receipt(row)), sequence),
+                )
+                return True
+            payload = json.dumps(row)
+            if len(payload) + 2 > _PAGE_BYTES:
+                raise ValueError("Message exceeds delivery page size")
+            # REPLACE allocates a fresh sequence even for an A -> B -> A edit.
+            self._db.execute("""
+                INSERT OR REPLACE INTO messages(channel, message, payload, deleted)
+                VALUES (?, ?, ?, ?)
+            """, (channel, message_id, payload, row["deleted"]))
+        return True
+
+    def catch_up(self, channel: str, messages: list[dict], advance: bool = True,
+                 through: int | None = None):
+        """Commit a REST page. Only contiguous forward pages move the cursor."""
+        _id(channel)
+        page = sorted(_array(messages), key=lambda m: int(_id(_object(m).get("id"))))
+        with _transaction(self._db):
+            for msg in page:
+                if not self._store(channel, msg["id"], msg, through):
+                    raise ValueError("Incomplete REST message")
+            if advance and page and int(page[-1]["id"]) > int(self.cursor(channel)):
+                self._db.execute(
+                    "INSERT OR REPLACE INTO cursors VALUES (?, ?)",
+                    (channel, page[-1]["id"]),
+                )
+
+    def ingest(self, channel: str, message: dict, through: int | None = None) -> bool:
+        """Return False if the caller must REST-fill this gateway message."""
+        with _transaction(self._db):
+            return self._store(_id(channel), _id(_object(message).get("id")), message, through)
+
+    def delete(self, channel: str, message_ids: list[str]):
+        _id(channel)
+        with _transaction(self._db):
+            for message_id in _array(message_ids):
+                self._store(channel, _id(message_id), None)
+
+    def finish_batch(self, channel: str, high: int | None, deleted: list[str], through: int):
+        """Checkpoint only after all page and probe writes have committed."""
+        _id(channel)
+        with _transaction(self._db):
+            for message_id in _array(deleted):
+                self._store(channel, _id(message_id), None, through)
+            if high is None:
+                self._db.execute("DELETE FROM sweeps WHERE channel = ?", (channel,))
+            else:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO sweeps VALUES (?, ?)", (channel, _id(str(high)))
+                )
+
+    def observe_title(self, channel: str, name: str, observed_ms: int, *, fresh=False) -> bool:
+        """Only a serialized, freshly verified local GET may advance logical time.
+
+        The Gateway selects the first title per connection and subsequent
+        changes. Already timestamped observations retain their original order.
+        """
+        if _id(channel) not in self._title_channels:
+            raise ValueError("Channel outside configured title scope")
+        if type(observed_ms) is not int or not 0 < observed_ms < 2**63:
+            raise ValueError("Invalid title observation time")
+        if not valid_title(name):
+            return False
+        with _transaction(self._db):
+            old = self._db.execute(
+                "SELECT seen_ms, payload, pending FROM channel_titles WHERE channel = ?", (channel,)
+            ).fetchone()
+            if old and _TitleState(old[2]) is _TitleState.QUARANTINED:
+                # Suppress exact replays, but never order a new observation
+                # against a timestamp the writer rejected.
+                rejected = json.loads(old[1])
+                if (observed_ms, name) == (rejected["observed_ms"], rejected["channel_name"]):
+                    return False
+            elif old and fresh:
+                # Persist the smallest correction for clock rollback or two
+                # observations in one millisecond, even across process restarts.
+                observed_ms = max(observed_ms, old[0] + 1)
+                if observed_ms >= 2**63:
+                    raise ValueError("Title observation time exhausted")
+            elif old:
+                previous = json.loads(old[1])["channel_name"]
+                if (observed_ms, name) <= (old[0], previous):
+                    return False
+                if name == previous:
+                    # A duplicate external observation only advances the fence.
+                    self._db.execute("UPDATE channel_titles SET seen_ms = ? WHERE channel = ?",
+                                     (observed_ms, channel))
+                    return False
+            payload = json.dumps({"guild_id": self._guild, "channel_id": channel,
+                                  "observed_ms": observed_ms, "channel_name": name})
+            self._db.execute("""
+                INSERT OR REPLACE INTO channel_titles(channel, seen_ms, payload) VALUES (?, ?, ?)
+            """, (channel, observed_ms, payload))
+            return True
+
+    def _pending_title(self):
+        if self._title_channels:
+            for seq, channel, payload in self._db.execute("""
+                SELECT sequence, channel, payload FROM channel_titles
+                WHERE pending = ? ORDER BY sequence
+            """, (_TitleState.QUEUED,)):
+                # A restart can narrow the configured scope.
+                if channel in self._title_channels:
+                    return [_PendingTitle(seq, payload)]
+        return []
+
+    def pending(self) -> list[dict]:
+        """Alternate message pages and standalone titles while both are pending."""
+        if self._prefer_title and (title := self._pending_title()):
+            return title
+        rows = []
+        remaining = _PAGE_BYTES
+        for seq, payload in self._db.execute("""
+            SELECT sequence, payload FROM messages
+            WHERE pending = 1 AND channel = (
+                SELECT channel FROM messages WHERE pending = 1 ORDER BY sequence LIMIT 1
+            )
+            ORDER BY length(message), message LIMIT ?
+        """, (_PER_CHANNEL,)):
+            # json.dumps defaults to ASCII. Two bytes per record pay for the
+            # array delimiters and comma-space separators, or a newline.
+            remaining -= len(payload) + 2
+            if remaining < 0:
+                break
+            rows.append(_Pending(seq, payload))
+        return rows if rows or self._prefer_title else self._pending_title()
+
+    def _finish_title(self, row, state: _TitleState):
+        with _transaction(self._db):
+            result = self._db.execute("""
+                UPDATE channel_titles SET pending = ?
+                WHERE sequence = ? AND payload = ? AND pending = ?
+            """, (state, row.sequence, json.dumps(row), _TitleState.QUEUED))
+        self._prefer_title = False
+        return result.rowcount
+
+    def refuse_future_title(self, rows: list[dict]) -> bool:
+        """Handle only a standalone title, even if superseded during delivery."""
+        if len(rows) != 1 or not isinstance(rows[0], _PendingTitle):
+            return False
+        if self._finish_title(rows[0], _TitleState.QUARANTINED):
+            logging.getLogger(__name__).warning(
+                "Quarantined a future Discord channel title; check collector and writer clocks. "
+                "Message sync continues.")
+        return True
+
+    def ack(self, rows: list[dict]):
+        """A retry or a stale acknowledgment cannot clear a later revision."""
+        if not all(isinstance(row, _Pending) for row in _array(rows)):
+            raise ValueError("Expected original pending rows")
+        if any(isinstance(row, _PendingTitle) for row in rows):
+            if len(rows) != 1:
+                raise ValueError("Expected a standalone title")
+            self._finish_title(rows[0], _TitleState.STORED)
+            return
+        with _transaction(self._db):
+            self._db.executemany("""
+                UPDATE messages SET pending = 0, payload = compact(payload)
+                WHERE sequence = ? AND payload = ? AND pending = 1
+            """, ((row.sequence, json.dumps(row)) for row in rows))
+        self._prefer_title = bool(self._title_channels)
+
+    def close(self):
+        self._db.close()

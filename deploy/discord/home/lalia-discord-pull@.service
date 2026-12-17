@@ -1,0 +1,17 @@
+[Unit]
+Description=Lalia Discord outbox pull (%i)
+After=lalia-discord-writer.service
+PartOf=lalia-discord-writer.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+EnvironmentFile=%h/.config/lalia/discord-writer/%i.env
+ExecStart=/usr/bin/python3 -E -s -B %h/.local/share/lalia/discord-writer/writer.py pull %i lalia-outbox@${COLLECTOR_HOST} %h/.config/lalia/discord-writer/%i.key
+Restart=always
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=1min

@@ -1,0 +1,12 @@
+gdk-pixbuf: review loader notices and separate GPL thumbnailer
+69b93e09139b80c0ee661503d60deb5a5874a31772b5184b9cd5462a4100ab68  07wqmir4nlvfhcz28p4nii5b1i7sr02l-gdk-pixbuf-2.44.5.tar.xz
+ce2e755b9c6f9c3f676e2b910b6fc13e6bda07f2001b2eba3234b6e00e79de6e  gdk-pixbuf-2.44.5/gdk-pixbuf/gdk-pixbuf.c  78:1001
+4cca47d3c2d630de957c85402dc6f23db2b602b4f81145a5ad1aabcf0e635327  gdk-pixbuf-2.44.5/gdk-pixbuf/io-xpm.c  76:983,1798:4290
+3ab0aacc2dd6ef93f98ab238759877d37c2ab688bad3dc5c103b7b655052a670  gdk-pixbuf-2.44.5/gdk-pixbuf/io-gif.c  78:1120
+ceacad38d67b00421b85dd8ef9cada62f773fb71881800126f1e47e6e073b70d  gdk-pixbuf-2.44.5/gdk-pixbuf/pixops/pixops.c  872
+5646bae792e3eb90d2dcf2fa60f4a7150d1483783402b3d96d2edf00a3fbdc15  gdk-pixbuf-2.44.5/thumbnailer/gdk-pixbuf-thumbnailer.c  836
+bf9128fb68cfcb77aa8299371b7a68ff395a5f64615a8113013d39fc1148b5ac  gdk-pixbuf-2.44.5/thumbnailer/gnome-thumbnailer-skeleton.c  836
+bf9128fb68cfcb77aa8299371b7a68ff395a5f64615a8113013d39fc1148b5ac  gdk-pixbuf-2.44.5/thumbnailer/gnome-thumbnailer-skeleton.h  836
+
+03a05d3adf9602ef128f2da05b84b3205ce60c351e5737c0370f74000679ce8a  p9xqah94pf71klh3z4fgi9h24mflxw99-util-linux-2.42.2.tar.xz
+8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643  util-linux-2.42.2/Documentation/licenses/COPYING.GPL-2.0-or-later

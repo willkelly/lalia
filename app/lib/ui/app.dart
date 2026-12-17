@@ -1,0 +1,1207 @@
+import 'dart:async';
+import 'dart:math';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart' hide Row, Dialog, Badge;
+import 'package:flutter/material.dart' as m show Row;
+import 'package:flutter/rendering.dart' show RenderMetaData;
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+
+import '../core/links.dart' show noteAt;
+import '../core/network_pairing.dart' show FriendProfile;
+import '../core/open_web.dart'
+    if (dart.library.io) '../core/open_io.dart'
+    show closeWindow;
+import '../core/protocol.dart'
+    show PeerRoute, VoiceLink, generalChannel, safeChannel;
+import 'desktop_files.dart';
+import 'dialogs.dart';
+import 'friend_networks.dart';
+import 'ident.dart';
+import 'key_fence.dart';
+import 'keys.dart';
+import 'members.dart';
+import 'model.dart';
+import 'notes_sync.dart' show Typed;
+import 'pane.dart';
+import 'replacement.dart';
+import 'room.dart';
+import 'scenario.dart';
+import 'sidebar.dart';
+import 'store.dart';
+import 'theme.dart';
+import 'voice.dart';
+
+part 'safe_mode_screen.dart';
+part 'title_bar.dart';
+
+/// Widths from the wireframe: at or below [narrowWidth] only the active
+/// pane shows; at or below [drawerWidth] the sidebar becomes a drawer.
+const double narrowWidth = 955;
+const double drawerWidth = 720;
+
+/// A wider window shows two columns side by side, and one more for each
+/// [columnWidth] of window it has beyond two of them.
+const double columnWidth = 480;
+
+/// The share of the height the watch room takes where it stands above
+/// the chat.
+const double roomShare = 0.5;
+
+/// How far the pointer scrolls sideways to move the strip by a column.
+const double stripNotch = 100;
+
+/// The height of a column's lower edge, where a dragged column is
+/// dropped to be stacked under it (N02).
+const double stackEdge = 96;
+
+/// How many columns a window [width] wide shows side by side.
+int fitFor(double width) =>
+    width <= narrowWidth ? 1 : max(2, width ~/ columnWidth);
+
+class LaliaApp extends StatelessWidget {
+  const LaliaApp({
+    super.key,
+    required this.store,
+    this.passOn = kIsWeb,
+    this.demo = false,
+    this.onOpenSetup,
+    this.onReconnectVoice,
+    this.networks,
+  });
+
+  final Store store;
+  final bool demo;
+  final void Function({required bool showAlerts})? onOpenSetup;
+  final VoidCallback? onReconnectVoice;
+  final FriendNetworks? networks;
+
+  /// Whether what is typed into a composer the keyboard is leaving is
+  /// passed on to the active item's: in a browser, where the keys come
+  /// through the input that has the page's focus.  Elsewhere the
+  /// platform's runner keeps keys in order around a change of focus.
+  final bool passOn;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Lalia',
+    debugShowCheckedModeBanner: false,
+    theme: Lalia.theme(),
+    home: Shell(
+      key: ObjectKey(store),
+      store: store,
+      passOn: passOn,
+      demo: demo,
+      onOpenSetup: onOpenSetup,
+      onReconnectVoice: onReconnectVoice,
+      networks: networks,
+    ),
+  );
+}
+
+/// The window.  It owns what must outlive a pane (each conversation's
+/// text controller and focus node) and turns keys, focus and size into
+/// events; everything else is drawn from [Store.state].
+class Shell extends StatefulWidget {
+  const Shell({
+    super.key,
+    required this.store,
+    required this.passOn,
+    this.demo = false,
+    this.onOpenSetup,
+    this.onReconnectVoice,
+    this.networks,
+  });
+
+  final Store store;
+  final bool passOn;
+  final bool demo;
+  final void Function({required bool showAlerts})? onOpenSetup;
+  final VoidCallback? onReconnectVoice;
+  final FriendNetworks? networks;
+
+  @override
+  State<Shell> createState() => ShellState();
+}
+
+class ShellState extends State<Shell> {
+  final Map<String, DraftController> _controllers = {};
+  final Map<String, FocusNode> _focus = {};
+  // Friends is a workspace, not a modal. Tab must reach the call bar.
+  final _friendsFocus = FocusScopeNode(
+    traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+  );
+  late final AppLifecycleListener _lifecycle;
+
+  Store get store => widget.store;
+  UiState get state => store.state;
+  bool _closingForSetup = false;
+  bool _closeFailed = false;
+  bool _switching = false;
+
+  Future<void> _switchNetwork(FriendProfile target, String recipient) async {
+    final networks = widget.networks!;
+    final source = friendProfile(networks.profiles.profile, state);
+    final dialog = state.dialog;
+    if (_closingForSetup ||
+        source == null ||
+        !state.inFriends ||
+        dialog is! MembersDialog ||
+        dialog.review != null ||
+        dialog.scope != state.memberScope ||
+        !networks.listed.contains(target) ||
+        store.usingMedia) {
+      return;
+    }
+    setState(() => _switching = _closingForSetup = true);
+    try {
+      final closed = await store.requestExit(forSetup: true);
+      if (!mounted) return;
+      if (!closed) {
+        setState(() => _switching = _closingForSetup = false);
+        return;
+      }
+      await networks.switchTo(source, target, recipient, dialog.query);
+    } on Exception {
+      if (mounted) setState(() => _closeFailed = true);
+    }
+  }
+
+  Future<void> _openSetup({bool reconnectVoice = false}) async {
+    final dialog = state.dialog;
+    if (_closingForSetup || dialog is! NetworkSetupDialog) return;
+    if (reconnectVoice &&
+        (dialog.alerts || state.voiceLink != VoiceLink.unavailable)) {
+      return;
+    }
+    setState(() => _closingForSetup = true);
+    try {
+      final closed = await store.requestExit(forSetup: true);
+      if (!mounted) return;
+      if (closed) {
+        if (reconnectVoice) {
+          widget.onReconnectVoice!();
+        } else {
+          widget.onOpenSetup!(showAlerts: dialog.alerts);
+        }
+      } else {
+        setState(() => _closingForSetup = false);
+      }
+    } on Exception {
+      if (mounted) setState(() => _closeFailed = true);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (usesGtk) desktopPaths.setMethodCallHandler(_desktopEvent);
+    store.addListener(_onState);
+    // An early handler, so that a key it takes never also reaches the
+    // focused composer: Enter during a jump must not send.
+    FocusManager.instance.addEarlyKeyEventHandler(_onKey);
+    FocusManager.instance.addListener(_onFocus);
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async =>
+          (!_switching || _closeFailed) &&
+              await store.requestExit(
+                closeWindow: usesGtk ? _closeWindow : null,
+              )
+          ? AppExitResponse.exit
+          : AppExitResponse.cancel,
+      onStateChange: (s) =>
+          store.dispatch(WindowFocusChanged(s == AppLifecycleState.resumed)),
+    );
+    // The listener only reports changes; the window may start unfocused.
+    final lifecycle = SchedulerBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      store.dispatch(const WindowFocusChanged(false));
+    }
+    _onState();
+  }
+
+  Future<void> _closeWindow() => closeWindow(store.core, () async {
+    try {
+      await const OptionalMethodChannel(
+        'lalia/window',
+      ).invokeMethod<void>('drain');
+    } on PlatformException {
+      // Keep the window visible until normal shutdown on an older runner.
+    }
+  });
+
+  @override
+  void deactivate() {
+    // A profile switch mounts the next shell before disposing this one.
+    // Release the window channel before the new shell registers its handler.
+    if (usesGtk) desktopPaths.setMethodCallHandler(null);
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    if (usesGtk) desktopPaths.setMethodCallHandler(_desktopEvent);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _friendsFocus.dispose();
+    FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
+    FocusManager.instance.removeListener(_onFocus);
+    store.removeListener(_onState);
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    for (final f in _focus.values) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _desktopEvent(MethodCall call) async {
+    if (_closingForSetup) return;
+    if (call.method == 'timeZoneChanged') {
+      store.timeZoneChanged();
+      return;
+    }
+    // A window can contain several independent conversations. Target the
+    // pane under the pointer, never a different one with keyboard focus.
+    if (call.method != 'drop') throw MissingPluginException();
+    if (!_onTop || _covered) return;
+    if (call.arguments case [int x, int y, String data]) {
+      final hit = HitTestResult();
+      WidgetsBinding.instance.hitTestInView(
+        hit,
+        Offset(x.toDouble(), y.toDouble()),
+        View.of(context).viewId,
+      );
+      for (final entry in hit.path) {
+        if (entry.target case RenderMetaData(
+          metaData: (fileChat: String chat),
+        )) {
+          reviewFiles(context, store, chat, desktopSelection(data) ?? []);
+          return;
+        }
+      }
+    }
+  }
+
+  DraftController controller(String chat) => _controllers.putIfAbsent(chat, () {
+    // With the draft it already has: one passed on to an item that
+    // has not been on screen yet, say.
+    final c = DraftController();
+    _show(chat, c);
+    c.addListener(() => _onTyped(chat, c));
+    return c;
+  });
+
+  FocusNode focusNode(String chat) =>
+      _focus.putIfAbsent(chat, () {
+          final node = FocusNode(debugLabel: 'compose:$chat');
+          // Whatever is being written in is the active item, however
+          // the keyboard came to it: so that what is typed next, and
+          // Enter, go where the caret is.  The keyboard leads only from
+          // where the state had put it: while it is on its way to an
+          // item the state has just made active, or is given back to
+          // an earlier one by a menu that closes, the state leads.
+          node.addListener(() {
+            if (!node.hasFocus) return;
+            if (chat == _focusTarget) {
+              _arrived = true;
+            } else if (_arrived && _onTop && state.isOpen(chat)) {
+              store.dispatch(FocusItem(chat));
+            }
+          });
+          return node;
+        })
+        // Tab moves within the active pane; a click activates another.
+        ..skipTraversal = chat != state.activeChat;
+
+  void _onTyped(String chat, DraftController c) {
+    final conv = state.conv(chat);
+    final sel = c.selection;
+    if (chat == _leaving) {
+      // The undo stack belongs to the old field, never the new chat.
+      if (c.replaying) {
+        _heard = c.value;
+        return;
+      }
+      _passOn(c.value);
+      return;
+    }
+    if (c.beforePreedit != null && !widget.passOn) {
+      if (conv.awaitingName) store.dispatch(DraftPreedit(chat));
+      return;
+    }
+    final base = sel.isValid ? sel.baseOffset : conv.selBase;
+    final extent = sel.isValid ? sel.extentOffset : conv.selExtent;
+    if (c.text == conv.draft &&
+        base == conv.selBase &&
+        extent == conv.selExtent) {
+      return;
+    }
+    store.dispatch(
+      DraftChanged(chat, c.text, base, extent, replaying: c.replaying),
+    );
+  }
+
+  /// What is typed before the keyboard has followed the active item
+  /// arrives in the composer it is leaving, and is meant for the item
+  /// the person has gone to, however many they went through.  The rule:
+  /// every edit made in the composer being left is made instead in the
+  /// active item's draft, at its caret, as if the keyboard were already
+  /// there, and the draft being left stays as it was.  The platform
+  /// reports the whole text and selection of the input it is attached
+  /// to, so that input is left as the platform has it until the
+  /// keyboard moves, and each report is read against the one before:
+  /// what it put in replaces the selection there, what it deleted
+  /// before the caret or after it is deleted there before or after the
+  /// caret, which first takes back what was passed on.
+  void _passOn(TextEditingValue now) {
+    // What is still being composed is passed on when it is committed.
+    if (now.composing.isValid && !now.composing.isCollapsed) return;
+    final was = _heard;
+    _heard = now;
+    final a = was.text;
+    final b = now.text;
+    final to = state.activeChat;
+    if (a == b || to == null || !state.canCompose(to)) return;
+    final start = was.selection.isValid ? was.selection.start : a.length;
+    final end = was.selection.isValid ? was.selection.end : a.length;
+    // Match outside the old selection and on either side of the new
+    // caret. Between identical characters only the new caret tells
+    // BackSpace from Delete.
+    final at = now.selection.isValid && now.selection.isCollapsed
+        ? now.selection.start
+        : null;
+    final maxHead = min(start, at ?? b.length);
+    var head = 0;
+    while (head < maxHead && a.codeUnitAt(head) == b.codeUnitAt(head)) {
+      head++;
+    }
+    final maxTail = min(a.length - end, b.length - (at ?? head));
+    var tail = 0;
+    while (tail < maxTail &&
+        a.codeUnitAt(a.length - 1 - tail) ==
+            b.codeUnitAt(b.length - 1 - tail)) {
+      tail++;
+    }
+    // Never half of a character that takes two code units.
+    bool high(int at) => b.codeUnitAt(at) & 0xFC00 == 0xD800;
+    if (head > 0 && head < b.length && high(head - 1)) head--;
+    if (tail > 0 && b.length - tail > head && high(b.length - tail - 1)) {
+      tail--;
+    }
+    final put = b.substring(head, b.length - tail);
+    var back = a.substring(head, start).characters.length;
+    var forth = a.substring(end, a.length - tail).characters.length;
+    final note = state.notes[to];
+    final there = state.conv(to);
+    final draft = note?.text ?? there.draft;
+    final base = note?.selBase ?? there.selBase;
+    final extent = note?.selExtent ?? there.selExtent;
+    final from = min(base, extent);
+    final until = max(base, extent);
+    // A key that only deletes deletes the selection here and no more;
+    // a selection deleted there is, with none here, a character deleted.
+    if (put.isEmpty && from != until) {
+      back = forth = 0;
+    } else if (put.isEmpty && back == 0 && forth == 0) {
+      back = 1;
+    }
+    final before = draft
+        .substring(0, from)
+        .characters
+        .skipLast(back)
+        .toString();
+    final after = draft.substring(until).characters.skip(forth);
+    final caret = before.length + put.length;
+    final text = '$before$put$after';
+    store.dispatch(
+      note == null
+          ? DraftChanged(to, text, caret, caret)
+          : NoteInput(to, Typed(text, caret, caret)),
+    );
+  }
+
+  /// Moves the keyboard to [target]'s composer, if that is still where
+  /// it should be, and ends the passing on once it has left the
+  /// composer it was in.
+  void _follow(String target, FocusNode node) {
+    if (!mounted) return;
+    final moving =
+        _focusTarget == target &&
+        _onTop &&
+        !node.hasFocus &&
+        node.context != null &&
+        node.canRequestFocus;
+    // The composer being left shows its own draft again while it still
+    // has the keyboard, so that the platform hears of it.
+    final left = _leaving;
+    if (left != null &&
+        (moving ||
+            left == _focusTarget ||
+            _focus[left]?.hasPrimaryFocus != true)) {
+      _leaving = null;
+      if (noteAt(left) == null) _show(left, controller(left));
+    }
+    if (moving) {
+      node.requestFocus();
+      // Now, not in a microtask: see where this is called from.
+      FocusManager.instance.applyFocusChangesIfNeeded();
+    }
+  }
+
+  /// Makes [c] show what the model has for [chat].
+  void _show(String chat, DraftController c) {
+    final conv = state.conv(chat);
+    // Keep composing through unrelated updates. During a switch let
+    // GTK finish the replacement before sending the draft back to it.
+    final before = c.beforePreedit;
+    if (before != null &&
+        (c.resettingPreedit || (!_covered && state.activeChat == chat)) &&
+        before.text == conv.draft &&
+        before.selection.baseOffset == conv.selBase &&
+        before.selection.extentOffset == conv.selExtent) {
+      return;
+    }
+    // Typing the selected text changes only the selection.
+    if (before != null ||
+        c.text != conv.draft ||
+        c.selection.baseOffset != conv.selBase ||
+        c.selection.extentOffset != conv.selExtent) {
+      c.value = TextEditingValue(
+        text: conv.draft,
+        selection: TextSelection(
+          baseOffset: conv.selBase,
+          extentOffset: conv.selExtent,
+        ),
+      );
+    }
+  }
+
+  /// Brings the controllers and keyboard focus in line with the state.
+  void _onState() {
+    // No button has the keyboard when a dialog or the drawer comes to
+    // cover it.  One that loses it while covered goes on telling the
+    // semantics tree that it cannot take focus after it is uncovered,
+    // and a click on it in a browser then loses what is typed next.
+    final was = _focusTarget;
+    if (_covered && was != null && _onButton) focusNode(was).requestFocus();
+    // Part of a notch turned in one space is not owed to the next.
+    if (state.space != _space) _scrolled = 0;
+    _space = state.space;
+    final chat = state.activeChat;
+    final target = _covered || chat == null ? null : chat;
+    final moved = target != _focusTarget;
+    _focusTarget = target;
+    // Capture the IM's cursor before _show replaces the preview.
+    if (moved) movingKeyboard();
+    for (final e in _controllers.entries) {
+      if (e.key != _leaving) _show(e.key, e.value);
+    }
+    if (moved) _arrived = target != null && focusNode(target).hasFocus;
+    if (target != null && _onTop) {
+      final node = focusNode(target);
+      // Focus follows the active conversation.  Otherwise it is only
+      // brought back from nowhere or from another composer: a button the
+      // person has tabbed to keeps it when, say, a message arrives.
+      final current = FocusManager.instance.primaryFocus;
+      final elsewhere =
+          current != null &&
+          current.context?.widget is! FocusScope &&
+          !_focus.values.contains(current);
+      if (!node.hasFocus && (moved || !elsewhere)) {
+        // Until the keyboard has moved, the composer it is in passes
+        // on what is typed into it.
+        if (widget.passOn && _leaving == null) {
+          for (final e in _focus.entries) {
+            if (e.value.hasPrimaryFocus && e.key != target) {
+              _leaving = e.key;
+              // A note owns its controller. Use what is actually on
+              // screen, which can lag a remote change by one frame.
+              final input = e.value.context
+                  ?.findAncestorWidgetOfExactType<EditableText>();
+              _heard = input?.controller.value ?? controller(e.key).value;
+            }
+          }
+        }
+        // It moves at the start of the next frame, before the frame is
+        // built, and Flutter's focus is changed there and then rather
+        // than in a microtask: a browser stops listening to the old
+        // input when Flutter's focus leaves it and listens to the new
+        // one when the frame's semantics name it, so both must happen
+        // in one frame, or what is typed between two is lost.  This
+        // waits for the frame, however long it takes, not for time.
+        // An input that the frame builds or uncovers takes the keyboard
+        // after it.
+        SchedulerBinding.instance.scheduleFrameCallback(
+          (_) => _follow(target, node),
+        );
+        SchedulerBinding.instance.addPostFrameCallback(
+          (_) => _follow(target, node),
+        );
+        SchedulerBinding.instance.ensureVisualUpdate();
+      }
+    }
+    setState(() {});
+  }
+
+  /// The conversation whose composer should have the keyboard, if any,
+  /// and whether the keyboard has been there since it became that one.
+  String? _focusTarget;
+  bool _arrived = false;
+
+  /// The conversation whose composer the platform is still typing into
+  /// while the keyboard is on its way to the active item's, and what
+  /// the platform last reported for it.
+  String? _leaving;
+  TextEditingValue _heard = TextEditingValue.empty;
+
+  /// The keys that move the keyboard to a button or press it there.
+  static final _focusKeys = {
+    LogicalKeyboardKey.tab,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.space,
+    LogicalKeyboardKey.escape,
+  };
+
+  /// Whether the keyboard is on a button of the window itself, rather
+  /// than in an input, a menu or nowhere.
+  bool get _onButton {
+    final now = FocusManager.instance.primaryFocus?.context;
+    return _focusTarget != null &&
+        _onTop &&
+        now != null &&
+        now.widget is! FocusScope &&
+        now.findAncestorWidgetOfExactType<EditableText>() == null;
+  }
+
+  /// The button a click put the keyboard on, until it is taken back.
+  FocusNode? _clicked;
+
+  /// The person can always type.  A click leaves the keyboard on what
+  /// was clicked only in a browser, where the page's focus goes to the
+  /// button and Flutter's follows it; it is given back to the active
+  /// composer, unless what took it is another input.  Focus that a key
+  /// moved stays where the person put it.
+  void _onFocus() {
+    resetPreedit();
+    if (!_onButton) return;
+    final now = FocusManager.instance.primaryFocus;
+    // A menu the click opened gives the keyboard back to its button
+    // when it closes, whatever closes it.
+    if (now != _clicked &&
+        HardwareKeyboard.instance.logicalKeysPressed.any(_focusKeys.contains)) {
+      _clicked = null;
+      return;
+    }
+    _clicked = now;
+    // After a frame, not at once: a browser listens to the composer
+    // again only when the semantics tree has shown the keyboard leave it.
+    // And from a timer, the only thing sure to run after the timer the
+    // browser's engine started when the composer lost the page's focus
+    // (safeBlur), which moves the page's focus off the composer if it
+    // finds it there; the engine tells nobody when that one has run.
+    // The keyboard is taken back only from where this click left it:
+    // not from where a key or a later click has put it since.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      Timer.run(() {
+        final target = _focusTarget;
+        if (mounted &&
+            target != null &&
+            _clicked == now &&
+            FocusManager.instance.primaryFocus == now &&
+            _onButton) {
+          _clicked = null;
+          focusNode(target).requestFocus();
+        }
+      });
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  /// Whether a dialog or the drawer covers the panes.
+  bool get _covered => state.dialog != null || state.drawerOpen;
+
+  /// Whether this is the topmost route: false under a popup menu, which
+  /// then owns the keyboard.
+  bool get _onTop => _route?.isCurrent ?? true;
+  ModalRoute<Object?>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    // A switch underneath a popup can unmount the button that would
+    // have received focus on dismissal. Finish that pending move now.
+    final target = _focusTarget;
+    if (_onTop && target != null && !_arrived) {
+      final node = focusNode(target);
+      SchedulerBinding.instance.addPostFrameCallback(
+        (_) => _follow(target, node),
+      );
+    }
+  }
+
+  KeyEventResult _onKey(KeyEvent event) {
+    if (_closingForSetup) return KeyEventResult.handled;
+    if (event is KeyUpEvent || !_onTop) return KeyEventResult.ignored;
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      resetPreedit();
+    }
+    final keys = HardwareKeyboard.instance;
+    final e = eventForKey(
+      state,
+      physical: event.physicalKey,
+      logical: event.logicalKey,
+      alt: keys.isAltPressed,
+      control: keys.isControlPressed,
+      meta: keys.isMetaPressed,
+      shift: keys.isShiftPressed,
+    );
+    // Enter on its way from a note to a chat follows the same rules
+    // as Enter between two chat composers, including IME composition.
+    // Closing a clean unavailable note can already have pruned it from
+    // the model while the browser still has its field.
+    final left = _leaving;
+    if (e == null && !_covered && left != null && noteAt(left) != null) {
+      final input = _focus[left]?.context
+          ?.findAncestorWidgetOfExactType<EditableText>();
+      if (input != null) {
+        return Composer.onKey(store, input.controller, event, passOn: true);
+      }
+    }
+    if (e == null) return KeyEventResult.ignored;
+    // A held key acts once, and its repeats go no further either.
+    if (event is KeyDownEvent) store.dispatch(e);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: LayoutBuilder(
+      builder: (context, box) {
+        if (_closingForSetup) {
+          return Center(
+            child: _closeFailed
+                ? Text(
+                    _switching
+                        ? 'Could not switch networks or reopen chat. Restart Lalia.'
+                        : 'Could not close chat cleanly. Restart Lalia in '
+                              'Network setup.',
+                  )
+                : const CircularProgressIndicator(),
+          );
+        }
+        final fit = fitFor(box.maxWidth);
+        final drawer = box.maxWidth <= drawerWidth;
+        // Keep the last readable line and the full reply status at large
+        // accessibility sizes before spending space on the outer gutter.
+        final line = lineHeight * lineScale(context);
+        final inset = EdgeInsets.symmetric(
+          horizontal: box.maxWidth < 6 * line ? 0 : Lalia.gap,
+          vertical: box.maxHeight < 8 * line ? 0 : Lalia.gap,
+        );
+        if (!drawer && state.drawerOpen) {
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            if (mounted) store.dispatch(const DrawerChanged(false));
+          });
+        }
+        final sidebar = Sidebar(
+          store: store,
+          canOpenSetup: widget.onOpenSetup != null,
+        );
+        final friends = state.inFriends;
+        final chats = m.Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Scrolling to a sidebar button must not reorder it among
+            // the log and composer on Shift+Tab.
+            if (!drawer) ...[
+              FocusTraversalGroup(child: sidebar),
+              const SizedBox(width: Lalia.gap),
+            ],
+            Expanded(child: _withRoom(fit, drawer)),
+          ],
+        );
+        final workspace = Stack(
+          children: [
+            // What a dialog or the drawer covers is not offered to
+            // assistive technology, which in a browser means the page.
+            Padding(
+              padding: inset,
+              child: ExcludeSemantics(
+                excluding: _covered && !friends,
+                child: ExcludeFocus(
+                  excluding: _covered && !friends,
+                  child: Column(
+                    children: [
+                      TitleBar(store: store, friends: friends),
+                      Expanded(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ExcludeFocus(
+                              excluding: friends,
+                              child: Offstage(offstage: friends, child: chats),
+                            ),
+                            if (state.dialog case MembersDialog directory
+                                when friends)
+                              _friends(directory),
+                          ],
+                        ),
+                      ),
+                      if (state.core.simulated) ScenarioBar(store: store),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (drawer && state.drawerOpen) ...[
+              Positioned.fill(
+                child: ModalBarrier(
+                  color: Lalia.scrim,
+                  semanticsLabel: 'Close conversations',
+                  onDismiss: () => store.dispatch(const DrawerChanged(false)),
+                ),
+              ),
+              Positioned(
+                left: Lalia.gap,
+                top: Lalia.gap,
+                bottom: Lalia.gap,
+                child: sidebar,
+              ),
+            ],
+            if (state.dialog != null && !friends)
+              DialogLayer(
+                store: store,
+                onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
+                onReconnectVoice: widget.onReconnectVoice == null
+                    ? null
+                    : () => _openSetup(reconnectVoice: true),
+              ),
+          ],
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _NetworkNotices(
+              store: store,
+              demo: widget.demo,
+              reconnectVoice: widget.onReconnectVoice != null,
+              fit: fit,
+              height: box.maxHeight,
+            ),
+            if (state.voice != null || state.voiceError != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: box.maxHeight * .33),
+                child: VoiceBar(store: store),
+              ),
+            // A drawer or dialog hides only what its barrier covers.
+            Expanded(
+              child: Semantics(
+                container: true,
+                explicitChildNodes: true,
+                child: workspace,
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _friends(MembersDialog directory) => FocusScope(
+    node: _friendsFocus,
+    autofocus: true,
+    child: Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 720),
+        padding: const EdgeInsets.all(Lalia.pad),
+        decoration: const BoxDecoration(
+          color: Lalia.dialog,
+          borderRadius: Lalia.tileCorners,
+        ),
+        child: directory.scope != state.memberScope || state.coreStopped != null
+            ? const Text('This network’s directory is unavailable.')
+            : MemberList(
+                state: state,
+                directory: directory,
+                dispatch: store.dispatch,
+                networks: widget.networks,
+                switchNetwork: store.usingMedia ? null : _switchNetwork,
+              ),
+      ),
+    ),
+  );
+
+  /// The strip, and the watch room while its panel is open: as one more
+  /// column beside the chat where two fit, and above the chat where one
+  /// does.  The strip is the same child either way, so no pane is built
+  /// anew when the room comes or goes.
+  Widget _withRoom(int fit, bool drawer) {
+    final open = store.watch.open;
+    final beside = fit > 1;
+    return LayoutBuilder(
+      builder: (context, box) => Flex(
+        direction: beside ? Axis.horizontal : Axis.vertical,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (open && !beside) ...[
+            SizedBox(
+              key: const ValueKey('room'),
+              height: max(0, box.maxHeight - Lalia.gap) * roomShare,
+              child: ClipRRect(
+                borderRadius: Lalia.tileCorners,
+                child: RoomPanel(store: store),
+              ),
+            ),
+            const SizedBox(height: Lalia.gap),
+          ],
+          Expanded(
+            key: const ValueKey('strip'),
+            flex: open && beside ? fit - 1 : 1,
+            child: _strip(open && beside ? fit - 1 : fit, drawer),
+          ),
+          if (open && beside) ...[
+            const SizedBox(width: Lalia.gap),
+            Expanded(
+              key: const ValueKey('room'),
+              child: ClipRRect(
+                borderRadius: Lalia.tileCorners,
+                child: RoomPanel(store: store),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String? get _chatToRestore {
+    if (state.activeItem != null ||
+        state.coreStopped != null ||
+        !_onTop ||
+        _covered ||
+        state.jump != null) {
+      return null;
+    }
+    // Someone may already have tabbed to a choice in the empty window.
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus != null && focus is! FocusScopeNode) return null;
+    return store.initialNetworkChat;
+  }
+
+  Widget _emptyStrip() {
+    // A partial directory may gain the saved chat on a later push.
+    // Recheck after layout in case the person has started choosing.
+    if (_chatToRestore case final chat?) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _chatToRestore == chat) store.dispatch(SelectChat(chat));
+      });
+    }
+    if (state.coreStopped != null || state.chats.isEmpty) {
+      return Center(
+        child: Text(
+          state.coreStopped ??
+              (state.core.networkId == null
+                  ? 'Starting…'
+                  : 'No conversations available.'),
+          style: const TextStyle(color: Lalia.soft),
+        ),
+      );
+    }
+    // In a narrow window there is no pane header to open the sidebar.
+    Widget choice(String label, UiEvent event) => TextButton(
+      onPressed: state.jump == null ? () => store.dispatch(event) : null,
+      child: Text(label, textAlign: TextAlign.center),
+    );
+    final safe = state.hasSafeChannel;
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          children: [
+            if (safe) choice('Open Safe mode', SelectChat(safeChannel.id)),
+            if (!safe || state.chats.length > 1)
+              choice('Find a conversation', const OpenPicker()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The active space: the columns of its strip that fit, side by side
+  /// and equally wide, from where the model has scrolled it to.
+  Widget _strip(int fit, bool drawer) => LayoutBuilder(
+    builder: (context, box) {
+      // This frame's own measurement: after a resize the model hears of
+      // it only once the frame is over.
+      // In lines of the log at the person's text size.
+      final scale = lineScale(context);
+      final chat = state.activeChat;
+      final composing = chat != null && !state.notes.containsKey(chat);
+      final input = composing ? ComposerBar.minimum(context, state) : 0.0;
+      final reason = composing ? ComposerBar.reasonHeight(state, scale) : 0.0;
+      // A strip that is a whole number of lines but for the rounding
+      // of the division still has them all.
+      // A stack's smallest item must still have six lines after
+      // reserving the header and composer touch targets.
+      final unit =
+          lineHeight * scale +
+          extraChrome(context, scale) / (minItemLines + itemChromeLines);
+      final lines = max(
+        0,
+        ((box.maxHeight - input - reason) / unit + 1e-9).floor() -
+            itemChromeLines,
+      );
+      if (fit != state.fit || lines != state.lines) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.dispatch(ViewportChanged(fit: fit, lines: lines));
+        });
+      }
+      if (state.activeItem == null) return _emptyStrip();
+      final columns = state.columnsFor(fit);
+      // Fold only on resize, never as a draft grows. Shrinking the
+      // strip scales all the weighted shares by the same factor. Limit
+      // that shrinkage by the smallest pane in any visible column.
+      final smallest = fit == 1
+          ? lines
+          : columns
+                .map((c) => state.heights(c, lines)?.reduce(min) ?? lines)
+                .reduce(min);
+      final reserved =
+          unit *
+          (lines + itemChromeLines) *
+          (minItemLines + itemChromeLines) /
+          (max(minItemLines, smallest) + itemChromeLines);
+      final minimum = input + reason;
+      // A single log can scroll when the window is short. A visible
+      // stack must keep its six lines per item and its divider positions.
+      final stacked =
+          fit > 1 &&
+          columns.any(
+            (c) => c.items.length > 1 && state.heights(c, lines) != null,
+          );
+      final accessories = composing && !stacked
+          ? ComposerBar.quoteHeight(context, state, chat) +
+                (reason == 0 && state.networkTextCount(chat) != null
+                    ? lineHeight * scale
+                    : 0)
+          : 0.0;
+      final showWork =
+          composing &&
+          !stacked &&
+          (state.conv(chat).commandError != null ||
+              state.fileWork(chat) != null ||
+              state.conv(chat).otherDrafts.isNotEmpty ||
+              state.canTransferIn(chat) && state.attachNotice != null);
+      final logSpace = showWork
+          ? min(reserved, (headerHeight + lineHeight) * scale)
+          : reserved;
+      final maxInput = max(minimum + accessories, box.maxHeight - logSpace);
+      return AtLeast(
+        height: minimum + accessories,
+        alignment: Alignment.bottomCenter,
+        builder: (context, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, extent) =>
+                    _panes(columns, extent, fit, drawer, scale, lines),
+              ),
+            ),
+            if (composing)
+              MetaData(
+                metaData: (fileChat: chat),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxInput),
+                  child: ComposerBar(
+                    key: ValueKey(chat),
+                    store: store,
+                    chat: chat,
+                    passOn: widget.passOn,
+                    controller: controller(chat),
+                    focusNode: focusNode(chat),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+
+  // All panes stay siblings so moving one keeps its log and note editor.
+  Widget _panes(
+    List<Col> columns,
+    BoxConstraints box,
+    int fit,
+    bool drawer,
+    double scale,
+    int lines,
+  ) {
+    final width =
+        (box.maxWidth - (columns.length - 1) * Lalia.gap) / columns.length;
+    double left(int j) => j * (width + Lalia.gap);
+    final unit = box.maxHeight / (lines + itemChromeLines);
+    return Listener(
+      onPointerSignal: _onStripSignal,
+      child: Stack(
+        children: [
+          for (final (j, column) in columns.indexed)
+            ..._column(
+              column,
+              fit == 1 ? null : state.heights(column, lines),
+              Rect.fromLTWH(left(j), 0, width, box.maxHeight),
+              unit,
+              scale,
+              fit > 1,
+              drawer,
+            ),
+          // N02: a column dragged by a header and dropped on another's
+          // lower edge is stacked under it.  Until one is held over it
+          // the edge is empty, and what is under it takes the pointer.
+          if (fit > 1)
+            for (final (j, column) in columns.indexed)
+              Positioned(
+                key: ValueKey(ident('stack-under', column.items.last.chat)),
+                left: left(j),
+                width: width,
+                bottom: 0,
+                height: stackEdge,
+                child: _lowerEdge(column),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _lowerEdge(Col column) {
+    final under = column.items.last.chat;
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) =>
+          column.items.length < maxStack &&
+          column.items.every((item) => item.chat != d.data),
+      onAcceptWithDetails: (d) =>
+          store.dispatch(StackColumn(d.data, under: under)),
+      builder: (context, candidates, _) => candidates.isEmpty
+          ? const SizedBox.expand()
+          : DragLabel('Stack under ${state.labelName(under)}'),
+    );
+  }
+
+  /// How far the pointer has scrolled the strip beyond the columns
+  /// already moved.
+  double _scrolled = 0;
+
+  /// The space [_scrolled] was turned in.
+  int _space = 0;
+
+  /// A wheel turned sideways, or with the key that turns it sideways
+  /// held, scrolls the strip; a log takes only what scrolls it.
+  void _onStripSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final sideways =
+        event.kind == PointerDeviceKind.mouse &&
+        HardwareKeyboard.instance.logicalKeysPressed.any(
+          ScrollConfiguration.of(context).pointerAxisModifiers.contains,
+        );
+    final delta = sideways ? event.scrollDelta.dy : event.scrollDelta.dx;
+    if (delta == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _scrolled += delta;
+      final columns = (_scrolled / stripNotch).truncate();
+      if (columns == 0) return;
+      _scrolled -= columns * stripNotch;
+      store.dispatch(ScrollStrip(columns));
+    });
+  }
+
+  /// A column in [box]: its items one above the other at the [heights]
+  /// the model gives them, [unit] pixels to the line and each with the
+  /// divider above it, or its focused item alone when there are none to
+  /// give.
+  List<Widget> _column(
+    Col column,
+    List<int>? heights,
+    Rect box,
+    double unit,
+    double scale,
+    bool arrange,
+    bool drawer,
+  ) {
+    Widget pane(Item item, Rect at) => Positioned.fromRect(
+      key: ValueKey(ident('item', item.chat)),
+      rect: at,
+      child: MetaData(
+        metaData: (fileChat: item.chat),
+        child: ClipRRect(
+          borderRadius: Lalia.tileCorners,
+          child: PaneView(
+            key: ValueKey(ident('pane', item.chat)),
+            store: store,
+            chat: item.chat,
+            canOpenSetup: widget.onOpenSetup != null,
+            passOn: widget.passOn,
+            passNoteTyping: (value) {
+              if (_leaving != item.chat) return false;
+              _passOn(value);
+              return true;
+            },
+            focusNode: focusNode(item.chat),
+            showMenu: drawer,
+            arrange: arrange,
+            folded: heights == null && column.items.length > 1,
+          ),
+        ),
+      ),
+    );
+    if (heights == null) return [pane(column.item, box)];
+    final children = <Widget>[];
+    var top = box.top;
+    for (final (i, item) in column.items.indexed) {
+      // The lines of its log and those of its own header and padding,
+      // with the divider above it among the latter.
+      final bottom = i == column.items.length - 1
+          ? box.bottom
+          : top + (heights[i] + itemChromeLines) * unit;
+      if (i > 0) {
+        final above = column.items[i - 1].chat;
+        children.add(
+          Positioned(
+            key: ValueKey(ident('divider', above)),
+            left: box.left,
+            top: top,
+            width: box.width,
+            height: StackDivider.height * scale,
+            child: StackDivider(
+              store: store,
+              above: above,
+              below: item.chat,
+              lines: heights[i - 1],
+              linesBelow: heights[i],
+              unit: unit,
+            ),
+          ),
+        );
+        top += StackDivider.height * scale;
+      }
+      children.add(pane(item, Rect.fromLTRB(box.left, top, box.right, bottom)));
+      top = bottom;
+    }
+    return children;
+  }
+}

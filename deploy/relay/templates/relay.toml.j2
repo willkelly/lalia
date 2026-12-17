@@ -1,0 +1,15 @@
+enable_relay = true
+relay_urls = ["https://{{ inventory_hostname }}/"]
+min_protocol_version = "iroh-relay-v3"
+access.allowlist = {{ relay_allowlist | sort | to_json }}
+http_bind_addr = "127.0.0.1:0"
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+enable_quic_addr_discovery = {{ relay_qad | default(true) | to_json }}
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+cert_mode = "Manual"
+manual_cert_path = "/run/credentials/iroh-relay.service/fullchain.pem"
+manual_key_path = "/run/credentials/iroh-relay.service/privkey.pem"

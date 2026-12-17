@@ -1,0 +1,12 @@
+PRoot: review GPLv3 selection, static talloc and glibc, GCC runtime exception and relinking inputs
+checkout  g0g6w42b0ii8pza27bfv68a18sia6xrn-proot-5.4.0-checkout
+1bd5e7b38e55d9763532d57bb4bb88a55cfe8206e57ce347365b77c45a03dff1  AUTHORS
+13a2c0b6598079084c39abb2af8ec44e6800e191564da7f696eb9391188ad963  src/cli/proot.c  854  2cb5a8daea21ca288a1fa9ce1465cd99403f2d3cae2ab84621caf1c4a2775cec
+cfb8b0206cba0850121e77b3f51bcaa9ee8134b984c8be5e2849d1d9308c3a85  src/extension/portmap/portmap.c  42  eb607980f7f40681a2d70690b1c0edcf4e55d64a47adcacbae0980a9317418f0
+
+55e47994018c13743485544e7206780ffbb3c8495e704a99636503e6e77abf59  h724f0m4583z80s8lb4y1mpyy57cp0z6-talloc-2.4.4.tar.gz
+da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768  talloc-2.4.4/LICENSE
+665fce5b1cb7c4b60abcffd7b48bb2d50ffc37ddc56538fcdd6323c971b636c6  talloc-2.4.4/talloc.c  1056
+ccdad1beaf19550e59cf6f48e60d8b1c57e25c7aa82aba710f1fe0f21c3ac533  talloc-2.4.4/talloc.h  38:1025
+3408a0d491ed2c8e167e7e563684fbe868c41425e937193bde718fa590262f53  talloc-2.4.4/lib/replace/replace.c  1028,11286:11351
+cb668c8c738825a4aa16f665c36a32957528afc112e0e8c4ef17b0b8a060b9b7  talloc-2.4.4/lib/replace/replace.h  1045

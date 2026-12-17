@@ -1,0 +1,3 @@
+#!/bin/sh
+# See README.md in this directory.
+exec "$GUIX_ENVIRONMENT/bin/ar" "$@"

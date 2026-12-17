@@ -1,0 +1,2 @@
+# Indexed byte ranges preserve the upstream texts, including mixed line endings.
+*/RUST-NOTICES.txt -text -whitespace
