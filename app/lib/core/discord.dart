@@ -123,6 +123,8 @@ class DiscordImport {
       messageId = _snowflake(_need<String>(row, 'message_id')),
       edited = _need<bool>(row, 'edited'),
       deleted = _need<bool>(row, 'deleted'),
+      unavailable = _opt<bool>(row, 'discord_gap') ?? false,
+      damaged = _opt<bool>(row, 'discord_damaged') ?? false,
       attachments = [
         for (final item in _need<List<Object?>>(row, 'attachments'))
           DiscordAttachment._(_as<Map<String, Object?>>(item)),
@@ -134,7 +136,7 @@ class DiscordImport {
 
   final String guild, channel, messageId;
   final String? authorId, authorName;
-  final bool edited, deleted;
+  final bool edited, deleted, unavailable, damaged;
   final List<DiscordAttachment> attachments;
 
   String get scopedId => 'discord:$guild:$channel:$messageId';
@@ -150,6 +152,18 @@ class DiscordImport {
         row.eventId != null ||
         row.gap != null ||
         row.hasRichContent ||
+        (unavailable || damaged) &&
+            (unavailable && damaged ||
+                edited ||
+                deleted ||
+                row.disputed ||
+                authorId != null ||
+                authorName != null ||
+                attachments.isNotEmpty ||
+                row.text !=
+                    (damaged
+                        ? 'This message is damaged on this device'
+                        : 'Discord message unavailable')) ||
         deleted &&
             (row.text != 'deleted on Discord' || attachments.isNotEmpty)) {
       throw const FormatException('Invalid Discord row');
@@ -167,6 +181,8 @@ class DiscordImport {
     'message_id': messageId,
     'edited': edited,
     'deleted': deleted,
+    if (unavailable) 'discord_gap': true,
+    if (damaged) 'discord_damaged': true,
     'attachments': [for (final a in attachments) a.toJson()],
   };
 }

@@ -1,0 +1,721 @@
+//! Durable audience state. All changes go through the ordinary TxPlan commit.
+mod authority;
+mod charges;
+mod directory;
+mod jobs;
+mod proof;
+mod records;
+mod recovery;
+mod share;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::db::{Connection, Transaction};
+use crate::{CommitError, CoreStore, TxPlan, changes::Changes};
+use anyhow::{Context, Result, ensure};
+use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, NetworkId};
+use lalia_proto::sync::{Hour, Key, Outcome, Session, Set};
+use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::trust::{self, Trust};
+use lalia_proto::wire::{Signatures, SignedEnvelope};
+use minicbor::{Decode, Encode};
+use rusqlite::{OptionalExtension, params};
+
+fn invalid(e: trust::TrustError) -> anyhow::Error {
+    let wire = if let trust::TrustError::Wire(wire) = e {
+        wire
+    } else {
+        lalia_proto::wire::WireError::Decode(format!("invalid record: {e:?}"))
+    };
+    CommitError::Record(wire).into()
+}
+
+pub use directory::Chunk;
+pub use jobs::Work;
+pub use records::Record;
+pub use recovery::{RecoveryCursor, RecoveryPage};
+pub use share::{Confirmation, Need, SharePage};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub records: u64,
+    pub bytes: u64,
+    pub per_event: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            records: 10_000,
+            bytes: 64 * 1024 * 1024,
+            per_event: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub network: NetworkId,
+    pub service: DeviceId,
+    pub local: DeviceId,
+    pub limits: Limits,
+}
+
+/// The node can inspect a staged authority change before attaching key and
+/// access changes. Committing against a different authority is forbidden.
+#[derive(Debug)]
+pub struct Staged {
+    before: Arc<Trust>,
+    after: Arc<Trust>,
+    event: trust::Event,
+    change: trust::Change,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Kind {
+    Entry,
+    Wrap,
+    Seal,
+    Attestation,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Status {
+    Control,
+    Admitted,
+    HeldSeal,
+    Key,
+    Blind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum JobKind {
+    Enumerate,
+    Inclusion,
+    Recount,
+    Recheck,
+    Wraps,
+    Seals,
+    Proof,
+    Share,
+}
+
+macro_rules! stored_enum {
+    ($name:ident: $($case:ident),+) => {
+        impl rusqlite::types::FromSql for $name {
+            fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+                let n = value.as_i64()?;
+                [$(Self::$case),+].into_iter().find(|v| i64::from(*v as u8)==n)
+                    .ok_or(rusqlite::types::FromSqlError::OutOfRange(n))
+            }
+        }
+    }
+}
+stored_enum!(Kind: Entry, Wrap, Seal, Attestation, Left);
+stored_enum!(Status: Control, Admitted, HeldSeal, Key, Blind);
+stored_enum!(JobKind: Enumerate, Inclusion, Recount, Recheck, Wraps, Seals, Proof, Share);
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Leave {
+    pub operation: String,
+    pub action_id: String,
+    pub fingerprint: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Receipt {
+    pub id: EntryHash,
+    pub unconfirmed: u64,
+}
+
+/// Exclusive full-key cursor. The scope depends on the work kind.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Job {
+    pub position: Position,
+    pub partial: Charge,
+    pub proof: Option<Proof>,
+    pub next: Option<Proof>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Position {
+    pub kind: JobKind,
+    pub audience: Option<AudienceId>,
+    pub signer: Option<DeviceId>,
+    pub generation: i64,
+    pub cursor: Vec<u8>,
+}
+
+/// Only a complete Entries-domain walk can issue a proof. The bounds
+/// are implicit in the type; no subrange can be represented.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode)]
+#[cbor(map)]
+pub struct Proof {
+    #[n(0)]
+    pub session: Session,
+    #[n(1)]
+    pub cut: i64,
+    #[n(2)]
+    pub version: u64,
+    #[n(3)]
+    pub body_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct Charge {
+    pub records: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Waiting {
+    pub signer: DeviceId,
+    pub peer: DeviceId,
+    pub observed: i64,
+    pub restart: Option<i64>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Plaintext {
+    KeyMissing,
+    Opened(Vec<u8>),
+    Unavailable,
+}
+
+#[derive(Debug)]
+pub struct Opened {
+    pub id: EntryHash,
+    pub raw_hash: [u8; 32],
+    pub plaintext: Plaintext,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Target {
+    Record(EntryHash),
+    Body,
+}
+
+/// Report the exact bytes encountered. A later report cannot withdraw a
+/// repaired copy or a successor in the same register.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Damaged {
+    pub audience: AudienceId,
+    pub target: Target,
+    pub raw_hash: [u8; 32],
+}
+
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "damaged {:?} in {:?}", self.target, self.audience)
+    }
+}
+impl std::error::Error for Damaged {}
+
+#[derive(Debug, Clone)]
+pub struct KeyBase(Arc<BTreeMap<AudienceId, usize>>);
+
+impl KeyBase {
+    // The book is already decoded at startup and when replaced. Pin the
+    // per-chat totals to that same generation for bounded recovery reads.
+    fn of(book: &lalia_proto::sender_keys::PersistedKeyBook) -> Self {
+        let mut totals = BTreeMap::new();
+        for key in &book.keys {
+            *totals.entry(key.audience_id).or_default() += 1;
+        }
+        Self(Arc::new(totals))
+    }
+}
+
+#[derive(Debug)]
+pub struct Incoming {
+    pub envelope: SignedEnvelope,
+    /// Present for entries only. The installed-key index is checked at commit.
+    pub plaintext: Option<Plaintext>,
+}
+
+#[derive(Debug)]
+pub enum Action {
+    Trust {
+        staged: Staged,
+        origin: Option<Session>,
+        received_ms: i64,
+    },
+    Leave {
+        staged: Staged,
+        request: Leave,
+        received_ms: i64,
+    },
+    Record {
+        audience: AudienceId,
+        records: Vec<Incoming>,
+        origin: Option<Session>,
+        received_ms: i64,
+    },
+    Damage(Damaged),
+    Confirm {
+        audience: AudienceId,
+        reader: DeviceId,
+    },
+    Share {
+        page: SharePage,
+        wraps: Vec<SignedEnvelope>,
+        received_ms: i64,
+    },
+    Page {
+        position: Position,
+        opened: Vec<Opened>,
+        seal: Option<(SignedEnvelope, i64)>,
+    },
+    Credit {
+        session: Session,
+        ids: Vec<EntryHash>,
+    },
+    Complete {
+        session: Session,
+        /// Generation at local start, supplied only on clean Full completion.
+        clean_through: Option<i64>,
+        /// Only for the whole Entries domain without an own refusal.
+        full_cut: Option<i64>,
+    },
+    Restarted {
+        audience: AudienceId,
+        peer: DeviceId,
+        through: i64,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct Effects {
+    /// A successful transaction for one audience can resume its local
+    /// failures. Replays and skipped actions must not cause another attempt.
+    pub committed: Option<AudienceId>,
+    /// One per committed input in order, including any cap refusals.
+    pub outcomes: Vec<Outcome>,
+    /// The membership decision may be unchanged even when Introduce
+    /// restores a dormant body. Losing a body has no witness decision.
+    pub authority: Option<trust::Change>,
+    pub authority_changed: bool,
+    pub included: BTreeSet<AudienceId>,
+    pub ready: BTreeSet<AudienceId>,
+    pub damaged: BTreeSet<AudienceId>,
+    /// The node reads waiting peers back from these audiences under its lock.
+    pub restart: BTreeSet<AudienceId>,
+    pub work: bool,
+    pub leave_receipt: Option<Receipt>,
+    pub confirmation: Option<Confirmation>,
+    /// Reload the committed book before staging further key work.
+    pub key_book_changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Inclusion {
+    pub sequence: i64,
+    pub origin: Option<Session>,
+    pub set: Set,
+    pub key: Key,
+    pub signer: DeviceId,
+}
+
+pub struct Read<'a> {
+    db: &'a Connection,
+    state: &'a State,
+}
+
+#[derive(Clone)]
+pub(crate) struct State {
+    config: Config,
+    trust: Arc<Trust>,
+    keys: KeyBase,
+    policy: Arc<share::Policy>,
+}
+
+fn mode(config: Config) -> Vec<u8> {
+    [
+        b"sync".as_slice(),
+        config.network.as_bytes(),
+        config.service.as_bytes(),
+        config.local.as_bytes(),
+    ]
+    .concat()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncompatibleStore {
+    ModeOrIdentity,
+    MissingRecipient,
+}
+
+impl std::fmt::Display for IncompatibleStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ModeOrIdentity => "incompatible store mode or identity",
+            Self::MissingRecipient => "incompatible sync store: missing sync_records.recipient",
+        })
+    }
+}
+
+impl std::error::Error for IncompatibleStore {}
+
+/// Require a matching identity and winner view before changing journal mode
+/// or running any DDL. Only an empty schema can lack the marker.
+pub(crate) fn check_mode(db: &Connection, config: Config) -> Result<()> {
+    if !db
+        .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+        .exists([])?
+    {
+        return Ok(());
+    }
+    let saved = crate::meta::read::<Vec<u8>>(db, "store_mode")?;
+    let kind: String = db.query_row(
+        "SELECT type FROM sqlite_schema WHERE name='accepted_entries'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        saved == Some(mode(config)) && kind == "view",
+        IncompatibleStore::ModeOrIdentity
+    );
+    ensure!(
+        db.prepare("SELECT 1 FROM pragma_table_info('sync_records') WHERE name='recipient'")?
+            .exists([])?,
+        IncompatibleStore::MissingRecipient
+    );
+    Ok(())
+}
+
+impl crate::Writer {
+    /// Inspect an existing profile under its writer lock. SQLite
+    /// must see committed WAL frames, including after a founder crash.
+    /// The writer checks mode again when it acquires the store.
+    pub fn inspect_sync(&self, config: Config) -> Result<bool> {
+        use rusqlite::OpenFlags;
+        crate::sqlite::check_version()?;
+        let mut db = Connection::new(rusqlite::Connection::open_with_flags(
+            self.path(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?);
+        let tx = db.transaction()?;
+        crate::sqlite::SqliteSettings::expected(true).check_format(tx.raw())?;
+        check_mode(&tx, config)?;
+        // A crash during initial creation can leave an empty database.
+        if !tx
+            .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+            .exists([])?
+        {
+            return Ok(false);
+        }
+        let present = tx
+            .prepare("SELECT 1 FROM meta WHERE k='latest_roster_env'")?
+            .exists([])?;
+        Ok(present)
+    }
+}
+
+impl CoreStore {
+    pub fn sync(&self) -> Result<Read<'_>> {
+        Ok(Read {
+            db: &self.conn,
+            state: &self.sync,
+        })
+    }
+}
+
+impl Read<'_> {
+    pub fn trust(&self) -> &Trust {
+        &self.state.trust
+    }
+    /// Pin the names and device ownership for one page without copying a roster.
+    pub fn shared_trust(&self) -> Arc<Trust> {
+        self.state.trust.clone()
+    }
+    pub fn key_base(&self) -> KeyBase {
+        self.state.key_base()
+    }
+    pub fn installed_count(&self, a: AudienceId) -> usize {
+        self.state.keys.0.get(&a).copied().unwrap_or_default()
+    }
+
+    pub fn generation(&self) -> Result<i64> {
+        crate::meta::GENERATION.read(self.db)
+    }
+}
+
+impl Staged {
+    pub fn trust(&self) -> &Trust {
+        &self.after
+    }
+    pub fn change(&self) -> &trust::Change {
+        &self.change
+    }
+}
+
+pub(crate) struct Projection {
+    pub input: lalia_contract::AcceptedInput,
+    pub feature: FeatureLabel,
+    pub sequence: u64,
+    pub id: EntryHash,
+    pub hour: Hour,
+    pub unavailable: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Pending {
+    pub next: Option<State>,
+    pub entries: Vec<Projection>,
+    pub access: Vec<(AudienceId, bool)>,
+    pub skip: bool,
+    share: BTreeSet<AudienceId>,
+    retire: BTreeSet<AudienceId>,
+    waiting: Option<(AudienceId, BTreeSet<DeviceId>)>,
+    channels_changed: bool,
+}
+
+struct Batch<'a, 'db> {
+    tx: &'a Transaction<'db>,
+    state: State,
+    pending: &'a mut Pending,
+    effects: &'a mut Effects,
+}
+
+impl Batch<'_, '_> {
+    fn read(&self) -> Read<'_> {
+        Read {
+            db: self.tx,
+            state: &self.state,
+        }
+    }
+
+    fn advance(&self) -> Result<i64> {
+        crate::meta::GENERATION.advance(self.tx)
+    }
+}
+
+impl State {
+    pub(crate) fn new(config: Config) -> Self {
+        Self {
+            config,
+            trust: Arc::new(Trust::new(config.network, config.service, config.local)),
+            keys: KeyBase(Arc::default()),
+            policy: Arc::default(),
+        }
+    }
+
+    pub(crate) fn can_write(&self, a: AudienceId, signer: DeviceId) -> bool {
+        signer == self.config.local && self.trust.rights(signer, a).writes
+    }
+
+    pub(crate) fn signatures(&self) -> &Signatures {
+        self.trust.signatures()
+    }
+
+    pub(crate) fn key_base(&self) -> KeyBase {
+        self.keys.clone()
+    }
+
+    pub(crate) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        plan: &TxPlan,
+        changes: &mut Changes,
+        effects: &mut Effects,
+    ) -> Result<Pending> {
+        let mut pending = Pending::default();
+        let mut batch = Batch {
+            tx,
+            state: self.clone(),
+            pending: &mut pending,
+            effects,
+        };
+        batch.execute(plan, changes)?;
+        if !batch.pending.skip {
+            batch.finish_sharing(self, plan.key_book.as_ref())?;
+            if batch.pending.channels_changed
+                || matches!(
+                    batch.effects.authority,
+                    Some(
+                        trust::Change::Roster { .. }
+                            | trust::Change::Dm {
+                                departure_changed: true,
+                                ..
+                            }
+                            | trust::Change::Dm {
+                                availability_changed: true,
+                                ..
+                            }
+                    )
+                )
+                || batch.effects.confirmation == Some(Confirmation::Saved)
+                || batch.effects.leave_receipt.is_some()
+            {
+                changes.channels_changed();
+            }
+            batch.pending.next = Some(batch.state);
+        }
+        Ok(pending)
+    }
+}
+
+impl Batch<'_, '_> {
+    fn execute(&mut self, plan: &TxPlan, changes: &mut Changes) -> Result<()> {
+        if let Some(Action::Leave {
+            staged, request, ..
+        }) = &plan.sync
+            && let Some(receipt) = self.read().receipt(staged.leave_audience()?, request)?
+        {
+            self.effects.leave_receipt = Some(receipt);
+            self.pending.skip = true;
+            return Ok(());
+        }
+        if plan.key_book.is_some()
+            && !plan
+                .key_base
+                .as_ref()
+                .is_some_and(|base| Arc::ptr_eq(&base.0, &self.state.keys.0))
+        {
+            return Err(CommitError::Stale.into());
+        }
+        if let Some(action) = &plan.sync {
+            ensure!(
+                plan.accepted.is_empty() && plan.shared_records.is_empty(),
+                "mixed record sources"
+            );
+            match action {
+                Action::Trust {
+                    staged,
+                    origin,
+                    received_ms,
+                } => self.authority(staged, *origin, *received_ms, None)?,
+                Action::Leave {
+                    staged,
+                    request,
+                    received_ms,
+                } => self.authority(staged, None, *received_ms, Some(request))?,
+                Action::Record {
+                    audience,
+                    records,
+                    origin,
+                    received_ms,
+                } => {
+                    ensure!(
+                        plan.key_book.is_none(),
+                        "install received keys through wrap work"
+                    );
+                    for input in records {
+                        let outcome = self.record(
+                            *audience,
+                            &input.envelope,
+                            input.plaintext.as_ref(),
+                            *origin,
+                            *received_ms,
+                        )?;
+                        self.effects.outcomes.push(outcome);
+                    }
+                }
+                Action::Damage(report) => self.damage(*report, changes)?,
+                Action::Confirm { audience, reader } => {
+                    ensure!(plan.key_book.is_none(), "unexpected confirmation book");
+                    self.confirm(*audience, *reader)?;
+                }
+                Action::Share {
+                    page,
+                    wraps,
+                    received_ms,
+                } => {
+                    ensure!(plan.key_book.is_none(), "unexpected share book");
+                    self.commit_share(page, wraps, *received_ms)?;
+                }
+                Action::Page {
+                    position,
+                    opened,
+                    seal,
+                } => self.page(position, opened, seal.as_ref(), plan, changes)?,
+                Action::Credit { session, ids } => {
+                    if self.reader(*session) {
+                        for &id in ids {
+                            self.credit(session.audience, id, plan.clock_ok, changes)?;
+                        }
+                    }
+                }
+                Action::Complete {
+                    session,
+                    clean_through,
+                    full_cut,
+                } => self.complete(*session, *clean_through, *full_cut)?,
+                Action::Restarted {
+                    audience,
+                    peer,
+                    through,
+                } => {
+                    self.clear_wait(*audience, *peer, *through, false)?;
+                }
+            }
+        }
+        if self.pending.skip {
+            return Ok(());
+        }
+        self.effects.committed = match &plan.sync {
+            Some(Action::Trust { staged, .. } | Action::Leave { staged, .. }) => match staged.event
+            {
+                trust::Event::Roster(_) => None,
+                trust::Event::Introduce { audience, .. }
+                | trust::Event::DmControl { audience, .. }
+                | trust::Event::Damage { audience, .. } => Some(audience),
+            },
+            Some(
+                Action::Record { audience, .. }
+                | Action::Confirm { audience, .. }
+                | Action::Restarted { audience, .. },
+            ) => Some(*audience),
+            Some(Action::Credit { session, .. } | Action::Complete { session, .. }) => {
+                Some(session.audience)
+            }
+            Some(Action::Damage(report)) => Some(report.audience),
+            Some(Action::Page { position, .. }) => position.audience,
+            Some(Action::Share { page, .. }) => page.position.audience,
+            None => plan.accepted.first().map(|(_, input, _)| input.chat),
+        };
+        if !plan.accepted.is_empty() || !plan.shared_records.is_empty() {
+            ensure!(
+                plan.sent_command.is_some() && plan.accepted.len() == 1,
+                "only local commands stage accepted entries"
+            );
+            let (_, input, write) = &plan.accepted[0];
+            ensure!(
+                self.state.can_write(input.chat, input.device)
+                    && write.envelope.signer == input.device,
+                "command permission"
+            );
+            self.command_wraps(input.chat, &write.envelope, plan, input.received_ms)?;
+        }
+        if let Some(book) = &plan.key_book {
+            self.install(book)?;
+        }
+        if let Some((feature, input, write)) = plan.accepted.first() {
+            let plain = Plaintext::Opened(input.payload.clone());
+            self.record(
+                input.chat,
+                &write.envelope,
+                Some(&plain),
+                None,
+                input.received_ms,
+            )?;
+            let p = self
+                .pending
+                .entries
+                .last()
+                .context("local entry not admitted")?;
+            ensure!(
+                p.input.event_id == input.event_id
+                    && p.feature == *feature
+                    && Some(p.hour) == Hour::from_stamp(input.received_ms),
+                "staged command binding"
+            );
+        }
+        Ok(())
+    }
+}

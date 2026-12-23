@@ -45,10 +45,11 @@ def runtime_notices():
         raise SystemExit("Run with guix at the channels.scm commit")
 
     # Match tool/recovery-wasm: the host tools are grafted, the target is not.
-    profile = Path(run("guix", "shell", "--no-substitutes", "-m", "manifest.scm", "lld",
+    profile = Path(run("guix", "shell", "--no-substitutes", "-m", "manifest.scm", "lld", "clang",
                        "--", "printenv", "GUIX_ENVIRONMENT"))
     rustc = (profile / "bin/rustc").resolve(strict=True)
     lld = (profile / "bin/lld").resolve(strict=True)
+    clang = (profile / "bin/clang").resolve(strict=True)
     compiler = store_path([rustc.parents[1]], f"rust-{RUST}")
     linker = store_path([lld.parents[1]], f"lld-{LLD}")
     outputs = run("guix", "build", "--no-substitutes", "--no-grafts", "rust", "-e",
@@ -61,6 +62,7 @@ def runtime_notices():
     metadata = {
         "guixCommit": commit, "target": TARGET, "compiler": str(compiler), "linker": str(linker),
         "rustc": run(rustc, "-vV"), "lld": run(lld, "-flavor", "wasm", "--version"),
+        "clang": str(clang), "clangVersion": run(clang, "--version"),
         "sysroot": str(sysroot), "rustSrc": str(source),
         "libraryLockSHA256": sha256(lock).hexdigest(),
     }

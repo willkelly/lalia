@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { generateKeyPairSync, hash, randomBytes, sign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { codeLifetime, lifetime, Registry, step } from "./registration.mjs";
 import { handle } from "./http.mjs";
 import { throttle, throttleMember } from "./limits.mjs";
-import worker, { Registration } from "./worker.mjs";
+import worker, { Registration, relayAccess } from "./worker.mjs";
 
 const origin = "https://auth.example.org";
 const env = { PUBLIC_ORIGIN: origin };
@@ -108,6 +108,62 @@ function fixture(t) {
   f.finish = (client, code) => f.post("finish", client("finish", { code, issued_at: f.now / 1000 }));
   return f;
 }
+
+test("relay checks the authenticated registration and account again on each handshake", async t => {
+  const f = fixture(t);
+  const client = device();
+  const { endpoint } = client("begin");
+  const token = attempt();
+  const config = { ...env, RELAY_TOKEN_SHA256: hash("sha256", token) };
+  const headers = { "X-Iroh-Endpoint-Id": endpoint, Authorization: `Bearer ${token}` };
+  const ctx = { exports: { Registration: { getByName(name) {
+    assert.equal(name, origin);
+    return { fetch(request) {
+      assert.equal(request.headers.has("Authorization"), false);
+      return f.request(request);
+    } };
+  } } } };
+  const check = async (allowed, init = {}, url = `${origin}/relay-auth`, settings = config) => {
+    const reply = await relayAccess(new Request(url, { method: "POST", headers, ...init }), settings, ctx);
+    assert.equal(reply.status, allowed ? 200 : 403);
+    assert.equal(await reply.text(), String(allowed));
+    assert.equal(reply.headers.get("Cache-Control"), "no-store");
+  };
+  await check(false);
+  const code = await f.code(await f.begin(client));
+  await check(false);
+  await f.finish(client, code);
+  f.restart();
+  await check(true, { headers: { ...headers, "X-Iroh-NodeId": endpoint } });
+  const down = { exports: { Registration: { getByName: () => ({
+    fetch: async () => new Response("unavailable", { status: 503 }),
+  }) } } };
+  const outage = await relayAccess(new Request(`${origin}/relay-auth`, { method: "POST", headers }), config, down);
+  assert.equal(outage.status, 503);
+  assert.equal(await outage.text(), "false");
+  assert.equal(outage.headers.has("X-Lalia-Endpoint"), false);
+  await check(false, { method: "GET" });
+  await check(false, { body: "unexpected" });
+  await check(false, {}, `${origin}/relay-auth?endpoint=${endpoint}`);
+  await check(false, {}, undefined, env);
+  for (const other of [
+    { "X-Iroh-Endpoint-Id": endpoint },
+    { "X-Iroh-NodeId": endpoint, Authorization: headers.Authorization },
+    { ...headers, Authorization: `Bearer ${attempt()}` },
+    { ...headers, "X-Iroh-Endpoint-Id": attempt() },
+    { ...headers, Cookie: "browser" },
+    { ...headers, Origin: origin },
+  ]) await check(false, { headers: other });
+  f.authorize = () => null;
+  await check(false);
+  f.authorize = id => {
+    assert.equal(id, account);
+    assert.ok(f.registry.remove(id, endpoint));
+    return { id };
+  };
+  await check(false);
+  await check(false);
+});
 
 test("two devices retain exactly the identity each confirmed across retries, expiry and restarts", () => {
   const action = fc.record({
@@ -549,6 +605,9 @@ test("auth, account, native recovery and confirmation have independent bursts pe
     await limited(await f.limit("/recovery/device", {}, same), 10);
     await limited(await f.limit("/native/directory", {}, same), 10);
     await limited(await f.limit("/native/device", {}, same), 10);
+    await limited(await f.limit("/native/admit", {}, same), 10);
+    await limited(await f.limit("/native/enroll", {}, same), 10);
+    await limited(await f.limit("/native/invite", {}, same), 10);
     for (let i = 0; i < 80; i++) assert.equal(await f.limit("/register/confirm", {}, ip), undefined);
     await limited(await f.limit("/register/confirm", {}, same), 10);
     const page = await f.limit("/register/confirm", {}, same, { Origin: origin, "Sec-Fetch-Mode": "navigate" });

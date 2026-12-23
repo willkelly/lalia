@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/protocol.dart' show VoiceRoute;
+import 'pane.dart' show Glyph;
 import 'theme.dart';
 import 'voice_channel.dart';
 
@@ -9,10 +11,12 @@ class VoiceAudio extends StatefulWidget {
   const VoiceAudio({
     super.key,
     required this.generation,
+    required this.route,
     required this.selectable,
     required this.controls,
   });
   final int generation;
+  final VoiceRoute route;
   final bool selectable;
   final Widget Function(Widget? audio, String? notice) controls;
 
@@ -27,7 +31,8 @@ class _VoiceAudioState extends State<VoiceAudio> {
   String? _notice;
   late VoidCallback _unsubscribe;
   int _revision = -1;
-  bool _open = false, _applying = false;
+  final _menu = MenuController();
+  bool _applying = false;
 
   @override
   void initState() {
@@ -67,13 +72,12 @@ class _VoiceAudioState extends State<VoiceAudio> {
       _devices = devices?.generation == widget.generation ? devices : null;
       _choice = _devices?.current;
       _applying = false;
-      if (_devices == null) _open = false;
     });
   }
 
   Future<void> _apply(AudioDevices devices, AudioChoice choice) async {
     if (!mounted ||
-        !_open ||
+        !_menu.isOpen ||
         _applying ||
         devices != _devices ||
         choice != _choice) {
@@ -84,10 +88,13 @@ class _VoiceAudioState extends State<VoiceAudio> {
     if (!mounted || devices != _devices) return;
     setState(() {
       _applying = false;
-      _open = !accepted;
       _choice = devices.current;
     });
-    if (!accepted) _update(await runner.devices());
+    if (accepted) {
+      if (_menu.isOpen) _menu.close();
+    } else {
+      _update(await runner.devices());
+    }
   }
 
   @override
@@ -97,34 +104,37 @@ class _VoiceAudioState extends State<VoiceAudio> {
     if (devices == null || choice == null) {
       return widget.controls(null, _notice);
     }
-    final controls = widget.controls(
-      TextButton(
-        onPressed: _applying
-            ? null
-            : () => setState(() {
-                _open = !_open;
-                _choice = devices.current;
-              }),
-        child: Text(_open ? 'Cancel' : 'Audio'),
-      ),
-      _notice,
-    );
-    if (!_open) return controls;
-    // Keep call safety controls reachable while scrolling a long list.
-    return LayoutBuilder(
-      builder: (context, box) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: box.maxHeight * .65),
-            child: controls,
-          ),
-          Flexible(
-            child: SingleChildScrollView(child: _options(devices, choice)),
+    final size = MediaQuery.sizeOf(context);
+    return widget.controls(
+      MenuAnchor(
+        controller: _menu,
+        alignmentOffset: Offset(0, size.width < 720 ? 36 : 12),
+        onClose: () {
+          if (mounted) setState(() => _choice = _devices?.current);
+        },
+        builder: (_, controller, _) => IconButton(
+          tooltip: 'Audio',
+          onPressed: _applying
+              ? null
+              : controller.isOpen
+              ? controller.close
+              : controller.open,
+          icon: const Glyph(Icons.tune, size: 20),
+        ),
+        menuChildren: [
+          SizedBox(
+            width: (size.width - 32).clamp(0.0, 340.0),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: size.height * .55),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: _options(devices, choice),
+              ),
+            ),
           ),
         ],
       ),
+      _notice,
     );
   }
 
@@ -133,38 +143,51 @@ class _VoiceAudioState extends State<VoiceAudio> {
     final stereo = devices.outputs.any(
       (d) => d.index == choice.output && d.stereo,
     );
-    Widget choices(String title, List<AudioDevice> items, bool output) => Wrap(
-      spacing: Lalia.gap,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(title, style: const TextStyle(color: Lalia.textDim)),
-        for (final device in items)
-          ChoiceChip(
-            label: Text(device.name, overflow: TextOverflow.ellipsis),
-            selected: device.index == (output ? choice.output : choice.input),
-            onSelected: _applying
-                ? null
-                : (_) {
-                    if (devices != _devices) return;
-                    setState(
-                      () => _choice = (
-                        output: output ? device.index : choice.output,
-                        input: output ? choice.input : device.index,
-                        headphones:
-                            choice.headphones &&
-                            (!output || choice.output == device.index),
-                      ),
-                    );
-                  },
-          ),
-      ],
-    );
+    Widget choices(String title, List<AudioDevice> items, bool output) =>
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(color: Lalia.textDim)),
+            Wrap(
+              spacing: Lalia.gap,
+              children: [
+                for (final device in items)
+                  ChoiceChip(
+                    label: Text(device.name, overflow: TextOverflow.ellipsis),
+                    selected:
+                        device.index == (output ? choice.output : choice.input),
+                    onSelected: _applying
+                        ? null
+                        : (_) {
+                            if (devices != _devices) return;
+                            setState(
+                              () => _choice = (
+                                output: output ? device.index : choice.output,
+                                input: output ? choice.input : device.index,
+                                headphones:
+                                    choice.headphones &&
+                                    (!output || choice.output == device.index),
+                              ),
+                            );
+                          },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+        );
     return Column(
       // A pointer down on one device must never select its replacement.
       key: ValueKey(devices.revision),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        choices('Output', devices.outputs, true),
+        choices(
+          widget.route == VoiceRoute.headphones
+              ? 'Output · Spatial audio'
+              : 'Output · Mono (echo control)',
+          devices.outputs,
+          true,
+        ),
         choices('Microphone', devices.inputs, false),
         if (stereo)
           ChoiceChip(
@@ -186,12 +209,21 @@ class _VoiceAudioState extends State<VoiceAudio> {
         if (current.headphones &&
             (choice.output != current.output || !choice.headphones))
           const Text('Leaving headphones may play this call through speakers.'),
-        TextButton(
-          key: ValueKey(choice),
-          onPressed: choice == current || _applying
-              ? null
-              : () => _apply(devices, choice),
-          child: const Text('Apply and mute'),
+        Wrap(
+          children: [
+            TextButton(
+              autofocus: true,
+              onPressed: _menu.close,
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: ValueKey(choice),
+              onPressed: choice == current || _applying
+                  ? null
+                  : () => _apply(devices, choice),
+              child: const Text('Apply and mute'),
+            ),
+          ],
         ),
       ],
     );

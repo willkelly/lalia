@@ -17,9 +17,9 @@ from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import Connect
 
 if __package__:
-    from .channels import CHANNEL_NAME_CHANGE, ChannelTitles, discord_id
+    from .channels import CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, webhook_echo
 else:
-    from channels import CHANNEL_NAME_CHANGE, ChannelTitles, discord_id
+    from channels import CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, webhook_echo
 
 
 class GatewayError(Exception):
@@ -135,10 +135,11 @@ _BATCH = 200  # Known IDs per reconciliation transaction, not a history limit.
 
 class _Gateway:
     def __init__(self, token, guild, channels, rest, connect=_connect, sleep=asyncio.sleep,
-                 *, channel_titles=False):
+                 *, channel_titles=False, full_history=False):
         self.token = token
         self.guild = guild
         self.channels = channels
+        self.full_history = full_history
         self.titles = ChannelTitles() if channel_titles else None
         self.rest = rest
         self.connect = connect
@@ -149,6 +150,7 @@ class _Gateway:
         self.revisiting = {}
         self.url = _gateway_url(_ORIGIN)
         self.session = None
+        self.application = None
         self.sequence = None
         self.next_identify = 0
 
@@ -157,6 +159,10 @@ class _Gateway:
         if type(seq) is not int or seq < 0:
             raise GatewayError("Invalid Gateway sequence")
         if name == "READY":
+            application = _id(data["application"]["id"])
+            if self.application is not None and application != self.application:
+                raise GatewayError("Discord application changed")
+            self.application = application
             self.url = _gateway_url(data["resume_gateway_url"])
             self.session = data["session_id"]
             if not isinstance(self.session, str) or not self.session:
@@ -179,7 +185,7 @@ class _Gateway:
         elif (name in _EVENTS and data.get("guild_id") == self.guild
               and data.get("channel_id") in self.channels):
             channel = data["channel_id"]
-            baseline = int(self.channels[channel])
+            baseline = 0 if self.full_history else int(self.channels[channel])
             if name == "MESSAGE_DELETE_BULK":
                 if not isinstance(data["ids"], list):
                     raise GatewayError("Invalid Discord bulk deletion")
@@ -331,7 +337,8 @@ class _Collector:
         return _id(message["id"])
 
     async def page(self, channel, query):
-        page = await self.gateway.rest.get(f"/channels/{channel}/messages?{query}&limit=100")
+        suffix = f"{query}&" if query else ""
+        page = await self.gateway.rest.get(f"/channels/{channel}/messages?{suffix}limit=100")
         if not isinstance(page, list) or len(page) > 100:
             raise GatewayError("Invalid Discord history page")
         ids = {int(self.check(channel, item)) for item in page}
@@ -452,8 +459,9 @@ class _Collector:
                     await self.metadata(channel)
 
     async def channel(self, channel):
-        """One forward page and one reconciliation step per round."""
-        baseline = self.gateway.channels[channel]
+        """At most one page in each direction and one sweep step per turn."""
+        baseline = 0 if self.gateway.full_history else int(self.gateway.channels[channel])
+        before = "0"
         generation = revisit = None
         while True:
             if generation is not self.generation:
@@ -461,8 +469,12 @@ class _Collector:
                 # History messages can omit guild_id. Verify the channel
                 # itself before requesting any messages, including threads.
                 await self.metadata(channel)
+                if self.gateway.full_history:
+                    before = await self.call(self.spool.before, channel, write=False)
                 cursor = await self.call(self.spool.cursor, channel, write=False)
-                after = max(int(baseline), int(_id(cursor)) if cursor != "0" else 0)
+                after = max(baseline, int(_id(cursor)) if cursor != "0" else 0) or None
+                if before is None:
+                    after = None  # The first descending page also starts the forward walk.
                 # Coalesce fresh READYs without repeatedly abandoning the
                 # oldest rows of a long-running sweep.
                 pending = self.reconcile(channel, baseline, self.through)
@@ -482,11 +494,23 @@ class _Collector:
                 if waiting is None and len(ids) < 100:
                     after = None
                 del page, ids
+            if before != "0":
+                page, ids = await self.page(channel, f"before={before}" if before else "")
+                if before and ids and max(ids) >= int(before):
+                    raise GatewayError("Invalid Discord history range")
+                waiting = max((mid for mid in ids if (channel, str(mid)) in self.gateway.arrivals),
+                              default=None)
+                if waiting is not None:
+                    page = [item for item in page if int(item["id"]) > waiting]
+                if page or waiting is None:
+                    await self.call(self.spool.older, channel, before, page, self.through)
+                    before = str(min(int(item["id"]) for item in page)) if page else "0"
+                del page, ids
             if revisit is None:
                 revisit, pending = pending, None
             if revisit is not None and not await anext(revisit, False):
                 revisit = None
-            if after is None and revisit is None and pending is None:
+            if after is None and before == "0" and revisit is None and pending is None:
                 return
             yield True
 
@@ -517,6 +541,7 @@ class _Collector:
                 # Include queued writes and any in-flight REST response
                 # from the lost session. Later live writes skip this sweep.
                 async with self.turn:
+                    await self.call(self.spool.identify, self.gateway.application, write=False)
                     self.watermark = await self.call(self.spool.watermark, write=False)
                 self.ready.set()
                 continue
@@ -524,11 +549,14 @@ class _Collector:
             ids = data["ids"] if name == "MESSAGE_DELETE_BULK" else [data["id"]]
             if name in ("MESSAGE_DELETE", "MESSAGE_DELETE_BULK"):
                 await self.call(self.spool.delete, channel, ids)
-            else:
+            elif not webhook_echo(data, self.gateway.application):
                 message_id = data["id"]
-                partial = name == "MESSAGE_UPDATE" and not {
-                    "author", "content", "timestamp", "edited_timestamp", "attachments",
-                }.issubset(data)
+                # Updates may omit fields that didn't change, including
+                # webhook identity. Never infer origin from the username.
+                partial = name == "MESSAGE_UPDATE" and (
+                    not {"author", "content", "timestamp", "edited_timestamp", "attachments",
+                         "webhook_id"}.issubset(data)
+                    or data["webhook_id"] is not None and "application_id" not in data)
                 present = not partial and await self.call(self.spool.ingest, channel, data)
                 if not present:
                     full = await self.fetch(channel, message_id)
@@ -543,19 +571,20 @@ class _Collector:
 
 
 async def collect(token: str, guild: str, baselines: dict[str, str], spool,
-                  notify: Callable[[], None], *, channel_titles=False):
+                  notify: Callable[[], None], *, channel_titles=False, full_history=False):
     """Run until cancelled or failed. Baseline keys are the entire allowlist.
 
-    Spool calls and notify run on the caller's event loop. Only catch_up
-    may advance the durable REST cursor.
+    Spool calls and notify run on the caller's event loop. Only committed
+    REST pages may advance the durable history boundaries.
 
     Each fresh READY (not RESUMED) reconciles previously collected live
     messages above each exclusive baseline alongside forward catch-up.
+    Full history includes all IDs and also walks backwards from the newest page.
     """
     if not isinstance(token, str) or not token or any(not 33 <= ord(c) <= 126 for c in token):
         raise GatewayError("Invalid Discord bot token")
     gateway = _Gateway(token, _id(guild), _channels(baselines), _Rest(token),
-                       channel_titles=channel_titles)
+                       channel_titles=channel_titles, full_history=full_history)
     await _run(gateway, spool, notify)
 
 

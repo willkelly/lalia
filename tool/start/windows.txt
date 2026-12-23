@@ -1,0 +1,25 @@
+Lalia for Windows
+
+1. Right-click the downloaded zip file, choose "Extract All", and open the
+   new folder. Do not start Lalia from inside the zip file.
+2. Start lalia.exe.
+
+Windows will probably say "Windows protected your PC". It does so for every
+program that few people have downloaded and that carries no paid signature.
+It has not found anything bad, and it has not checked anything either. If you
+got the file from the person who invited you, choose "More info" and then
+"Run anyway". You need to do this once. If there is no "Run anyway", your
+Windows allows only programs from its store or with a signature (Smart App
+Control). Do not switch that off for Lalia. Tell the person who invited you.
+
+The first start may ask whether Lalia may use the network. Allow private
+networks. Without it Lalia still works, but more often through a relay.
+
+Your messages and keys are in %LOCALAPPDATA%\Lalia\profile. Never send that
+folder to anyone. If something does not work, send this file instead:
+%LOCALAPPDATA%\Lalia\profile-log.txt
+It holds times, numbers and places in the program, but no messages, names,
+keys or addresses.
+
+Lalia is free software under the GNU AGPL, version 3 or later, without any
+warranty. See LICENSE.txt.

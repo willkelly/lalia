@@ -12,6 +12,7 @@ import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/general_watch.dart';
 import 'package:lalia/ui/inline_image.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/path_io.dart' show downloadPath;
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
@@ -250,7 +251,76 @@ const _png =
     '0000000a49444154789c636000000002000148afa4710000000049454e44ae426082';
 
 void main() {
+  testWidgets('switching to a file or note uses only the live listing', (
+    tester,
+  ) async {
+    final core = _Network();
+    final store = await pumpApp(tester, core: core);
+    const note = Doc(
+      chat: _chat,
+      id: 'notes',
+      title: 'Weekend',
+      text: 'Ridge trail',
+      revision: 1,
+      saved: true,
+      pending: false,
+      shared: 0,
+      retained: 0,
+      editable: true,
+      editTokens: true,
+      editors: [],
+      from: 1,
+    );
+    void list() => core.push(
+      controls: ['download'],
+      extra: {
+        'docs': [note.toJson()],
+      },
+    );
+    list();
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyK, control: true);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('report');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(
+      store.state.dialog,
+      isA<FilesDialog>().having((d) => d.first, 'first', _key),
+    );
+    expect(core.actions, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyK, control: true);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('ridge');
+    await tester.pumpAndSettle();
+    expect(byId('picker-note:#general:notes'), findsOneWidget);
+    core.push();
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(store.state.dialog, isA<PickerDialog>());
+    list();
+    await tester.pumpAndSettle();
+    await tester.tap(byId('picker-note:#general:notes'));
+    await tester.pumpAndSettle();
+    expect(store.state.dialog, isNull);
+    expect(store.state.notes[store.state.activeChat]?.text, note.text);
+  });
+
   final linux = TargetPlatformVariant.only(TargetPlatform.linux);
+  void singleFileRunner(WidgetTester tester) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      desktopPaths,
+      (call) async {
+        expect(call.method, 'openFiles');
+        throw MissingPluginException();
+      },
+    );
+  }
+
   testWidgets(
     'DM review names the recipient and distinguishes offline offers from downloads',
     (tester) async {
@@ -342,7 +412,6 @@ void main() {
       expect(store.state.filesOf(_dm), isEmpty);
       cached();
       await tester.pumpAndSettle();
-      await clickButton(tester, 'file-action:preview:$_dm:$_author:$_event');
       expect(core.actions.single, {
         'op': 'preview',
         'chat': _dm,
@@ -389,6 +458,17 @@ void main() {
       expect((image.width, image.height), (width, 1));
     }
     expect(await decodeInlineImage(wide, () => false), isNull);
+    final original = (await decodeInlineImage(
+      wide,
+      () => true,
+      original: true,
+    ))!;
+    addTearDown(original.dispose);
+    expect((original.width, original.height), (4096, 1));
+    await expectLater(
+      decodeInlineImage(over, () => true, original: true),
+      throwsFormatException,
+    );
     for (final data in [over, '474946383961', '${_png}xx', 'ffd8ff0']) {
       await expectLater(
         decodeInlineImage(data, () => true),
@@ -398,28 +478,135 @@ void main() {
   });
 
   testWidgets(
-    'Show image is explicit and a failed decode leaves Save available',
+    'a cached image needs its own receipt; a failed decode keeps Save and Hide',
     (tester) async {
       final core = _Network();
       final store = await pumpApp(tester, core: core);
       core.image(hex: _png);
       await tester.pumpAndSettle();
       expect(find.byType(InlineImage), findsNothing);
-      expect(core.actions, isEmpty);
-      await clickButton(tester, 'file-action:preview:$_chat:$_author:$_event');
       expect(core.actions.single, {'op': 'preview', ..._commandKey});
       final seq = core.asked('file').single.$2;
       core.image(seq: seq, hex: '0' * _png.length);
       await tester.pumpAndSettle();
       expect(find.text('Image preview unavailable.'), findsOneWidget);
-      expect(find.text('Save a copy…'), findsOneWidget);
-      await clickButton(
-        tester,
-        'file-action:hide-image:$_chat:$_author:$_event',
-      );
+      await tester.longPress(find.text('Image preview unavailable.'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save as…'), findsOneWidget);
+      expect(find.text('Show in folder'), findsNothing);
+      await tester.tap(find.text('Hide image'));
+      await tester.pumpAndSettle();
+      core.image();
+      await tester.pumpAndSettle();
       expect(find.byType(InlineImage), findsNothing);
       expect(store.state.dialog, isNull);
       expect(core.actions, hasLength(1));
+      await clickButton(tester, 'file-action:preview:$_chat:$_author:$_event');
+      expect(core.actions, hasLength(2));
+      expect(core.asked('file').last.$2, isNot(seq));
+    },
+  );
+
+  testWidgets('only a successful export exposes its chosen folder', (
+    tester,
+  ) async {
+    final core = _Network();
+    final opened = <Uri>[];
+    final store = await pumpApp(
+      tester,
+      core: core,
+      launch: (uri) async {
+        opened.add(uri);
+        return true;
+      },
+    );
+    core.image();
+    await tester.pumpAndSettle();
+    core.image(seq: core.asked('file').single.$2, hex: _png);
+    await tester.pumpAndSettle();
+    final file = store.state.file(_key)!;
+    Future<void> menu() async {
+      await tester.tap(byId('image-actions:$_chat:$_author:$_event'));
+      await tester.pumpAndSettle();
+    }
+
+    await menu();
+    expect(find.text('Show in folder'), findsNothing);
+    await tester.tap(find.text('Save as…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_path('export'), '/my pictures/sky.png');
+    await tester.pump();
+    await clickButton(tester, 'file-export-save');
+    expect(store.state.savedPath(file), isNull);
+    core.image(
+      seq: core.asked('file').last.$2,
+      extra: {'file_path': '/other/secret'},
+    );
+    await tester.pumpAndSettle();
+    expect(opened, isEmpty);
+    await menu();
+    await tester.tap(find.text('Show in folder'));
+    await tester.pumpAndSettle();
+    expect(opened, [Uri.file('/my pictures/')]);
+    expect(jsonEncode(store.state.toJson()), isNot(contains('my pictures')));
+    core.push();
+    core.image();
+    store.dispatch(ShowSavedFolder(file));
+    expect(opened, hasLength(1));
+  });
+
+  testWidgets(
+    'two inline images share the verifier, not their receipts or Hide',
+    (tester) async {
+      final core = _Network();
+      final store = await pumpApp(tester, core: core);
+      core.image();
+      final first = store.state.file(_key)!;
+      final post = store.state.core.rows.single;
+      final second = 'e' * 64;
+      final rows = [
+        post.toJson(),
+        {
+          ...post.toJson(),
+          'event_id': second,
+          'id': 'second',
+          'file': FileRef(sender: _author, id: second).toJson(),
+        },
+      ];
+      final files = [
+        first.toJson(),
+        {
+          ...first.toJson(),
+          'id': second,
+          'post_id': 'second',
+          'filename': 'other.png',
+        },
+      ];
+      void frame([int? seq]) => core.image(
+        seq: seq,
+        hex: _png,
+        extra: {'rows': rows, 'files': files},
+      );
+      frame();
+      await tester.pumpAndSettle();
+      final request = core.asked('file').single;
+      frame(request.$2);
+      await tester.pumpAndSettle();
+      expect(find.byType(InlineImage), findsOneWidget);
+      expect(core.actions, hasLength(2));
+      expect(core.actions.last, isNot(core.actions.first));
+      frame(core.asked('file').last.$2);
+      await tester.pumpAndSettle();
+      expect(find.byType(InlineImage), findsNWidgets(2));
+      final shown = store.state.imageFor(first)!;
+      store.dispatch(HideFileImage(shown.seq));
+      frame();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<InlineImage>(find.byType(InlineImage)).name,
+        'other.png',
+      );
+      expect(core.actions, hasLength(2));
     },
   );
 
@@ -801,10 +988,10 @@ void main() {
           return paths;
         },
       );
-      await clickButton(tester, 'pick-files:$_chat');
+      await clickButton(tester, 'attach:$_chat');
       expect(store.state.dialog, isNull);
       paths = ['/local/a', '/local/b'];
-      await clickButton(tester, 'pick-files:$_chat');
+      await clickButton(tester, 'attach:$_chat');
       expect(core.actions, isEmpty);
       await clickButton(tester, 'file-offer-save');
       core.push(
@@ -871,7 +1058,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.enterText(composer(_chat), 'unfinished');
+      singleFileRunner(tester);
       await clickButton(tester, 'attach:$_chat');
+      await tester.pumpAndSettle();
       expect(find.text('Choose file…'), findsOneWidget);
       expect(find.textContaining('of up to'), findsNothing);
       expect(find.textContaining('ID of the encrypted copy'), findsOneWidget);
@@ -908,7 +1097,7 @@ void main() {
       core.folder({..._listing, 'review': _review});
       await tester.pumpAndSettle();
       checkShared(store.state, 'review in General');
-      expect(find.text('Conversation: General (#general)'), findsOneWidget);
+      expect(find.text('Conversation: General'), findsOneWidget);
       expect(
         find.text(
           'Everyone in this network, including future members, can download and keep the file.',
@@ -1067,7 +1256,9 @@ void main() {
       final store = await pumpApp(tester, core: core);
       core.folder(_folder);
       await tester.pumpAndSettle();
+      singleFileRunner(tester);
       await clickButton(tester, 'attach:$_chat');
+      await tester.pumpAndSettle();
       const prior = '/typed/name';
       const chosen = '/local/a #1% café.zip ';
       await tester.enterText(_path('offer'), prior);
@@ -1135,13 +1326,17 @@ void main() {
   );
 
   testWidgets(
-    'a destination is local and needs confirmation even for Open',
+    'Save as uses a confirmed local destination',
     (tester) async {
       final core = _Network();
       await pumpApp(tester, core: core);
       core.push(controls: ['export', 'open'], download: 'cached');
       await tester.pumpAndSettle();
-      await clickButton(tester, 'file-action:open:$_chat:$_author:$_event');
+      expect(byId('file-action:open:$_chat:$_author:$_event'), findsNothing);
+      await tester.tap(byId('file-actions:$_chat:$_author:$_event'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save as…'));
+      await tester.pumpAndSettle();
       const path = '/new/private copy.zip';
       var existing = true;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1162,7 +1357,7 @@ void main() {
       await tester.tap(find.text('Choose destination…'));
       await tester.pumpAndSettle();
       expect(core.actions, isEmpty);
-      expect(find.text('Will be saved and opened as “$path”'), findsOneWidget);
+      expect(find.text('Will be saved as “$path”'), findsOneWidget);
       await clickButton(tester, 'file-export-save');
       expect(core.actions.single, {
         'op': 'export',
@@ -1180,7 +1375,10 @@ void main() {
       await pumpApp(tester, core: core);
       core.push(controls: ['export'], download: 'cached');
       await tester.pumpAndSettle();
-      await clickButton(tester, 'file-action:export:$_chat:$_author:$_event');
+      await tester.longPress(byId('file:$_chat:$_author:$_event'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save as…'));
+      await tester.pumpAndSettle();
       const taken = '/private/taken.zip';
       const link = '/private/link.zip';
       const unreadable = '/private/unreadable/file.zip';
@@ -1256,10 +1454,7 @@ void main() {
     core.folder(reviewed, extra: _studios());
     await tester.pumpAndSettle();
     checkShared(store.state, 'review in Studio');
-    expect(
-      find.text('Conversation: #Studio (11111111) ($_studio)'),
-      findsOneWidget,
-    );
+    expect(find.text('Conversation: #Studio (11111111)'), findsOneWidget);
     expect(byId('library-confirm'), findsOneWidget);
     final stale = LibraryAct(_browser(store), const LibraryConfirm('opaque'));
     core.folder(reviewed, extra: _studios(listed: false));
@@ -1305,6 +1500,10 @@ void main() {
     expect(store.state.filesOf(_other), isEmpty);
     final card = store.state.filesOf(studio).single;
     expect(store.state.canPlayFile(card), isFalse);
+    expect(core.actions.single, containsPair('op', 'preview'));
+    expect(core.actions.single, containsPair('chat', studio));
+    push(seq: core.asked('file').single.$2);
+    await tester.pumpAndSettle();
     await clickButton(tester, 'attach:$studio');
     expect(
       find.textContaining('Sharing in #Studio (11111111)'),
@@ -1313,16 +1512,24 @@ void main() {
     expect(find.textContaining('Everyone in this network'), findsOneWidget);
     await tester.enterText(_path('offer'), '/private/file');
     await clickButton(tester, 'file-offer-save');
-    expect(core.actions.single, containsPair('chat', studio));
+    expect(core.actions.last, containsPair('chat', studio));
     push(seq: core.asked('file').last.$2);
+    await tester.pumpAndSettle();
+    await tester.tap(byId('image-actions:$studio:$_author:$_event'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hide image'));
     await tester.pumpAndSettle();
     await clickButton(tester, 'file-action:preview:$studio:$_author:$_event');
     expect(core.actions.last, containsPair('chat', studio));
     final seq = core.asked('file').last.$2;
     push(listed: false);
     push(seq: seq);
-    await tester.pumpAndSettle();
     expect(store.state.imageFor(card), isNull);
+    await tester.pumpAndSettle();
+    // Relisting starts a new verification. The old bytes cannot satisfy it.
+    final fresh = store.state.imageFor(card)!;
+    expect(fresh.seq, isNot(seq));
+    expect(fresh.hex, isNull);
     expect(find.byType(InlineImage), findsNothing);
   });
 
@@ -1411,6 +1618,172 @@ void main() {
     expect(byId('calendar:$_chat'), findsNothing);
   });
 
+  test(
+    'download names skip dangling links and missing mounts stay missing',
+    () async {
+      final root = await Directory.systemTemp.createTemp('lalia-download-');
+      addTearDown(() => root.delete(recursive: true));
+      final missing = '${root.path}/unmounted';
+      expect(await downloadPath(missing, 'lake.jpg'), isNull);
+      expect(await Directory(missing).exists(), isFalse);
+      await Link('${root.path}/lake.jpg').create(missing);
+      await Directory('${root.path}/lake (2).jpg').create();
+      expect(
+        await downloadPath(root.path, 'lake.jpg'),
+        '${root.path}/lake (3).jpg',
+      );
+      expect(await downloadPath(root.path, '../lake.jpg'), isNull);
+    },
+  );
+
+  test('an early cancel waits for the matching download and never exports', () {
+    final core = _Network();
+    final store = Store(core, clientId: 't');
+    addTearDown(store.dispose);
+    core.push(controls: ['download']);
+    store.dispatch(DownloadFiles([store.state.file(_key)!]));
+    store.dispatch(const CancelDownloads());
+    core.push(controls: ['cancel'], download: 'fetching');
+    expect(core.actions, hasLength(1));
+    core.push(
+      seq: core.asked('file').single.$2,
+      controls: ['cancel'],
+      download: 'fetching',
+    );
+    expect(core.actions.last, {'op': 'cancel', ..._commandKey});
+    expect(store.state.downloads, isNull);
+    core.push(
+      seq: core.asked('file').last.$2,
+      controls: ['open', 'export'],
+      download: 'cached',
+    );
+    expect(store.state.completedDownload, isNull);
+    expect(core.actions, hasLength(2));
+  });
+
+  test(
+    'same-name downloads wait for each export and keep signed identities',
+    () {
+      final core = _Network();
+      final store = Store(core, clientId: 't');
+      addTearDown(store.dispose);
+      core.push(controls: ['export', 'open'], download: 'cached');
+      final first = store.state.file(_key)!;
+      final post = store.state.core.rows.single;
+      final id = '9' * 64;
+      final second = {...first.toJson(), 'id': id, 'post_id': 'second'};
+      final other = {
+        ...post.toJson(),
+        'id': 'second',
+        'event_id': id,
+        'file': FileRef(sender: _author, id: id).toJson(),
+      };
+      final both = {
+        'rows': [other, post.toJson()],
+        'files': [second, first.toJson()],
+      };
+      core.push(extra: both);
+      final files = store.state.filesOf(_chat);
+      expect(files, hasLength(2));
+      final start = step(store.state, DownloadFiles(files));
+      final prepare = start.effects.whereType<PrepareDownload>().single;
+      final saving = step(
+        start.state,
+        DownloadReady(prepare, '/downloads/report.zip'),
+      );
+      final send = saving.effects.whereType<SendCommand>().single;
+      expect(send.command.args['action'], containsPair('id', files.first.id));
+      core.push(extra: both);
+      final waiting = step(saving.state, CoreSnapshot(store.state.core));
+      expect(waiting.effects.whereType<PrepareDownload>(), isEmpty);
+      core.push(seq: send.seq, extra: both);
+      final next = step(waiting.state, CoreSnapshot(store.state.core));
+      final secondPrepare = next.effects.whereType<PrepareDownload>().single;
+      expect(next.state.completedDownload, isNull);
+      expect(
+        step(
+          next.state,
+          DownloadReady(prepare, '/downloads/report.zip'),
+        ).effects,
+        isEmpty,
+      );
+      const otherPath = '/downloads/report (2).zip';
+      final saveAgain = step(
+        next.state,
+        DownloadReady(secondPrepare, otherPath),
+      );
+      final again = saveAgain.effects.whereType<SendCommand>().single;
+      expect(again.command.args['action'], containsPair('id', files.last.id));
+      core.push(seq: again.seq, extra: both);
+      final done = step(saveAgain.state, CoreSnapshot(store.state.core));
+      expect(done.state.savedPath(files.first), '/downloads/report.zip');
+      expect(done.state.savedPath(files.last), otherPath);
+      expect(done.state.completedDownload?.path, otherPath);
+    },
+  );
+
+  test(
+    'downloads export only the requested offer and open only the confirmed copy',
+    () {
+      final core = _Network();
+      final store = Store(core, clientId: 't');
+      addTearDown(store.dispose);
+      core.push(controls: ['download']);
+      final request = DownloadFiles([store.state.file(_key)!]);
+      final start = step(store.state, request);
+      final get = start.effects.whereType<SendCommand>().single;
+      expect(get.command.args['action'], {'op': 'download', ..._commandKey});
+      core.push(controls: ['open', 'export'], download: 'cached');
+      final cached = store.state.core.toJson();
+      CoreSnapshot answer(
+        int seq,
+        int rev, [
+        Map<String, Object?> extra = const {},
+      ]) => CoreSnapshot(
+        Snapshot.fromJson({...cached, 'rev': rev, 'seq': seq, ...extra}),
+      );
+      final ready = step(start.state, answer(get.seq, 2));
+      final prepare = ready.effects.whereType<PrepareDownload>().single;
+      final directory = DownloadReady(prepare, '/downloads/report.zip');
+      final stopped = step(ready.state, const CancelDownloads());
+      expect(step(stopped.state, directory).effects, isEmpty);
+      final saving = step(ready.state, directory);
+      final save = saving.effects.whereType<SendCommand>().single;
+      expect(save.command.args['action'], {
+        'op': 'export',
+        ..._commandKey,
+        'path': '/downloads/report.zip',
+      });
+      final file = saving.state.file(_key)!;
+      expect(saving.state.savedPath(file), isNull);
+      for (final failure in [
+        {'files': []},
+        {'error': 'destination_exists', 'file_error': 'destination_exists'},
+      ]) {
+        final failed = step(saving.state, answer(save.seq, 3, failure));
+        expect(failed.state.savedPath(file), isNull);
+        expect(failed.state.downloads, isNull);
+        expect(failed.effects.whereType<OpenFile>(), isEmpty);
+      }
+      final saved = step(
+        saving.state,
+        answer(save.seq, 3, {'file_path': '/private/cache'}),
+      );
+      expect(saved.state.downloads, isNull);
+      expect(saved.effects.whereType<OpenFile>(), isEmpty);
+      expect(saved.state.savedPath(file), '/downloads/report.zip');
+      expect(jsonEncode(saved.state.toJson()), isNot(contains('/downloads')));
+      final open = step(saved.state, FileAct(_key, 'open'));
+      expect(
+        open.effects.whereType<OpenFile>().single.path,
+        '/downloads/report.zip',
+      );
+      final withdrawn = step(open.state, answer(0, 4, {'files': []}));
+      expect(withdrawn.state.savedPath(file), isNull);
+      expect(step(withdrawn.state, FileAct(_key, 'open')).effects, isEmpty);
+    },
+  );
+
   testWidgets('General list and log use the same advertised file actions', (
     tester,
   ) async {
@@ -1427,12 +1800,12 @@ void main() {
     core.push(
       offers: [],
       controls: ['download', 'approve', 'revoke', 'expire'],
-      extra: {'file_free_bytes': 1536},
+      extra: {'file_free_bytes': 12},
     );
     await tester.pumpAndSettle();
     expect(find.text('24 B'), findsOneWidget);
-    expect(find.text('1.5 KB free for downloads'), findsOneWidget);
-    expect(store.state.core.unprompted.toJson()['file_free_bytes'], 1536);
+    expect(find.text('Only 12 B free for downloads'), findsOneWidget);
+    expect(store.state.core.unprompted.toJson()['file_free_bytes'], 12);
     final suffix = '$_chat:$_author:$_event';
     expect(byId('attach:$_chat'), findsNothing);
     expect(byId('file:$suffix'), findsOneWidget);
@@ -1441,9 +1814,12 @@ void main() {
       store.dispatch(FileAct(_key, op));
     }
     await click(tester, await headerAction(tester, _chat, 'files'));
-    expect(find.text('1.5 KB free for downloads'), findsWidgets);
+    await tester.pumpAndSettle();
+    expect(store.state.dialog, isA<FilesDialog>());
+    expect(find.text('Only 12 B free for downloads'), findsWidgets);
     expect(find.textContaining('Mira'), findsWidgets);
     expect(byId('catalog:$_chat'), findsNothing);
+    expect(exposedIds(tester), contains('shared-file-action:download:$suffix'));
     await clickButton(tester, 'shared-file-action:download:$suffix');
     store.dispatch(FileAct(_key, 'download'));
     expect(core.actions, [
@@ -1456,7 +1832,7 @@ void main() {
       extra: {'file_free_bytes': null},
     );
     await tester.pumpAndSettle();
-    expect(find.text('Free space unknown'), findsWidgets);
+    expect(find.text('Free space unknown'), findsNothing);
     await clickButton(tester, 'shared-file-action:cancel:$suffix');
     expect(core.actions.last, {'op': 'cancel', ..._commandKey});
     store.dispatch(const Escape());
@@ -1468,7 +1844,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Free space unknown'), findsNothing);
     expect(byId('file-watch:$suffix'), findsNothing);
-    await clickButton(tester, 'file-action:open:$suffix');
+    await tester.tap(byId('file-actions:$suffix'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save as…'));
+    await tester.pumpAndSettle();
     const path = '/private/copy.zip';
     await tester.enterText(_path('export'), path);
     await tester.pump();
@@ -1482,6 +1861,8 @@ void main() {
       extra: {'file_path': '/secret/cache', 'file_stamp': 'secret'},
     );
     await tester.pumpAndSettle();
+    expect(launched, isEmpty);
+    await clickButton(tester, 'file-action:open:$suffix');
     expect(launched, [Uri.file(path)]);
     expect(find.textContaining('could not be opened'), findsOneWidget);
     expect(jsonEncode(store.state.toJson()), isNot(contains('private')));

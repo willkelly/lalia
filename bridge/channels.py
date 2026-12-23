@@ -17,6 +17,15 @@ def discord_id(value):
     return value
 
 
+def webhook_echo(message, application):
+    """The authenticated bot application owns all of our managed hooks."""
+    if (application is None or message.get("webhook_id") is None
+            or message.get("application_id") != application):
+        return False
+    discord_id(message["webhook_id"])
+    return True
+
+
 # Rust publication_control, plus surrogate code points (not valid UTF-8).
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f"
                       r"\u2028-\u202e\u2060\u2066-\u2069\ud800-\udfff\ufeff]")

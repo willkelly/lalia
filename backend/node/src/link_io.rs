@@ -1,0 +1,289 @@
+//! The authenticated connection is held by its task. Policy keeps only
+//! a weak handle so it can close the transport immediately on revocation.
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock, Weak};
+use std::task::{Context, Poll};
+
+use anyhow::Result;
+use iroh::endpoint::{
+    Connection, PathId, PathList, ReadError, RecvStream, SendStream, VarInt, WriteError,
+};
+use iroh::protocol::{AcceptError, ProtocolHandler};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use iroh_relay::client::ClientBuilder;
+use lalia_proto::link::Handle;
+use lalia_proto::sync::pair::Reason;
+use n0_future::{Stream, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::DeviceId;
+use crate::device_links::accept_link;
+use crate::sync::Node;
+
+pub const ALPN: &[u8] = b"lalia/link";
+pub type IoFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type Streams = (
+    Box<dyn AsyncWrite + Unpin + Send>,
+    Box<dyn AsyncRead + Unpin + Send>,
+);
+
+/// Each half must signal Local if dropped before an explicit reset or stop.
+/// Err(None) means loss without a recognized reason from the peer.
+pub struct AudienceStream {
+    pub send: Box<dyn SendHalf>,
+    pub recv: Box<dyn RecvHalf>,
+}
+
+type Transfer = Poll<std::result::Result<usize, Option<Reason>>>;
+
+pub trait SendHalf: Send + Unpin {
+    fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Transfer;
+    fn reset(&mut self, reason: Reason);
+}
+
+pub trait RecvHalf: Send + Unpin {
+    /// Ok(0) with a nonempty buffer indicates FIN.
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Transfer;
+    fn stop(&mut self, reason: Reason);
+}
+
+/// If several Links are live, report the best selected path among them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Route {
+    #[default]
+    Unknown,
+    Relay,
+    Direct,
+}
+
+fn selected(paths: PathList<'_>) -> Route {
+    match paths.iter().find(|path| path.is_selected()) {
+        Some(path) if path.is_ip() => Route::Direct,
+        Some(path) if path.is_relay() => Route::Relay,
+        _ => Route::Unknown,
+    }
+}
+
+pub trait Socket: Send + Sync {
+    fn remote(&self) -> DeviceId;
+    fn route(&self) -> Route {
+        Route::Unknown
+    }
+    /// The initial snapshot closes the gap between Hello and subscription.
+    fn routes(&self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>> {
+        Box::pin(n0_future::stream::pending())
+    }
+    /// The relay this connection was set up through, even if a direct path
+    /// has replaced it since.
+    fn relay(&self) -> Option<RelayUrl> {
+        None
+    }
+    fn network_stream(&self, outgoing: bool) -> IoFuture<'_, Streams>;
+    /// Open when outgoing, otherwise accept. Only after the network Hello.
+    /// QUIC counts even unaccepted streams against the peer's per-Link limit.
+    /// The iroh accept path raises it from the default 100 to `u32::MAX`.
+    /// At the limit, opens must wait for credit as `open_bi` does, never close the Link.
+    fn audience_stream(&self, _outgoing: bool) -> IoFuture<'_, AudienceStream> {
+        Box::pin(async { anyhow::bail!("socket does not support audience streams") })
+    }
+    fn close(&self);
+}
+
+pub trait Transport: Send + Sync {
+    fn dial(&self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>>;
+    /// Whether this relay admits our device. The caller sets the time limit.
+    fn check(&self, _relay: RelayUrl) -> IoFuture<'_, ()> {
+        Box::pin(async { anyhow::bail!("transport does not support relays") })
+    }
+}
+
+/// A rejection, including a failed handshake, means we reached the peer.
+pub(crate) fn unreachable(error: &anyhow::Error) -> bool {
+    use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, ConnectionError};
+    matches!(
+        error.downcast_ref::<ConnectError>(),
+        Some(
+            ConnectError::Connect {
+                source: ConnectWithOptsError::NoAddress { .. },
+                ..
+            } | ConnectError::Connecting {
+                source: ConnectingError::ConnectionError {
+                    source: ConnectionError::TimedOut,
+                    ..
+                },
+                ..
+            } | ConnectError::Connection {
+                source: ConnectionError::TimedOut,
+                ..
+            }
+        )
+    )
+}
+
+impl Transport for Endpoint {
+    fn dial(&self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
+        Box::pin(async move {
+            let remote = EndpointId::from_bytes(handle.peer.as_bytes())?;
+            let addr = EndpointAddr::from_parts(remote, addrs);
+            let socket: Arc<dyn Socket> = Arc::new(self.connect(addr, ALPN).await?);
+            Ok(socket)
+        })
+    }
+
+    /// A connection beside iroh's own, so our home and Links stay put.
+    fn check(&self, relay: RelayUrl) -> IoFuture<'_, ()> {
+        Box::pin(async move {
+            let dns = self.dns_resolver()?.clone();
+            ClientBuilder::new(relay, self.secret_key().clone(), dns)
+                .tls_client_config(self.tls_config().clone())
+                .connect()
+                .await?;
+            Ok(())
+        })
+    }
+}
+
+async fn stream(conn: &Connection, outgoing: bool) -> Result<(SendStream, RecvStream)> {
+    Ok(if outgoing {
+        conn.open_bi().await?
+    } else {
+        conn.accept_bi().await?
+    })
+}
+
+impl Socket for Connection {
+    fn remote(&self) -> DeviceId {
+        DeviceId::from_bytes(*self.remote_id().as_bytes())
+    }
+
+    fn route(&self) -> Route {
+        selected(self.paths())
+    }
+
+    fn routes(&self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>> {
+        Box::pin(self.paths_stream().map(selected))
+    }
+
+    fn relay(&self) -> Option<RelayUrl> {
+        let paths = self.paths();
+        let first = paths.get(PathId::ZERO)?;
+        let TransportAddr::Relay(url) = first.remote_addr() else {
+            return None;
+        };
+        Some(url.clone())
+    }
+
+    fn network_stream(&self, outgoing: bool) -> IoFuture<'_, Streams> {
+        Box::pin(async move {
+            let (send, recv) = stream(self, outgoing).await?;
+            let streams: Streams = (Box::new(send), Box::new(recv));
+            Ok(streams)
+        })
+    }
+
+    fn audience_stream(&self, outgoing: bool) -> IoFuture<'_, AudienceStream> {
+        Box::pin(async move {
+            // Long-lived sessions must leave room for new audiences after Hello.
+            if !outgoing {
+                self.set_max_concurrent_bi_streams(VarInt::from_u32(u32::MAX));
+            }
+            let (send, recv) = stream(self, outgoing).await?;
+            Ok(AudienceStream {
+                send: Box::new(Sender(Some(send))),
+                recv: Box::new(Receiver(Some(recv))),
+            })
+        })
+    }
+
+    fn close(&self) {
+        self.close(0u32.into(), b"link ended");
+    }
+}
+
+fn code(reason: Reason) -> VarInt {
+    VarInt::from_u32(match reason {
+        Reason::Restart => 1,
+        Reason::Permission => 2,
+        Reason::Protocol => 3,
+        Reason::UnknownAudience => 4,
+        Reason::Local => 5,
+    })
+}
+
+fn reason(code: VarInt) -> Option<Reason> {
+    match code.into_inner() {
+        1 => Some(Reason::Restart),
+        2 => Some(Reason::Permission),
+        3 => Some(Reason::Protocol),
+        4 => Some(Reason::UnknownAudience),
+        5 => Some(Reason::Local),
+        _ => None,
+    }
+}
+
+struct Sender(Option<SendStream>);
+struct Receiver(Option<RecvStream>);
+
+impl SendHalf for Sender {
+    fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Transfer {
+        let send = self.0.as_mut().ok_or(None)?;
+        Pin::new(send)
+            .poll_write(cx, bytes)
+            .map_err(|err| match err {
+                WriteError::Stopped(code) => reason(code),
+                WriteError::ConnectionLost(_)
+                | WriteError::ClosedStream
+                | WriteError::ZeroRttRejected => None,
+            })
+    }
+
+    fn reset(&mut self, reason: Reason) {
+        if let Some(mut send) = self.0.take() {
+            send.reset(code(reason)).ok();
+        }
+    }
+}
+
+impl RecvHalf for Receiver {
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Transfer {
+        let recv = self.0.as_mut().ok_or(None)?;
+        recv.poll_read(cx, buf).map_err(|err| match err {
+            ReadError::Reset(code) => reason(code),
+            ReadError::ConnectionLost(_) | ReadError::ClosedStream | ReadError::ZeroRttRejected => {
+                None
+            }
+        })
+    }
+
+    fn stop(&mut self, reason: Reason) {
+        if let Some(mut recv) = self.0.take() {
+            recv.stop(code(reason)).ok();
+        }
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.reset(Reason::Local);
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.stop(Reason::Local);
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Handler(pub(crate) OnceLock<Weak<Node>>);
+
+impl ProtocolHandler for Handler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        if let Some(node) = self.0.get().and_then(Weak::upgrade) {
+            accept_link(&node, Arc::new(conn));
+        } else {
+            conn.close(0u32.into(), b"unavailable");
+        }
+        Ok(())
+    }
+}

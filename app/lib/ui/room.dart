@@ -27,12 +27,35 @@ Color _toneColor(Tone tone) => switch (tone) {
   Tone.plain => Lalia.soft,
 };
 
+Widget _playbackButton({
+  required String label,
+  required VoidCallback? onPressed,
+  required bool play,
+  IconData? scope,
+}) => IconButton(
+  tooltip: label,
+  onPressed: onPressed,
+  icon: m.Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Glyph(play ? Icons.play_arrow : Icons.pause, size: 24),
+      if (scope != null) Glyph(scope, size: 16),
+    ],
+  ),
+);
+
 /// One of the view's buttons, named `watch-action:<op>`.
 class RoomAction extends StatelessWidget {
-  const RoomAction({super.key, required this.store, required this.button});
+  const RoomAction({
+    super.key,
+    required this.store,
+    required this.button,
+    this.scope,
+  });
 
   final Store store;
   final RoomButton button;
+  final IconData? scope;
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +67,62 @@ class RoomAction extends StatelessWidget {
           )
         : null;
     final label = Text(button.label);
+    const rateHeight = 40.0;
+    final control = switch (button.op) {
+      'play' || 'pause' || 'pause_for_me' || 'rejoin' => _playbackButton(
+        label: button.label,
+        onPressed: onPressed,
+        play: button.op == 'play' || button.op == 'rejoin',
+        scope: scope,
+      ),
+      'set_rate' => PopupMenuButton<void>(
+        enabled: button.enabled,
+        tooltip: 'Playback speed',
+        menuPadding: EdgeInsets.zero,
+        offset: Offset(0, -rates.length * rateHeight - 6),
+        itemBuilder: (_) => [
+          for (final speed in rates)
+            PopupMenuItem<void>(
+              height: rateHeight,
+              onTap: () => store.watching(
+                ActionPressed('set_rate', nowMs: store.now(), rateMilli: speed),
+                observed: room,
+              ),
+              child: Semantics(
+                checked: speed == room?.rateMilli,
+                child: m.Row(
+                  children: [
+                    SizedBox(
+                      width: 24,
+                      child: speed == room?.rateMilli
+                          ? const Glyph(Icons.check, size: 16)
+                          : null,
+                    ),
+                    Text(rateLabel(speed)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(rateLabel(room?.rateMilli ?? 1000), style: Lalia.time),
+        ),
+      ),
+      'cancel' ||
+      'request' ||
+      'release' ||
+      'reclaim' => TextButton(onPressed: onPressed, child: label),
+      'leave' => TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(foregroundColor: Lalia.danger),
+        child: label,
+      ),
+      _ =>
+        button.primary
+            ? FilledButton(onPressed: onPressed, child: label)
+            : OutlinedButton(onPressed: onPressed, child: label),
+    };
     return Semantics(
       // A press begun on one requester must not finish on another when
       // a membership update moves the buttons under the pointer.
@@ -62,9 +141,7 @@ class RoomAction extends StatelessWidget {
       child: OffButton(
         off: onPressed == null,
         label: button.label,
-        child: button.primary
-            ? FilledButton(onPressed: onPressed, child: label)
-            : OutlinedButton(onPressed: onPressed, child: label),
+        child: control,
       ),
     );
   }
@@ -150,8 +227,7 @@ class RoomInvite extends StatelessWidget {
   }
 }
 
-/// The room in the title bar for as long as there is one to return to,
-/// its panel open or not: "Alpine Light · In sync".
+/// Return to a hidden room from the title bar.
 class RoomChip extends StatelessWidget {
   const RoomChip({super.key, required this.store});
 
@@ -159,6 +235,9 @@ class RoomChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (store.watch.open && !store.state.inFriends) {
+      return const SizedBox.shrink();
+    }
     final view = watchView(
       store.watch,
       nowMs: store.now(),
@@ -297,13 +376,55 @@ class _RoomPanelState extends State<RoomPanel>
   @override
   Widget build(BuildContext context) {
     final player = store.playerShown;
-    final view = watchView(store.watch, nowMs: store.now(), player: player);
+    final now = store.now();
+    final view = watchView(store.watch, nowMs: now, player: player);
     final note = player?.note, fetch = player?.fetch;
     final unsynced = player?.unsynced;
-    _tick(view.playing);
+    final baseline = store.watch.baseline;
+    _tick(
+      baseline != null &&
+          !baseline.manual &&
+          (view.playing || view.groupMs != null && baseline.playingAt(now)),
+    );
     final explanation = view.explanation;
+    final local = view.button('rejoin') ?? view.button('pause_for_me');
+    final playback = view.button('play') ?? view.button('pause');
+    final speed = view.button('set_rate');
+    final solo = store.watch.room?.solo == true;
+    final group = playback != null && !solo;
+    final personal = group ? Icons.person : null;
+    // One local slot in both layouts. Coming back from a private pause
+    // follows the group; a stuck decoder needs a fresh player instead.
+    final recover =
+        player != null &&
+        !player.inPlace &&
+        (player.canRetry || player.canReload) &&
+        local?.op != 'rejoin';
     final transport = [
-      for (final op in const ['play', 'pause', 'set_rate']) ?view.button(op),
+      if (recover)
+        Semantics(
+          identifier: player.canRetry
+              ? 'watch-player-retry'
+              : 'watch-player-reload',
+          container: true,
+          child: _playbackButton(
+            label: 'Retry playback',
+            onPressed: player.canRetry
+                ? () => store.playing(const RetryPressed())
+                : () => store.playing(const ReloadPressed()),
+            play: true,
+            scope: personal,
+          ),
+        )
+      else if (local != null)
+        RoomAction(store: store, button: local, scope: personal),
+      if (playback != null && !(solo && recover && playback.op == 'play'))
+        RoomAction(
+          store: store,
+          button: playback,
+          scope: group ? Icons.language : null,
+        ),
+      if (speed != null) RoomAction(store: store, button: speed),
     ];
     final expandable =
         player != null &&
@@ -317,16 +438,110 @@ class _RoomPanelState extends State<RoomPanel>
           !expandable) {
         return endFullscreen(context);
       }
-      return _wideScreen(view, player, [
-        ...transport,
-        ?view.button('pause_for_me'),
-        ?view.button('rejoin'),
-      ]);
+      return _wideScreen(view, player, transport);
     }
     final others = [
       for (final b in view.buttons)
-        if (!transport.contains(b)) b,
+        if (b != local && b != playback && b != speed) b,
     ];
+    final showing =
+        view.titles.isEmpty &&
+        view.hint == null &&
+        view.exists &&
+        view.durationMs != null;
+    final controls = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showing) ...[
+          _seek(view),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (transport.isNotEmpty)
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: transport,
+                ),
+              if (expandable)
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width < 480 ? 128 : 216,
+                  child: MediaControls(
+                    device: store.player,
+                    enterFullscreen: _enterFullscreen,
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (view.banner != null) _banner(view.banner!, view.tone),
+        if (explanation != null) _explanation(explanation),
+        if (view.titles.isNotEmpty)
+          _titles(view)
+        else if (view.hint case final hint?)
+          Semantics(
+            identifier: 'watch-hint',
+            container: true,
+            child: Text(hint, style: const TextStyle(color: Lalia.soft)),
+          )
+        else if (showing) ...[
+          if (note != null && (unsynced == null || view.banner != unsynced))
+            Semantics(
+              identifier: 'watch-player',
+              container: true,
+              liveRegion: true,
+              child: Text(note, style: const TextStyle(color: Lalia.warning)),
+            ),
+          if (player?.silent ?? false)
+            Semantics(
+              identifier: 'watch-player-sound',
+              container: true,
+              child: const Text(
+                'No sound on this device',
+                style: TextStyle(fontSize: 13, color: Lalia.soft),
+              ),
+            ),
+          if (fetch != null)
+            _row([
+              Semantics(
+                identifier: 'watch-fetch',
+                container: true,
+                child: OutlinedButton(
+                  onPressed: () =>
+                      store.dispatch(ShowFiles(fetch.chat, first: fetch)),
+                  child: const Text('Show the file'),
+                ),
+              ),
+            ]),
+        ],
+        if (view.asked case final asked?)
+          Text(asked, style: const TextStyle(color: Lalia.warning)),
+        if (view.waiting case final waiting?)
+          Text(waiting, style: const TextStyle(color: Lalia.soft)),
+        if (others.isNotEmpty || view.controlLine.isNotEmpty)
+          Container(
+            decoration: showing
+                ? const BoxDecoration(
+                    border: Border(top: BorderSide(color: Lalia.line)),
+                  )
+                : null,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                if (view.controlLine.isNotEmpty)
+                  Text(
+                    view.controlLine,
+                    style: const TextStyle(color: Lalia.soft, fontSize: 13),
+                  ),
+                for (final b in others) RoomAction(store: store, button: b),
+              ],
+            ),
+          ),
+      ],
+    );
     final panel = Semantics(
       identifier: 'watch',
       container: true,
@@ -339,135 +554,48 @@ class _RoomPanelState extends State<RoomPanel>
           children: [
             _header(view),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (view.banner != null) _banner(view.banner!, view.tone),
-                    if (explanation != null) _explanation(explanation),
-                    if (view.titles.isNotEmpty)
-                      _titles(view)
-                    else if (view.hint case final hint?)
-                      Semantics(
-                        identifier: 'watch-hint',
-                        container: true,
-                        child: Text(
-                          hint,
-                          style: const TextStyle(color: Lalia.soft),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final details = SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(10, showing ? 0 : 10, 10, 6),
+                    child: controls,
+                  );
+                  if (!showing) return details;
+                  // Lay out transport and footer first; the picture takes the
+                  // remaining height. Long request lists scroll independently.
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _surfaceOf(
+                          view,
+                          player,
+                          expandable ? _enterFullscreen : null,
                         ),
-                      )
-                    else if (view.exists && view.durationMs != null) ...[
-                      _surfaceOf(
-                        view,
-                        player,
-                        expandable ? _enterFullscreen : null,
                       ),
-                      if (expandable)
-                        MediaControls(
-                          device: store.player,
-                          enterFullscreen: _enterFullscreen,
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: box.maxHeight * .8,
                         ),
-                      // Said once: while syncing the banner has it.
-                      if (note != null &&
-                          (unsynced == null || view.banner != unsynced))
-                        Semantics(
-                          identifier: 'watch-player',
-                          container: true,
-                          liveRegion: true,
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              note,
-                              style: const TextStyle(color: Lalia.warning),
-                            ),
-                          ),
-                        ),
-                      if (player?.silent ?? false)
-                        Semantics(
-                          identifier: 'watch-player-sound',
-                          container: true,
-                          child: const Padding(
-                            padding: EdgeInsets.only(top: 6),
-                            child: Text(
-                              'No sound on this device',
-                              style: TextStyle(fontSize: 13, color: Lalia.soft),
-                            ),
-                          ),
-                        ),
-                      if (player != null &&
-                          (player.canReload || player.canRetry))
-                        _reload(player),
-                      if (fetch != null)
-                        _row([
-                          Semantics(
-                            identifier: 'watch-fetch',
-                            container: true,
-                            child: OutlinedButton(
-                              onPressed: () => store.dispatch(
-                                ShowFiles(fetch.chat, first: fetch),
-                              ),
-                              child: const Text('Show the file'),
-                            ),
-                          ),
-                        ]),
-                      _seek(view),
-                      if (transport.isNotEmpty || view.controlLine.isNotEmpty)
-                        _row([
-                          for (final b in transport)
-                            RoomAction(store: store, button: b),
-                          if (view.controlLine.isNotEmpty)
-                            Text(
-                              view.controlLine,
-                              style: const TextStyle(color: Lalia.soft),
-                            ),
-                        ]),
+                        child: details,
+                      ),
                     ],
-                    if (view.asked != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          view.asked!,
-                          style: const TextStyle(color: Lalia.warning),
-                        ),
-                      ),
-                    if (view.waiting != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          view.waiting!,
-                          style: const TextStyle(color: Lalia.soft),
-                        ),
-                      ),
-                    if (others.isNotEmpty)
-                      _row([
-                        for (final b in others)
-                          RoomAction(store: store, button: b),
-                      ]),
-                    if (view.members.isNotEmpty) _members(view),
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ],
         ),
       ),
     );
-    // Scrolling a long list of requests moves earlier buttons above the
-    // fixed header. Keep Tab in reading order regardless of scroll offset.
-    return store.watch.network
-        ? FocusTraversalGroup(
-            policy: WidgetOrderTraversalPolicy(),
-            child: panel,
-          )
-        : panel;
+    // Keep Tab in reading order even after scrolling a long list of requests.
+    return FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: panel,
+    );
   }
 
-  Widget _wideScreen(
-    RoomView view,
-    PlayerView player,
-    List<RoomButton> buttons,
-  ) {
+  Widget _wideScreen(RoomView view, PlayerView player, List<Widget> transport) {
     final controls = [
       ?view.button('request'),
       ?view.button('cancel'),
@@ -534,8 +662,7 @@ class _RoomPanelState extends State<RoomPanel>
                       spacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        for (final b in buttons)
-                          RoomAction(store: store, button: b),
+                        ...transport,
                         Text(
                           '${view.positionText} / ${view.durationText}',
                           style: Lalia.time.copyWith(color: Lalia.text),
@@ -582,39 +709,6 @@ class _RoomPanelState extends State<RoomPanel>
     );
   }
 
-  /// The ways to open the file afresh.  "Reload this video" is there,
-  /// first and so in one place, for as long as there is a player; "Try
-  /// again" beside it keeps its room while it is not offered, so that
-  /// nothing moves when it is.
-  Widget _reload(PlayerView player) => _row([
-    if (player.canReload)
-      Semantics(
-        identifier: 'watch-player-reload',
-        container: true,
-        child: OutlinedButton(
-          onPressed: () => store.playing(const ReloadPressed()),
-          child: const Text('Reload this video'),
-        ),
-      ),
-    Visibility(
-      visible: player.canRetry,
-      maintainSize: true,
-      maintainAnimation: true,
-      maintainState: true,
-      child: Semantics(
-        identifier: 'watch-player-retry',
-        container: true,
-        child: OutlinedButton(
-          // Not offered, it takes neither a press nor the keyboard.
-          onPressed: player.canRetry
-              ? () => store.playing(const RetryPressed())
-              : null,
-          child: const Text('Try again'),
-        ),
-      ),
-    ),
-  ]);
-
   Widget _row(List<Widget> children) => Padding(
     padding: const EdgeInsets.only(top: 8),
     child: Wrap(
@@ -627,77 +721,119 @@ class _RoomPanelState extends State<RoomPanel>
 
   /// As in the visual reference: the way back, the title, and the state
   /// with the audience.
-  Widget _header(RoomView view) => Container(
-    constraints: const BoxConstraints(minHeight: 38),
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    decoration: _fullscreen
-        ? null
-        : const BoxDecoration(
-            border: Border(bottom: BorderSide(color: Lalia.line)),
-          ),
-    child: m.Row(
-      children: [
-        if (_fullscreen)
-          IconButton(
-            tooltip: 'Back to panes (Esc)',
-            padding: EdgeInsets.zero,
-            constraints: iconButtonSize(context, 32),
-            onPressed: () => exitFullscreen(context),
-            icon: const Glyph(Icons.arrow_back_ios_new, size: 18),
-          )
-        else
-          Semantics(
-            identifier: ident('watch-action', 'close'),
-            container: true,
-            child: IconButton(
-              tooltip: 'Return to chat',
+  Widget _header(RoomView view) {
+    final status = [
+      if (store.watch.network && view.chat != null)
+        store.state.labelName(view.chat!),
+      view.statusLine,
+    ].join(' · ');
+    final narrow = MediaQuery.sizeOf(context).width < 480;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 38),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: _fullscreen
+          ? null
+          : const BoxDecoration(
+              border: Border(bottom: BorderSide(color: Lalia.line)),
+            ),
+      child: m.Row(
+        children: [
+          if (_fullscreen)
+            IconButton(
+              tooltip: 'Back to panes (Esc)',
               padding: EdgeInsets.zero,
               constraints: iconButtonSize(context, 32),
-              color: Lalia.soft,
-              onPressed: () => store.watching(const PanelClosed()),
-              icon: const Glyph(Icons.chevron_left, size: 18),
+              onPressed: () => exitFullscreen(context),
+              icon: const Glyph(Icons.arrow_back_ios_new, size: 18),
+            )
+          else
+            Semantics(
+              identifier: ident('watch-action', 'close'),
+              container: true,
+              child: IconButton(
+                tooltip: 'Return to chat',
+                padding: EdgeInsets.zero,
+                constraints: iconButtonSize(context, 32),
+                color: Lalia.soft,
+                onPressed: () => store.watching(const PanelClosed()),
+                icon: const Glyph(Icons.chevron_left, size: 18),
+              ),
             ),
-          ),
-        Flexible(
-          child: Text(
-            view.title.isEmpty ? 'Watch together' : view.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: Lalia.chrome,
-            ),
-          ),
-        ),
-        if (_fullscreen)
-          const SizedBox(height: 18, child: VerticalDivider(width: 32))
-        else
-          const SizedBox(width: 10),
-        Flexible(
-          child: Semantics(
-            identifier: 'watch-status',
-            container: true,
-            liveRegion: true,
+          Expanded(
+            flex: narrow ? 3 : 1,
             child: Text(
-              [
-                if (store.watch.network && view.chat != null)
-                  store.state.labelName(view.chat!),
-                view.statusLine,
-                if (view.hostLine.isNotEmpty) view.hostLine,
-              ].join(' · '),
+              view.title.isEmpty ? 'Watch together' : view.title,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: _fullscreen ? 15 : 13,
-                color: _toneColor(view.tone),
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: Lalia.chrome,
               ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+          if (_fullscreen)
+            const SizedBox(height: 18, child: VerticalDivider(width: 32))
+          else
+            const SizedBox(width: 10),
+          Expanded(
+            flex: 2,
+            child: Semantics(
+              identifier: 'watch-status',
+              container: true,
+              liveRegion: true,
+              child: Tooltip(
+                message: status,
+                child: Text(
+                  narrow ? view.status : status,
+                  textAlign: TextAlign.end,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: _fullscreen ? 15 : 13,
+                    color: _toneColor(view.tone),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!_fullscreen && view.members.isNotEmpty)
+            MenuAnchor(
+              key: ValueKey(store.watch.room?.session),
+              builder: (_, menu, _) => Semantics(
+                identifier: 'watch-viewers',
+                container: true,
+                expanded: menu.isOpen,
+                child: IconButton(
+                  tooltip: menu.isOpen ? 'Hide viewers' : 'Show viewers',
+                  padding: EdgeInsets.zero,
+                  constraints: iconButtonSize(context, 32),
+                  onPressed: menu.isOpen ? menu.close : menu.open,
+                  icon: const Glyph(Icons.people_outline, size: 18),
+                ),
+              ),
+              menuChildren: [
+                for (final member in view.members)
+                  Semantics(
+                    identifier: ident('watch-member', member.id),
+                    container: true,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        [member.label, ...member.roles].join(' · '),
+                        style: const TextStyle(fontSize: 13, color: Lalia.text),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _banner(String text, Tone tone) => Semantics(
     identifier: 'watch-banner',
@@ -739,7 +875,7 @@ class _RoomPanelState extends State<RoomPanel>
             container: true,
             child: TextButton(
               onPressed: () => store.watching(const ProblemDismissed()),
-              child: const Text(
+              child: Text(
                 'OK',
                 style: Lalia.privateFonts
                     ? TextStyle(fontFeatures: Lalia.capitals)
@@ -821,11 +957,6 @@ class _RoomPanelState extends State<RoomPanel>
         : view.status == 'Syncing'
         ? 'Syncing'
         : 'Paused';
-    final icon = view.ended
-        ? Icons.stop_circle_outlined
-        : view.playing
-        ? Icons.play_circle_outline
-        : Icons.pause_circle_outline;
     final surface = Semantics(
       identifier: 'watch-surface',
       container: true,
@@ -906,7 +1037,6 @@ class _RoomPanelState extends State<RoomPanel>
                               fontSize: 16,
                             ),
                           ),
-                          Glyph(icon, size: 56, color: Lalia.text),
                           Text(
                             state,
                             style: const TextStyle(color: Lalia.soft),
@@ -920,9 +1050,7 @@ class _RoomPanelState extends State<RoomPanel>
         ),
       ),
     );
-    return _fullscreen
-        ? surface
-        : AspectRatio(aspectRatio: 16 / 9, child: surface);
+    return surface;
   }
 
   /// The seek bar where seeking is offered; otherwise how far along the
@@ -931,82 +1059,91 @@ class _RoomPanelState extends State<RoomPanel>
     final room = store.watch.room;
     final duration = (view.durationMs ?? 0).toDouble();
     final value = '${view.positionText} of ${view.durationText}';
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: view.canSeek && duration > 0
-          ? Semantics(
-              identifier: 'watch-seek',
-              container: true,
-              child: Slider(
-                max: duration,
-                value: (view.positionMs ?? 0).toDouble().clamp(0, duration),
-                semanticFormatterCallback: (ms) => time(ms.round()),
-                onChangeStart: (_) => _dragging = room,
-                onChanged: (ms) {
-                  store.watching(
-                    ScrubMoved(ms.round()),
-                    observed: _dragging ?? room,
-                  );
-                  // An arrow key on the bar is a move and a letting go
-                  // in one; only a drag has an end of its own.
-                  if (_dragging == null) {
-                    store.watching(const ScrubEnded(), observed: room);
-                  }
-                },
-                onChangeEnd: (_) {
-                  store.watching(
-                    const ScrubEnded(),
-                    observed: _dragging ?? room,
-                  );
-                  _dragging = null;
-                },
+    final track = view.canSeek && duration > 0
+        ? Semantics(
+            identifier: 'watch-seek',
+            container: true,
+            child: Slider(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              max: duration,
+              value: (view.positionMs ?? 0).toDouble().clamp(0, duration),
+              semanticFormatterCallback: (ms) => time(ms.round()),
+              onChangeStart: (_) => _dragging = room,
+              onChanged: (ms) {
+                store.watching(
+                  ScrubMoved(ms.round()),
+                  observed: _dragging ?? room,
+                );
+                // An arrow key on the bar is a move and a letting go
+                // in one; only a drag has an end of its own.
+                if (_dragging == null) {
+                  store.watching(const ScrubEnded(), observed: room);
+                }
+              },
+              onChangeEnd: (_) {
+                store.watching(const ScrubEnded(), observed: _dragging ?? room);
+                _dragging = null;
+              },
+            ),
+          )
+        : Semantics(
+            identifier: 'watch-seek',
+            container: true,
+            label: 'Position',
+            value: value,
+            readOnly: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: LinearProgressIndicator(
+                value: view.fraction,
+                minHeight: 4,
+                color: Lalia.accent,
+                backgroundColor: Lalia.line,
               ),
-            )
-          : Semantics(
-              identifier: 'watch-seek',
-              container: true,
-              label: 'Position',
-              value: value,
-              readOnly: true,
+            ),
+          );
+    final group = view.groupMs;
+    if (group == null || duration <= 0) return track;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Group · ${time(group)}',
+          textAlign: TextAlign.end,
+          style: Lalia.time.copyWith(color: Lalia.warning),
+        ),
+        Stack(
+          alignment: Alignment.center,
+          children: [
+            track,
+            IgnorePointer(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: LinearProgressIndicator(
-                  value: view.fraction,
-                  minHeight: 4,
-                  color: Lalia.accent,
-                  backgroundColor: Lalia.line,
+                padding: EdgeInsets.symmetric(
+                  horizontal: view.canSeek ? 12 : 0,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional(2 * group / duration - 1, 0),
+                  child: Semantics(
+                    identifier: 'watch-group',
+                    container: true,
+                    label: 'Group position',
+                    value: time(group),
+                    child: Container(
+                      width: 5,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: Lalia.warning,
+                        border: Border.all(color: Lalia.panel),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
+          ],
+        ),
+      ],
     );
   }
-
-  Widget _members(RoomView view) => Padding(
-    padding: const EdgeInsets.only(top: 10),
-    child: Wrap(
-      spacing: 6,
-      runSpacing: 4,
-      children: [
-        for (final member in view.members)
-          Semantics(
-            identifier: ident('watch-member', member.id),
-            container: true,
-            label: [member.label, ...member.roles].join(', '),
-            excludeSemantics: true,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: Lalia.chip,
-                borderRadius: BorderRadius.circular(Lalia.radius),
-                border: Border.all(color: Lalia.chipLine),
-              ),
-              child: Text(
-                [member.label, ...member.roles].join(' · '),
-                style: const TextStyle(fontSize: 13, color: Lalia.text),
-              ),
-            ),
-          ),
-      ],
-    ),
-  );
 }

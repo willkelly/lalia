@@ -22,6 +22,37 @@ NAMES = ("lobby", "hall", "café")
 
 
 class Histories(unittest.TestCase):
+    @hegel.test(test_cases=40, database=False)
+    def test_backfill_with_interleaved_deletions_and_restarts(self, tc):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "spool"
+            spool = Spool(directory, "1")
+            remaining = list(range(17, 0, -1))
+            seen, deleted = set(), set()
+            try:
+                while remaining:
+                    through = spool.watermark()
+                    n = tc.draw(gs.integers(1, 6))
+                    batch, remaining = remaining[:n], remaining[n:]
+                    if tc.draw(gs.booleans()):
+                        gone = tc.draw(gs.integers(1, 17))
+                        deleted.add(gone)
+                        spool.delete("2", [str(gone)])
+                    before = str(min(seen)) if seen else None
+                    spool.older("2", before, [message(str(i)) for i in batch], through)
+                    seen.update(batch)
+                    if tc.draw(gs.booleans()):
+                        spool.close()
+                        spool = Spool(directory, "1")
+                    self.assertEqual(spool.before("2"), str(min(seen)))
+                    self.assertEqual(spool.cursor("2"), "17")
+                    self.assertEqual([int(mid) for mid, _ in spool.known_page("2", 1, 17, 17)],
+                                     sorted(seen - deleted, reverse=True))
+                spool.older("2", "1", [], spool.watermark())
+                self.assertEqual(spool.before("2"), "0")
+            finally:
+                spool.close()
+
     @hegel.test(test_cases=150, database=False)
     def test_gateway_gets(self, tc):
         titles = ChannelTitles()

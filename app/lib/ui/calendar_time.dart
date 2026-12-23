@@ -4,6 +4,7 @@
 library;
 
 import '../core/calendar.dart';
+import '../core/protocol.dart' show Row;
 
 /// Milliseconds east of UTC at the supplied instant. The lookup is the
 /// only part of civil time conversion that depends on the viewer.
@@ -20,7 +21,12 @@ DateTime? transcriptTime(int? ms, CalendarOffset offset) =>
     : calendarWall(ms, offset);
 
 /// Compare civil components at each instant, never elapsed 24-hour periods.
-String? transcriptDivider(int? previous, int? current, CalendarOffset offset) {
+String? transcriptDivider(
+  int? previous,
+  int? current,
+  CalendarOffset offset, {
+  int? now,
+}) {
   final day = transcriptTime(current, offset);
   if (day == null) return null;
   final before = transcriptTime(previous, offset);
@@ -30,6 +36,25 @@ String? transcriptDivider(int? previous, int? current, CalendarOffset offset) {
       before.day == day.day) {
     return null;
   }
+  return _dayLabel(day, transcriptTime(now, offset));
+}
+
+/// The day line above [rows] at [i]. A deleted or damaged message keeps
+/// its place and so its time. After any other gap the day starts anew.
+String? dayAbove(List<Row> rows, int i, CalendarOffset offset, {int? now}) {
+  int? stamp(Row row) => switch (row.gap) {
+    null || 'deleted' || 'damaged' => row.ts,
+    _ => null,
+  };
+  return transcriptDivider(
+    i == 0 || rows[i].directGap != null ? null : stamp(rows[i - 1]),
+    stamp(rows[i]),
+    offset,
+    now: now,
+  );
+}
+
+String _dayLabel(DateTime day, DateTime? today, {bool compact = false}) {
   const weekdays = [
     'Monday',
     'Tuesday',
@@ -53,7 +78,26 @@ String? transcriptDivider(int? previous, int? current, CalendarOffset offset) {
     'November',
     'December',
   ];
-  return '${weekdays[day.weekday - 1]}, ${day.day} ${months[day.month - 1]} ${day.year}';
+  final month = months[day.month - 1];
+  final weekday = weekdays[day.weekday - 1];
+  if (today != null) {
+    final days = DateTime.utc(
+      today.year,
+      today.month,
+      today.day,
+    ).difference(DateTime.utc(day.year, day.month, day.day)).inDays;
+    if (days == 0 || days == 1 || compact && days == -1) {
+      final label = switch (days) {
+        0 => 'Today',
+        1 => 'Yesterday',
+        _ => 'Tomorrow',
+      };
+      return '$label, ${day.day} ${month.substring(0, 3)}';
+    }
+  }
+  if (!compact) return '$weekday, ${day.day} $month ${day.year}';
+  final year = day.year == today?.year ? '' : ' ${day.year}';
+  return '${weekday.substring(0, 3)}, ${day.day} ${month.substring(0, 3)}$year';
 }
 
 /// UTC DateTime used as a tuple of local components, never as an instant.
@@ -87,9 +131,6 @@ String eventDate(DateTime t) =>
     '${t.year < 0 ? '-' : ''}${t.year.abs().toString().padLeft(4, '0')}'
     '-${_two(t.month)}-${_two(t.day)}';
 
-int? parseEventDate(String text) =>
-    parseEventTime('${text.trim()} 00:00Z', offset: utcOffset);
-
 String civilDate(int ms) => eventDate(calendarWall(ms, utcOffset));
 
 String allDayLabel(EventDetails event) {
@@ -98,7 +139,26 @@ String allDayLabel(EventDetails event) {
   return first == last ? 'All day · $first' : 'All day · $first – $last';
 }
 
-String _wall(DateTime t, {bool use24Hour = true}) {
+String calendarDateLabel(DateTime day, DateTime today) =>
+    _dayLabel(day, today, compact: true);
+
+/// A wall clock may have zero, one or two instants. Probe both sides
+/// of an offset transition, including a half-hour change.
+List<int> calendarInstants(DateTime wall, CalendarOffset offset) {
+  final at = wall.millisecondsSinceEpoch;
+  const day = Duration.millisecondsPerDay;
+  final candidates = <int>{};
+  for (final probe in [at - day, at, at + day]) {
+    final shift = offset(probe.clamp(-calendarLimitMs, calendarLimitMs));
+    final instant = at - shift;
+    if (instant.abs() <= calendarLimitMs && offset(instant) == shift) {
+      candidates.add(instant);
+    }
+  }
+  return candidates.toList()..sort();
+}
+
+String calendarClock(DateTime t, bool use24Hour) {
   final seconds = t.second == 0 && t.millisecond == 0
       ? ''
       : ':${_two(t.second)}${t.millisecond == 0 ? '' : '.${t.millisecond.toString().padLeft(3, '0')}'}';
@@ -108,12 +168,42 @@ String _wall(DateTime t, {bool use24Hour = true}) {
       : t.hour < 12
       ? ' AM'
       : ' PM';
-  return '${eventDate(t)} $hour:${_two(t.minute)}$seconds$period';
+  return '$hour:${_two(t.minute)}$seconds$period';
 }
 
-String _offset(Duration offset) {
+/// An all-day end is exclusive. Timed events crossing an offset change
+/// need both offsets, even when the two wall clocks look identical.
+String eventRange(
+  EventDetails event, {
+  required DateTime today,
+  required CalendarOffset offset,
+  required bool use24Hour,
+}) {
+  final zone = event.allDay ? utcOffset : offset;
+  final start = transcriptTime(event.startMs, zone);
+  final end = transcriptTime(event.endMs - (event.allDay ? 1 : 0), zone);
+  if (start == null || end == null) return 'Invalid time';
+  String day(DateTime t) => calendarDateLabel(t, today);
+  final sameDay = eventDate(start) == eventDate(end);
+  if (event.allDay) {
+    return '${sameDay ? day(start) : '${day(start)} – ${day(end)}'} · All day';
+  }
+  final changed = offset(event.startMs) != offset(event.endMs);
+  String clock(DateTime t, int ms) {
+    final at = calendarClock(t, use24Hour);
+    return changed ? '$at ${calendarZone(offset(ms))}' : at;
+  }
+
+  final from = '${day(start)} · ${clock(start, event.startMs)}';
+  final until = clock(end, event.endMs);
+  return sameDay ? '$from – $until' : '$from – ${day(end)} · $until';
+}
+
+String calendarZone(int shift) {
+  if (shift == 0) return 'UTC';
+  final offset = Duration(milliseconds: shift);
   final minutes = offset.inMinutes.abs();
-  return '${offset.isNegative ? '-' : '+'}${_two(minutes ~/ 60)}:${_two(minutes % 60)}';
+  return 'UTC${offset.isNegative ? '-' : '+'}${_two(minutes ~/ 60)}:${_two(minutes % 60)}';
 }
 
 String eventTime(
@@ -123,84 +213,5 @@ String eventTime(
 }) {
   if (ms < -calendarLimitMs || ms > calendarLimitMs) return 'Invalid time';
   final t = calendarWall(ms, offset);
-  final shift = Duration(milliseconds: t.millisecondsSinceEpoch - ms);
-  return '${_wall(t, use24Hour: use24Hour)} UTC${shift == Duration.zero ? '' : _offset(shift)}';
-}
-
-/// Keep even the second occurrence of a repeated hour and all the
-/// milliseconds when someone edits only the title.
-String editableTime(int ms, {CalendarOffset offset = deviceOffset}) {
-  final t = calendarWall(ms, offset);
-  final local = _wall(t);
-  return parseEventTime(local, offset: offset) == ms
-      ? local
-      : '${_wall(calendarWall(ms, utcOffset))}Z';
-}
-
-final _stamp = RegExp(
-  r'^(-?\d{4,6})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)'
-  r'(?::(\d\d)(?:\.(\d{1,3}))?)?(?: ?(Z|([+-])(\d\d):(\d\d)))?$',
-  caseSensitive: false,
-);
-
-/// The written date is exclusive when the typed end is exactly midnight,
-/// including with an explicit offset. Do not convert it to the device zone.
-bool endsAtMidnight(String text) {
-  final match = _stamp.firstMatch(text.trim());
-  return match != null &&
-      [4, 5, 6, 7].every((i) => int.parse(match[i] ?? '0') == 0);
-}
-
-int? parseEventTime(String text, {CalendarOffset offset = deviceOffset}) {
-  final match = _stamp.firstMatch(text.trim());
-  if (match == null) return null;
-  int part(int i) => int.parse(match[i] ?? '0');
-  final year = part(1);
-  final month = part(2);
-  final day = part(3);
-  final hour = part(4);
-  final minute = part(5);
-  final second = part(6);
-  final ms = int.parse((match[7] ?? '').padRight(3, '0'));
-  if (year < -271821 ||
-      year > 275760 ||
-      hour > 23 ||
-      minute > 59 ||
-      second > 59 ||
-      part(10) > 23 ||
-      part(11) > 59) {
-    return null;
-  }
-  bool same(DateTime t) =>
-      t.year == year &&
-      t.month == month &&
-      t.day == day &&
-      t.hour == hour &&
-      t.minute == minute &&
-      t.second == second &&
-      t.millisecond == ms;
-  try {
-    final wall = DateTime.utc(year, month, day, hour, minute, second, ms);
-    if (!same(wall)) return null;
-    final at = wall.millisecondsSinceEpoch;
-    if (match[8] != null) {
-      final shift = Duration(hours: part(10), minutes: part(11)).inMilliseconds;
-      final instant = match[9] == '-' ? at + shift : at - shift;
-      return instant.abs() <= calendarLimitMs ? instant : null;
-    }
-    // Each local clock reading must have exactly one inverse. Sample
-    // either side of a possible transition, including half-hour shifts.
-    const dayMs = Duration.millisecondsPerDay;
-    final candidates = <int>{};
-    for (final probe in [at - dayMs, at, at + dayMs]) {
-      final shift = offset(probe.clamp(-calendarLimitMs, calendarLimitMs));
-      final instant = at - shift;
-      if (instant.abs() <= calendarLimitMs && offset(instant) == shift) {
-        candidates.add(instant);
-      }
-    }
-    return candidates.length == 1 ? candidates.single : null;
-  } on ArgumentError {
-    return null;
-  }
+  return '${eventDate(t)} ${calendarClock(t, use24Hour)} ${calendarZone(t.millisecondsSinceEpoch - ms)}';
 }

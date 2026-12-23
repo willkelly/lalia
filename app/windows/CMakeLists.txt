@@ -81,6 +81,22 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# The Rust library, built by cargo at the repository root.
+if(DEFINED ENV{CARGO_TARGET_DIR})
+  file(TO_CMAKE_PATH "$ENV{CARGO_TARGET_DIR}" LALIA_CARGO_TARGET)
+else()
+  set(LALIA_CARGO_TARGET "${CMAKE_CURRENT_SOURCE_DIR}/../../target")
+endif()
+install(FILES
+  "${LALIA_CARGO_TARGET}/$<IF:$<CONFIG:Debug>,debug,release>/lalia_api.dll"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+
+# A new Windows may lack the Visual C++ runtime. Ship it beside the app, so
+# that nobody has to install anything first.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${INSTALL_BUNDLE_LIB_DIR}")
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Runtime)
+include(InstallRequiredSystemLibraries)
+
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

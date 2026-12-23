@@ -1,0 +1,223 @@
+//! Network stream shared by all audiences on an authenticated device link.
+mod candidate;
+mod keeper;
+pub use candidate::Action;
+pub use keeper::{Attempt, Failure, Handle, Keeper, Snapshot, State, spread};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
+use std::fmt;
+
+use minicbor::{Decode, Decoder, Encoder, bytes::ByteArray};
+
+use crate::ids::{DeviceId, NetworkId};
+use crate::wire::MAX_RECORD_BYTES;
+
+/// All limits include the four-byte prefix. Leave room on receive for
+/// fields added by future senders even when a record fills its allowance.
+pub const MAX_FRAME_BYTES: usize = MAX_RECORD_BYTES + 4096;
+pub const MAX_SENT_FRAME_BYTES: usize = MAX_RECORD_BYTES + 77;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    Hello {
+        network: NetworkId,
+        start: [u8; 16],
+        clock_ms: i64,
+        version: u64,
+        body_hash: [u8; 32],
+    },
+    Presence {
+        start: [u8; 16],
+        number: u64,
+        devices: BTreeSet<DeviceId>,
+        version: u64,
+        body_hash: [u8; 32],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameError {
+    TooLarge,
+    Malformed,
+    UnknownKind(u8),
+}
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("link frame exceeds byte limit"),
+            Self::Malformed => f.write_str("malformed link frame"),
+            Self::UnknownKind(kind) => write!(f, "unknown link frame kind {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {}
+
+impl From<minicbor::decode::Error> for FrameError {
+    fn from(_: minicbor::decode::Error) -> Self {
+        Self::Malformed
+    }
+}
+
+impl From<minicbor::encode::Error<Infallible>> for FrameError {
+    fn from(_: minicbor::encode::Error<Infallible>) -> Self {
+        Self::Malformed
+    }
+}
+
+impl Frame {
+    /// Check the prefix before allocating or waiting for the frame body.
+    pub fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError> {
+        let len = usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| FrameError::TooLarge)?;
+        if len == 0 {
+            return Err(FrameError::Malformed);
+        }
+        if len > MAX_FRAME_BYTES - 4 {
+            return Err(FrameError::TooLarge);
+        }
+        Ok(len)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+        let mut out = Encoder::new(vec![0; 4]);
+        out.map(2)?.u8(0)?;
+        match self {
+            Self::Hello {
+                network,
+                start,
+                clock_ms,
+                version,
+                body_hash,
+            } => {
+                out.u8(0)?.u8(2)?.map(5)?;
+                out.u8(0)?.encode(network)?;
+                out.u8(1)?.bytes(start)?;
+                out.u8(2)?.i64(*clock_ms)?;
+                out.u8(3)?.u64(*version)?;
+                out.u8(4)?.bytes(body_hash)?;
+            }
+            Self::Presence {
+                start,
+                number,
+                devices,
+                version,
+                body_hash,
+            } => {
+                // Each id costs 34 bytes. Even the smallest roster device
+                // (blind peer) needs 42: map + 3 keys + id + [3, []] + bool.
+                // B therefore bounds a full report to 6241 ids, leaving
+                // more than 48 KiB for the header. Also bound synthetic sets.
+                if devices.len() > MAX_SENT_FRAME_BYTES / (DeviceId::LEN + 2) {
+                    return Err(FrameError::TooLarge);
+                }
+                out.u8(1)?.u8(2)?.map(5)?;
+                out.u8(0)?.bytes(start)?;
+                out.u8(1)?.u64(*number)?;
+                out.u8(2)?.encode(devices)?;
+                out.u8(3)?.u64(*version)?;
+                out.u8(4)?.bytes(body_hash)?;
+            }
+        }
+        finish(out)
+    }
+
+    pub fn decode(raw: &[u8]) -> Result<Self, FrameError> {
+        Self::from_header(&Fields::header(raw)?)
+    }
+
+    pub(crate) fn from_header(header: &Fields<'_>) -> Result<Self, FrameError> {
+        // A network stream has no session id.
+        if header.0.contains_key(&1) {
+            return Err(FrameError::Malformed);
+        }
+        match header.get(0)? {
+            0 => {
+                let body = Fields::read(header.raw(2)?)?;
+                Ok(Self::Hello {
+                    network: body.get(0)?,
+                    start: body.get::<ByteArray<16>>(1)?.into(),
+                    clock_ms: body.get(2)?,
+                    version: body.get(3)?,
+                    body_hash: body.get::<ByteArray<32>>(4)?.into(),
+                })
+            }
+            1 => {
+                let body = Fields::read(header.raw(2)?)?;
+                let mut list = Decoder::new(body.raw(2)?);
+                let count = list.array()?.ok_or(FrameError::Malformed)?;
+                let mut devices = BTreeSet::new();
+                for _ in 0..count {
+                    let device = list.decode::<DeviceId>()?;
+                    if devices.last().is_some_and(|prev| *prev >= device) {
+                        return Err(FrameError::Malformed);
+                    }
+                    devices.insert(device);
+                }
+                Ok(Self::Presence {
+                    start: body.get::<ByteArray<16>>(0)?.into(),
+                    number: body.get(1)?,
+                    devices,
+                    version: body.get(3)?,
+                    body_hash: body.get::<ByteArray<32>>(4)?.into(),
+                })
+            }
+            other => Err(FrameError::UnknownKind(other)),
+        }
+    }
+}
+
+pub(crate) fn finish(out: Encoder<Vec<u8>>) -> Result<Vec<u8>, FrameError> {
+    let mut raw = out.into_writer();
+    if raw.len() > MAX_SENT_FRAME_BYTES {
+        return Err(FrameError::TooLarge);
+    }
+    let len = u32::try_from(raw.len() - 4).map_err(|_| FrameError::TooLarge)?;
+    raw[..4].copy_from_slice(&len.to_be_bytes());
+    Ok(raw)
+}
+
+/// Remember the slices of complete values. Map order is immaterial and
+/// duplicate keys are invalid, including keys unknown to this reader.
+pub(crate) struct Fields<'a>(BTreeMap<u64, &'a [u8]>);
+
+impl<'a> Fields<'a> {
+    pub(crate) fn header(raw: &'a [u8]) -> Result<Self, FrameError> {
+        let (prefix, cbor) = raw.split_first_chunk().ok_or(FrameError::Malformed)?;
+        if Frame::body_length(*prefix)? != cbor.len() {
+            return Err(FrameError::Malformed);
+        }
+        Self::read(cbor)
+    }
+
+    pub(crate) fn has(&self, key: u64) -> bool {
+        self.0.contains_key(&key)
+    }
+
+    pub(crate) fn read(raw: &'a [u8]) -> Result<Self, FrameError> {
+        let mut input = Decoder::new(raw);
+        let count = input.map()?.ok_or(FrameError::Malformed)?;
+        let mut fields = BTreeMap::new();
+        for _ in 0..count {
+            let key = input.u64()?;
+            let begin = input.position();
+            input.skip()?;
+            if fields.insert(key, &raw[begin..input.position()]).is_some() {
+                return Err(FrameError::Malformed);
+            }
+        }
+        if input.position() != raw.len() {
+            return Err(FrameError::Malformed);
+        }
+        Ok(Self(fields))
+    }
+
+    pub(crate) fn raw(&self, key: u64) -> Result<&'a [u8], FrameError> {
+        self.0.get(&key).copied().ok_or(FrameError::Malformed)
+    }
+
+    pub(crate) fn get<T: Decode<'a, ()>>(&self, key: u64) -> Result<T, FrameError> {
+        Ok(minicbor::decode(self.raw(key)?)?)
+    }
+}

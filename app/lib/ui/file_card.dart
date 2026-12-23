@@ -98,10 +98,11 @@ String _in(int bytes, int unit) {
 /// A count of bytes in the largest unit that fits, as in `24 MB`,
 /// `1.5 KB` and `0 B`.  Units go by 1024.  A count below zero, which
 /// nothing has, is shown as none.
-String byteSize(int bytes) {
+String byteSize(int bytes, {bool binaryLabel = false}) {
   final n = bytes < 0 ? 0 : bytes;
   final unit = _unit(n);
-  return '${_in(n, unit)} ${_units[unit]}';
+  final suffix = _units[unit];
+  return '${_in(n, unit)} ${binaryLabel && unit > 0 ? '${suffix[0]}iB' : suffix}';
 }
 
 /// How far a transfer is, both counts in the unit of the whole, as in
@@ -128,9 +129,9 @@ String? _label(String op, FileRow f) => switch (op) {
   // What a recorder stops is the saving of a copy for the sender, and
   // with it every later request to keep one of this file.
   'cancel' => _keeping(f) ? 'Stop, and never keep a copy' : 'Cancel',
-  'open' => 'Open a copy…',
+  'open' => 'Open…',
   'verify' => 'Check the copy',
-  'export' => 'Save a copy…',
+  'export' => 'Save as…',
   'approve' => 'Keep a copy available',
   'revoke' => 'Withdraw',
   'expire' => 'End sharing',
@@ -143,10 +144,7 @@ const _update = 'Update Lalia';
 /// for the file's sender.
 bool _keeping(FileRow f) => !f.outgoing && f.retention == 'saving';
 
-/// What a name is shown as where nothing better is known: the start of
-/// an endpoint's id of 64 hex digits, and anything else as it is.
-String shortEndpoint(String who) =>
-    RegExp(r'^[0-9a-f]{64}$').hasMatch(who) ? '${who.substring(0, 8)}…' : who;
+String unnamedParty(String who) => isEndpointId(who) ? 'Unnamed member' : who;
 
 /// What each side of a file is called.
 typedef FileNames = String Function(String who);
@@ -381,7 +379,7 @@ FileCardView fileCard(
   bool busy = false,
   bool twin = false,
   bool stoppable = true,
-  FileNames name = shortEndpoint,
+  FileNames name = unnamedParty,
   String? postReason,
 }) {
   final size = f.blob.size;

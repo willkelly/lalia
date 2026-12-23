@@ -41,7 +41,8 @@ export async function recoveryRuntime(t, path, { loadFixture = false, tls } = {}
       VALUES (?, 'Owner','owner@example.org',0,1,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).bind(user.id, user.discordId),
     db.prepare(`INSERT INTO account(id,accountId,providerId,userId,createdAt,updatedAt)
       VALUES ('discord',?,'discord',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).bind(user.discordId, user.id),
-    ...["enroll", "renew", "begin", "begin2", "finalize", "catch_up", "status", "cancel", "advance", "sign_in"].map(id => db.prepare(`INSERT INTO session
+    ...["enroll", "renew", "begin", "begin2", "finalize", "catch_up", "status", "cancel", "advance", "sign_in",
+      "sign_in2", "devices", "revoke_device"].map(id => db.prepare(`INSERT INTO session
       (id,userId,token,discordSignIn,createdAt,updatedAt,expiresAt)
       VALUES (?,?,?,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,datetime('now','+1 day'))`)
       .bind(id, user.id, crypto.randomUUID())),
@@ -68,5 +69,5 @@ export async function recoveryRuntime(t, path, { loadFixture = false, tls } = {}
     assert.equal(response.headers.get("cache-control"), "no-store");
     return response.json();
   }
-  return { service, call, watch, routed, db, origin: tls ? (await mf.ready).origin : undefined };
+  return { service, call, watch, routed, db, user, privateKey, origin: tls ? (await mf.ready).origin : undefined };
 }

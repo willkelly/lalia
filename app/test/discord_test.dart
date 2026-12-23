@@ -148,6 +148,141 @@ List<String> _readOnlyLabels(WidgetTester tester) {
 }
 
 void main() {
+  for (final last in [1, 51]) {
+    testWidgets('a live pane reopens with 99 unread posts after row $last', (
+      tester,
+    ) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      final store = await pumpApp(tester, core: wire);
+      String event(int i) => i.toRadixString(16).padLeft(64, '0');
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ..._wire([
+              for (var i = 1; i <= last + 99; i++)
+                {
+                  ..._native.toJson(),
+                  'event_id': event(i),
+                  'id': 'row-$i',
+                  'text': 'message $i',
+                  if (i <= last) 'already_displayed': true,
+                },
+            ]),
+            'draft_database': '9' * 64,
+            'pane_layout': {
+              'focus': _chat,
+              'panes': [
+                {'chat': _chat, 'column': 0, 'selected': true, 'weight': 1},
+              ],
+            },
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(store.state.conv(_chat).atEnd, isFalse);
+      expect(store.state.conv(_chat).unread, 99);
+      final bottom = tester.getRect(find.byType(Log)).bottom;
+      expect(
+        tester.getBottomLeft(byId(ident('msg', _chat, 'row-$last'))).dy,
+        closeTo(bottom, 0.1),
+      );
+      expect(wire.ops('displayed').map((e) => e['event_id']), [event(last)]);
+      store.dispatch(const JumpToLatest(_chat));
+      await tester.pumpAndSettle();
+      expect(store.state.conv(_chat).unread, 0);
+      expect(wire.ops('displayed').last['event_id'], event(last + 99));
+    });
+  }
+
+  testWidgets('restart restores both panes, focus and the exact scrolled row', (
+    tester,
+  ) async {
+    const chat = '#discord-$_guild-$_channel';
+    const row = 'discord:$_guild:$_channel:52';
+    final wire = Wire(ReferenceMachine())..hold = true;
+    final store = await pumpApp(
+      tester,
+      core: wire,
+      size: const Size(1600, 640),
+    );
+    final layout = {
+      'focus': chat,
+      'panes': [
+        {'chat': _chat, 'column': 0, 'selected': true, 'weight': 1},
+        {
+          'chat': chat,
+          'column': 1,
+          'selected': true,
+          'weight': 1,
+          'anchor': {'id': row, 'top': -3},
+        },
+      ],
+    };
+    CoreSnapshot view(int rev, {bool pending = false, bool loaded = false}) =>
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ..._wire([
+              _native.toJson(),
+              if (loaded)
+                for (var i = 1; i <= 100; i++) {..._import(i), 'chat': chat},
+            ], rev: rev),
+            'draft_database': '9' * 64,
+            'pane_layout': layout,
+            'discord_preparing': pending,
+            'chats': [
+              generalChannel.toJson(),
+              if (!pending)
+                const Chat(
+                  id: chat,
+                  name: '#garden',
+                  kind: 'channel',
+                  encrypted: true,
+                ).toJson(),
+            ],
+            'discord_channels': {
+              if (!pending)
+                chat: {
+                  'count': 100,
+                  'loaded': loaded,
+                  'older': null,
+                  'newer': null,
+                },
+            },
+          }),
+        );
+    store.dispatch(view(1, pending: true));
+    await tester.pumpAndSettle();
+    expect(store.state.activeChat, _chat);
+    expect(store.state.checkpointPanes({}), isNull);
+    final manual = step(store.state, const FocusItem(_chat)).state;
+    expect(step(manual, view(2)).state.activeChat, _chat);
+    expect(step(manual, view(2)).state.isOpen(chat), isFalse);
+    final typing = step(
+      store.state,
+      const DraftChanged(_chat, 'draft', 5, 5),
+    ).state;
+    for (final action in [typing, step(typing, const Submit(_chat)).state]) {
+      final ready = step(action, view(2)).state;
+      expect(ready.activeChat, _chat);
+      expect(ready.visibleItems.map((item) => item.chat), [_chat, chat]);
+      expect(ready.conv(chat).draft, isEmpty);
+    }
+    expect(step(typing, view(2)).state.conv(_chat).draft, 'draft');
+    store.dispatch(view(2));
+    await tester.pumpAndSettle();
+    expect(store.state.activeChat, chat);
+    expect(store.state.visibleItems.map((item) => item.chat), [_chat, chat]);
+    expect(wire.ops('snapshot').last['discord_channels'], [chat]);
+    store.dispatch(view(3, loaded: true));
+    await tester.pumpAndSettle();
+    expect(store.state.conv(chat).atEnd, isFalse);
+    expect(store.paneAnchors[chat]?.id, row);
+    expect(store.paneAnchors[chat]?.top, closeTo(-3, 1));
+    expect(store.state.checkpointPanes(store.paneAnchors)?.toJson(), layout);
+    expect(wire.ops('submit'), isEmpty);
+    expect(wire.ops('displayed'), isEmpty);
+  });
+
   test('channels beyond two-digit shortcuts stay reachable across renames', () {
     final sources = [for (var i = 1; i <= 120; i++) '#discord-$_guild-$i'];
     var s = UiState(clientId: 'client');
@@ -270,6 +405,18 @@ void main() {
     expect(s.revealDiscord[a], s.rowsOf(a).single.id);
     apply(DiscordRevealed(s.rowsOf(a).single.id));
     expect(s.revealDiscord, isEmpty);
+
+    final beside = apply(const SelectChat(b, beside: true)).single;
+    expect(s.activeChat, a);
+    expect(beside.command.args['discord_channels'], [a, b]);
+    final focus = apply(const FocusItem(b)).single;
+    expect(focus.command.args['discord_channels'], [b, a]);
+    final refocus = apply(const FocusItem(a)).single;
+    expect(refocus.command.args['discord_channels'], [a, b]);
+    expect(apply(const FocusItem(a)), isEmpty);
+    expect(s.discordHistory?.newer, cursor);
+    final again = apply(const FocusItem(b)).single;
+    expect(again.command.args['discord_channels'], [b, a]);
   });
 
   testWidgets('Discord headers identify the Lalia roster even when narrow', (
@@ -843,7 +990,8 @@ void main() {
       expect(tester.getTopLeft(find.text('Before')).dy, lessThan(y));
       expect(tester.getTopLeft(find.text('Hello')).dy, greaterThan(y));
       expect(find.text('<Sam>'), findsOneWidget);
-      expect(find.byTooltip(_endpoint), findsOneWidget);
+      expect(find.byTooltip('\u2068Sam\u2069'), findsOneWidget);
+      expect(find.byTooltip(_endpoint), findsNothing);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: tester.getCenter(textIn(_msg, 'Sam')));
       await tester.pumpAndSettle();

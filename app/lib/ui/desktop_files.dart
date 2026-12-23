@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/protocol.dart' show FolderChoose;
 import 'key_fence.dart' show usesGtk;
 import 'model.dart';
 import 'path.dart';
@@ -119,6 +120,42 @@ Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
     store.dispatch(AttachFile(chat));
   } else {
     reviewFiles(context, store, chat, paths);
+  }
+}
+
+/// Picking a folder requests a private scan. Only the subsequent review
+/// can publish it, and a stale picker result must never change channels.
+Future<void> chooseSharedFolder(
+  BuildContext context,
+  Store store,
+  String chat,
+) async {
+  final identity = store.state.core.identity;
+  String? path;
+  try {
+    path = await desktopPaths.invokeMethod<String>('folder');
+    if (path == null) return;
+  } on MissingPluginException {
+    // Fall back to the path field on older runners.
+  } on PlatformException {
+    path = null;
+  }
+  final s = store.state;
+  if (!context.mounted ||
+      s.core.identity != identity ||
+      s.activeChat != chat ||
+      !s.canCompose(chat) ||
+      !s.hasFolders(chat) ||
+      s.dialog != null) {
+    return;
+  }
+  store.dispatch(ShowFolders.header(chat, choose: true));
+  if (path == null) return;
+  if (store.state.dialog case FolderDialog(panel: FolderPanel.choose)) {
+    store.dispatch(FolderPath(path));
+    if (store.state.dialog case final FolderDialog dialog) {
+      store.dispatch(FolderAct(dialog, s.core.folders!, FolderChoose(path)));
+    }
   }
 }
 

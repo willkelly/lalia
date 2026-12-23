@@ -5,7 +5,7 @@ import { generateKeyPairSync, hash, randomBytes, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { CoreHeaders } from "miniflare";
 import { readBuild, sourceArchive } from "./notices.mjs";
-import { discord, migrate, origin, runtime } from "./tests/runtime.mjs";
+import { discord, migrate, origin, relayToken, runtime } from "./tests/runtime.mjs";
 
 const release = process.argv[2] === "--release";
 if (process.argv.length !== (release ? 3 : 2)) throw new Error("Usage: node check-runtime.mjs [--release]");
@@ -53,6 +53,18 @@ async function device(operation, code, expected = 200) {
   const result = await post(`/register/${operation}`, proof(operation, code));
   assert.equal(result.status, expected, operation);
   return result.json();
+}
+
+async function relay(allowed) {
+  const reply = await fetch("/relay-auth", {
+    method: "POST", headers: {
+      Authorization: `Bearer ${relayToken}`, "X-Iroh-Endpoint-Id": endpoint, "X-Iroh-NodeId": endpoint,
+    },
+  });
+  assert.equal(reply.status, allowed ? 200 : 403);
+  assert.equal(reply.headers.get("X-Lalia-Endpoint"), endpoint);
+  assert.equal(await reply.text(), String(allowed));
+  assert.equal(reply.headers.get("Cache-Control"), "no-store");
 }
 
 try {
@@ -125,6 +137,8 @@ try {
     body: JSON.stringify({ ticket }),
   })).json();
   assert.equal(info.user?.discordId, discord);
+  const checkedRole = () => db.prepare("SELECT discordRole FROM session").first("discordRole");
+  assert.equal(await checkedRole(), `${discord}:111:222`);
   assert.equal(info.endpoint, endpoint);
   assert.equal((await device("status")).status, "pending");
   const confirm = () => fetch("/register/confirm", {
@@ -170,6 +184,7 @@ try {
     headers.Cookie = cookies(back);
   }
   await loginAgain();
+  assert.equal(await checkedRole(), `${discord}:111:222`);
   const beforeSignOut = await readCode();
   assert.ok(beforeSignOut);
   const signOut = await post("/api/auth/revoke-sessions", {}, headers.Cookie);
@@ -179,12 +194,16 @@ try {
   await loginAgain();
   const replacement = await readCode();
   assert.ok(replacement);
+  await relay(false);
   assert.deepEqual(await device("finish", replacement), registered);
+  await relay(true);
   assert.deepEqual(await device("finish", replacement), registered);
   assert.deepEqual(await device("status"), registered);
   await suspend(1);
+  await relay(false);
   assert.deepEqual(await device("status", undefined, 403), { error: "account_disabled" });
   await suspend(0);
+  await relay(true);
   assert.deepEqual(await device("status"), registered);
   await loginAgain();
   assert.deepEqual(await endpoints(), { endpoints: [endpoint], pending: [] });
@@ -193,6 +212,7 @@ try {
     body: JSON.stringify({ endpoint }),
   });
   assert.equal(remove.status, 200);
+  await relay(false);
   assert.deepEqual(await endpoints(), { endpoints: [], pending: [] });
   const next = await device("begin");
   assert.equal(next.status, "pending");

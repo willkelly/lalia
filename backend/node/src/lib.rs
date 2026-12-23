@@ -1,0 +1,88 @@
+//! Audience synchronization over authenticated iroh device links.
+//!
+//! Registers built-in features on every open and delegates saved state to `lalia-core`.
+
+pub mod fido2;
+
+mod api_support;
+mod device_links;
+pub mod link_io;
+mod link_timer;
+pub use link_timer::LinkClock;
+#[cfg(any(test, feature = "test-support"))]
+mod observe;
+mod publish;
+#[cfg(any(test, feature = "test-support"))]
+mod schedule;
+pub mod sync;
+mod tasks;
+
+use anyhow::Result;
+pub use api_support::{blake3_hash, decode_cbor, encode_cbor};
+pub use ed25519_dalek::SigningKey;
+pub use lalia_contract::{
+    AcceptedInput, AimOutcome, ChatStatus, CommandActor, CommandContext, CommandOutcome,
+    CommandRefusal, CommandRequest, CommandTarget, DraftRecord, FeatureDef, FeatureOps, ItemAim,
+    ItemRowView, ItemStatus, StageError, StoreDamageRow, UnreadCount, WindowCursor, WindowPage,
+    WindowReadError, WindowRow, derive_command_event_id,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use lalia_core::fault::StoreFault;
+#[cfg(any(test, feature = "test-support"))]
+pub use lalia_core::observe::{
+    ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
+    SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation,
+};
+pub use lalia_core::{
+    CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, FeatureRegistry,
+    MAX_WINDOW_PAGE_SIZE, MaintenanceProblem, REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS,
+    REBUILD_CHUNK_SIZE, RebuildWorker, StalledRun, StepWorkerOutcome, SystemClock,
+};
+pub use lalia_features::{
+    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, builtin_features,
+    chat_item_key, decode_chat_item_key,
+};
+pub use lalia_features::{PersonalCommand, PersonalFeature, PersonalRefuse};
+pub use lalia_proto::chat::{
+    AuthorId as ChatAuthorId, MessageRef, ReactionState, derive_personal_replica_id,
+};
+pub use lalia_proto::dm::{
+    DEFAULT_FIDO2_RP_ID, DmError, DmRecoveryError, EnrollmentError, HmacSecretOutput,
+    check_fido2_enroll_eligibility, derive_fido2_reader_device_id, derive_fido2_reader_secret,
+    derive_fido2_salt, verify_fido2_reader,
+};
+pub use lalia_proto::ids::{
+    AudienceId, BlobHash, DeviceId, EntryHash, EventId, MemberId, NetworkId, X25519Public,
+    derive_channel_id,
+};
+pub use lalia_proto::personal::{ItemRef, PersonalPayload, Setting};
+pub use lalia_proto::roster::{
+    self, AudienceKind, AudienceRecord, DeviceEnrollmentProof, DeviceKind, DeviceProvenance,
+    DeviceRecord, MemberRecord, Role, RosterActor, RosterBody, RosterEffect, RosterEvent,
+    RosterState, TypedRosterRequest, create_initial_roster,
+    propose_request as propose_roster_request, sign_device_enrollment, sign_roster,
+    step as roster_step, step_mut as roster_step_mut,
+};
+pub use lalia_proto::sender_keys::X25519Secret;
+pub use lalia_proto::sync_gate::FeatureLabel;
+pub use lalia_proto::trust::{Change, DmBody, TrustError};
+pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};
+use ring::rand::{SecureRandom, SystemRandom};
+use std::sync::Arc;
+
+pub(crate) const CLOCK_SKEW_WARN_US: u64 = 5 * 60 * 1_000_000;
+
+pub fn os_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut buf = [0u8; N];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| anyhow::anyhow!("OS CSPRNG failed"))?;
+    Ok(buf)
+}
+
+enum RouterShutdown {
+    Running,
+    Interrupted,
+    Failed(Arc<n0_future::task::JoinError>),
+    Stopped,
+}

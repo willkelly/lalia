@@ -1,0 +1,138 @@
+use lalia_node::WindowRow;
+
+use super::*;
+
+/// `W1`: after a commit and a `show` between two calls, the next frame
+/// covers both. It never names the commit's number while its window is still without the post.
+#[test]
+fn w1_queued_commit_and_show_before_next_frame_never_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let chat = session.default_chat_id_hex;
+    let request = |number, limit| {
+        let window = WindowRequestDto {
+            chat_id_hex: chat.clone(),
+            feature: FeatureDto::Chat,
+            item: None,
+            limit,
+        };
+        show_windows(sid, number, vec![window]).unwrap();
+    };
+    let mut last = 0;
+    for i in 0..48u64 {
+        let old = i * 2 + 1;
+        request(old, 60);
+        let frame = runtime().block_on(next_frame(sid, last)).unwrap();
+        assert_eq!(frame.show_number, old);
+        let (post, text) = (format!("post-{i}"), format!("text-{i}"));
+        let saved = do_send_post(sid, chat.clone(), post, text.clone(), None, i as i64 + 1);
+        request(old + 1, 60 + (i % 2) as u32);
+        let frame = runtime().block_on(next_frame(sid, frame.number)).unwrap();
+        assert_eq!(frame.show_number, old + 1);
+        assert!(frame.state_rev >= saved.unwrap().state_rev);
+        let rows = frame.windows[0].rows.as_ref().unwrap();
+        assert_eq!(rows.len() as u64, i + 1);
+        assert_eq!(rows.last().unwrap().body.chat.as_ref().unwrap().text, text);
+        last = frame.number;
+    }
+    let mut app = App::open(sid);
+    // The most common wait: a quiet chat, and the person opens another one.
+    let shown = app.during(|| request(97, 60)).flatten();
+    assert_eq!(shown.unwrap().show_number, 97);
+    // A draft shows nothing, and a new program ends the call of the old one.
+    let none = String::new;
+    let draft = || do_save_draft(sid, chat.clone(), none(), none(), none(), 0, none()).unwrap();
+    assert!(app.during(draft).is_none());
+    let restart = || assert!(App::open(sid).next().is_some());
+    assert!(matches!(app.during(restart), Some(None)));
+    // Commits also while a frame is being read. The app checks every wait.
+    std::thread::scope(|s| {
+        let chat = chat.clone();
+        s.spawn(move || {
+            for i in 48..400 {
+                let (post, text) = (format!("post-{i}"), format!("text-{i}"));
+                do_send_post(sid, chat.clone(), post, text, None, i + 1).unwrap();
+            }
+        });
+        while observe::rows(&app.next().unwrap().windows[0])
+            .last()
+            .unwrap()
+            .body
+            .chat
+            .as_ref()
+            .unwrap()
+            .text
+            != "text-399"
+        {}
+    });
+    // More than one page of the store.
+    request(98, 61);
+    assert_eq!(observe::rows(&app.next().unwrap().windows[0]).len(), 61);
+    close_session(sid).unwrap();
+}
+
+/// Every feature: a row that cannot be decoded is damaged, not missing.
+#[test]
+fn a_row_without_a_readable_body_is_damaged_at_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let id = session.session_id;
+    let chat = session.default_chat_id_hex;
+    do_send_post(id, chat.clone(), "post".into(), "text".into(), None, 1).unwrap();
+    let rt = get_session(id).unwrap();
+    let personal = derive_personal_replica_id(rt.network_id, rt.member_id);
+    let on = ChatFlagDto::Muted;
+    do_set_flag(
+        id,
+        hex::encode(personal.as_bytes()),
+        chat.clone(),
+        "mute".into(),
+        on,
+        true,
+    )
+    .unwrap();
+    let general = AudienceId::from_bytes(parse_hex32("chat", &chat).unwrap());
+    each_change_of_a_row::<ChatFeature>(&rt, general, |row| row.body.chat.is_some());
+    each_change_of_a_row::<PersonalFeature>(&rt, personal, |row| row.body.setting.is_some());
+    close_session(id).unwrap();
+}
+
+fn each_change_of_a_row<F: View>(
+    rt: &SessionRuntime,
+    chat: AudienceId,
+    has_body: fn(&ItemRowDto) -> bool,
+) {
+    let read = rt.node.window_with_names::<F>(chat, None, None, 1).unwrap();
+    let row = read.page.rows[0].clone();
+    let shown = item_row::<F>(row.clone(), &read, rt.member_id);
+    assert!(has_body(&shown), "{shown:?}");
+    assert_eq!((shown.status, &shown.reason), (RowStatusDto::Shown, &None));
+    let changes: [fn(&mut Vec<u8>, &mut lalia_node::ItemRowView); 4] = [
+        |_, view| view.status = lalia_node::ItemStatus::Damaged,
+        |_, view| view.data = vec![0xff],
+        |key, _| key.truncate(5),
+        |_, view| view.after = Some(b"short".to_vec()),
+    ];
+    let chat_only = 2 * usize::from(F::LABEL != FeatureLabel::Chat);
+    for change in &changes[..changes.len() - chat_only] {
+        let mut row = row.clone();
+        let WindowRow::Item { item_key, view, .. } = &mut row else {
+            panic!("{row:?}");
+        };
+        change(item_key, view);
+        let bad = item_row::<F>(row, &read, rt.member_id);
+        assert_eq!(
+            (bad.status, bad.place),
+            (RowStatusDto::Damaged, shown.place)
+        );
+        assert!(
+            bad.reason.is_some() && bad.id.starts_with("entry:"),
+            "{bad:?}"
+        );
+        assert!(
+            bad.body.chat.is_none() && bad.body.setting.is_none(),
+            "{bad:?}"
+        );
+    }
+}

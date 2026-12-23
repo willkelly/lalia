@@ -1,0 +1,460 @@
+//! ONE bounded feature window reader (with R9 verification inside), `base N` reconstruction, and durable drafts (`structure-gate.md` §2, `S1`).
+
+use crate::db::Connection;
+use anyhow::Result;
+use lalia_contract::{
+    AimOutcome, ChatStatus, DamageItemData, DraftRecord, FeatureDef, ItemRowView, ItemStatus,
+    StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
+};
+use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
+use lalia_proto::sender_keys::SenderKeyState;
+use lalia_proto::sync_gate::{FeatureLabel, verify_stored_envelope_once};
+use lalia_proto::wire::{Signatures, SignedEnvelope, decode};
+use rusqlite::{OptionalExtension, params};
+
+use crate::registry::FeatureRegistry;
+use crate::schema::MAX_WINDOW_PAGE_SIZE;
+
+/// Optional R9 per-read cryptographic & content verification context (`core-tables.md:4`, `S1`).
+pub struct WindowVerifyCtx<'a> {
+    pub network_id: NetworkId,
+    pub keys: Option<&'a SenderKeyState>,
+}
+
+/// ONE shared generic bounded window query for ANY `FeatureDef` (`S1`/`C6`/`C11`).
+/// With `item` it reads only that item, else a page before `before`.
+///
+/// Caps pages strictly at `MAX_WINDOW_PAGE_SIZE = 50`, returns interleaved `WindowRow::Item`
+/// and independent `WindowRow::Damaged` rows ordered ascending (`oldest -> newest`), populates
+/// `client_id` from `sent`, and runs R9 envelope signature + decrypt + `verify_read_content`
+/// whenever `verify_ctx` is `Some`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "single bounded window query with optional R9"
+)]
+pub(crate) fn query_window_conn<F: FeatureDef>(
+    conn: &Connection,
+    registry: &FeatureRegistry,
+    chat: AudienceId,
+    status: ChatStatus,
+    item: Option<&[u8]>,
+    before: Option<&WindowCursor>,
+    limit: usize,
+    signatures: &Signatures,
+    verify_ctx: Option<WindowVerifyCtx<'_>>,
+) -> std::result::Result<WindowPage, WindowReadError> {
+    let map_db = |e: rusqlite::Error| WindowReadError::Store(e.to_string());
+    if !matches!(status, ChatStatus::Ready { .. }) {
+        return Ok(WindowPage {
+            status,
+            rows: Vec::new(),
+            has_more: false,
+            older_cursor: None,
+        });
+    }
+
+    let eff_limit = limit.clamp(1, MAX_WINDOW_PAGE_SIZE);
+    let fetch_limit = (eff_limit + 1) as i64;
+    let aud_b = chat.as_bytes().as_slice();
+    let feat_tag = i64::from(F::LABEL.to_tag());
+
+    type Row = (WindowCursor, WindowRow);
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
+        let is_dmg = r.get::<_, i64>(0)? != 0;
+        let item_b: Vec<u8> = r.get(1)?;
+        let place = r.get::<_, i64>(5)?;
+        let view = ItemRowView {
+            status: ItemStatus::from_i64(r.get(2)?).unwrap_or(ItemStatus::Damaged),
+            stamp: r.get(3)?,
+            own: r.get(4)?,
+            time: r.get(6)?,
+            after: r.get(7)?,
+            unread: r.get(8)?,
+            changed: r.get(9)?,
+            data: r.get(10)?,
+            text: r.get(11)?,
+        };
+        if is_dmg {
+            let dmg_nr = <[u8; 8]>::try_from(item_b.as_slice())
+                .map(i64::from_be_bytes)
+                .unwrap_or(view.changed);
+            let reason = decode::<DamageItemData>(&view.data)
+                .map(|d| d.reason)
+                .unwrap_or_else(|_| "damaged entry".to_owned());
+            Ok((
+                WindowCursor {
+                    place,
+                    damage_nr: Some(dmg_nr),
+                    item_key: Vec::new(),
+                },
+                WindowRow::Damaged {
+                    nr: dmg_nr,
+                    entry: None,
+                    place,
+                    reason,
+                },
+            ))
+        } else {
+            Ok((
+                WindowCursor {
+                    place,
+                    damage_nr: None,
+                    item_key: item_b.clone(),
+                },
+                WindowRow::Item {
+                    item_key: item_b,
+                    place,
+                    view,
+                    entry: r
+                        .get::<_, Option<_>>(12)?
+                        .map(DeviceId::from_bytes)
+                        .zip(r.get::<_, Option<_>>(13)?.map(EventId::from_bytes)),
+                    author: r
+                        .get::<_, Option<Vec<u8>>>(14)?
+                        .and_then(|author| decode(&author).ok()),
+                    client_id: None,
+                    delivered: false,
+                },
+            ))
+        }
+    };
+
+    // Row-value seek `(place, is_damage, item)` on `idx_items_window` avoids
+    // scanning equal-place rows on deep cursor pages. No row reaches the first one.
+    let (place, is_damage, key) = match before {
+        None => (i64::MAX, 2, Vec::new()),
+        Some(c) => match c.damage_nr {
+            Some(nr) => (c.place, 1, nr.to_be_bytes().to_vec()),
+            None => (c.place, 0, c.item_key.clone()),
+        },
+    };
+    macro_rules! page {
+        ($rows:literal) => {
+            concat!(
+                "SELECT i.is_damage, i.item, i.status, i.stamp, i.own, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author
+                 FROM items i LEFT JOIN item_texts t ON t.row = i.row
+                 LEFT JOIN entries e ON e.chat = i.chat AND e.device = i.primary_device AND e.event = i.primary_event AND e.mark = 0
+                 WHERE i.chat = ?1 AND i.feature = ?2 AND ",
+                $rows,
+                " ORDER BY i.place DESC, i.is_damage DESC, i.item DESC LIMIT ?7"
+            )
+        };
+    }
+    let mut raw: Vec<Row> = conn
+        .prepare(match item {
+            None => page!("(i.place, i.is_damage, i.item) < (?3, ?4, ?5)"),
+            Some(_) => page!("i.is_damage = 0 AND i.item = ?6"),
+        })
+        .and_then(|mut stmt| {
+            stmt.query_map(
+                params![aud_b, feat_tag, place, is_damage, key, item, fetch_limit],
+                map_row,
+            )?
+            .collect()
+        })
+        .map_err(map_db)?;
+
+    let has_more = raw.len() > eff_limit;
+    if has_more {
+        raw.truncate(eff_limit);
+    }
+    raw.reverse();
+    let older_cursor = raw.first().filter(|_| has_more).map(|r| r.0.clone());
+
+    let mut sent_stmt = conn
+        .prepare(
+            "SELECT action_id FROM sent WHERE chat = ?1 AND device = ?2 AND event = ?3 LIMIT 1",
+        )
+        .map_err(map_db)?;
+    let mut entry_stmt = conn
+        .prepare("SELECT device,event FROM entries WHERE chat=?1 AND nr=?2")
+        .map_err(map_db)?;
+    let mut env_stmt = conn
+        .prepare("SELECT a.envelope_cbor,a.entry_hash,e.payload,a.delivered FROM accepted_entries a
+            JOIN entries e ON e.chat=a.audience_id AND e.device=a.author_device AND e.event=a.event_id AND e.mark=0
+            WHERE a.audience_id=?1 AND a.author_device=?2 AND a.event_id=?3")
+        .map_err(map_db)?;
+
+    let mut out_rows = Vec::with_capacity(raw.len());
+    let mut integrity_damage: Vec<StoreDamageRow> = Vec::new();
+
+    for (_, mut row) in raw {
+        match row {
+            WindowRow::Damaged {
+                nr, ref mut entry, ..
+            } => {
+                *entry = entry_stmt
+                    .query_row(params![aud_b, nr], |r| {
+                        let device = r.get(0).ok().map(DeviceId::from_bytes);
+                        Ok(device.zip(r.get(1).ok().map(EventId::from_bytes)))
+                    })
+                    .optional()
+                    .map_err(map_db)?
+                    .flatten();
+                out_rows.push(row);
+            }
+            WindowRow::Item {
+                ref view,
+                entry: primary_id,
+                ref mut client_id,
+                ref mut delivered,
+                ..
+            } => {
+                if let Some((dev, ev)) = primary_id {
+                    *client_id = sent_stmt
+                        .query_row(
+                            params![aud_b, dev.as_bytes().as_slice(), ev.as_bytes().as_slice()],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db)?;
+                }
+
+                // PINNED 19:00: ONLY saved T3 damage becomes `WindowRow::Damaged`. Read-time R9
+                // verification failure (altered local store) records global `StoreDamageRow` and
+                // fails the read with `WindowReadError::StoreIntegrity` (never rendering unverified
+                // plaintext and never fabricating per-row `Damaged`).
+                if let Some(ref ctx) = verify_ctx {
+                    let push_bad = |out: &mut Vec<StoreDamageRow>,
+                                    pid: Option<(DeviceId, EventId)>,
+                                    reason: &str| {
+                        out.push(StoreDamageRow {
+                            chat_raw: chat.as_bytes().to_vec(),
+                            nr: view.changed,
+                            device_raw: pid.map(|(d, _)| d.as_bytes().to_vec()).unwrap_or_default(),
+                            event_raw: pid.map(|(_, e)| e.as_bytes().to_vec()).unwrap_or_default(),
+                            reason: reason.to_owned(),
+                        });
+                    };
+                    if view.status == ItemStatus::Damaged {
+                        push_bad(&mut integrity_damage, primary_id, "damaged item");
+                        continue;
+                    }
+                    let Some((dev, ev)) = primary_id else {
+                        push_bad(&mut integrity_damage, None, "missing primary entry");
+                        continue;
+                    };
+                    let stored = env_stmt
+                        .query_row(
+                            params![aud_b, dev.as_bytes().as_slice(), ev.as_bytes().as_slice()],
+                            |r| {
+                                Ok((
+                                    r.get::<_, Vec<u8>>(0)?,
+                                    r.get::<_, Vec<u8>>(1)?,
+                                    r.get::<_, Vec<u8>>(2)?,
+                                    r.get::<_, bool>(3)?,
+                                ))
+                            },
+                        )
+                        .optional()
+                        .map_err(map_db)?;
+                    let Some((body, payload)) =
+                        stored.as_ref().and_then(|(cbor, hash, payload, flag)| {
+                            let env = decode::<SignedEnvelope>(cbor).ok()?;
+                            if !hash.is_empty()
+                                && hash.as_slice()
+                                    != lalia_proto::seal::entry_envelope_hash(&env).as_bytes()
+                            {
+                                return None;
+                            }
+                            let body = verify_stored_envelope_once(
+                                signatures,
+                                &env,
+                                ctx.network_id,
+                                chat,
+                                dev,
+                                ev,
+                            )
+                            .ok()?;
+                            *delivered = *flag;
+                            Some((body, payload))
+                        })
+                    else {
+                        push_bad(
+                            &mut integrity_damage,
+                            Some((dev, ev)),
+                            "missing or invalid signed envelope",
+                        );
+                        continue;
+                    };
+
+                    let Some(keys) = ctx.keys.filter(|k| k.has_key(chat, dev, body.key_id)) else {
+                        push_bad(&mut integrity_damage, primary_id, "missing sender key");
+                        continue;
+                    };
+                    let ok = keys
+                        .decrypt_payload(
+                            ctx.network_id,
+                            chat,
+                            dev,
+                            body.key_id,
+                            body.event_id,
+                            body.nonce,
+                            &body.ciphertext,
+                        )
+                        .ok()
+                        .is_some_and(|pt| {
+                            pt == *payload && registry.verify_read_content(F::LABEL, &pt, view)
+                        });
+                    if !ok {
+                        push_bad(
+                            &mut integrity_damage,
+                            Some((dev, ev)),
+                            "envelope content mismatch",
+                        );
+                        continue;
+                    }
+                }
+                out_rows.push(row);
+            }
+        }
+    }
+
+    if !integrity_damage.is_empty() {
+        return Err(WindowReadError::StoreIntegrity(integrity_damage));
+    }
+
+    Ok(WindowPage {
+        status,
+        rows: out_rows,
+        has_more,
+        older_cursor,
+    })
+}
+
+impl crate::CoreStore {
+    /// Load an item's `changed` (`MAX(nr)` across ALL valid live entries + valid departure marks, `T3`/`T4`).
+    pub fn item_changed_nr(
+        &self,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        item: &[u8],
+    ) -> Result<Option<i64>> {
+        let history = crate::effective::Statements::new(&self.conn).load(
+            &self.registry,
+            chat,
+            feature,
+            item,
+            None,
+        )?;
+        if let Some(changed) = history.changed {
+            return Ok((changed > 0).then_some(changed));
+        }
+        let mut max_nr: Option<i64> = None;
+        for r in &history.rows {
+            if r.mark {
+                max_nr = Some(max_nr.map_or(r.nr, |m| m.max(r.nr)));
+            } else if matches!(
+                self.registry.aim_entry(feature, r.device, r.event_id, &r.payload).0,
+                AimOutcome::Item(ref k) if k.as_slice() == item
+            ) {
+                max_nr = Some(max_nr.map_or(r.nr, |m| m.max(r.nr)));
+            }
+        }
+        Ok(max_nr)
+    }
+
+    /// Reconstruct `base N` (or `history at N`) for `(chat, feature, item)` and check `expected_fp`
+    /// (`core-tables.md` T2 step 5: fingerprint checked EVERY time, even when `N == changed`).
+    pub fn reconstruct_item_at_base(
+        &self,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        item: &[u8],
+        base_nr: i64,
+        expected_fp: Option<&[u8; 32]>,
+    ) -> Result<Option<ItemRowView>> {
+        if !self.can_reconstruct_base(chat, feature, item, base_nr)? {
+            return Ok(None);
+        }
+        let history = crate::effective::Statements::new(&self.conn).load(
+            &self.registry,
+            chat,
+            feature,
+            item,
+            Some(base_nr),
+        )?;
+        let Some(projection) = history.project(&self.registry, feature, item, self.local_author())
+        else {
+            return Ok(None);
+        };
+        let view = projection.view;
+        if let Some(exp_fp) = expected_fp
+            && self.registry.view_fingerprint(feature, &view) != *exp_fp
+        {
+            return Ok(None);
+        }
+        Ok(Some(view))
+    }
+
+    pub fn save_draft(&self, draft: &DraftRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO drafts(feature, chat, item, action_id, text, base_nr, base_fp)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(feature, chat, item, action_id) DO UPDATE SET
+             text=excluded.text, base_nr=excluded.base_nr, base_fp=excluded.base_fp",
+            params![
+                i64::from(draft.feature.to_tag()),
+                draft.chat.as_bytes().as_slice(),
+                draft.item.as_slice(),
+                draft.action_id.as_str(),
+                draft.text.as_str(),
+                draft.base_nr,
+                draft.base_fp.as_slice(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_draft(
+        &self,
+        feature: FeatureLabel,
+        chat: AudienceId,
+        item: &[u8],
+        action_id: &str,
+    ) -> Result<Option<DraftRecord>> {
+        let row: Option<(String, i64, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT text, base_nr, base_fp FROM drafts
+             WHERE feature=?1 AND chat=?2 AND item=?3 AND action_id=?4",
+                params![
+                    i64::from(feature.to_tag()),
+                    chat.as_bytes().as_slice(),
+                    item,
+                    action_id,
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(text, base_nr, base_fp)| DraftRecord {
+            feature,
+            chat,
+            item: item.to_vec(),
+            action_id: action_id.to_owned(),
+            text,
+            base_nr,
+            base_fp,
+        }))
+    }
+
+    pub fn list_drafts(&self, chat: AudienceId) -> Result<Vec<DraftRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT feature, item, action_id, text, base_nr, base_fp FROM drafts WHERE chat=?1",
+        )?;
+        let rows = stmt
+            .query_map(params![chat.as_bytes().as_slice()], |r| {
+                Ok(DraftRecord {
+                    feature: FeatureLabel::from_tag(r.get(0)?),
+                    chat,
+                    item: r.get(1)?,
+                    action_id: r.get(2)?,
+                    text: r.get(3)?,
+                    base_nr: r.get(4)?,
+                    base_fp: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+}

@@ -32,6 +32,14 @@ class _Peer implements Core {
   @override
   void send(Command command, int seq) => requests.add(command.toJson(seq));
 
+  void pick(CalendarEdge edge, DateTime wall) {
+    final view = store.state.dialog;
+    if (view is! CalendarDialog) fail('Missing calendar');
+    store.dispatch(
+      CalendarPicked(view, store.state.agenda!.draft!, edge, wall),
+    );
+  }
+
   @override
   Future<void> close() => _stream.close();
 
@@ -104,6 +112,114 @@ void _largeType(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('reminders cover 48 hours, and dismiss only the shown revision', (
+    tester,
+  ) async {
+    final peer = await _pump(tester, []);
+    final start = peer.now + 2 * Duration.millisecondsPerDay;
+    final row = {...invitation, 'start_ms': start, 'end_ms': start + 3600000};
+    final banner = byId('next-event:#dev');
+    peer.show([
+      {...row, 'start_ms': start + 1},
+    ]);
+    await tester.pumpAndSettle();
+    expect(banner, findsNothing);
+    peer.show([row]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Dismiss event reminder'));
+    peer.show([
+      {...row, 'rsvp': 'going'},
+    ]);
+    await tester.pumpAndSettle();
+    expect(banner, findsNothing);
+    expect(peer.store.state.dialog, isNull);
+    peer.show([
+      {...row, 'revision': 2},
+    ]);
+    await tester.pumpAndSettle();
+    expect(banner, findsOneWidget);
+    expect(peer.requests, hasLength(1));
+  });
+
+  testWidgets(
+    'local pickers move a new event and default its end to one hour later',
+    (tester) async {
+      final peer = await _pump(tester, []);
+      await _open(tester);
+      await _tap(tester, 'New event');
+      await tester.enterText(_field('Title'), 'Brunch');
+      await tester.tap(find.byTooltip('Choose start date'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('5'));
+      await _tap(tester, 'OK');
+      expect(find.text('Sat, 5 Jan'), findsNWidgets(2));
+      await tester.tap(find.byTooltip('Choose start time'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TimePickerDialog), findsOneWidget);
+      await tester.tap(find.byTooltip('Switch to text input mode'));
+      await tester.pumpAndSettle();
+      final inputs = find.descendant(
+        of: find.byType(TimePickerDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(inputs.first, '10');
+      await tester.enterText(inputs.last, '15');
+      await _tap(tester, 'OK');
+      expect(find.text('11:15'), findsOneWidget);
+      await _tap(tester, 'Save');
+      expect(
+        peer.action['start_ms'],
+        DateTime.utc(2030, 1, 5, 4, 45).millisecondsSinceEpoch,
+      );
+      expect(
+        peer.action['end_ms'],
+        DateTime.utc(2030, 1, 5, 5, 45).millisecondsSinceEpoch,
+      );
+    },
+  );
+
+  testWidgets(
+    'the chat card opens the next live event without replying or changing the draft',
+    (tester) async {
+      final start = DateTime.utc(2030, 1, 2, 20).millisecondsSinceEpoch;
+      final upcoming = {
+        ...invitation,
+        'start_ms': start,
+        'end_ms': start + Duration.millisecondsPerHour,
+      };
+      final peer = await _pump(tester, [
+        event,
+        {
+          ...upcoming,
+          'id': 'old',
+          'title': 'Cancelled event',
+          'cancelled': true,
+        },
+        upcoming,
+      ]);
+      await tester.enterText(composer('#dev'), 'unsent');
+      final card = byId('next-event:#dev');
+      expect(
+        find.descendant(of: card, matching: find.text('Dinner')),
+        findsOneWidget,
+      );
+      expect(find.text('Tomorrow, 3 Jan · 01:30 – 02:30'), findsOneWidget);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text('Going').hitTestable(), findsOneWidget);
+      expect(peer.requests, hasLength(1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(peer.store.state.conv('#dev').draft, 'unsent');
+      peer.show([
+        event,
+        {...upcoming, 'revision': 2, 'cancelled': true},
+      ]);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+    },
+  );
+
   testWidgets('midnight at the end of a day does not add another day', (
     tester,
   ) async {
@@ -111,11 +227,11 @@ void main() {
     await _open(tester);
     await _tap(tester, 'New event');
     await tester.enterText(_field('Title'), 'Christmas');
-    await tester.enterText(_field('Start'), '2030-12-25 00:00');
-    await tester.enterText(_field('End'), '2030-12-26 00:00');
+    peer.pick(CalendarEdge.start, DateTime.utc(2030, 12, 25));
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 12, 26));
     await _tap(tester, 'All day');
     await _tap(tester, 'All day');
-    expect(find.text('2030-12-26 00:00'), findsOneWidget);
+    expect(find.text('Thu, 26 Dec'), findsOneWidget);
     await _tap(tester, 'All day');
     await _tap(tester, 'Save');
     expect(
@@ -127,18 +243,18 @@ void main() {
   testWidgets('editing the last day keeps it across midnight toggles', (
     tester,
   ) async {
-    await _pump(tester, []);
+    final peer = await _pump(tester, []);
     await _open(tester);
     await _tap(tester, 'New event');
-    await tester.enterText(_field('Start'), '2030-12-25T00:00-08:00');
-    await tester.enterText(_field('End'), '2030-12-28T00:00-08:00');
+    peer.pick(CalendarEdge.start, DateTime.utc(2030, 12, 25));
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 12, 28));
     await _tap(tester, 'All day');
-    expect(find.text('2030-12-27'), findsOneWidget);
-    await tester.enterText(_field('Last day'), '2030-12-31');
+    expect(find.text('Fri, 27 Dec'), findsOneWidget);
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 12, 31));
     await _tap(tester, 'All day');
-    expect(find.text('2031-01-01T00:00-08:00'), findsOneWidget);
+    expect(find.text('Wed, 1 Jan 2031'), findsOneWidget);
     await _tap(tester, 'All day');
-    expect(find.text('2030-12-31'), findsOneWidget);
+    expect(find.text('Tue, 31 Dec'), findsOneWidget);
   });
 
   testWidgets('a single all-day date survives saving and a title edit', (
@@ -148,16 +264,8 @@ void main() {
     await _open(tester);
     await _tap(tester, 'New event');
     await tester.enterText(_field('Title'), 'Holiday');
-    await tester.enterText(_field('Start'), '2032-02-29T23:59:05.123Z');
     await _tap(tester, 'All day');
-    await _tap(tester, 'All day');
-    expect(find.text('2032-02-29T23:59:05.123Z'), findsOneWidget);
-    await _tap(tester, 'All day');
-    await tester.enterText(_field('Last day'), '');
-    await tester.enterText(_field('Start'), '2030-02-29');
-    await _tap(tester, 'Save');
-    expect(find.text('Enter dates as YYYY-MM-DD.'), findsOneWidget);
-    await tester.enterText(_field('Start'), '2032-02-29');
+    peer.pick(CalendarEdge.start, DateTime.utc(2032, 2, 29));
     await _tap(tester, 'Save');
     final start = DateTime.utc(2032, 2, 29).millisecondsSinceEpoch;
     final end = DateTime.utc(2032, 3, 1).millisecondsSinceEpoch;
@@ -181,7 +289,7 @@ void main() {
     }..removeWhere((key, _) => key == 'start_ms' || key == 'end_ms');
     peer.show([saved], seq: 2);
     await tester.pumpAndSettle();
-    expect(find.text('All day · 2032-02-29'), findsOneWidget);
+    expect(find.text('Sun, 29 Feb 2032 · All day'), findsOneWidget);
     await _tap(tester, 'Edit');
     await tester.enterText(_field('Title'), 'Leap day');
     await _tap(tester, 'Save');
@@ -205,11 +313,11 @@ void main() {
     await _tap(tester, 'New event');
     await _tap(tester, 'All day');
     await tester.enterText(_field('Title'), 'Retreat');
-    await tester.enterText(_field('Start'), '2030-03-31');
-    await tester.enterText(_field('Last day'), '2030-03-30');
+    peer.pick(CalendarEdge.start, DateTime.utc(2030, 3, 31));
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 3, 30));
     await _tap(tester, 'Save');
     expect(find.textContaining('cannot be before'), findsOneWidget);
-    await tester.enterText(_field('Last day'), '2030-04-01');
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 4, 1));
     await _tap(tester, 'Save');
     expect(
       peer.action['end_ms'],
@@ -218,7 +326,7 @@ void main() {
   });
 
   for (final use24Hour in [true, false]) {
-    testWidgets('device clock (24-hour: $use24Hour), ISO editing', (
+    testWidgets('device clock (24-hour: $use24Hour) in agenda and editor', (
       tester,
     ) async {
       final start = DateTime.utc(2030, 1, 1, 18, 30).millisecondsSinceEpoch;
@@ -226,6 +334,15 @@ void main() {
         {...event, 'start_ms': start, 'end_ms': start + 12 * 3600000},
       ], use24Hour: use24Hour);
       await _open(tester);
+      expect(
+        find.text(
+          use24Hour
+              ? 'Today, 2 Jan · 00:00 – 12:00'
+              : 'Today, 2 Jan · 12:00 AM – 12:00 PM',
+        ),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Planning');
       expect(
         find.textContaining(
           use24Hour ? '00:00 UTC+05:30' : '12:00 AM UTC+05:30',
@@ -239,9 +356,9 @@ void main() {
         findsOneWidget,
       );
       await _tap(tester, 'Edit');
-      expect(find.text('2030-01-02 00:00'), findsOneWidget);
+      expect(find.text(use24Hour ? '00:00' : '12:00 AM'), findsOneWidget);
       expect(find.byType(CalendarDatePicker), findsNothing);
-      expect(find.byTooltip('Choose start date'), findsNothing);
+      expect(find.byTooltip('Choose start date'), findsOneWidget);
     });
   }
 
@@ -270,17 +387,14 @@ void main() {
     await _open(tester);
     expect(find.text('Meeting -1').hitTestable(), findsNothing);
     expect(find.text('Meeting 0').hitTestable(), findsOneWidget);
-    expect(find.text('Today · In progress'), findsOneWidget);
-    expect(find.text('Today · Scheduled'), findsOneWidget);
-    expect(
-      find.textContaining('Start: 2030-01-02 00:00 UTC+05:30'),
-      findsOneWidget,
-    );
+    expect(find.text('In progress'), findsOneWidget);
+    expect(find.text('Today, 2 Jan · 01:00 – 02:00'), findsOneWidget);
+    expect(find.text('Today, 2 Jan · 00:00 – 01:00'), findsOneWidget);
     peer.now = midnight + hour;
     peer.store.dispatch(const WindowFocusChanged(true));
     await tester.pumpAndSettle();
-    expect(find.text('Today · Past'), findsOneWidget);
-    expect(find.text('Today · In progress'), findsOneWidget);
+    expect(find.text('Past'), findsOneWidget);
+    expect(find.text('In progress'), findsOneWidget);
     await scrollToEvent(tester, find.text('Cancelled'));
     expect(find.text('Cancelled'), findsOneWidget);
     await scrollToEvent(tester, find.text('Meeting -1'), back: true);
@@ -303,7 +417,7 @@ void main() {
       expect(find.byType(TextFormField), findsNothing);
       expect(find.text('Upcoming'), findsNothing);
       expect(find.text('Next'), findsNothing);
-      for (var i = 0; i < 11; i++) {
+      for (var i = 0; i < 12; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
       }
@@ -319,8 +433,9 @@ void main() {
       ], seq: 2);
       await tester.pumpAndSettle();
       expect(peer.requests.map((r) => r['op']), ['snapshot', 'calendar']);
-      expect(find.text('You: Going'), findsOneWidget);
-      expect(find.text('Going'), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Going'), findsOneWidget);
+      await _tap(tester, 'Going');
+      expect(peer.requests, hasLength(2));
     },
   );
 
@@ -334,7 +449,7 @@ void main() {
     peer.show([invitation], seq: 2, error: 'storage');
     await tester.pumpAndSettle();
     expect(find.textContaining('Check disk space'), findsOneWidget);
-    await _tap(tester, 'Details');
+    await _tap(tester, 'Dinner');
     expect(find.text('New event'), findsOneWidget);
     expect(peer.requests, hasLength(2));
     await _tap(tester, 'Decline');
@@ -364,7 +479,7 @@ void main() {
       expect(find.textContaining('Unknown reply'), findsOneWidget);
       expect(find.textContaining('Update needed'), findsOneWidget);
       expect(find.textContaining('No reply yet'), findsNothing);
-      expect(find.textContaining('Start:'), findsOneWidget);
+      expect(find.textContaining('15 Jan 2027'), findsOneWidget);
       expect(find.text('Edit'), findsOneWidget);
       await _tap(tester, 'Cancel event');
       await _tap(tester, 'Confirm cancellation');
@@ -379,17 +494,17 @@ void main() {
         {...invitation, 'rsvp': 'going', 'rsvp_waiting': true},
       ]);
       await _open(tester);
-      expect(find.text('You: Going'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Going'), findsOneWidget);
       expect(find.textContaining('Waiting for the organizer'), findsOneWidget);
       expect(find.textContaining('delivered'), findsNothing);
-      expect(find.text('Going'), findsNothing);
+      expect(find.widgetWithText(OutlinedButton, 'Going'), findsNothing);
       peer.show([
         {...invitation, 'revision': 2, 'rsvp_reset': true},
       ]);
       await tester.pumpAndSettle();
       expect(peer.requests, hasLength(1));
       expect(find.textContaining('Waiting for the organizer'), findsNothing);
-      expect(find.text('You: Going'), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Going'), findsNothing);
       expect(
         find.textContaining('Your previous reply no longer counts'),
         findsOneWidget,
@@ -402,7 +517,7 @@ void main() {
         {...invitation, 'revision': 2, 'rsvp': 'going'},
       ], seq: 2);
       await tester.pumpAndSettle();
-      expect(find.text('You: Going'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Going'), findsOneWidget);
       expect(find.textContaining('no longer counts'), findsNothing);
     },
   );
@@ -430,7 +545,7 @@ void main() {
       expect(find.textContaining('Waiting for the organizer'), findsOneWidget);
       expect(find.text('Going'), findsNothing);
       expect(find.textContaining('No reply yet'), findsNothing);
-      expect(find.textContaining('Start:'), findsOneWidget);
+      expect(find.textContaining('15 Jan 2027'), findsOneWidget);
     },
   );
 
@@ -465,7 +580,7 @@ void main() {
       final peer = await _pump(tester, [invitation]);
       await _open(tester);
       final going = tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Going'))
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Going'))
           .onPressed!;
       final unsupported = {
         ...invitation,
@@ -521,9 +636,10 @@ void main() {
       expect(find.text('New event'), findsOneWidget);
       expect(tester.getSize(find.text(description)).height, lessThan(100));
       expect(tester.getSize(find.text('x' * 512)).height, lessThan(100));
-      await _tap(tester, 'Details');
+      await _tap(tester, 'x' * 512);
       expect(find.widgetWithText(SelectableText, description), findsOneWidget);
-      await _tap(tester, 'Show less');
+      await tester.tap(find.byTooltip('Show less'));
+      await tester.pumpAndSettle();
       await _tap(tester, 'Edit');
       await tester.enterText(_field('Title'), 'Updated');
       await _tap(tester, 'Save');
@@ -556,8 +672,8 @@ void main() {
     await _open(tester);
     await _tap(tester, 'New event');
     await tester.enterText(_field('Title'), 'Breakfast');
-    await tester.enterText(_field('Start'), '2030-02-28 09:30+05:30');
-    await tester.enterText(_field('End'), 'unfinished');
+    peer.pick(CalendarEdge.start, DateTime.utc(2030, 2, 28, 9, 30));
+    peer.pick(CalendarEdge.end, DateTime.utc(2030, 2, 28, 8, 30));
     await tester.enterText(_field('Description'), 'first\nsecond');
     await _tap(tester, 'All day');
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -575,16 +691,16 @@ void main() {
     expect(find.textContaining('Resume draft'), findsNothing);
     await _tap(tester, 'New event');
     expect(find.text('Breakfast'), findsOneWidget);
-    expect(_field('Last day'), findsOneWidget);
+    expect(find.text('Last day'), findsOneWidget);
     await _tap(tester, 'All day');
-    expect(find.text('2030-02-28 09:30+05:30'), findsOneWidget);
-    expect(find.text('unfinished'), findsOneWidget);
+    expect(find.text('09:30'), findsOneWidget);
+    expect(find.text('08:30'), findsOneWidget);
     expect(find.text('first\nsecond'), findsOneWidget);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     await _open(tester);
     await _tap(tester, 'New event');
-    expect(find.text('unfinished'), findsOneWidget);
+    expect(find.text('08:30'), findsOneWidget);
     await _tap(tester, 'Discard draft');
     await _tap(tester, 'New event');
     expect(find.text('Breakfast'), findsNothing);
@@ -678,21 +794,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pumpAndSettle();
-      expect(_field('Last day'), findsOneWidget);
+      expect(find.text('Last day'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<EditableText>(
-              find.descendant(
-                of: _field('Start'),
-                matching: find.byType(EditableText),
-              ),
-            )
-            .focusNode
-            .hasFocus,
-        isTrue,
-      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(CalendarDatePicker), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_field('Title'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(peer.store.state.dialog, isNull);
@@ -714,12 +824,12 @@ void main() {
       Future<void> draft() async {
         await _tap(tester, 'New event');
         await tester.enterText(_field('Title'), 'Breakfast');
-        await tester.enterText(_field('Start'), '2030-02-28 09:30+05:30');
-        await tester.enterText(_field('End'), '2030-02-28 04:00Z');
+        peer.pick(CalendarEdge.start, DateTime.utc(2030, 2, 28, 9, 30));
+        peer.pick(CalendarEdge.end, DateTime.utc(2030, 2, 28, 9, 30));
         await tester.enterText(_field('Description'), 'a\nb');
         await _tap(tester, 'Save');
         expect(find.text('End must be after start.'), findsOneWidget);
-        await tester.enterText(_field('End'), '2030-02-28 04:45Z');
+        peer.pick(CalendarEdge.end, DateTime.utc(2030, 2, 28, 10, 15));
         await _tap(tester, 'Save');
       }
 
@@ -738,7 +848,7 @@ void main() {
       peer.show([], seq: 2, error: 'storage');
       await tester.pumpAndSettle();
       expect(find.textContaining('Check disk space'), findsOneWidget);
-      expect(find.text('2030-02-28 09:30+05:30'), findsOneWidget);
+      expect(find.text('09:30'), findsOneWidget);
       expect(find.text('a\nb'), findsOneWidget);
       await _tap(tester, 'Save');
       expect(peer.action, first);
@@ -820,7 +930,7 @@ void main() {
       ], seq: 2);
       await tester.pumpAndSettle();
       expect(find.text('Your reply was saved here.'), findsOneWidget);
-      expect(find.text('You: Going'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Going'), findsOneWidget);
       expect(
         find.textContaining('Some events could not be read'),
         findsOneWidget,
@@ -1118,10 +1228,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Reply 2 saved here'), findsOneWidget);
       expect(find.textContaining('check storage'), findsOneWidget);
-      expect(find.text('You: Maybe'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Maybe'), findsOneWidget);
       checkFit(tester, 'large type handoff');
       final decline = tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Decline'))
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Decline'),
+          )
           .onPressed!;
       peer.show([
         {...invitation, 'revision': 2, 'cancelled': true, 'controls': []},
@@ -1135,8 +1247,8 @@ void main() {
       await _tap(tester, 'New event');
       await tester.enterText(_field('Title'), 'Tea');
       await tester.pumpAndSettle();
-      await tester.enterText(_field('Start'), '2030-02-01 01:00');
-      await tester.enterText(_field('End'), '2030-02-01 02:00');
+      peer.pick(CalendarEdge.start, DateTime.utc(2030, 2, 1, 1));
+      peer.pick(CalendarEdge.end, DateTime.utc(2030, 2, 1, 2));
       await _tap(tester, 'Save');
       peer.show([mine], seq: 3, error: 'storage');
       await tester.pumpAndSettle();

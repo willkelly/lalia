@@ -3,9 +3,39 @@
 `entry.mjs` serves `/account`, Better Auth and the device API. On first
 sign-in Discord must return a profile with a verified email, and the guild member
 for the same user must have the configured role and not be pending.
-The scopes are `identify`, `email` and `guilds.members.read`. This is an
-**admission check**: later logins use the provider's stable account ID.
-Losing the role does not remove an existing account or revoke a device.
+The scopes are `identify`, `email` and `guilds.members.read`. Returning
+Discord logins repeat the guild check for automatic admission to a new
+network. Only a positive result binds the Discord ID, guild and role to
+that session. Losing the role or a failed member lookup does not prevent
+an existing account from signing in or revoke a device. Eligibility
+alone cannot admit an account to a network.
+
+The [Iroh relays](../deploy/relay/README.md) authenticate empty
+`POST /relay-auth` requests with a dedicated bearer. Set the optional
+`RELAY_TOKEN_SHA256` build binding to the lowercase SHA-256 of the 64
+lowercase hex token characters, without a newline. No binding means deny
+all. The registration object checks `X-Iroh-Endpoint-Id` against a
+completed registration and an unsuspended account on each handshake.
+Only registry decisions include `X-Lalia-Endpoint`. Return 503 for
+unavailable storage so each relay can consult its own last-known
+approval. A live 403 decision evicts that approval.
+This grants transport only. A native login receipt alone does not
+register an endpoint or confer network membership.
+
+With recovery enabled, the confirmed account object decides relay access
+for signup and service-added devices. D1 routes the endpoint to that
+object and checks the linked Discord owner on every handshake. A route
+survives a cut, including one already present at first confirmation, so
+an older registration cannot restore access. Only endpoints without a
+linked route use the original registration object. Reconfirm older
+directories with an authenticated upload to populate the routing index.
+
+A confirmed directory can also witness a network removal before the
+removed account's own object hears it. D1 routes that revision to each
+observer for a deny-only check against its current verified directory.
+This covers later sign-ins unknown to the observer. A failed publication
+can leave a routing hint but cannot assert a removal. Historical paired
+endpoints reserve routes too, without granting transport rights.
 
 After admission, sign in again before adding a backup method or a device
 if more than ten minutes have passed. Passkeys require user verification
@@ -76,17 +106,20 @@ the corresponding binding names without `_PASS`.
   Set `DISCORD_CLIENT_SECRET` and an independent high-entropy
   `BETTER_AUTH_SECRET` (at least 32 random bytes) as Worker secrets.
 * Bind `AUTH_DB` to `lalia-accounts` and apply the SQL files in `migrations/`
-  in order through `0003_discord_sign_in.sql` before serving requests.
+  in order through `0007_discord_role.sql` before serving requests.
   The opt-in recovery build additionally requires explicit application
-  of `recovery-migrations/0004_recovery.sql`, `0005_native_login.sql`
-  and `0006_native_directory.sql` in that order. These are outside the default
+  of `recovery-migrations/0004_recovery.sql`, `0005_native_login.sql`,
+  `0006_native_directory.sql`, `0008_relay_directory.sql`,
+  `0009_service_directory.sql` and `0010_relay_removals.sql` in that order.
+  These are outside the default
   migration directory. Review the database's migration history and
   intended files separately. The pinned `cf` 1.1.0 `deploy --prebuilt`
   handles Durable Object exports, not SQL files.
 * Use a Workers plan supporting the configured 500 ms CPU allowance
   and a 10 MiB compressed upload. Deployment preflight prints the sum
   of gzipped JavaScript and Wasm module sizes and rejects builds leaving
-  less than 512 KiB free. This local estimate excludes source maps.
+  less than 512 KiB free. This local estimate excludes source maps and
+  the single static source archive, checked against its own 25 MiB limit.
   Local workerd password operations took about 80–110 ms elapsed time;
   measure CPU on the target plan before opening sign-in. Invocation logs,
   traces and Better Auth diagnostics are disabled. The entrypoint logs
@@ -135,13 +168,124 @@ CHROMIUM=/path/to/chromium node --test tests/account-browser.mjs tests/passkey-r
 `npm test` includes generated registration traces using fast-check and
 SQLite, plus a deterministic binding stub for the 80th and 81st requests.
 
+### First membership
+
+Automatic admission is opt-in on the recovery build. `DISCORD_ADMISSION`
+is `genesis:founder:delegation` in lowercase hex. The first two IDs
+select the founder's confirmed directory. The last field is the
+founder-signed delegation
+for the configured service, guild and role. Changing the predicate or
+founder term requires a fresh delegation. Omit the binding to stop
+offering new memberships. No founder secret belongs in the Worker.
+On the founder device, review the `tip` from `network devices` and
+run `lalia-peer DIR network delegate-discord-admission EXPECTED_TIP`
+with `{"guild":"111","role":"222"}` on stdin, substituting the two
+configured IDs. The output is the public binding.
+
+On Linux, **Register** saves a recovery code locally. The first browser
+login requests `signup: true` on `/native/directory`. Only an authorized
+offer includes a service-signed challenge. The peer signs a linked
+signup for that network; `/native/enroll` consumes the code. If delivery
+fails, reopen the profile with the saved recovery code and the same
+Discord identity. No browser or server receives the recovery code.
+
+After linked enrollment, **Join with Discord** obtains a fresh native login. Without an indexed
+membership, `/native/directory` may return an `admission` offer with a
+pin, founder revision, parent tip and predicate. The app signs a request
+for this exact view and redeems the code at `/native/admit`. Neither
+the offer nor the browser login discloses any member list. The issuer
+checks prior links including removed accounts, spends the login, and
+commits the new signed directory in the founder object. The guest
+object independently verifies it before the app receives the directory.
+If delivery fails after publication, retry the same signed request
+with fresh login credentials. Previously admitted devices do not
+need the role to retrieve their signed result.
+If only the login spend committed, a fresh eligible login may repeat
+the same verified control. To refresh an outdated offer, present the
+original signed request at lookup. The service checks the old consent,
+the linked identity and the absence of a prior membership before the
+peer replaces the request.
+
+### Single-use invitations
+
+In Linux setup, choose **Invite a member** → **Create invitation link**,
+sign in, then **Copy invitation link**. Send it privately. It lasts 24
+hours. The recipient copies the address, chooses **Register** → **Use
+invitation link**, and checks the network and Discord identity in the
+browser. If setup closes before the join finishes, copy the same link
+again. Lalia saves the signed request but not the token.
+
+With the same `DISCORD_ADMISSION` binding, `/native/invite` accepts a
+signed delegation from a linked member after native sign-in. The founder
+object checks the member's path in its own confirmed view and stores the
+signed scope against the token digest. It accepts at most 64 outstanding
+links per inviter. No token goes in a directory or provider callback.
+
+Opening `https://auth.wilk.dev/invite#<token>` requests only `/invite`;
+the fragment stays in the browser, out of HTTP access logs. The static
+page is identical even for an expired or spent link. The app sends only the digest
+to the native browser flow. Confirmation binds the code to the displayed
+Discord identity, network and digest. Only the native exchange presents
+the token in a POST body. The invitation replaces the role predicate
+for membership, not the first Discord registration check.
+
+All invitations use the same founder object and signed guest request as
+role admission. The object consumes the link with the directory commit;
+retry the identical signed request after a lost reply. A founder can
+readmit a removed member
+only as a fresh linked account of the same Discord owner. The signed
+predecessor chain can disambiguate sign-in routes. It grants no access
+to the previous account's private history.
+
+For a return, **Register** in a new folder with the original Discord
+account, without a link. The founder object verifies the removal and
+the prior enrollment's owner before challenge and at enrollment. It
+returns only a pin for signup. Before joining, choose **Copy new account
+ID** and send it to the founder. In **Invite a member** the founder
+copies this ID, selects the previous account, checks both IDs and
+creates a return invitation. Use that link to finish joining. A second
+return must name the latest removed account.
+
+### Device sign-in
+
+For an existing account, `/native/device` verifies the two-key request
+against the confirmed directory. The account object publishes the
+service-signed addition before returning the receipt. If that reply is
+lost, **Continue sign-in** uses a fresh login to retrieve the directory
+and match the saved attempt. An already published addition needs no
+second signature. If only the login was spent, retry with the original
+keys and attempt against the same parent. No spent session is restored.
+
+### Device removal
+
+`/account#devices` lists linked networks after a fresh Discord sign-in.
+The `linked_accounts` cursor pages through D1 routing hints. Each
+`devices` read checks the linked owner and confirmed directory again.
+The owner confirms a specific fingerprint and network before the browser
+seals a new history generation. `revoke_device` spends one login and
+publishes the signed cut in that account's object before replying.
+After a lost reply, sign in again and check the list.
+
+Peers send detached, signed Safe and General positions via `owner_heads`
+on `/recovery/device`. The object keeps at most two equal-sequence
+events per reporter, target and conversation. An observation that would
+put a target over 256 distinct positions or 512 KiB rolls back in full.
+These observations cannot establish that every message was seen. See
+service-managed devices
+for issuance, replay and the limited reply to a retired installation.
+
 ### Local recovery build
 
 The default build leaves network recovery off. To test the optional
 entry point, run `tool/recovery-wasm` at the repository root with Python
 3.11 or later and Node. This checks the same project source list used
 by the recipient build with your local Cargo cache, then compares the
-native and Wasm sign-in verifiers with WebCrypto. Then
+native and Wasm sign-in, admission and removal verifiers with WebCrypto.
+The adjacent `lalia_rekey.wasm` is a separate, import-free browser module.
+It shares the native HPKE code and context labels. The browser fills
+one-use Wasm memory with fresh randomness and clears it after sealing
+the survivor and recovery wraps. Only the public key and ciphertexts
+leave the browser with the reviewed identifiers. Then
 export the absolute output path as `LALIA_RECOVERY_WASM`. Also export
 `LALIA_PEER` and `LALIA_RECOVERY_AUTHORITY` as in `doc/recovery.md`.
 From `cloudflare/`, with the scratch directory configured as above:
@@ -168,7 +312,7 @@ and deployment stamp, use the isolated build below instead.
 ### Recovery verifier and corresponding source
 
 Use x86-64 Linux, Python 3.11 or later, and Guix at the revision in
-`channels.scm`. The build records the compiler, LLD, Wasm sysroot and Rust
+`channels.scm`. The build records the compiler, Clang, LLD, Wasm sysroot and Rust
 library source in `cargo/index.json`. Start at the repository or extracted
 archive root with a private absolute `TMPDIR` outside the checkout. Warm
 the pinned Guix outputs and the Cargo registry metadata first (network
@@ -176,8 +320,8 @@ access may be required):
 
 ```sh
 guix build --no-grafts rust -e '(@ (gnu packages rust) rust-sysroot-for-wasm32-unknown-unknown)'
-guix shell -m manifest.scm lld -- cargo tree --locked -p lalia-core \
-  --no-default-features --features recovery-worker --edges normal,build \
+guix shell -m manifest.scm lld clang -- cargo tree --locked -p lalia-core \
+  --no-default-features --features recovery-worker,browser-rekey --edges normal,build \
   --target wasm32-unknown-unknown --target x86_64-unknown-linux-gnu
 work=$(mktemp -d "$TMPDIR/verifier.XXXXXXXX")
 # When rebuilding the download, add --supplied cargo to the Python command.
@@ -188,7 +332,7 @@ export LALIA_RECOVERY_WASM="$work/inputs/lalia_core.wasm"
 With `--supplied cargo`, the isolated build uses only the offered `.crate`
 files and the registry index. Compare `cargo/index.json` and
 `cargo/RUST-NOTICES.txt` with their counterparts in `$work/inputs` and
-check the Wasm SHA-256 against `wasmSHA256`. Keep `LALIA_RECOVERY_WASM`
+check both Wasm SHA-256 values against `wasmSHA256` and `rekeySHA256`. Keep `LALIA_RECOVERY_WASM`
 set through build, checks and deployment. Use the public settings in
 the local example above for tests. Only the full project includes the
 desktop peer for the separate cross-language tests.
@@ -365,7 +509,8 @@ npm run test:rebuild
 The first writes `.cloudflare/notices/THIRD-PARTY.txt`, `SOURCE.json`,
 the source download under `.cloudflare/source/` and, for recovery,
 `RUST-NOTICES.txt`. Review the archive and notices. The second regenerates and compares them byte
-for byte without rewriting them. Both check the embedded archive.
+for byte without rewriting them. Both check the deployed asset bytes
+and the digest embedded in the Worker.
 The third command needs Linux user and network namespaces, `unshare`
 and `ip`. It creates a loopback-only namespace and a private test tree
 under `TMPDIR`, seeds a fresh cache with the downloaded packages and
@@ -377,9 +522,12 @@ also runs this check and requires a byte-identical verifier, index and
 notices from the extracted offer. No deployment credentials are needed.
 Rebuild if the commit, installed inputs or output change.
 
-Vite collects notices from the rendered chunks and embeds the archive
-and its digest before hashing the final Build Output, including maps and
-both configs.
+Vite collects notices from the rendered chunks and embeds the digest.
+The archive ships as the only Workers Static Asset in the same Build
+Output. The Worker runs first on every path and streams the asset through
+the `SOURCE` binding after checking the origin, method and revision.
+The build hashes the complete output, including the asset, maps and both
+configs.
 The build stamp `.cloudflare/worker-build.json` and `SOURCE.json` stay
 outside the archive. `SOURCE.json` records the clean commit (`source`),
 same-origin path (`sourceURL`) and download digest (`archiveSHA256`).
@@ -418,7 +566,7 @@ from the extracted supplements and the packages installed from the offer.
 The [Zod supplement](notice-supplements/zod@4.6.6.txt) covers the full
 supplied npm archive. Zod credits Brock Adams's CC BY-SA 2.5 answer for
 the datetime pattern and Valibot for the Luhn helper. Review rendered
-JavaScript separately from source maps and the embedded archive. A module
+JavaScript separately from source maps and the source asset. A module
 in `SOURCE.json` does not mean all its functions survived tree shaking.
 
 `@cloudflare/vite-plugin@2.0.3` declares MIT but ships no license file.

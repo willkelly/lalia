@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart' hide Row;
+import 'package:flutter/material.dart' as m show Row;
 
 import '../core/protocol.dart';
 import 'calendar_time.dart';
 import 'ident.dart';
 import 'model.dart';
+import 'pane.dart' show Glyph;
+import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
@@ -102,7 +105,7 @@ class CalendarScreen extends StatelessWidget {
     if (agenda.editing) {
       return SingleChildScrollView(
         key: ValueKey(agenda.draft),
-        child: _editor(unavailable ?? _readOnly),
+        child: _editor(context, unavailable ?? _readOnly),
       );
     }
     if (unavailable != null) {
@@ -128,7 +131,119 @@ class CalendarScreen extends StatelessWidget {
     );
   }
 
-  Widget _editor(String? unavailable) {
+  Widget _when(
+    BuildContext context,
+    CalendarEdge field,
+    String label,
+    bool enabled,
+  ) {
+    final form = agenda;
+    final draft = form.draft!;
+    final at = form.wallTime(field);
+    final choices = form.allDay
+        ? const <int>[]
+        : calendarInstants(at, form.time.offset);
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    void pick(DateTime wall, {int? instant}) {
+      if (!context.mounted ||
+          state.dialog != view ||
+          state.agenda?.draft != draft ||
+          agenda.allDay != form.allDay ||
+          agenda.wallTime(field) != at ||
+          agenda.instant(field) != form.instant(field)) {
+        return;
+      }
+      store.dispatch(
+        CalendarPicked(view, draft, field, wall, instant: instant),
+      );
+    }
+
+    Future<void> date() async {
+      final day = await showDatePicker(
+        context: context,
+        currentDate: form.today,
+        initialDate: at.year < 1 || at.year > 9999 ? form.today : at,
+        firstDate: DateTime(1),
+        lastDate: DateTime(9999, 12, 31),
+      );
+      if (day == null || DateUtils.isSameDay(day, at)) return;
+      pick(
+        DateTime.utc(
+          day.year,
+          day.month,
+          day.day,
+          at.hour,
+          at.minute,
+          at.second,
+          at.millisecond,
+        ),
+      );
+    }
+
+    Future<void> clock() async {
+      final initial = TimeOfDay.fromDateTime(at);
+      final time = await showTimePicker(context: context, initialTime: initial);
+      if (time == null || time == initial) return;
+      pick(DateTime.utc(at.year, at.month, at.day, time.hour, time.minute));
+    }
+
+    final dayLabel = calendarDateLabel(at, form.today);
+    final timeLabel = calendarClock(at, use24Hour);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: _secondary),
+        Wrap(
+          spacing: 8,
+          children: [
+            OffButton(
+              off: !enabled,
+              label: '$label: $dayLabel',
+              child: Tooltip(
+                message: 'Choose ${field.name} date',
+                child: OutlinedButton.icon(
+                  onPressed: enabled ? date : null,
+                  icon: const Glyph(Icons.event_outlined, size: 16),
+                  label: Text(dayLabel),
+                ),
+              ),
+            ),
+            if (!form.allDay)
+              OffButton(
+                off: !enabled,
+                label: '$label: $timeLabel',
+                child: Tooltip(
+                  message: 'Choose ${field.name} time',
+                  child: OutlinedButton(
+                    onPressed: enabled ? clock : null,
+                    child: Text(timeLabel),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (!form.allDay && choices.isEmpty)
+          _notice(
+            'This time is skipped by the clock change. Choose another time.',
+          )
+        else if (choices.length > 1)
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final ms in choices)
+                ChoiceChip(
+                  label: Text(calendarZone(form.time.offset(ms))),
+                  selected: ms == form.instant(field),
+                  onSelected: enabled ? (_) => pick(at, instant: ms) : null,
+                ),
+            ],
+          ),
+        _gap,
+      ],
+    );
+  }
+
+  Widget _editor(BuildContext context, String? unavailable) {
     final draft = agenda.draft!;
     final request = agenda.request(state);
     final original = agenda.original;
@@ -160,23 +275,12 @@ class CalendarScreen extends StatelessWidget {
               ? (_) => _decide(CalendarChoice.toggleAllDay)
               : null,
         ),
-        Text(
-          agenda.allDay
-              ? 'YYYY-MM-DD · Leave the last day blank for a single day.'
-              : 'Local time · YYYY-MM-DD HH:MM (24-hour). '
-                    'Add Z for UTC or an offset like +05:30.',
-          style: _secondary,
-        ),
-        Column(
-          key: ValueKey(agenda.allDay),
-          children: [
-            _field(CalendarField.start, 'Start', enabled),
-            _field(
-              CalendarField.end,
-              agenda.allDay ? 'Last day' : 'End',
-              enabled,
-            ),
-          ],
+        _when(context, CalendarEdge.start, 'Start', enabled),
+        _when(
+          context,
+          CalendarEdge.end,
+          agenda.allDay ? 'Last day' : 'End',
+          enabled,
         ),
         _field(CalendarField.description, 'Description', enabled),
         _gap,
@@ -317,10 +421,11 @@ class CalendarScreen extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_readOnly == null)
-          FilledButton(
+          OutlinedButton.icon(
             autofocus: true,
             onPressed: () => store.dispatch(CalendarEdit(view)),
-            child: const Text('New event'),
+            icon: const Glyph(Icons.add, size: 18),
+            label: const Text('New event'),
           ),
         Flexible(
           child: _EventList(
@@ -334,7 +439,11 @@ class CalendarScreen extends StatelessWidget {
     );
   }
 
-  Widget _schedule(EventDetails event, bool expanded) => Builder(
+  Widget _schedule(
+    EventDetails event,
+    bool expanded, {
+    bool disputed = false,
+  }) => Builder(
     builder: (context) {
       final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
       String display(int ms) =>
@@ -348,7 +457,17 @@ class CalendarScreen extends StatelessWidget {
             maxLines: expanded ? null : 2,
             overflow: expanded ? null : TextOverflow.ellipsis,
           ),
-          if (event.allDay)
+          if (!expanded && !disputed)
+            Text(
+              eventRange(
+                event,
+                today: agenda.today,
+                offset: agenda.time.offset,
+                use24Hour: use24Hour,
+              ),
+              style: const TextStyle(color: Lalia.accent, fontSize: 14),
+            )
+          else if (event.allDay)
             Text(allDayLabel(event))
           else
             Text(
@@ -402,7 +521,7 @@ class CalendarScreen extends StatelessWidget {
         else
           const Text('Not cancelled', style: _secondary),
         if (alternative.details case final event?)
-          _schedule(event, expanded)
+          _schedule(event, expanded, disputed: true)
         else ...[
           Text(alternative.title, style: _heading),
           _notice('Update needed'),
@@ -459,7 +578,7 @@ class CalendarScreen extends StatelessWidget {
     final status = switch (agenda.phase(event)) {
       EventPhase.past => 'Past',
       EventPhase.ongoing => 'In progress',
-      EventPhase.future => 'Scheduled',
+      EventPhase.future => null,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -467,12 +586,9 @@ class CalendarScreen extends StatelessWidget {
         ...dispute,
         if (row.cancelled)
           _notice('Cancelled')
-        else
-          Text(
-            '${agenda.isToday(event) ? 'Today · ' : ''}$status',
-            style: _secondary,
-          ),
-        _schedule(event, expanded),
+        else if (status != null)
+          Text(status, style: _secondary),
+        _schedule(event, expanded, disputed: row.disputed),
         organizer,
         if (expanded) ...[
           if (!row.mine || network)
@@ -490,7 +606,10 @@ class CalendarScreen extends StatelessWidget {
                 ? 'Unknown reply · Update needed to read the guest’s answer.'
                 : 'Unknown reply · Update needed to read your saved answer.',
           )
-        else if ((!network || !row.mine) &&
+        else if ((row.mine
+                ? !network
+                : row.rsvp != null &&
+                      (_readOnly != null || !row.allows('rsvp'))) &&
             !row.cancelled &&
             row.handoffFailure?['reason'] != 'stale_revision')
           Text('${row.mine ? 'Guest' : 'You'}: ${_answer(row.rsvp)}'),
@@ -524,110 +643,154 @@ class CalendarScreen extends StatelessWidget {
             resolveShown: pending.cancelled || agenda.resolveShown,
           )
         : null;
-    Widget button(String label, UiEvent input) => TextButton(
-      onPressed:
-          input is CalendarExpand ||
-              current && (input is CalendarEdit || !state.core.textOnly)
+    final expanded = agenda.expanded == row.key;
+    final expandable = row.details != null || row.disputed;
+    Widget button(String label, UiEvent input) {
+      final press = current && (input is CalendarEdit || !state.core.textOnly)
           ? () => store.dispatch(input)
-          : null,
-      child: Text(label),
-    );
+          : null;
+      if (input is Schedule && input.action.response?.name == row.rsvp) {
+        return OffButton(
+          off: true,
+          label: label,
+          selected: true,
+          child: FilledButton(
+            style: FilledButton.styleFrom(
+              disabledBackgroundColor: Lalia.accent,
+              disabledForegroundColor: Colors.black,
+            ),
+            onPressed: null,
+            child: Text(label),
+          ),
+        );
+      }
+      return OffButton(
+        off: press == null,
+        label: label,
+        child: input is Schedule
+            ? OutlinedButton(onPressed: press, child: Text(label))
+            : TextButton(onPressed: press, child: Text(label)),
+      );
+    }
+
     return Semantics(
       key: ValueKey((row.key, row.revision, row.scheduleId, row.rsvp)),
       identifier: ident('event', row.chat, row.organizer, row.id),
       container: true,
       explicitChildNodes: true,
-      child: Container(
-        margin: const EdgeInsets.only(top: Lalia.gap),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Lalia.panel,
+      child: Padding(
+        padding: const EdgeInsets.only(top: Lalia.gap),
+        child: Material(
+          color: Lalia.panelRaised,
           borderRadius: BorderRadius.circular(Lalia.radius),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _details(row),
-            if (request != null && !request.refreshing) ...[
-              if (!request.done)
-                _notice(
-                  request.action.op == 'rsvp'
-                      ? 'Saving reply…'
-                      : 'Saving change…',
-                )
-              else if (request.error case final error?)
-                _notice(_recovery(error))
-              else if (request.action.op == 'rsvp' &&
-                  !row.rsvpWaiting &&
-                  row.handoffFailure == null &&
-                  request.action.saved([row]))
-                _notice('Your reply was saved here.', success: true),
-            ],
-            if (pending != null &&
-                action != null &&
-                state.canSchedule(view, action)) ...[
-              if (pending.disputed)
-                ..._resolution(
-                  pending,
-                  (selected) => store.dispatch(
-                    CalendarResolveCancel(view, pending, selected!),
-                  ),
-                ),
-              _notice(
-                row.cancelled
-                    ? 'This event will stay cancelled.'
-                    : row.scheduleId == null
-                    ? 'Cancellation is final and clears the guest’s reply.'
-                    : 'Cancellation is final and clears all replies.',
-              ),
-              Wrap(
-                spacing: Lalia.gap,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Lalia.radius),
+            onTap: expandable
+                ? () => store.dispatch(CalendarExpand(view, row))
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FilledButton(
-                    onPressed: row.cancelled && !agenda.resolveShown
-                        ? null
-                        : () => store.dispatch(Schedule(view, action)),
-                    child: Text(
-                      row.cancelled
-                          ? 'Confirm resolution'
-                          : 'Confirm cancellation',
-                    ),
-                  ),
-                  button(
-                    row.cancelled ? 'Back' : 'Keep event',
-                    CalendarDecide(view, CalendarChoice.back),
-                  ),
-                ],
-              ),
-            ] else if (row.details != null || row.disputed) ...[
-              Wrap(
-                spacing: Lalia.gap,
-                children: [
-                  if (_readOnly == null && row.allows('edit'))
-                    button('Edit', CalendarEdit(view, row)),
-                  if (_readOnly == null && row.allows('cancel'))
-                    button(
-                      row.cancelled ? 'Resolve alternatives' : 'Cancel event',
-                      CalendarCancel(view, row),
-                    ),
-                  if (_readOnly == null && row.allows('rsvp'))
-                    for (final response in Rsvp.values)
-                      if (row.rsvp != response.name)
-                        button(
-                          response == Rsvp.declined
-                              ? 'Decline'
-                              : _answer(response.name),
-                          Schedule(view, CalendarAction.rsvp(row, response)),
+                  m.Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _details(row)),
+                      if (expandable)
+                        Tooltip(
+                          message: expanded ? 'Show less' : 'Event details',
+                          child: Glyph(
+                            expanded ? Icons.expand_less : Icons.chevron_right,
+                            size: 18,
+                            color: Lalia.soft,
+                          ),
                         ),
-                  button(
-                    agenda.expanded == row.key ? 'Show less' : 'Details',
-                    CalendarExpand(view, row),
+                    ],
                   ),
+                  if (request != null && !request.refreshing) ...[
+                    if (!request.done)
+                      _notice(
+                        request.action.op == 'rsvp'
+                            ? 'Saving reply…'
+                            : 'Saving change…',
+                      )
+                    else if (request.error case final error?)
+                      _notice(_recovery(error))
+                    else if (request.action.op == 'rsvp' &&
+                        !row.rsvpWaiting &&
+                        row.handoffFailure == null &&
+                        request.action.saved([row]))
+                      _notice('Your reply was saved here.', success: true),
+                  ],
+                  if (pending != null &&
+                      action != null &&
+                      state.canSchedule(view, action)) ...[
+                    if (pending.disputed)
+                      ..._resolution(
+                        pending,
+                        (selected) => store.dispatch(
+                          CalendarResolveCancel(view, pending, selected!),
+                        ),
+                      ),
+                    _notice(
+                      row.cancelled
+                          ? 'This event will stay cancelled.'
+                          : row.scheduleId == null
+                          ? 'Cancellation is final and clears the guest’s reply.'
+                          : 'Cancellation is final and clears all replies.',
+                    ),
+                    Wrap(
+                      spacing: Lalia.gap,
+                      children: [
+                        FilledButton(
+                          onPressed: row.cancelled && !agenda.resolveShown
+                              ? null
+                              : () => store.dispatch(Schedule(view, action)),
+                          child: Text(
+                            row.cancelled
+                                ? 'Confirm resolution'
+                                : 'Confirm cancellation',
+                          ),
+                        ),
+                        button(
+                          row.cancelled ? 'Back' : 'Keep event',
+                          CalendarDecide(view, CalendarChoice.back),
+                        ),
+                      ],
+                    ),
+                  ] else if (row.details != null || row.disputed) ...[
+                    Wrap(
+                      spacing: Lalia.gap,
+                      children: [
+                        if (_readOnly == null && row.allows('edit'))
+                          button('Edit', CalendarEdit(view, row)),
+                        if (_readOnly == null && row.allows('cancel'))
+                          button(
+                            row.cancelled
+                                ? 'Resolve alternatives'
+                                : 'Cancel event',
+                            CalendarCancel(view, row),
+                          ),
+                        if (_readOnly == null && row.allows('rsvp'))
+                          for (final response in Rsvp.values)
+                            button(
+                              response == Rsvp.declined
+                                  ? 'Decline'
+                                  : _answer(response.name),
+                              Schedule(
+                                view,
+                                CalendarAction.rsvp(row, response),
+                              ),
+                            ),
+                      ],
+                    ),
+                    ..._alternatives(row),
+                  ],
                 ],
               ),
-              ..._alternatives(row),
-            ],
-          ],
+            ),
+          ),
         ),
       ),
     );
@@ -655,12 +818,7 @@ class _EventList extends StatefulWidget {
 
 class _EventListState extends State<_EventList> {
   static const center = ValueKey('upcoming');
-  late final int first = widget.events.indexWhere(
-    (row) =>
-        !row.cancelled &&
-        row.details != null &&
-        widget.agenda.phase(row.details!) != EventPhase.past,
-  );
+  late final int first = widget.agenda.firstLive(widget.events);
 
   @override
   Widget build(BuildContext context) {

@@ -6,11 +6,24 @@ typedef CalendarMoment = ({int nowMs, CalendarOffset offset});
 // snapshot. Different accounts may invite us with the same client ID.
 typedef CalendarRequestKey = (String, String?, String);
 
-extension on CalendarRow {
+extension CalendarKeys on CalendarRow {
+  ((String, String, String), int, String?) get bannerKey =>
+      (key, revision, scheduleId);
   CalendarRequestKey get requestKey => (chat, mine ? null : organizer, id);
 }
 
-enum CalendarField { title, start, end, description }
+class DismissEvent extends UiEvent {
+  const DismissEvent(this.row);
+  final CalendarRow row;
+}
+
+enum CalendarField { title, description }
+
+enum CalendarEdge { start, end }
+
+// Keep the exact instant until edited. A skipped or repeated local time
+// can be displayed before it has an unambiguous instant.
+typedef _Selection = ({DateTime wall, int? instant});
 
 enum CalendarChoice { toggleAllDay, back }
 
@@ -140,6 +153,21 @@ class CalendarTyped extends CalendarInput {
   final String text;
 }
 
+/// A system picker can outlive its form, even within the same calendar.
+class CalendarPicked extends CalendarInput {
+  const CalendarPicked(
+    super.view,
+    this.draft,
+    this.field,
+    this.wall, {
+    this.instant,
+  });
+  final String draft;
+  final CalendarEdge field;
+  final DateTime wall;
+  final int? instant;
+}
+
 class CalendarDecide extends CalendarInput {
   const CalendarDecide(super.view, this.choice);
   final CalendarChoice choice;
@@ -155,8 +183,7 @@ class CalendarExpand extends CalendarInput {
   final CalendarRow row;
 }
 
-/// One chat's agenda and the draft as typed, including invalid dates
-/// and explicit offsets. A draft has one ID across failed save attempts.
+/// One chat's agenda. A draft has one ID across failed save attempts.
 class CalendarAgenda {
   CalendarAgenda(this.chat, this.time);
 
@@ -166,8 +193,8 @@ class CalendarAgenda {
 
   final fields = <CalendarField, String>{};
   bool allDay = false;
-  // Preserve the exact typed clock and offset across an accidental toggle.
-  (String, String)? _timed;
+  final _dates = <CalendarEdge, _Selection>{};
+  Map<CalendarEdge, _Selection>? _timed;
   CalendarRow? original;
   bool resolveShown = false;
   String? draft;
@@ -186,9 +213,54 @@ class CalendarAgenda {
   EventPhase phase(EventDetails event) =>
       eventPhase(event, time.nowMs, time.offset);
 
+  int firstLive(List<CalendarRow> rows) => rows.indexWhere(
+    (row) =>
+        !row.cancelled &&
+        !row.disputed &&
+        row.details != null &&
+        phase(row.details!) != EventPhase.past,
+  );
+
+  int? instant(CalendarEdge edge) => _dates[edge]!.instant;
+  DateTime wallTime(CalendarEdge edge) => _dates[edge]!.wall;
+
+  static const _day = Duration.millisecondsPerDay;
+  static const _hour = Duration.millisecondsPerHour;
+
+  _Selection _at(int ms) =>
+      (wall: calendarWall(ms, allDay ? utcOffset : time.offset), instant: ms);
+
+  void _pick(CalendarPicked pick) {
+    final field = pick.field;
+    final start = instant(CalendarEdge.start);
+    final end = instant(CalendarEdge.end);
+    final wall = allDay
+        ? DateTime.utc(pick.wall.year, pick.wall.month, pick.wall.day)
+        : pick.wall;
+    final choices = calendarInstants(wall, allDay ? utcOffset : time.offset);
+    if (pick.instant != null && !choices.contains(pick.instant)) return;
+    final ms = pick.instant ?? choices.singleOrNull;
+    _dates[field] = (wall: wall, instant: ms);
+    if (field == CalendarEdge.start &&
+        ms != null &&
+        end != null &&
+        original == null) {
+      if (allDay && (end == start || end < ms)) {
+        _dates[CalendarEdge.end] = _at(ms);
+      } else if (!allDay &&
+          (end <= ms || start != null && end - start == _hour) &&
+          ms <= calendarLimitMs - _hour) {
+        _dates[CalendarEdge.end] = _at(ms + _hour);
+      }
+    }
+    dirty = true;
+    problem = null;
+  }
+
   CalendarAgenda copy() => CalendarAgenda(chat, time)
     ..expanded = expanded
     ..fields.addAll(fields)
+    .._dates.addAll(_dates)
     ..allDay = allDay
     .._timed = _timed
     ..original = original
@@ -204,7 +276,11 @@ class CalendarAgenda {
     if (expanded case final key?) 'expanded': [key.$1, key.$2, key.$3],
     'fields': {for (final entry in fields.entries) entry.key.name: entry.value},
     'allDay': allDay,
-    if (_timed case final times?) 'times': [times.$1, times.$2],
+    for (final entry in _dates.entries)
+      entry.key.name: [
+        entry.value.wall.millisecondsSinceEpoch,
+        entry.value.instant,
+      ],
     'original': ?original?.toJson(),
     if (resolveShown) 'resolveShown': true,
     'draft': ?draft,
@@ -287,95 +363,60 @@ class CalendarAgenda {
     fields.addAll({
       CalendarField.title: details?.title ?? '',
       CalendarField.description: details?.description ?? '',
-      CalendarField.start: allDay
-          ? civilDate(details!.startMs)
-          : editableTime(details?.startMs ?? nextHour, offset: time.offset),
-      CalendarField.end: allDay
-          ? details!.endMs - details.startMs == Duration.millisecondsPerDay
-                ? ''
-                : civilDate(details.endMs - 1)
-          : editableTime(
-              details?.endMs ?? nextHour + Duration.millisecondsPerHour,
-              offset: time.offset,
-            ),
     });
+    _dates[CalendarEdge.start] = _at(details?.startMs ?? nextHour);
+    _dates[CalendarEdge.end] = _at(
+      allDay ? details!.endMs - _day : details?.endMs ?? nextHour + _hour,
+    );
   }
 
   void _toggleAllDay() {
-    final start = fields[CalendarField.start]!;
-    final end = fields[CalendarField.end]!;
-    String date(String value) => value.trim().split(RegExp('[ Tt]')).first;
-    (String, String) dates(String from, String to) {
-      final first = date(from);
-      final endDate = date(to);
-      // A timed end at midnight already excludes that date.
-      final midnight = parseEventDate(endDate);
-      final last =
-          midnight != null &&
-              midnight > -calendarLimitMs &&
-              endDate != first &&
-              endsAtMidnight(to)
-          ? civilDate(midnight - 1)
-          : endDate;
-      return (first, last == first ? '' : last);
-    }
-
-    final timed = _timed;
+    final first = wallTime(CalendarEdge.start).millisecondsSinceEpoch;
+    final last = wallTime(CalendarEdge.end).millisecondsSinceEpoch;
     if (!allDay) {
-      final (first, last) = dates(start, end);
-      fields[CalendarField.start] = first;
-      fields[CalendarField.end] = last;
-    } else if (timed != null && (start, end) == dates(timed.$1, timed.$2)) {
-      // A blank last day can also come from an unfinished timed interval.
-      fields[CalendarField.start] = timed.$1;
-      fields[CalendarField.end] = timed.$2;
+      _timed = Map.of(_dates);
+      allDay = true;
+      _dates[CalendarEdge.start] = _at(first - first % _day);
+      // Midnight already excludes the day that follows the event.
+      _dates[CalendarEdge.end] = _at(
+        last - (last % _day == 0 && last > first ? _day : last % _day),
+      );
     } else {
-      String withTime(String day, String? old, String fallback) {
-        if (old == null) return '$day $fallback';
-        if (day == date(old)) return old;
-        final split = old.trim().indexOf(RegExp('[ Tt]'));
-        return split < 0
-            ? '$day $fallback'
-            : '$day${old.trim().substring(split)}';
+      if (last > calendarLimitMs - _day || first > calendarLimitMs - _day) {
+        problem = 'Choose a last day with room for the following midnight.';
+        return;
       }
-
-      var until = end.trim().isEmpty ? start : end;
-      if (timed != null && endsAtMidnight(timed.$2)) {
-        if (parseEventDate(until) case final day?) {
-          if (day > calendarLimitMs - Duration.millisecondsPerDay) {
-            problem = 'Choose a last day with room for the following midnight.';
-            return;
-          }
-          until = civilDate(day + Duration.millisecondsPerDay);
+      for (final edge in CalendarEdge.values) {
+        final old = _timed?[edge];
+        final start = edge == CalendarEdge.start;
+        final clock = old == null
+            ? (start ? 9 : 10) * _hour
+            : old.wall.millisecondsSinceEpoch % _day;
+        final ms = start ? first + clock : last + (clock == 0 ? _day : clock);
+        if (old != null && old.wall.millisecondsSinceEpoch == ms) {
+          _dates[edge] = old;
+        } else {
+          final wall = calendarWall(ms, utcOffset);
+          _dates[edge] = (
+            wall: wall,
+            instant: calendarInstants(wall, time.offset).singleOrNull,
+          );
         }
       }
-      fields[CalendarField.start] = withTime(start, timed?.$1, '09:00');
-      fields[CalendarField.end] = withTime(until, timed?.$2, '10:00');
+      _timed = null;
+      allDay = false;
     }
-    _timed = allDay ? null : (start, end);
-    allDay = !allDay;
     problem = null;
   }
 
   CalendarAction? _prepare() {
-    final from = fields[CalendarField.start]!;
-    final to = fields[CalendarField.end]!;
-    final start = allDay
-        ? parseEventDate(from)
-        : parseEventTime(from, offset: time.offset);
-    final last = allDay
-        ? parseEventDate(to.trim().isEmpty ? from : to)
-        : parseEventTime(to, offset: time.offset);
-    final end = allDay && last != null
-        ? last + Duration.millisecondsPerDay
-        : last;
-    if (start == null || end == null) {
-      problem = allDay
-          ? 'Enter dates as YYYY-MM-DD.'
-          : 'Check the ${start == null ? 'start' : 'end'} date and time. '
-                'For a skipped or repeated local hour, give an explicit UTC offset.';
+    final start = instant(CalendarEdge.start);
+    final last = instant(CalendarEdge.end);
+    if (start == null || last == null) {
+      problem = 'Choose a valid ${start == null ? 'start' : 'end'} time.';
       return null;
     }
+    final end = allDay ? last + _day : last;
     if (allDay && end <= start) {
       problem = 'The last day cannot be before the start date.';
       return null;
@@ -462,6 +503,8 @@ class CalendarAgenda {
         dirty = true;
         fields[field] = text;
         problem = null;
+      case CalendarPicked() when input.draft == draft:
+        _pick(input);
       case CalendarResolve(:final selected)
           when input.draft == draft && original?.canResolve == true:
         dirty = true;

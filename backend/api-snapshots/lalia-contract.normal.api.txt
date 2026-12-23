@@ -1,0 +1,395 @@
+  const lalia_contract::FeatureDef::LABEL: FeatureLabel
+  const lalia_contract::FeatureDef::REDUCTION: Option<ReductionPlan<<Self>::Decoded>>
+  const lalia_contract::FeatureDef::SUMMARY_EFFECT: Option<SummaryEffectFn<<Self>::State>>
+  const lalia_contract::FeatureDef::VIEW_VERSION: u32
+  lalia_contract::FeatureDef::fn add(state: &mut <Self>::State, entry: &ItemEntry<'_, <Self>::Decoded>)
+  lalia_contract::FeatureDef::fn aim(payload: &[u8]) -> (ItemAim, i64, <Self>::Decoded)
+  lalia_contract::FeatureDef::fn command_blob_hash(_cmd: &<Self>::Command) -> Option<BlobHash>
+  lalia_contract::FeatureDef::fn command_fingerprint(cmd: &<Self>::Command) -> Result<Vec<u8>, <Self>::Refuse>
+  lalia_contract::FeatureDef::fn command_op(cmd: &<Self>::Command) -> &'static str
+  lalia_contract::FeatureDef::fn command_target(cmd: &<Self>::Command) -> CommandTarget
+  lalia_contract::FeatureDef::fn decide(now: Option<&<Self>::State>, base: Option<&<Self>::State>, context: &CommandContext<'_>, cmd: &<Self>::Command) -> DecideResult<<Self>::Refuse>
+  lalia_contract::FeatureDef::fn requested_time_ms(_cmd: &<Self>::Command) -> Option<i64>
+  lalia_contract::FeatureDef::fn show(state: &<Self>::State, local_author: Option<AuthorId>) -> ItemRowView
+  lalia_contract::FeatureDef::fn start(create: Option<&ItemEntry<'_, <Self>::Decoded>>) -> Option<<Self>::State>
+  lalia_contract::FeatureDef::fn verify_read_content(_primary_plaintext: &[u8], _row: &ItemRowView) -> bool
+  lalia_contract::FeatureDef::fn view_fingerprint(view: &ItemRowView) -> [u8; 32]
+  lalia_contract::FeatureDef::fn who(entry: &ItemEntry<'_, <Self>::Decoded>) -> WriteWho
+  lalia_contract::RowFold::fn add(self: &mut Self, row: ItemEntry<'_>)
+  lalia_contract::RowFold::fn finish(self: Box<Self>, changed: i64, local_author: Option<AuthorId>) -> Option<Projection>
+  pub field lalia_contract::AcceptedInput.author: lalia_proto::chat::AuthorId
+  pub field lalia_contract::AcceptedInput.chat: lalia_proto::ids::AudienceId
+  pub field lalia_contract::AcceptedInput.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::AcceptedInput.event_id: lalia_proto::ids::EventId
+  pub field lalia_contract::AcceptedInput.payload: Vec<u8>
+  pub field lalia_contract::AcceptedInput.received_ms: i64
+  pub field lalia_contract::AcceptedInput.signed_time_ms: Option<i64>
+  pub field lalia_contract::CommandActor.action_id: String
+  pub field lalia_contract::CommandActor.author: lalia_proto::chat::AuthorId
+  pub field lalia_contract::CommandActor.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::CommandContext.actor: &'a CommandActor
+  pub field lalia_contract::CommandContext.read: Option<ReadContext>
+  pub field lalia_contract::CommandContext.stamp_ms: i64
+  pub field lalia_contract::CommandRequest.action_id: String
+  pub field lalia_contract::CommandRequest.base_fingerprint: Option<[u8; 32]>
+  pub field lalia_contract::CommandRequest.base_nr: Option<i64>
+  pub field lalia_contract::CommandRequest.chat: lalia_proto::ids::AudienceId
+  pub field lalia_contract::CommandRequest.command: C
+  pub field lalia_contract::CommandRequest.explicit_event_id: Option<lalia_proto::ids::EventId>
+  pub field lalia_contract::DamageItemData.nr: i64
+  pub field lalia_contract::DamageItemData.reason: String
+  pub field lalia_contract::DraftRecord.action_id: String
+  pub field lalia_contract::DraftRecord.base_fp: Vec<u8>
+  pub field lalia_contract::DraftRecord.base_nr: i64
+  pub field lalia_contract::DraftRecord.chat: lalia_proto::ids::AudienceId
+  pub field lalia_contract::DraftRecord.feature: lalia_proto::sync_gate::FeatureLabel
+  pub field lalia_contract::DraftRecord.item: Vec<u8>
+  pub field lalia_contract::DraftRecord.text: String
+  pub field lalia_contract::FeatureOps.aim: AimFn
+  pub field lalia_contract::FeatureOps.fold_row: FoldRowFn
+  pub field lalia_contract::FeatureOps.label: lalia_proto::sync_gate::FeatureLabel
+  pub field lalia_contract::FeatureOps.readable_signed_time: fn(&[u8]) -> Option<i64>
+  pub field lalia_contract::FeatureOps.select: fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>
+  pub field lalia_contract::FeatureOps.start_fold: StartFoldFn
+  pub field lalia_contract::FeatureOps.verify_read_content: fn(&[u8], &ItemRowView) -> bool
+  pub field lalia_contract::FeatureOps.view_fingerprint: fn(&ItemRowView) -> [u8; 32]
+  pub field lalia_contract::FeatureOps.view_version: u32
+  pub field lalia_contract::FoldPage.changed: i64
+  pub field lalia_contract::FoldPage.create: Option<ItemEntry<'a>>
+  pub field lalia_contract::FoldPage.on: Vec<ItemEntry<'a>>
+  pub field lalia_contract::FoldPage.slots: Vec<ItemEntry<'a>>
+  pub field lalia_contract::ItemEntry.author: lalia_proto::chat::AuthorId
+  pub field lalia_contract::ItemEntry.decoded: T
+  pub field lalia_contract::ItemEntry.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::ItemEntry.event_id: lalia_proto::ids::EventId
+  pub field lalia_contract::ItemEntry.nr: i64
+  pub field lalia_contract::ItemEntry.payload: &'a [u8]
+  pub field lalia_contract::ItemEntry.received_ms: i64
+  pub field lalia_contract::ItemEntry.stamp_ms: i64
+  pub field lalia_contract::ItemRowView.after: Option<Vec<u8>>
+  pub field lalia_contract::ItemRowView.changed: i64
+  pub field lalia_contract::ItemRowView.data: Vec<u8>
+  pub field lalia_contract::ItemRowView.own: i64
+  pub field lalia_contract::ItemRowView.stamp: i64
+  pub field lalia_contract::ItemRowView.status: ItemStatus
+  pub field lalia_contract::ItemRowView.text: Option<String>
+  pub field lalia_contract::ItemRowView.time: i64
+  pub field lalia_contract::ItemRowView.unread: i64
+  pub field lalia_contract::Primary.create_nr: Option<i64>
+  pub field lalia_contract::Primary.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::Primary.event: lalia_proto::ids::EventId
+  pub field lalia_contract::Projection.effect: Option<SummaryEffect>
+  pub field lalia_contract::Projection.primary: Primary
+  pub field lalia_contract::Projection.view: ItemRowView
+  pub field lalia_contract::Rank.group: Vec<u8>
+  pub field lalia_contract::Rank.role: usize
+  pub field lalia_contract::RawEntryRow.author: Option<lalia_proto::chat::AuthorId>
+  pub field lalia_contract::RawEntryRow.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::RawEntryRow.event_id: lalia_proto::ids::EventId
+  pub field lalia_contract::RawEntryRow.mark: bool
+  pub field lalia_contract::RawEntryRow.nr: i64
+  pub field lalia_contract::RawEntryRow.payload: &'a [u8]
+  pub field lalia_contract::RawEntryRow.received_ms: i64
+  pub field lalia_contract::RawEntryRow.stamp_ms: i64
+  pub field lalia_contract::ReadContext.prior: Option<(lalia_proto::personal::ItemRef, i64)>
+  pub field lalia_contract::ReadContext.requested_nr: i64
+  pub field lalia_contract::ReductionPlan.group: fn(&T) -> &[u8]
+  pub field lalia_contract::ReductionPlan.role: fn(&T) -> usize
+  pub field lalia_contract::ReductionPlan.roles: &'static [Reduction]
+  pub field lalia_contract::StoreDamageRow.chat_raw: Vec<u8>
+  pub field lalia_contract::StoreDamageRow.device_raw: Vec<u8>
+  pub field lalia_contract::StoreDamageRow.event_raw: Vec<u8>
+  pub field lalia_contract::StoreDamageRow.nr: i64
+  pub field lalia_contract::StoreDamageRow.reason: String
+  pub field lalia_contract::WindowCursor.damage_nr: Option<i64>
+  pub field lalia_contract::WindowCursor.item_key: Vec<u8>
+  pub field lalia_contract::WindowCursor.place: i64
+  pub field lalia_contract::WindowPage.has_more: bool
+  pub field lalia_contract::WindowPage.older_cursor: Option<WindowCursor>
+  pub field lalia_contract::WindowPage.rows: Vec<WindowRow>
+  pub field lalia_contract::WindowPage.status: ChatStatus
+  type lalia_contract::FeatureDef::Command
+  type lalia_contract::FeatureDef::Decoded
+  type lalia_contract::FeatureDef::Refuse
+  type lalia_contract::FeatureDef::State
+  variant lalia_contract::AimOutcome::Damaged { signed_time_ms: Option<i64> }
+  variant lalia_contract::AimOutcome::ForwardUnknown { signed_time_ms: Option<i64> }
+  variant lalia_contract::AimOutcome::Item(Vec<u8>)
+  variant lalia_contract::ChatStatus::Denied
+  variant lalia_contract::ChatStatus::Preparing { version: u32, next_nr: i64, done: u64, total: u64 }
+  variant lalia_contract::ChatStatus::Ready { version: u32 }
+  variant lalia_contract::ChatStatus::Stalled { version: u32, next_nr: i64, done: u64, total: u64, due_ms: i64, error: String }
+  variant lalia_contract::CommandOutcome::Done { device: lalia_proto::ids::DeviceId, event_id: lalia_proto::ids::EventId, nr: i64, replayed: bool }
+  variant lalia_contract::CommandOutcome::Refused(CommandRefusal<R>)
+  variant lalia_contract::CommandRefusal::BaseGone { base_nr: i64 }
+  variant lalia_contract::CommandRefusal::Conflict(Option<Vec<u8>>)
+  variant lalia_contract::CommandRefusal::Feature(R)
+  variant lalia_contract::CommandRefusal::FingerprintMismatch
+  variant lalia_contract::CommandRefusal::FromFuture { base_nr: i64, max_nr: i64 }
+  variant lalia_contract::CommandRefusal::NoAccess
+  variant lalia_contract::CommandRefusal::NotFound
+  variant lalia_contract::CommandRefusal::NotOpenYet { done: u64, total: u64 }
+  variant lalia_contract::CommandRefusal::RecordTooLarge(lalia_proto::wire::RecordTooLarge)
+  variant lalia_contract::CommandRefusal::Staging(StageError)
+  variant lalia_contract::CommandRefusal::StampOverflow
+  variant lalia_contract::CommandRefusal::StoreError(String)
+  variant lalia_contract::CommandTarget::Existing(Vec<u8>)
+  variant lalia_contract::CommandTarget::New { draft_scope: Vec<u8> }
+  variant lalia_contract::CommandTarget::NewOn(Vec<u8>)
+  variant lalia_contract::CommandTarget::Slot { name: Vec<u8>, refers: Option<(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)> }
+  variant lalia_contract::DecideResult::Refuse(R)
+  variant lalia_contract::DecideResult::Write(Vec<u8>)
+  variant lalia_contract::ItemAim::Create
+  variant lalia_contract::ItemAim::Damaged { signed_time_ms: Option<i64> }
+  variant lalia_contract::ItemAim::ForwardUnknown { signed_time_ms: Option<i64> }
+  variant lalia_contract::ItemAim::On(Vec<u8>)
+  variant lalia_contract::ItemAim::Slot(Vec<u8>)
+  variant lalia_contract::ItemStatus::Damaged
+  variant lalia_contract::ItemStatus::Deleted
+  variant lalia_contract::ItemStatus::Shown
+  variant lalia_contract::Reduction::First(WriteWho)
+  variant lalia_contract::Reduction::Identity
+  variant lalia_contract::Reduction::LastBefore { role: usize, who: WriteWho }
+  variant lalia_contract::Reduction::LastPerGroup
+  variant lalia_contract::StageError::BlindPeer
+  variant lalia_contract::StageError::Crypto(lalia_proto::sender_keys::CryptoError)
+  variant lalia_contract::StageError::EntropyUnavailable
+  variant lalia_contract::StageError::Wire(lalia_proto::wire::WireError)
+  variant lalia_contract::SummaryEffect::Flag(lalia_proto::ids::AudienceId, SummaryFlag, bool)
+  variant lalia_contract::SummaryEffect::ReadThrough(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
+  variant lalia_contract::SummaryFlag::Dimmed
+  variant lalia_contract::SummaryFlag::Muted
+  variant lalia_contract::UnreadCount::Known(u64)
+  variant lalia_contract::UnreadCount::None
+  variant lalia_contract::UnreadCount::Unknown
+  variant lalia_contract::WindowReadError::Store(String)
+  variant lalia_contract::WindowReadError::StoreIntegrity(Vec<StoreDamageRow>)
+  variant lalia_contract::WindowRow::Damaged { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, place: i64, reason: String }
+  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool }
+  variant lalia_contract::WriteWho::Anyone
+  variant lalia_contract::WriteWho::Creator
+impl Clone for lalia_contract::AcceptedInput
+impl Clone for lalia_contract::AimOutcome
+impl Clone for lalia_contract::ChatStatus
+impl Clone for lalia_contract::CommandActor
+impl Clone for lalia_contract::CommandContext
+impl Clone for lalia_contract::CommandOutcome
+impl Clone for lalia_contract::CommandRefusal
+impl Clone for lalia_contract::CommandRequest
+impl Clone for lalia_contract::CommandTarget
+impl Clone for lalia_contract::DamageItemData
+impl Clone for lalia_contract::DecideResult
+impl Clone for lalia_contract::DraftRecord
+impl Clone for lalia_contract::FeatureOps
+impl Clone for lalia_contract::ItemAim
+impl Clone for lalia_contract::ItemEntry
+impl Clone for lalia_contract::ItemRowView
+impl Clone for lalia_contract::ItemStatus
+impl Clone for lalia_contract::Primary
+impl Clone for lalia_contract::RawEntryRow
+impl Clone for lalia_contract::ReadContext
+impl Clone for lalia_contract::Reduction
+impl Clone for lalia_contract::StageError
+impl Clone for lalia_contract::StoreDamageRow
+impl Clone for lalia_contract::SummaryEffect
+impl Clone for lalia_contract::SummaryFlag
+impl Clone for lalia_contract::UnreadCount
+impl Clone for lalia_contract::WindowCursor
+impl Clone for lalia_contract::WindowPage
+impl Clone for lalia_contract::WindowReadError
+impl Clone for lalia_contract::WindowRow
+impl Clone for lalia_contract::WriteWho
+impl Copy for lalia_contract::FeatureOps
+impl Copy for lalia_contract::ItemEntry
+impl Copy for lalia_contract::ItemStatus
+impl Copy for lalia_contract::Primary
+impl Copy for lalia_contract::RawEntryRow
+impl Copy for lalia_contract::Reduction
+impl Copy for lalia_contract::SummaryFlag
+impl Copy for lalia_contract::UnreadCount
+impl Copy for lalia_contract::WriteWho
+impl Debug for lalia_contract::AcceptedInput
+impl Debug for lalia_contract::AimOutcome
+impl Debug for lalia_contract::ChatStatus
+impl Debug for lalia_contract::CommandActor
+impl Debug for lalia_contract::CommandContext
+impl Debug for lalia_contract::CommandOutcome
+impl Debug for lalia_contract::CommandRefusal
+impl Debug for lalia_contract::CommandRequest
+impl Debug for lalia_contract::CommandTarget
+impl Debug for lalia_contract::DamageItemData
+impl Debug for lalia_contract::DecideResult
+impl Debug for lalia_contract::DraftRecord
+impl Debug for lalia_contract::ItemAim
+impl Debug for lalia_contract::ItemEntry
+impl Debug for lalia_contract::ItemRowView
+impl Debug for lalia_contract::ItemStatus
+impl Debug for lalia_contract::Primary
+impl Debug for lalia_contract::RawEntryRow
+impl Debug for lalia_contract::ReadContext
+impl Debug for lalia_contract::Reduction
+impl Debug for lalia_contract::StageError
+impl Debug for lalia_contract::StoreDamageRow
+impl Debug for lalia_contract::SummaryEffect
+impl Debug for lalia_contract::SummaryFlag
+impl Debug for lalia_contract::UnreadCount
+impl Debug for lalia_contract::WindowCursor
+impl Debug for lalia_contract::WindowPage
+impl Debug for lalia_contract::WindowReadError
+impl Debug for lalia_contract::WindowRow
+impl Debug for lalia_contract::WriteWho
+impl Decode<'bytes, Ctx> for lalia_contract::DamageItemData
+impl Decode<'bytes, Ctx> for lalia_contract::SummaryEffect
+impl Decode<'bytes, Ctx> for lalia_contract::SummaryFlag
+impl Display for lalia_contract::CommandRefusal
+impl Display for lalia_contract::StageError
+impl Display for lalia_contract::WindowReadError
+impl Encode<Ctx> for lalia_contract::DamageItemData
+impl Encode<Ctx> for lalia_contract::SummaryEffect
+impl Encode<Ctx> for lalia_contract::SummaryFlag
+impl Eq for lalia_contract::AcceptedInput
+impl Eq for lalia_contract::AimOutcome
+impl Eq for lalia_contract::ChatStatus
+impl Eq for lalia_contract::CommandActor
+impl Eq for lalia_contract::CommandContext
+impl Eq for lalia_contract::CommandOutcome
+impl Eq for lalia_contract::CommandRefusal
+impl Eq for lalia_contract::CommandTarget
+impl Eq for lalia_contract::DamageItemData
+impl Eq for lalia_contract::DecideResult
+impl Eq for lalia_contract::DraftRecord
+impl Eq for lalia_contract::ItemAim
+impl Eq for lalia_contract::ItemRowView
+impl Eq for lalia_contract::ItemStatus
+impl Eq for lalia_contract::Primary
+impl Eq for lalia_contract::ReadContext
+impl Eq for lalia_contract::Reduction
+impl Eq for lalia_contract::StageError
+impl Eq for lalia_contract::StoreDamageRow
+impl Eq for lalia_contract::SummaryEffect
+impl Eq for lalia_contract::SummaryFlag
+impl Eq for lalia_contract::UnreadCount
+impl Eq for lalia_contract::WindowCursor
+impl Eq for lalia_contract::WindowPage
+impl Eq for lalia_contract::WindowReadError
+impl Eq for lalia_contract::WindowRow
+impl Eq for lalia_contract::WriteWho
+impl Error for lalia_contract::WindowReadError
+impl From<CryptoError> for lalia_contract::StageError
+impl From<StageError> for lalia_contract::CommandRefusal
+impl From<StageError> for lalia_contract::StageError
+impl From<WireError> for lalia_contract::StageError
+impl PartialEq for lalia_contract::AcceptedInput
+impl PartialEq for lalia_contract::AimOutcome
+impl PartialEq for lalia_contract::ChatStatus
+impl PartialEq for lalia_contract::CommandActor
+impl PartialEq for lalia_contract::CommandContext
+impl PartialEq for lalia_contract::CommandOutcome
+impl PartialEq for lalia_contract::CommandRefusal
+impl PartialEq for lalia_contract::CommandTarget
+impl PartialEq for lalia_contract::DamageItemData
+impl PartialEq for lalia_contract::DecideResult
+impl PartialEq for lalia_contract::DraftRecord
+impl PartialEq for lalia_contract::ItemAim
+impl PartialEq for lalia_contract::ItemRowView
+impl PartialEq for lalia_contract::ItemStatus
+impl PartialEq for lalia_contract::Primary
+impl PartialEq for lalia_contract::ReadContext
+impl PartialEq for lalia_contract::Reduction
+impl PartialEq for lalia_contract::StageError
+impl PartialEq for lalia_contract::StoreDamageRow
+impl PartialEq for lalia_contract::SummaryEffect
+impl PartialEq for lalia_contract::SummaryFlag
+impl PartialEq for lalia_contract::UnreadCount
+impl PartialEq for lalia_contract::WindowCursor
+impl PartialEq for lalia_contract::WindowPage
+impl PartialEq for lalia_contract::WindowReadError
+impl PartialEq for lalia_contract::WindowRow
+impl PartialEq for lalia_contract::WriteWho
+impl StructuralPartialEq for lalia_contract::AcceptedInput
+impl StructuralPartialEq for lalia_contract::AimOutcome
+impl StructuralPartialEq for lalia_contract::ChatStatus
+impl StructuralPartialEq for lalia_contract::CommandActor
+impl StructuralPartialEq for lalia_contract::CommandContext
+impl StructuralPartialEq for lalia_contract::CommandOutcome
+impl StructuralPartialEq for lalia_contract::CommandRefusal
+impl StructuralPartialEq for lalia_contract::CommandTarget
+impl StructuralPartialEq for lalia_contract::DamageItemData
+impl StructuralPartialEq for lalia_contract::DecideResult
+impl StructuralPartialEq for lalia_contract::DraftRecord
+impl StructuralPartialEq for lalia_contract::ItemAim
+impl StructuralPartialEq for lalia_contract::ItemRowView
+impl StructuralPartialEq for lalia_contract::ItemStatus
+impl StructuralPartialEq for lalia_contract::Primary
+impl StructuralPartialEq for lalia_contract::ReadContext
+impl StructuralPartialEq for lalia_contract::Reduction
+impl StructuralPartialEq for lalia_contract::StageError
+impl StructuralPartialEq for lalia_contract::StoreDamageRow
+impl StructuralPartialEq for lalia_contract::SummaryEffect
+impl StructuralPartialEq for lalia_contract::SummaryFlag
+impl StructuralPartialEq for lalia_contract::UnreadCount
+impl StructuralPartialEq for lalia_contract::WindowCursor
+impl StructuralPartialEq for lalia_contract::WindowPage
+impl StructuralPartialEq for lalia_contract::WindowReadError
+impl StructuralPartialEq for lalia_contract::WindowRow
+impl StructuralPartialEq for lalia_contract::WriteWho
+pub enum lalia_contract::AimOutcome
+pub enum lalia_contract::ChatStatus
+pub enum lalia_contract::CommandOutcome<R>
+pub enum lalia_contract::CommandRefusal<R>
+pub enum lalia_contract::CommandTarget
+pub enum lalia_contract::DecideResult<R>
+pub enum lalia_contract::ItemAim
+pub enum lalia_contract::ItemStatus
+pub enum lalia_contract::Reduction
+pub enum lalia_contract::StageError
+pub enum lalia_contract::SummaryEffect
+pub enum lalia_contract::SummaryFlag
+pub enum lalia_contract::UnreadCount
+pub enum lalia_contract::WindowReadError
+pub enum lalia_contract::WindowRow
+pub enum lalia_contract::WriteWho
+pub fn lalia_contract::checked_stamp(stamp: i64) -> Option<i64>
+pub fn lalia_contract::command_item<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> Option<(<F>::State, i64)>
+pub fn lalia_contract::command_stamp(now: i64, previous: Option<i64>) -> Option<i64>
+pub fn lalia_contract::decode_default_item_key(bytes: &[u8]) -> Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>
+pub fn lalia_contract::default_item_key(device: lalia_proto::ids::DeviceId, event_id: lalia_proto::ids::EventId) -> Vec<u8>
+pub fn lalia_contract::default_view_fingerprint(view: &ItemRowView) -> [u8; 32]
+pub fn lalia_contract::derive_command_event_id(chat: lalia_proto::ids::AudienceId, operation: &str, action_id: &str) -> lalia_proto::ids::EventId
+pub fn lalia_contract::derive_request_fingerprint(chat: lalia_proto::ids::AudienceId, operation: &str, target: &CommandTarget, base_nr: Option<i64>, base_fingerprint: Option<&[u8; 32]>, content: &[u8]) -> [u8; 32]
+pub fn lalia_contract::fold_feature_row<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<lalia_proto::chat::AuthorId>) -> Option<ItemRowView>
+pub fn lalia_contract::fold_feature_state<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> (Option<<F>::State>, i64, bool, i64)
+pub lalia_contract::CommandTarget::fn item_bytes(self: &Self) -> &[u8]
+pub lalia_contract::CommandTarget::fn needs_existing_item(self: &Self) -> bool
+pub lalia_contract::CommandTarget::fn saved_item(self: Self, device: DeviceId, event: EventId) -> Vec<u8>
+pub lalia_contract::FeatureOps::const fn of<F: FeatureDef>() -> Self
+pub lalia_contract::FeatureOps::const fn roles(self: &Self) -> &'static [Reduction]
+pub lalia_contract::ItemStatus::fn from_i64(v: i64) -> Option<Self>
+pub lalia_contract::Reduction::const fn who(self: Self) -> WriteWho
+pub lalia_contract::SummaryEffect::fn target(self: &Self) -> AudienceId
+pub mod lalia_contract
+pub struct lalia_contract::AcceptedInput
+pub struct lalia_contract::CommandActor
+pub struct lalia_contract::CommandContext<'a>
+pub struct lalia_contract::CommandRequest<C>
+pub struct lalia_contract::DamageItemData
+pub struct lalia_contract::DraftRecord
+pub struct lalia_contract::FeatureOps
+pub struct lalia_contract::FoldPage<'a>
+pub struct lalia_contract::ItemEntry<'a, T>
+pub struct lalia_contract::ItemRowView
+pub struct lalia_contract::Primary
+pub struct lalia_contract::Projection
+pub struct lalia_contract::Rank
+pub struct lalia_contract::RawEntryRow<'a>
+pub struct lalia_contract::ReadContext
+pub struct lalia_contract::ReductionPlan<T>
+pub struct lalia_contract::StoreDamageRow
+pub struct lalia_contract::WindowCursor
+pub struct lalia_contract::WindowPage
+pub trait lalia_contract::FeatureDef
+pub trait lalia_contract::RowFold
+pub type lalia_contract::AimFn = fn(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId, &[u8]) -> (AimOutcome, i64, Option<Rank>)
+pub type lalia_contract::FoldRowFn = fn(&[u8], &[RawEntryRow<'_>], Option<lalia_proto::chat::AuthorId>) -> Option<Projection>
+pub type lalia_contract::StartFoldFn = fn(Option<ItemEntry<'_>>) -> Option<Box<dyn RowFold>>
+pub type lalia_contract::SummaryEffectFn<S> = fn(&S) -> Option<SummaryEffect>

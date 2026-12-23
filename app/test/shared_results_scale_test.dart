@@ -51,7 +51,7 @@ void main() {
           final card = byId('event:$chat:${SharedPeer.remote}:meet-0');
           final details = find.descendant(
             of: card,
-            matching: find.text('Details'),
+            matching: find.byTooltip('Event details'),
           );
           await scrollToEvent(tester, details);
           await reveal(details, 'long invitation');
@@ -66,7 +66,10 @@ void main() {
           scroll.jumpTo(scroll.maxScrollExtent);
           await tester.pumpAndSettle();
           expect(scroll.extentAfter, 0);
-          await reveal(find.text('Show less'), 'end of expanded description');
+          await reveal(
+            find.byTooltip('Show less'),
+            'collapse expanded description',
+          );
           return;
         }
         final confirm = switch (screen) {

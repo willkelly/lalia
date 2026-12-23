@@ -31,6 +31,33 @@ class CancelVoiceStart extends UiEvent {
   final int seq;
 }
 
+/// A release belongs to the press that opened the mic, even across a
+/// pending permission request or replacement call.
+class HoldMic extends UiEvent {
+  HoldMic(this.action, {this.pointer});
+  final VoiceAction action;
+  final int? pointer;
+
+  bool current(UiState s) =>
+      action.generation == s.voice?.generation &&
+      action.root == s.voice?.root &&
+      action.scope == s.memberScope;
+}
+
+class ReleaseMic extends UiEvent {
+  const ReleaseMic(this.hold);
+  final HoldMic hold;
+}
+
+void _releaseMic(UiState s, HoldMic hold, List<Effect> effects) {
+  if (s.micHold != hold) return;
+  s.micHold = null;
+  if (!hold.current(s)) return;
+  if (s.control(VoiceOp.mute) case final mute?) {
+    _voiceEvent(s, VoiceEvent(mute), effects);
+  }
+}
+
 class VoiceEvent extends UiEvent {
   const VoiceEvent(this.action) : review = null;
   VoiceEvent.confirm(VoiceEvent question)

@@ -1,0 +1,267 @@
+//! App snapshots and commands that need the writer's current authority.
+use super::*;
+use crate::link_io::Route;
+use lalia_contract::DraftRecord;
+use lalia_proto::ids::MemberId;
+use lalia_proto::roster::audience_kind_of;
+use lalia_proto::sync_gate::FeatureLabel;
+
+pub fn leave_request(a: AudienceId, member: MemberId) -> lalia_core::sync::Leave {
+    lalia_core::sync::Leave {
+        operation: "leave".to_owned(),
+        action_id: hex::encode(member.as_bytes()),
+        fingerprint: *blake3::hash(a.as_bytes()).as_bytes(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimelineToken {
+    /// Grows with every change of what the chat shows.
+    pub chat: u64,
+    // The same version may be replaced by a different winning head.
+    head: Option<[u8; 32]>,
+    pub clock_bad: bool,
+}
+
+pub struct Window {
+    pub page: WindowPage,
+    pub clock_bad: bool,
+    pub directory: Directory,
+}
+
+pub struct Directory {
+    pub local: DeviceId,
+    trust: Arc<Trust>,
+}
+
+impl Directory {
+    pub fn devices(&self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_ {
+        let roster = self.trust.roster();
+        roster
+            .known_devices()
+            .into_iter()
+            .filter_map(move |d| Some((d, roster.device_owner(d)?, roster.is_device_active(d))))
+    }
+
+    pub fn member_name(&self, member: MemberId) -> Option<&str> {
+        self.trust.roster().member_display_name(member)
+    }
+
+    pub fn device_name(&self, device: DeviceId) -> String {
+        self.trust
+            .roster()
+            .device_owner(device)
+            .and_then(|m| self.member_name(m))
+            .map(str::to_owned)
+            .unwrap_or_else(|| hex::encode(&device.as_bytes()[..4]))
+    }
+
+    /// The preferred channel if this device can read it, else the first it can.
+    pub fn default_channel(&self, preferred: Option<AudienceId>) -> Option<AudienceId> {
+        preferred
+            .into_iter()
+            .chain(self.trust.roster().audience_ids())
+            .find(|&a| a.is_channel_id() && self.trust.rights(self.local, a).reads)
+    }
+
+    fn chat_name(&self, a: AudienceId) -> String {
+        let roster = self.trust.roster();
+        if let Some(body) = self.trust.body(a) {
+            let me = roster.device_owner(self.local);
+            return body
+                .persons()
+                .iter()
+                .copied()
+                .filter(|&m| Some(m) != me)
+                .map(|m| {
+                    self.member_name(m)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| hex::encode(&m.as_bytes()[..4]))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        roster
+            .audience_initial_name(a)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("#{}", hex::encode(&a.as_bytes()[..4])))
+    }
+}
+
+pub struct Channel {
+    pub audience_id: AudienceId,
+    pub name: String,
+    pub kind: &'static str,
+    pub archived: bool,
+    pub status: ChatStatus,
+    pub summary: lalia_core::Summary,
+    pub unconfirmed: u64,
+    pub unconfirmed_at_leave: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct ChatList {
+    pub channels: Vec<Channel>,
+    /// One entry per offering peer, even if it offered several signers.
+    pub waiting: BTreeSet<(AudienceId, DeviceId)>,
+    /// Clicks for private audiences, including Personal.
+    pub pending_readers: BTreeSet<(AudienceId, DeviceId)>,
+}
+
+pub struct Channels {
+    pub revision: u64,
+    pub tokens: BTreeMap<AudienceId, TimelineToken>,
+    pub clock_skew_seconds: Option<u64>,
+    pub directory: Directory,
+    pub routes: BTreeMap<DeviceId, Route>,
+    pub list: ChatList,
+    pub problem: Option<String>,
+}
+
+impl Node {
+    pub fn directory(&self) -> Directory {
+        self.state.lock().unwrap().directory()
+    }
+
+    /// Capture tokens for just the requested windows. A different chat
+    /// advancing during pagination need not delay displaying this frame.
+    pub fn channels(&self, shown: &[AudienceId]) -> Channels {
+        let mut s = self.state.lock().unwrap();
+        // Reading an eligibility edge can uncover a damaged wrap. Withdraw
+        // and derive the entire list again from the resulting committed facts.
+        let result = s.restage(|s| s.chat_list());
+        let (list, problem) = match result {
+            Ok(list) => (list, s.problem()),
+            Err(e) => (ChatList::default(), Some(format!("read channels: {e:#}"))),
+        };
+        let routes = s
+            .devices
+            .routes
+            .keys()
+            .map(|&peer| (peer, s.devices.route(peer).unwrap_or_default()))
+            .collect();
+        Channels {
+            revision: s.store.state_rev(),
+            tokens: shown
+                .iter()
+                .map(|&a| (a, s.timeline_token(a).expect("sync store")))
+                .collect(),
+            clock_skew_seconds: s.clock_skew_seconds,
+            directory: s.directory(),
+            routes,
+            list,
+            problem,
+        }
+    }
+
+    pub fn set_priority_rebuild_chat(&self, chat: Option<AudienceId>) {
+        let mut s = self.state.lock().unwrap();
+        s.worker.set_priority_chat(chat);
+        if chat.is_some() {
+            s.work.notify.notify_one();
+        }
+    }
+
+    pub async fn save_draft(&self, draft: DraftRecord) -> Result<()> {
+        self.input(move |s| {
+            s.store.save_draft(&draft)?;
+            // The disk works, though this shows nothing new.
+            s.work_ready();
+            Ok(())
+        })
+        .await
+    }
+
+    pub fn load_draft(
+        &self,
+        feature: FeatureLabel,
+        chat: AudienceId,
+        item: &[u8],
+        action: &str,
+    ) -> Result<Option<DraftRecord>> {
+        self.state
+            .lock()
+            .unwrap()
+            .store
+            .load_draft(feature, chat, item, action)
+    }
+}
+
+impl State {
+    pub(super) fn timeline_token(&self, a: AudienceId) -> Result<TimelineToken> {
+        Ok(TimelineToken {
+            chat: self.store.chat_token(a),
+            head: self.store.sync()?.trust().roster().body_hash(),
+            clock_bad: self.clock_skew_seconds.is_some(),
+        })
+    }
+
+    pub(super) fn directory(&self) -> Directory {
+        Directory {
+            local: self.local,
+            trust: self.store.sync().expect("sync store").shared_trust(),
+        }
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.store
+            .maintenance_problem()
+            .map(|e| e.to_string())
+            .or_else(|| {
+                self.worker
+                    .stalled_chats()
+                    .next()
+                    .and_then(|a| self.worker.stalled_error(a))
+                    .map(|e| format!("rebuild stalled: {e}"))
+            })
+            .or_else(|| self.work.problem())
+    }
+
+    fn chat_list(&self) -> Result<ChatList> {
+        let read = self.store.sync()?;
+        let directory = self.directory();
+        let mut list = ChatList::default();
+        for &a in self.store.listed_chats() {
+            let (status, summary) = self.worker.chat_summary(&self.store, a)?;
+            list.channels.push(Channel {
+                audience_id: a,
+                kind: audience_kind_of(a)
+                    .chat_screen()
+                    .context("invalid listed chat")?,
+                name: directory.chat_name(a),
+                archived: a.is_channel_id() && read.trust().roster().audience_archived(a),
+                status,
+                summary,
+                unconfirmed: read.unconfirmed(a)?,
+                unconfirmed_at_leave: if a.is_group_dm_id()
+                    && let Some(owner) = read.trust().roster().device_owner(self.local)
+                {
+                    read.receipt(a, &leave_request(a, owner))?
+                        .map(|r| r.unconfirmed)
+                } else {
+                    None
+                },
+            });
+        }
+        for a in self
+            .store
+            .listed_chats()
+            .iter()
+            .copied()
+            .chain(self.store.personal_audience())
+        {
+            if a.is_dm_or_personal() && read.trust().rights(self.local, a).writes {
+                list.pending_readers
+                    .extend(read.readers(a)?.waiting.into_iter().map(|d| (a, d)));
+            }
+            let mut cursor = None;
+            loop {
+                let page = read.waiting(a, cursor)?;
+                let Some(last) = page.last() else { break };
+                cursor = Some((last.signer, last.peer));
+                list.waiting.extend(page.into_iter().map(|w| (a, w.peer)));
+            }
+        }
+        Ok(list)
+    }
+}

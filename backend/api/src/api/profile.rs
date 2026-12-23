@@ -1,0 +1,547 @@
+//! Profile opening and the in-process session boundary. Only the first
+//! successful join binds a prepared device. No signed roster is cached here.
+use super::*;
+use lalia_node::roster::{MAX_NAME_BYTES, RosterError};
+use lalia_node::sync::profile::{Admin, Member, Reach, Refusal, Relays, StoreInUse, Writer};
+use lalia_node::{
+    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, SigningKey, X25519Secret,
+    blake3_hash, create_initial_roster, decode_cbor as decode, derive_channel_id,
+    encode_cbor as encode, sign_device_enrollment, sign_roster,
+};
+use minicbor::{Decode, Encode, bytes::ByteVec};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
+
+impl From<Refusal> for ApiError {
+    fn from(reason: Refusal) -> Self {
+        match reason {
+            Refusal::NoSigner => Self::NoRosterSigner,
+            Refusal::MissingRoster => Self::RosterUnavailable,
+            Refusal::Wire(error) => error.into(),
+            Refusal::Rejected(error) => error.into(),
+            Refusal::Ignored(reason) => Self::Ignored(reason),
+            Refusal::Audience(id, reason) => Self::AudienceRejected(id, reason),
+            Refusal::Failed(error) => Self::Other(error.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+struct Binding {
+    #[n(0)]
+    network: NetworkId,
+    #[n(1)]
+    service: DeviceId,
+    #[n(2)]
+    general: Option<AudienceId>,
+}
+
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub(super) struct Identity {
+    #[n(0)]
+    signing: [u8; 32],
+    #[n(1)]
+    encryption: [u8; 32],
+    #[n(2)]
+    member: MemberId,
+    #[n(3)]
+    name: String,
+    #[n(4)]
+    binding: Option<Binding>,
+    #[n(5)]
+    dev_signer: Option<[u8; 32]>,
+}
+
+fn io(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Other(error.to_string())
+}
+
+fn exists(path: &Path) -> Result<bool, ApiError> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        _ => Err(ApiError::InvalidIdentity),
+    }
+}
+
+impl Identity {
+    fn new(name: String, member: Option<MemberId>) -> Result<Self, ApiError> {
+        Ok(Self {
+            signing: os_bytes()?,
+            encryption: os_bytes()?,
+            member: match member {
+                Some(id) => id,
+                None => MemberId::from_bytes(os_bytes()?),
+            },
+            name,
+            binding: None,
+            dev_signer: None,
+        })
+    }
+
+    fn founder(name: String) -> Result<Self, ApiError> {
+        let signer = SigningKey::from_bytes(&os_bytes()?);
+        let network = NetworkId::from_bytes(os_bytes()?);
+        Ok(Self {
+            binding: Some(Binding {
+                network,
+                service: DeviceId::from_bytes(signer.verifying_key().to_bytes()),
+                general: Some(derive_channel_id(network, os_bytes()?)),
+            }),
+            dev_signer: Some(signer.to_bytes()),
+            ..Self::new(name, None)?
+        })
+    }
+
+    fn member(&self, binding: Binding) -> Member {
+        Member {
+            network: binding.network,
+            service: binding.service,
+            signing: SigningKey::from_bytes(&self.signing),
+            encryption: X25519Secret::from_bytes(self.encryption),
+        }
+    }
+
+    fn signer(&self) -> Option<SigningKey> {
+        self.dev_signer.as_ref().map(SigningKey::from_bytes)
+    }
+
+    fn read(file: &File) -> Result<Self, ApiError> {
+        let mut raw = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut raw)
+            .map_err(|_| ApiError::InvalidIdentity)?;
+        if raw.len() > 4096 {
+            return Err(ApiError::InvalidIdentity);
+        }
+        let file: (ByteVec, [u8; 32]) = decode(&raw).map_err(|_| ApiError::InvalidIdentity)?;
+        let (bytes, checksum) = &file;
+        if *checksum != blake3_hash(bytes) || encode(&file).map_err(io)? != raw {
+            return Err(ApiError::InvalidIdentity);
+        }
+        let id: Identity = decode(bytes).map_err(|_| ApiError::InvalidIdentity)?;
+        // A rewrite must round-trip the complete file, including optionals.
+        if encode(&id).map_err(io)? != bytes.as_slice()
+            || id.name.len() > MAX_NAME_BYTES
+            || id
+                .binding
+                .and_then(|b| b.general)
+                .is_some_and(|a| !a.is_channel_id())
+            || id.signer().is_some_and(|k| {
+                id.binding.and_then(|b| b.general).is_none()
+                    || id.binding.map(|b| b.service)
+                        != Some(DeviceId::from_bytes(k.verifying_key().to_bytes()))
+            })
+        {
+            return Err(ApiError::InvalidIdentity);
+        }
+        Ok(id)
+    }
+
+    /// The writer sidecar remains locked across atomic replacement.
+    fn save(&self, dir: &Path, replace: bool) -> Result<(), ApiError> {
+        let path = dir.join("identity.cbor");
+        let bytes = encode(self).map_err(io)?;
+        let checksum = blake3_hash(&bytes);
+        let file = encode(&(ByteVec::from(bytes), checksum)).map_err(io)?;
+        create_private_dir(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+        tmp.write_all(&file).map_err(io)?;
+        tmp.as_file().sync_all().map_err(io)?;
+        if replace {
+            tmp.persist(&path).map_err(io)?;
+        } else {
+            tmp.persist_noclobber(&path).map_err(io)?;
+        }
+        #[cfg(unix)]
+        File::open(dir).and_then(|dir| dir.sync_all()).map_err(io)?;
+        Ok(())
+    }
+
+    fn initial(&self, binding: Binding) -> Result<SignedEnvelope, ApiError> {
+        let member = self.member(binding);
+        let enc_key = member.encryption.public_key();
+        let proof = sign_device_enrollment(&member.signing, binding.network, self.member, enc_key)?;
+        let body = create_initial_roster(
+            binding.network,
+            self.member,
+            Some(self.name.clone()),
+            DeviceRecord {
+                device_id: DeviceId::from_bytes(member.signing.verifying_key().to_bytes()),
+                kind: DeviceKind::MemberDevice {
+                    member_id: self.member,
+                    enc_key,
+                    provenance: DeviceProvenance::ServiceReadmitted,
+                    enrollment_proof: None,
+                },
+                active: true,
+            },
+            proof,
+            vec![AudienceRecord {
+                audience_id: binding.general.ok_or(ApiError::InvalidIdentity)?,
+                members: vec![self.member],
+                bridged: Some(false),
+                initial_name: Some("General".into()),
+                archived: None,
+                dm_nonce: None,
+                original_members: None,
+            }],
+        )?;
+        let signer = self.signer().ok_or(ApiError::NoRosterSigner)?;
+        Ok(sign_roster(&signer, &body)?)
+    }
+
+    /// The same keys and network always give the same request.
+    fn request(&self, network: NetworkId) -> Result<JoinRequest, ApiError> {
+        let device = SigningKey::from_bytes(&self.signing);
+        let key = X25519Secret::from_bytes(self.encryption).public_key();
+        let proof = sign_device_enrollment(&device, network, self.member, key)?;
+        Ok(JoinRequest {
+            member_id_hex: hex::encode(self.member.as_bytes()),
+            member_name: self.name.clone(),
+            device_id_hex: hex::encode(device.verifying_key().as_bytes()),
+            enc_pub_hex: hex::encode(key.as_bytes()),
+            enrollment_proof_hex: hex::encode(proof.signature.as_slice()),
+        })
+    }
+
+    fn check_network(&self, new: Binding) -> Result<(), ApiError> {
+        match self.binding {
+            Some(old) if old.network != new.network => Err(RosterError::WrongNetwork.into()),
+            Some(old) if old.service != new.service => Err(RosterError::WrongSigner.into()),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    fn check_offer(
+        &self,
+        binding: Binding,
+        offer: &SignedEnvelope,
+        first: bool,
+    ) -> Result<(), ApiError> {
+        let state = RosterState::new(binding.network, binding.service);
+        let (next, effects) = roster_step(state, RosterEvent::IncomingRoster(offer.clone()));
+        for effect in effects {
+            if let RosterEffect::Rejected(reason) = effect {
+                return Err(reason.into());
+            }
+        }
+        if first {
+            let member = self.member(binding);
+            let local = DeviceId::from_bytes(member.signing.verifying_key().to_bytes());
+            if !next.is_device_active(local)
+                || next.device_owner(local) != Some(self.member)
+                || next.pinned_fido2_reader(local).is_some()
+                || next.device_enc_key(local) != Some(member.encryption.public_key())
+            {
+                return Err(ApiError::ProfileNotJoined);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Join {
+    /// Checks the form only. The roster proves nothing until it is verified.
+    fn parse(&self) -> Result<(Binding, SignedEnvelope), ApiError> {
+        let binding = Binding {
+            network: NetworkId::from_bytes(parse_hex32("network_id", &self.network_id_hex)?),
+            service: DeviceId::from_bytes(parse_hex32("service_signer", &self.service_signer_hex)?),
+            general: parse_hex32("general_id", &self.default_chat_id_hex)
+                .ok()
+                .map(AudienceId::from_bytes)
+                .filter(|a| a.is_channel_id()),
+        };
+        Ok((binding, SignedEnvelope::from_bytes(&self.roster_cbor)?))
+    }
+}
+
+fn reach(local_only: bool) -> Result<Reach, ApiError> {
+    choose_reach(local_only, |name| {
+        std::env::var_os(name).map(|text| text.to_string_lossy().into_owned())
+    })
+}
+
+/// Copies on one machine have no relay that knows their addresses. A developer
+/// gives each its own port and those of the others.
+fn choose_reach(
+    local_only: bool,
+    setting: impl Fn(&str) -> Option<String>,
+) -> Result<Reach, ApiError> {
+    let ports = |name: &str| -> Result<Vec<u16>, ApiError> {
+        let Some(text) = setting(name) else {
+            return Ok(Vec::new());
+        };
+        if !local_only {
+            return Err(io(format!("{name} needs LALIA_V2_LOCAL_ONLY=1")));
+        }
+        let port = |text: &str| {
+            let port = text.parse().ok().filter(|&port| port != 0);
+            port.ok_or_else(|| io(format!("{name}: bad port {text:?}")))
+        };
+        text.split(',').map(port).collect()
+    };
+    let port = match ports("LALIA_V2_PORT")?[..] {
+        [] => None,
+        [port] => Some(port),
+        _ => return Err(io("LALIA_V2_PORT takes one port")),
+    };
+    let peers = ports("LALIA_V2_PEER_PORTS")?;
+    Ok(if local_only {
+        Reach::Local { port, peers }
+    } else {
+        Reach::Relays(Relays::default())
+    })
+}
+
+/// Call this before `Profile::inspect`, which leaves a lock file behind.
+pub(super) fn check_name(name: &str) -> Result<(), ApiError> {
+    if name.len() > MAX_NAME_BYTES {
+        return Err(RosterError::LimitExceeded.into());
+    }
+    Ok(())
+}
+
+/// A profile held under its writer lock. Inspecting it writes nothing else.
+pub(super) struct Profile {
+    dir: PathBuf,
+    writer: Writer,
+    saved: Option<Identity>,
+    has_roster: bool,
+}
+
+impl Profile {
+    pub(super) fn inspect(dir: PathBuf) -> Result<Self, ApiError> {
+        let db = dir.join("lalia.sqlite3");
+        let writer = Writer::acquire(&db).map_err(|e| {
+            if e.is::<StoreInUse>() {
+                ApiError::ProfileInUse
+            } else {
+                io(e)
+            }
+        })?;
+        let path = dir.join("identity.cbor");
+        let saved = if exists(&path)? {
+            let file = File::open(&path).map_err(|_| ApiError::InvalidIdentity)?;
+            Some(Identity::read(&file)?)
+        } else {
+            None
+        };
+        // Old join identities must never be mistaken for an empty profile.
+        if exists(&dir.join("join_identity.cbor"))? {
+            return Err(ApiError::IncompatibleStore("legacy join identity".into()));
+        }
+        let has_roster = if exists(&db)? {
+            let id = saved
+                .as_ref()
+                .ok_or_else(|| ApiError::IncompatibleStore("store without an identity".into()))?;
+            let binding = id.binding.ok_or_else(|| {
+                ApiError::IncompatibleStore("store without a network binding".into())
+            })?;
+            id.member(binding)
+                .has_roster(&writer)
+                .map_err(|e| ApiError::IncompatibleStore(e.to_string()))?
+        } else if exists(&dir.join("lalia.sqlite3-wal"))?
+            || exists(&dir.join("lalia.sqlite3-shm"))?
+            || exists(&dir.join("lalia.sqlite3-journal"))?
+        {
+            return Err(ApiError::IncompatibleStore("missing database".into()));
+        } else {
+            false
+        };
+        Ok(Self {
+            dir,
+            writer,
+            saved,
+            has_roster,
+        })
+    }
+
+    /// A crash can leave a founder without its first roster. Sign it again.
+    pub(super) fn reopen(self, local_only: bool) -> Result<SessionOpenDto, ApiError> {
+        let reach = reach(local_only)?;
+        let id = self.saved.clone().ok_or(ApiError::ProfileNotJoined)?;
+        let binding = id.binding.ok_or(ApiError::ProfileNotJoined)?;
+        let offer = match (self.has_roster, id.dev_signer) {
+            (true, _) => None,
+            (false, Some(_)) => Some(id.initial(binding)?),
+            (false, None) => return Err(ApiError::ProfileNotJoined),
+        };
+        self.open(id, binding, offer, reach)
+    }
+
+    pub(super) fn create(self, name: String, local_only: bool) -> Result<SessionOpenDto, ApiError> {
+        match &self.saved {
+            Some(id) if id.dev_signer.is_none() => return Err(ApiError::ProfileNotFounder),
+            Some(_) => return self.reopen(local_only),
+            None => {}
+        }
+        let reach = reach(local_only)?;
+        let id = Identity::founder(name)?;
+        let binding = id.binding.ok_or(ApiError::InvalidIdentity)?;
+        let offer = id.initial(binding)?;
+        id.save(&self.dir, false)?;
+        self.open(id, binding, Some(offer), reach)
+    }
+
+    pub(super) fn prepare(
+        self,
+        name: String,
+        member: Option<String>,
+        join: &Join,
+    ) -> Result<JoinRequest, ApiError> {
+        let (binding, _) = join.parse()?;
+        let member = member
+            .map(|s| parse_hex32("member_id", &s).map(MemberId::from_bytes))
+            .transpose()?;
+        let id = match self.saved {
+            Some(id) => {
+                id.check_network(binding)?;
+                if let Some(other) = member.filter(|&m| m != id.member) {
+                    return Err(RosterError::UnknownMember(other).into());
+                }
+                id
+            }
+            None => {
+                let id = Identity::new(name, member)?;
+                id.save(&self.dir, false)?;
+                id
+            }
+        };
+        id.request(binding.network)
+    }
+
+    pub(super) fn join(self, join: &Join, local_only: bool) -> Result<SessionOpenDto, ApiError> {
+        let reach = reach(local_only)?;
+        let mut id = self.saved.clone().ok_or(ApiError::ProfileNotPrepared)?;
+        let (binding, offer) = join.parse()?;
+        id.check_network(binding)?;
+        id.check_offer(binding, &offer, !self.has_roster)?;
+        let binding = match id.binding {
+            Some(saved) => saved,
+            None => {
+                id.binding = Some(binding);
+                id.save(&self.dir, true)?;
+                binding
+            }
+        };
+        self.open(id, binding, Some(offer), reach)
+    }
+
+    fn open(
+        self,
+        id: Identity,
+        binding: Binding,
+        offer: Option<SignedEnvelope>,
+        reach: Reach,
+    ) -> Result<SessionOpenDto, ApiError> {
+        let node = runtime()
+            .block_on(id.member(binding).open(self.writer, reach, offer))
+            .map_err(io)?;
+        let (closed_tx, _) = tokio::sync::watch::channel(false);
+        let (show_tx, _) = tokio::sync::watch::channel(ShowSpec::default());
+        let rt = Arc::new(SessionRuntime {
+            member_id: id.member,
+            node,
+            network_id: binding.network,
+            service_vk: binding.service,
+            preferred_channel: binding.general,
+            dev_roster_signer: id.signer(),
+            closed_tx,
+            show_tx,
+            reader: Mutex::default(),
+            calls: tokio::sync::watch::Sender::default(),
+        });
+        let dto = SessionOpenDto {
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            local_endpoint: rt.node.endpoint().id().to_string(),
+            member_id_hex: hex::encode(id.member.as_bytes()),
+            device_id_hex: hex::encode(rt.node.device_id().as_bytes()),
+            network_id_hex: hex::encode(binding.network.as_bytes()),
+            service_signer_hex: hex::encode(binding.service.as_bytes()),
+            default_chat_id_hex: rt.default_chat_id_hex(&rt.node.directory()),
+        };
+        sessions().lock().unwrap().insert(dto.session_id, rt);
+        Ok(dto)
+    }
+}
+
+impl SessionRuntime {
+    /// Look this up when it is shown: read access can come and go.
+    pub(super) fn default_chat_id_hex(&self, directory: &Directory) -> String {
+        directory
+            .default_channel(self.preferred_channel)
+            .map(|a| hex::encode(a.as_bytes()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn join_offer(&self, roster_cbor: Vec<u8>) -> Join {
+        Join {
+            network_id_hex: hex::encode(self.network_id.as_bytes()),
+            service_signer_hex: hex::encode(self.service_vk.as_bytes()),
+            default_chat_id_hex: self.default_chat_id_hex(&self.node.directory()),
+            roster_cbor,
+        }
+    }
+
+    pub(super) async fn administer(&self, request: Admin) -> Result<Vec<u8>, ApiError> {
+        Ok(self
+            .node
+            .administer(self.dev_roster_signer.clone(), request)
+            .await?)
+    }
+
+    pub(super) async fn preflight_reader(&self) -> Result<(), ApiError> {
+        Ok(self
+            .node
+            .preflight_reader(self.dev_roster_signer.clone(), self.member_id)
+            .await?)
+    }
+
+    pub(super) async fn enroll_reader(&self, key: X25519Public) -> Result<Vec<u8>, ApiError> {
+        self.administer(Admin::Reader(self.member_id, key)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ports_are_only_for_copies_on_this_machine() {
+        let choose = |local_only, port: Option<&str>, peers: Option<&str>| {
+            choose_reach(local_only, |name| {
+                match name {
+                    "LALIA_V2_PORT" => port,
+                    "LALIA_V2_PEER_PORTS" => peers,
+                    other => panic!("read {other}"),
+                }
+                .map(Into::into)
+            })
+        };
+        let refusal = |answer: Result<Reach, ApiError>| answer.err().unwrap().to_string();
+        assert_eq!(
+            refusal(choose(false, Some("41001"), None)),
+            "LALIA_V2_PORT needs LALIA_V2_LOCAL_ONLY=1"
+        );
+        assert_eq!(
+            refusal(choose(false, None, Some("41002"))),
+            "LALIA_V2_PEER_PORTS needs LALIA_V2_LOCAL_ONLY=1"
+        );
+        assert!(matches!(choose(false, None, None), Ok(Reach::Relays(_))));
+        for bad in ["", "0", "x", "41001,41002", "65536"] {
+            assert!(choose(true, Some(bad), None).is_err(), "port {bad:?}");
+        }
+        for bad in ["", "41002,", "0"] {
+            assert!(choose(true, None, Some(bad)).is_err(), "peers {bad:?}");
+        }
+        let Ok(Reach::Local { port, peers }) = choose(true, Some("41001"), Some("41002,41003"))
+        else {
+            panic!("refused good ports")
+        };
+        assert_eq!((port, peers), (Some(41001), vec![41002, 41003]));
+    }
+}

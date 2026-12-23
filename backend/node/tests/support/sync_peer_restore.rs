@@ -1,0 +1,683 @@
+//! Put an older copy of a device's closed store back, as after a disk failure
+//! or a copied profile. The device forgets what it did since then and can use
+//! the same sequence numbers again. Everything another device has must return
+//! to it. What no other device has is gone with the replaced file.
+use super::*;
+use features::Ask;
+use lalia_core::sync::Record;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Step {
+    /// Close the store, copy it and open it again.
+    Copy(usize),
+    /// Close the store, replace it by the copy and open that.
+    PutBack(usize),
+    /// Cut the Links, if they are up.
+    Apart,
+    /// Only this leaf meets the hub, until both have the same.
+    Meet(usize),
+    Post(usize, Room),
+    /// Change an own post. Without one, post.
+    Edit(usize, Room),
+    /// Repeat the command of a forgotten entry. Its action id is in the copy.
+    /// The flag asks for another text. The number picks an entry.
+    Resend(usize, bool, usize),
+    /// Repeat a command that the device still knows, the nth last one.
+    Repeat(usize, usize),
+}
+
+/// Copy a store and put it back later, up to twice. The steps of one round
+/// often follow each other at once, and otherwise fall anywhere into the
+/// schedule that was already there, from `from` on. `wrap` makes the steps.
+/// Only `writers` have entries of their own.
+pub(super) fn draw<T>(
+    steps: &mut Vec<T>,
+    from: usize,
+    devices: usize,
+    writers: std::ops::RangeInclusive<usize>,
+    wrap: impl Fn(Step) -> T,
+    tc: &hegel::TestCase,
+) {
+    let up_to = |max| tc.draw(gs::integers::<usize>().max_value(max));
+    let coin = || tc.draw(gs::booleans());
+    for _ in 0..up_to(2) {
+        let i = up_to(devices - 1);
+        let mut round = Vec::new();
+        if coin() {
+            // Then only the devices that meet here learn anything.
+            round.push(Step::Apart);
+        }
+        round.push(Step::Copy(i));
+        let first = 1 + up_to(1);
+        if writers.contains(&i) {
+            let room = SHARED[up_to(3)];
+            for _ in 0..1 + up_to(3) {
+                let r = if coin() { room } else { SHARED[up_to(3)] };
+                round.push(if coin() {
+                    Step::Post(i, r)
+                } else {
+                    Step::Edit(i, r)
+                });
+            }
+            round.extend(coin().then_some(Step::Meet(first)));
+        }
+        round.push(Step::PutBack(i));
+        if writers.contains(&i) {
+            for _ in 0..1 + up_to(2) {
+                round.push(Step::Resend(i, coin(), up_to(9)));
+                round.extend(coin().then(|| Step::Repeat(i, up_to(3))));
+            }
+            // The new version is often confirmed before the old one returns.
+            round.extend(
+                [3 - first, first]
+                    .into_iter()
+                    .filter(|_| coin())
+                    .map(Step::Meet),
+            );
+        }
+        let near = coin();
+        let mut at = from + up_to(steps.len() - from);
+        for step in round {
+            steps.insert(at, wrap(step));
+            at += 1;
+            if !near && coin() {
+                at += up_to(steps.len() - at);
+            }
+        }
+    }
+}
+
+/// Another version is confirmed, but not the one that stands for the event.
+pub(super) const OWNED: [[&str; 5]; 2] = [
+    ["N", "window", "pending", "nonwinner", "pending"],
+    ["N", "window", "tick", "replaceWithUnconfirmed", "pending"],
+];
+
+struct Saved {
+    model: Model,
+    files: Files,
+    credit: credit::Saved,
+    features: features::Copied,
+}
+
+/// One of several signed originals of the same event.
+pub(super) struct Version {
+    event: EventId,
+    sequence: u64,
+    key: Key,
+}
+
+#[derive(Clone, PartialEq)]
+struct Sample {
+    winner: EntryHash,
+    tick: Option<bool>,
+    delivered: BTreeMap<EntryHash, bool>,
+}
+
+type Event = (Room, DeviceId, EventId);
+
+fn named((r, device, event_id): Event) -> (AudienceId, MessageRef) {
+    (r.a(), MessageRef { device, event_id })
+}
+
+#[derive(Default)]
+pub(super) struct Restored {
+    // The last copy of each device.
+    copies: BTreeMap<u8, Saved>,
+    /// What others still had when a device forgot it. The device can miss it
+    /// until it holds the record again.
+    lost: BTreeMap<(u8, Room, EntryHash), Option<Event>>,
+    lost_keys: BTreeSet<(Room, Key)>,
+    /// Nobody has these any more.
+    gone: BTreeMap<(Room, EntryHash), share::Original>,
+    gone_posts: BTreeSet<Event>,
+    pub(super) dropped: usize,
+    pub(super) resent: usize,
+    versions: BTreeMap<(Room, EntryHash), Version>,
+    samples: BTreeMap<Event, Sample>,
+    events: Vec<[&'static str; 4]>,
+}
+
+/// Of two entries with one event, the higher sequence wins, then the lower id.
+fn rank(sequence: u64, hash: EntryHash) -> (u64, std::cmp::Reverse<EntryHash>) {
+    (sequence, std::cmp::Reverse(hash))
+}
+
+impl Restored {
+    pub(super) fn any(&self) -> bool {
+        !self.lost.is_empty() || !self.gone.is_empty()
+    }
+    pub(super) fn lost(&self, seed: u8, r: Room, hash: EntryHash) -> bool {
+        self.lost.contains_key(&(seed, r, hash))
+    }
+    pub(super) fn lost_key(&self, r: Room, k: Key) -> bool {
+        self.lost_keys.contains(&(r, k))
+    }
+    pub(super) fn lost_post(&self, seed: u8, r: Room, e: EventId) -> bool {
+        let own = Some((r, id(seed), e));
+        self.lost
+            .iter()
+            .any(|(k, event)| k.0 == seed && *event == own)
+    }
+    /// It can lose its place to another entry with the same event.
+    pub(super) fn contested(&self, r: Room, hash: EntryHash) -> bool {
+        self.versions.contains_key(&(r, hash))
+    }
+    pub(super) fn emit(&self, t: &mut Trace) {
+        for &[axis, before, event, after] in &self.events {
+            t.observed("N", axis, before, event, after);
+        }
+    }
+}
+
+/// A closed store with its side files.
+pub(super) struct Files(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Files {
+    pub(super) fn read(path: &Path) -> Self {
+        let files = ["", "-wal", "-shm"].map(|end| {
+            let file = PathBuf::from(format!("{}{end}", path.display()));
+            let bytes = file.exists().then(|| std::fs::read(&file).unwrap());
+            (file, bytes)
+        });
+        Self(files.into())
+    }
+
+    pub(super) fn put_back(self) {
+        for (file, bytes) in self.0 {
+            match bytes {
+                Some(bytes) => std::fs::write(file, bytes).unwrap(),
+                None if file.exists() => std::fs::remove_file(file).unwrap(),
+                None => {}
+            }
+        }
+    }
+}
+
+/// Nothing may hold the file open while it is copied or replaced.
+pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Process) {
+    let Peer {
+        seed,
+        model,
+        rights_changes,
+        core,
+        limits,
+        now,
+        node,
+        wiring,
+        ..
+    } = p;
+    node.shutdown().await.unwrap();
+    drop(node);
+    disk(core.path.as_deref().unwrap());
+    let mut reopened = Peer::open_with(seed, core, now, limits).await;
+    reopened.model = model;
+    reopened.rights_changes = rights_changes;
+    (reopened, wiring)
+}
+
+impl History {
+    pub(super) async fn restore(&mut self, step: Step, t: &mut Trace, totals: &mut Totals) {
+        match step {
+            Step::Copy(i) if i >= self.peers.len() => {}
+            Step::Copy(i) => {
+                let mut copy = None;
+                let up = self.closed(i, t, |path| copy = Some(Files::read(path)));
+                if up.await {
+                    self.connect(t).await;
+                }
+                let p = &self.peers[i];
+                let saved = Saved {
+                    model: p.model.clone(),
+                    files: copy.unwrap(),
+                    credit: self.credit.saved(i),
+                    features: self.features.copied(p.seed),
+                };
+                self.restored.copies.insert(p.seed, saved);
+            }
+            Step::PutBack(i) => {
+                let seed = self.peers.get(i).map(|p| p.seed);
+                if let Some(copy) = seed.and_then(|d| self.restored.copies.remove(&d)) {
+                    self.put_back(i, copy, t).await;
+                }
+            }
+            Step::Apart if self.connected.is_none() => {}
+            Step::Apart => self.disconnect(t).await,
+            Step::Meet(leaf) => self.meet_only(leaf, t).await,
+            Step::Post(i, r) | Step::Edit(i, r) if !self.may_write(i, r) => {}
+            Step::Post(i, r) => self.post(i, r, totals).await,
+            Step::Edit(i, r) => self.edit(i, r, totals).await,
+            Step::Resend(i, ..) if i >= self.peers.len() => {}
+            Step::Resend(i, changed, pick) => self.resend(i, changed, pick, totals).await,
+            Step::Repeat(i, _) if i >= self.peers.len() => {}
+            Step::Repeat(i, n) => self.repeat(i, n).await,
+        }
+    }
+
+    /// Whether the Links were up. They are down now.
+    async fn closed(&mut self, i: usize, t: &mut Trace, disk: impl FnOnce(&Path)) -> bool {
+        let up = self.connected.is_some();
+        if up {
+            self.disconnect(t).await;
+        }
+        let (reopened, wiring) = reopen(self.peers.remove(i), disk).await;
+        self.retired.push(wiring);
+        self.peers.insert(i, reopened);
+        up
+    }
+
+    fn may_write(&self, i: usize, r: Room) -> bool {
+        let p = self.peers.get(i);
+        p.is_some_and(|p| p.model.writes(r, p.seed))
+    }
+
+    async fn put_back(&mut self, i: usize, copy: Saved, t: &mut Trace) {
+        let seed = self.peers[i].seed;
+        // The others learn nothing new after this point.
+        let up = self.connected.is_some();
+        if up {
+            self.disconnect(t).await;
+        }
+        // What the file held until now, with the event of each entry.
+        let held: BTreeMap<_, _> = self
+            .originals
+            .keys()
+            .filter_map(|&(r, hash)| {
+                let row = self.peers[i].node.record(r.a(), hash).unwrap()?;
+                let event = row.event.filter(|_| row.kind == Kind::Entry);
+                Some(((r, hash), event.map(|e| (r, row.signer, e))))
+            })
+            .collect();
+        let pages = ROOMS.map(|r| {
+            let node = &self.peers[i].node;
+            (r.a(), node.inclusion_page(r.a(), 0, 1000).unwrap())
+        });
+        let pages = Arc::new(wire::Pages::from(pages));
+        self.closed(i, t, |_| copy.files.put_back()).await;
+        let old = self.retired.iter_mut().filter(|p| p.local == id(seed));
+        old.for_each(|p| {
+            p.replaced.get_or_insert_with(|| pages.clone());
+        });
+        let later = std::mem::replace(&mut self.peers[i].model, copy.model).keys;
+        let row = |j: usize, r: Room, hash| self.peers[j].node.record(r.a(), hash).unwrap();
+        // The copy itself can hold what had come back before it was made. What
+        // was missing all the time still is.
+        self.restored.lost.retain(|&(d, r, hash), _| {
+            d != seed || row(i, r, hash).is_none_or(|row| row.origin.is_some())
+        });
+        let forgotten: Vec<_> = held
+            .keys()
+            .copied()
+            .filter(|&(r, hash)| row(i, r, hash).is_none())
+            .collect();
+        let (kept, gone): (Vec<_>, Vec<_>) = forgotten
+            .into_iter()
+            .partition(|&(r, hash)| (0..self.peers.len()).any(|j| row(j, r, hash).is_some()));
+        eprintln!(
+            "peer-restore seed={seed} head={}->{} returning={} gone={}",
+            self.head.version,
+            self.peers[i].model.head.version,
+            kept.len(),
+            gone.len()
+        );
+        for (r, hash) in kept {
+            self.restored.lost.insert((seed, r, hash), held[&(r, hash)]);
+        }
+        for (r, hash) in gone {
+            let original = self.originals.remove(&(r, hash)).unwrap();
+            // It cannot come back to another device either.
+            self.restored.lost.retain(|k, _| (k.1, k.2) != (r, hash));
+            self.shared -= usize::from(original.shared);
+            self.restored.gone.insert((r, hash), original);
+            if let Some(event) = held[&(r, hash)] {
+                self.restored.dropped += 1;
+                if !self.uncontest(event, hash) {
+                    self.features.forget(named(event));
+                    self.restored.gone_posts.insert(event);
+                }
+            }
+        }
+        let own = self.restored.lost.iter().filter(|(k, _)| k.0 == seed);
+        let own = own.filter_map(|(_, event)| *event);
+        let own = own.filter(|e| e.1 == id(seed)).map(named);
+        self.features.put_back(&self.peers[i], copy.features, own);
+        self.restored.samples.retain(|e, _| e.1 != id(seed));
+        let own = later.into_keys().filter(|(_, k)| k.0 == seed);
+        let installed = &self.peers[i].model.keys;
+        let forgotten = own.filter(|key| !installed.contains_key(key));
+        self.restored.lost_keys.extend(forgotten);
+        // A head that only this device had is gone too.
+        let heads = self.peers.iter().map(|p| &p.model.head);
+        self.head = heads.max_by_key(|h| h.version).unwrap().clone();
+        self.credit.put_back(i, copy.credit);
+        if up {
+            self.connect(t).await;
+        }
+    }
+
+    /// The writer of this key forgot it, and nobody has the wrap that could
+    /// give it to `seed`.
+    pub(super) fn gone_key(&self, seed: u8, r: Room, k: Key) -> bool {
+        let known = |p: &Peer| p.seed == k.0 && p.model.keys.contains_key(&(r, k));
+        self.restored.lost_key(r, k)
+            && !self.peers.iter().any(known)
+            && !self.originals.iter().any(|(&(room, _), o)| {
+                room == r && o.wrap.is_some_and(|w| (w.key, w.to) == (k, seed))
+            })
+    }
+
+    /// One of two entries with this event is gone. The other one stands for
+    /// the event again.
+    fn uncontest(&mut self, event: Event, gone: EntryHash) -> bool {
+        if self.restored.versions.remove(&(event.0, gone)).is_none() {
+            return false;
+        }
+        let mut versions = self.restored.versions.iter();
+        let found = versions.find(|((r, _), v)| (*r, v.event) == (event.0, event.2));
+        let (r, other) = *found.unwrap().0;
+        let version = self.restored.versions.remove(&(r, other)).unwrap();
+        if let Some(written) = self.features.uncontest(gone, other) {
+            self.posts.insert(event, (written, version.key));
+        }
+        true
+    }
+
+    async fn edit(&mut self, i: usize, r: Room, totals: &mut Totals) {
+        let p = &self.peers[i];
+        let snap = p.node.observe_snapshot().unwrap();
+        let mut own: Vec<_> = snap
+            .accepted_ids(r.a(), 1000)
+            .unwrap()
+            .into_iter()
+            .map(|(device, event_id)| MessageRef { device, event_id })
+            .filter(|m| m.device == id(p.seed) && self.features.is_post((r.a(), *m)))
+            .collect();
+        own.sort();
+        if let Some(&target) = own.last() {
+            let event = self.next_event();
+            let text = format!("edit {}", self.posts.len());
+            let edit = features::edit((r.a(), p.message(event)), target, text, p.now);
+            let sent = self
+                .send(i, r, event, Ask::Again(&edit, false), totals)
+                .await;
+            if sent.is_some() {
+                return;
+            }
+            // Its writer has withdrawn that post.
+        }
+        self.post(i, r, totals).await;
+    }
+
+    async fn repeat(&mut self, i: usize, n: usize) {
+        let node = &self.peers[i].node;
+        let high = ROOMS.map(|r| node.inclusion_page(r.a(), 0, 1).unwrap().0);
+        self.features.repeat(&self.peers[i], n).await;
+        // Entries of others can arrive meanwhile, but none is written here.
+        for (r, high) in ROOMS.into_iter().zip(high) {
+            let (_, _, rows) = node.inclusion_page(r.a(), high, 1000).unwrap();
+            assert!(rows.iter().all(|row| row.origin.is_some()));
+        }
+    }
+
+    async fn resend(&mut self, i: usize, changed: bool, pick: usize, totals: &mut Totals) {
+        let p = &self.peers[i];
+        let device = id(p.seed);
+        let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
+        let lost = lost.filter_map(|(_, event)| event.as_ref());
+        let forgotten = lost
+            .chain(&self.restored.gone_posts)
+            .copied()
+            .filter(|post| {
+                let mut sent = self.restored.versions.iter();
+                post.1 == device
+                    && p.model.writes(post.0, p.seed)
+                    && !sent.any(|((r, _), v)| (*r, v.event) == (post.0, post.2))
+            })
+            .collect::<BTreeSet<_>>();
+        // Mostly take an entry with a tick of its own.
+        let made: BTreeSet<_> = forgotten
+            .iter()
+            .copied()
+            .filter(|post| features::makes_item(&self.posts[post].0.fact))
+            .collect();
+        // The original of the latest one mostly has a higher number than its
+        // new version, and then wins.
+        let latest = made.iter().max_by_key(|post| post.2).filter(|_| pick < 5);
+        let any = forgotten.iter().nth(pick % forgotten.len().max(1));
+        let Some(&post) = latest.or(any) else {
+            return;
+        };
+        let (r, _, event) = post;
+        let old_written = self.posts[&post].0.clone();
+        let again = Ask::Again(&old_written.fact, changed);
+        if let Some(before) = self.version(i, r, event) {
+            // It came back. The device knows the entry but not its command.
+            assert!(self.send(i, r, event, again, totals).await.is_none());
+            assert!(self.version(i, r, event).unwrap().winner == before.winner);
+            return;
+        }
+        // Only another device can still have the first original.
+        let old = self.originals.keys().copied().find(|&(room, hash)| {
+            let mut rows = self
+                .peers
+                .iter()
+                .filter_map(|p| p.node.record(room.a(), hash).unwrap());
+            room == r
+                && rows
+                    .next()
+                    .is_some_and(|row| (row.signer, row.event) == (device, Some(event)))
+        });
+        let Some((hash, new, key)) = self.send(i, r, event, again, totals).await else {
+            // It has just come back over a Link, or what it refers to is
+            // missing here as well. `send` has checked which.
+            return;
+        };
+        self.restored.resent += 1;
+        self.features.given_twice(self.peers[i].seed);
+        let sequence = self.row(i, r, hash).author_seq.unwrap();
+        eprintln!(
+            "peer-resend seed={} room={r:?} {} {} changed={changed} sequence={sequence} other={}",
+            self.peers[i].seed,
+            new.feature,
+            new.command,
+            old.is_some()
+        );
+        let Some((_, first)) = old else {
+            assert!(self.restored.gone_posts.remove(&post));
+            self.posts.insert(post, (new, key));
+            return;
+        };
+        let row = self
+            .peers
+            .iter()
+            .find_map(|p| p.node.record(r.a(), first).unwrap())
+            .unwrap();
+        let old_sequence = row.author_seq.unwrap();
+        let old_key = self.posts[&post].1;
+        let wins = rank(sequence, hash) > rank(old_sequence, first);
+        eprintln!("peer-contest old={old_sequence} new={sequence} new_wins={wins}");
+        if wins {
+            self.features.contest(&new, (first, old_written));
+            self.posts.insert(post, (new, key));
+        } else {
+            self.features.contest(&old_written, (hash, new));
+        }
+        for (hash, sequence, key) in [(first, old_sequence, old_key), (hash, sequence, key)] {
+            let version = Version {
+                event,
+                sequence,
+                key,
+            };
+            self.restored.versions.insert((r, hash), version);
+        }
+    }
+
+    fn row(&self, i: usize, r: Room, hash: EntryHash) -> Record {
+        self.peers[i].node.record(r.a(), hash).unwrap().unwrap()
+    }
+
+    /// Own entries that came back over this very contact. It never confirms
+    /// them, but at the hub the other contact does.
+    pub(super) fn awaiting_contact(&self, p: &Peer, r: Room) -> u64 {
+        let Some(j) = self.only_reader(usize::from(p.seed) - 1, r) else {
+            return 0;
+        };
+        let Some(start) = p.reader(id(self.peers[j].seed), r) else {
+            return 0;
+        };
+        let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
+        let returned = rows.iter().filter(|row| {
+            row.signer == id(p.seed)
+                && row.set == lalia_proto::sync::Set::Entries
+                && row.origin == Some(start.binding.id)
+                && !p
+                    .node
+                    .record(r.a(), row.key.id())
+                    .unwrap()
+                    .unwrap()
+                    .delivered
+        });
+        returned.count().try_into().unwrap()
+    }
+
+    /// The signed bytes, even of a record that nobody has any more.
+    pub(super) fn envelope(&self, r: Room, hash: EntryHash) -> &SignedEnvelope {
+        let gone = || self.restored.gone.get(&(r, hash));
+        &self.originals.get(&(r, hash)).or_else(gone).unwrap().env
+    }
+
+    /// Its sender can forget a record whose commit failed here.
+    pub(super) fn is_gone_record(&self, r: Room, hash: EntryHash) -> bool {
+        self.restored.gone.contains_key(&(r, hash))
+    }
+
+    pub(super) fn sender_key(&self, r: Room, d: DeviceId, e: EventId, hash: EntryHash) -> Key {
+        match self.restored.versions.get(&(r, hash)) {
+            Some(v) => v.key,
+            None => self.posts[&(r, d, e)].1,
+        }
+    }
+
+    pub(super) fn next_event(&self) -> EventId {
+        seed_event(u64::try_from(self.posts.len()).unwrap() + 1)
+    }
+
+    pub(super) fn is_gone(&self, post: &Event) -> bool {
+        self.restored.gone_posts.contains(post)
+    }
+
+    fn winner(&self, i: usize, r: Room, event: EventId) -> Option<EntryHash> {
+        let p = &self.peers[i];
+        let snap = p.node.observe_snapshot().unwrap();
+        let slot = snap.accepted_envelope(r.a(), id(p.seed), event);
+        let raw = slot.unwrap()?;
+        Some(entry_envelope_hash(
+            &SignedEnvelope::from_bytes(&raw).unwrap(),
+        ))
+    }
+
+    // The winner's own flag, read before and after the tick, says what the
+    // tick must be. Skip the tick only if one of the two moved meanwhile.
+    fn version(&self, i: usize, r: Room, event: EventId) -> Option<Sample> {
+        let p = &self.peers[i];
+        let read = || {
+            let winner = self.winner(i, r, event)?;
+            let versions = self.restored.versions.iter();
+            let others = versions
+                .filter_map(|(&(room, hash), v)| (room == r && v.event == event).then_some(hash));
+            let hashes: BTreeSet<_> = others.chain([winner]).collect();
+            let delivered: BTreeMap<_, _> = hashes
+                .into_iter()
+                .filter_map(|hash| {
+                    let row = p.node.record(r.a(), hash).unwrap()?;
+                    Some((hash, row.delivered))
+                })
+                .collect();
+            Some((winner, delivered))
+        };
+        let (winner, delivered) = read()?;
+        let name = (r.a(), p.message(event));
+        let stands = || self.features.stands_for(p, name);
+        let tick = stands().and_then(|item| {
+            let page = features::first_page(&p.node, &item);
+            let row = page.rows.into_iter().find_map(|row| match row {
+                WindowRow::Item {
+                    item_key,
+                    delivered,
+                    ..
+                } if item_key == item.2 => Some(delivered),
+                WindowRow::Item { .. } | WindowRow::Damaged { .. } => None,
+            });
+            // In a Slot a later entry can have taken over since.
+            row.filter(|_| stands().as_ref() == Some(&item))
+        });
+        let (last, flags) = read()?;
+        let steady = last == winner && flags.get(&winner) == delivered.get(&winner);
+        let tick = tick.filter(|_| steady);
+        if let Some(tick) = tick {
+            let clock_ok = p.node.clock_skew_seconds().is_none();
+            assert_eq!(tick, flags[&winner] && clock_ok, "tick of another version");
+        }
+        Some(Sample {
+            winner: last,
+            tick,
+            delivered: flags,
+        })
+    }
+
+    /// Compare every contested own post with the last look at it.
+    pub(super) fn sample(&mut self, i: usize) {
+        let device = id(self.peers[i].seed);
+        let slots: BTreeSet<_> = self
+            .restored
+            .versions
+            .iter()
+            .filter(|((r, _), v)| self.posts.contains_key(&(*r, device, v.event)))
+            .filter(|((r, _), _)| !self.unreadable(self.peers[i].seed, *r))
+            .map(|((r, _), v)| (*r, device, v.event))
+            .collect();
+        for slot in slots {
+            if let Some(before) = self.restored.samples.get(&slot).cloned() {
+                self.compare(i, slot, before);
+            } else if let Some(now) = self.version(i, slot.0, slot.2) {
+                self.restored.samples.insert(slot, now);
+            }
+        }
+    }
+
+    fn compare(&mut self, i: usize, slot: Event, before: Sample) {
+        let Some(now) = self.version(i, slot.0, slot.2) else {
+            return;
+        };
+        let clock_ok = self.peers[i].node.clock_skew_seconds().is_none();
+        let confirmed = |s: &Sample, hash| s.delivered.get(&hash) == Some(&true);
+        for &hash in before.delivered.keys() {
+            assert!(
+                !confirmed(&before, hash) || confirmed(&now, hash),
+                "a confirmation was withdrawn"
+            );
+        }
+        let events = &mut self.restored.events;
+        if now.winner != before.winner {
+            let rank = |hash| rank(self.restored.versions[&(slot.0, hash)].sequence, hash);
+            assert!(rank(now.winner) > rank(before.winner));
+            if confirmed(&before, before.winner) && !confirmed(&now, now.winner) {
+                events.push(["proofId", "delivered", "newWinner", "delivered"]);
+                if clock_ok && (before.tick, now.tick) == (Some(true), Some(false)) {
+                    events.push(["window", "tick", "replaceWithUnconfirmed", "pending"]);
+                }
+            }
+        } else if !confirmed(&now, now.winner)
+            && clock_ok
+            && (before.tick, now.tick) == (Some(false), Some(false))
+            && before
+                .delivered
+                .iter()
+                .any(|(&hash, &old)| !old && confirmed(&now, hash))
+        {
+            events.push(["window", "pending", "nonwinner", "pending"]);
+        }
+        self.restored.samples.insert(slot, now);
+    }
+}

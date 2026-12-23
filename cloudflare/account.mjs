@@ -32,6 +32,7 @@ async function accountInfo(env, ctx, auth, headers, session, fresh, ticket) {
   if (recoveryEnabled(env, ctx)) {
     settings.recoveryService = env.RECOVERY_SERVICE;
     settings.recoveryFresh = fresh && session.session.discordSignIn === true;
+    if (settings.recoveryFresh && env.DISCORD_ADMISSION) settings.inviteNetwork = env.DISCORD_ADMISSION.split(":")[0];
   }
   const user = session?.user;
   if (!user) return json(200, settings);

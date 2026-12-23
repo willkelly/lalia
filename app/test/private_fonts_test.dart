@@ -1,13 +1,18 @@
-// Run in the staged native tree. Compare with the chosen face alone, not
-// with platform-specific golden images or the font name in a TextStyle.
+// The pack's rules run everywhere. With LALIA_FONT_PACK the rest compares
+// each style with the chosen face alone, not with platform-specific golden
+// images or the font name in a TextStyle.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/ui/note_figures.dart';
+import 'package:lalia/ui/private_fonts.dart';
 import 'package:lalia/ui/theme.dart';
 
 import 'support/fonts.dart';
@@ -31,12 +36,73 @@ Future<Uint8List> _draw(
   return Uint8List.sublistView(bytes!);
 }
 
+/// Writes a pack independently of tool/private-fonts.py.
+Uint8List _pack(List<(String, Uint8List)> faces) {
+  final content = BytesBuilder();
+  for (final (family, file) in faces) {
+    content
+      ..addByte(family.length)
+      ..add(ascii.encode(family))
+      ..add(Uint8List(4)..buffer.asByteData().setUint32(0, file.length))
+      ..add(file);
+  }
+  final key = base64.decode('n1u0S6eR8c0mZk5yVbQ3x7Jr2Hd9TgLwApXfOeMiCsE=');
+  final bytes = content.takeBytes();
+  return Uint8List.fromList([
+    ...ascii.encode('LALIATF1'),
+    ...sha256.convert(bytes).bytes,
+    for (final (i, byte) in bytes.indexed) byte ^ key[i % key.length],
+  ]);
+}
+
+/// The weight and slant a font states in its OS/2 table.
+(int, FontStyle) _face(Uint8List font) {
+  final d = ByteData.sublistView(font);
+  for (var record = 12; ; record += 16) {
+    if (ascii.decode(font.sublist(record, record + 4)) != 'OS/2') continue;
+    final table = d.getUint32(record + 8);
+    final italic = d.getUint16(table + 62) & 1 == 1;
+    return (
+      d.getUint16(table + 4),
+      italic ? FontStyle.italic : FontStyle.normal,
+    );
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  if (!Lalia.privateFonts) {
-    test('ordinary builds contain only the public families', () {
-      expect(Directory('private-fonts').existsSync(), isFalse);
+  test('a pack returns every face, and any changed byte refuses it', () {
+    final faces = [
+      ('Concourse', Uint8List.fromList([0, 1, 0, 0, 7])),
+      ('Concourse', Uint8List(300)),
+      ('Heliotrope', Uint8List.fromList([9])),
+      ('Triplicate', Uint8List(0)),
+    ];
+    final pack = _pack(faces);
+    final read = unpackFonts(pack)!;
+    expect(
+      [
+        for (final MapEntry(key: family, value: files) in read.entries)
+          for (final file in files) (family, base64.encode(file)),
+      ],
+      [for (final (family, file) in faces) (family, base64.encode(file))],
+    );
+    for (var i = 0; i < pack.length; i++) {
+      final changed = Uint8List.fromList(pack)..[i] ^= 1;
+      expect(unpackFonts(changed), isNull, reason: 'byte $i');
+      expect(unpackFonts(Uint8List.sublistView(pack, 0, i)), isNull);
+    }
+    expect(unpackFonts(_pack(faces.sublist(1, 3))), isNull);
+  });
+
+  if (fontPack == null) {
+    test('no pack and a damaged pack leave the public fonts', () async {
+      for (final pack in [null, Uint8List(0), Uint8List(4096)]) {
+        await loadPrivateFonts(bundle: OnePack(pack));
+        expect(Lalia.privateFonts, isFalse);
+      }
       expect(bundledFonts.keys, isNot(contains('Triplicate')));
+      expect(Lalia.sans.fontFamily, 'Roboto');
       expect(Lalia.sans.fontFeatures, isNull);
       expect(Lalia.chat(true), Lalia.sans);
       expect(Lalia.chat(false), Lalia.mono);
@@ -46,13 +112,8 @@ void main() {
   }
 
   setUpAll(() async {
-    for (final family in ['Concourse', 'Heliotrope', 'Triplicate']) {
-      final loader = FontLoader(family);
-      for (final asset in bundledFonts[family]!) {
-        loader.addFont(rootBundle.load(asset));
-      }
-      await loader.load();
-    }
+    await loadPackedFonts();
+    expect(Lalia.privateFonts, isTrue);
   });
 
   test(
@@ -114,9 +175,9 @@ void main() {
   test('UI caps, clocks and code request only their own alternates', () {
     const caps = FontFeature.enable('case');
     expect(Lalia.capitals, const [FontFeature.enable('ss15'), caps]);
-    expect(Lalia.sectionFeatures, const [
+    expect(Lalia.sectionFeatures, [
       ...Lalia.capitals,
-      FontFeature.enable('c2sc'),
+      const FontFeature.enable('c2sc'),
     ]);
     expect(Lalia.clockFeatures, const [FontFeature.enable('calt')]);
     expect(Lalia.code.fontFeatures, const [
@@ -170,13 +231,22 @@ void main() {
     ('Concourse', [400, 600, 700]),
   ]) {
     test('$family uses the real outlines for every face', () async {
+      final faces = {
+        for (final file in unpackFonts(
+          File(fontPack!).readAsBytesSync(),
+        )![family]!)
+          _face(file): file,
+      };
+      expect(faces, hasLength(family == 'Concourse' ? 3 : 4));
       final seen = <Uint8List>[];
       for (final weight in weights) {
         for (final style in FontStyle.values) {
           if (family == 'Concourse' && style == FontStyle.italic) continue;
           final face = '$family-$weight-${style.name}';
           final loader = FontLoader(face);
-          loader.addFont(rootBundle.load('private-fonts/$face.otf'));
+          loader.addFont(
+            Future.value(ByteData.sublistView(faces[(weight, style)]!)),
+          );
           await loader.load();
           final reference = await _draw(TextStyle(fontFamily: face));
           final actual = await _draw(

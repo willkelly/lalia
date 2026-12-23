@@ -261,11 +261,11 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('2 matches'), findsOneWidget);
       expect(
-        find.textContaining('111111111 · \u2068Lee\u2069'),
+        find.textContaining('Current network · \u2068Lee\u2069'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('111111112 · Saved roster · \u2068Jo\u2069'),
+        find.textContaining('Network 1 · Saved roster · \u2068Jo\u2069'),
         findsOneWidget,
       );
       final saved = find.byTooltip('Switch network to message \u2068Sam\u2069');

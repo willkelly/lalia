@@ -1,0 +1,338 @@
+//! Capture each writer separately. Interpret observations only after
+//! settlement, when all callbacks have been detached or the node closed.
+use super::*;
+use lalia_core::sync::Inclusion;
+use lalia_node::sync::Observation as O;
+use lalia_proto::sync::discovery::Recovery;
+use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Stage, Start, State};
+use lalia_proto::sync::{Head as Current, Message, Network, Open, walk};
+use std::task::Poll;
+
+pub(super) struct Process {
+    pub(super) local: DeviceId,
+    log: Arc<Mutex<Log>>,
+    pub(super) tail: Option<wire_push::Tail>,
+    /// The last rows of a store that an older copy replaced later.
+    pub(super) replaced: Option<Arc<Pages>>,
+}
+
+pub(super) type Pages = BTreeMap<AudienceId, (i64, bool, Vec<Inclusion>)>;
+
+#[derive(Default)]
+struct Log {
+    pairs: Vec<Fact>,
+    walk: wire_walk::Log,
+    push: wire_push::Log,
+    lists: wire_lists::Log,
+}
+
+impl Process {
+    pub(super) fn start(node: &Node) -> Self {
+        let local = node.device_id();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let capture = log.clone();
+        node.set_sync_observer(Some(Arc::new(move |fact| {
+            // Only the serialized writer can access this buffer until
+            // detachment. Never acquire a node or transport lock here.
+            let mut log = capture.try_lock().unwrap();
+            log.walk.record(local, &fact);
+            log.push.record(local, &fact);
+            log.lists.record(local, &fact);
+            if let Some(sample) = Fact::capture(fact) {
+                log.pairs.push(sample);
+            }
+        })));
+        Self {
+            local,
+            log,
+            tail: None,
+            replaced: None,
+        }
+    }
+}
+
+type Key = (DeviceId, AudienceId);
+
+struct Before {
+    key: Key,
+    event: Input,
+    state: State,
+    head: Option<Current>,
+    scope: SyncScope,
+    agreed: Vec<Handle>,
+    ready: bool,
+    cut: i64,
+    observed: i64,
+}
+
+enum Fact {
+    Before(Before),
+    After(Key, State, Demand, Vec<Effect>),
+    Refresh(DeviceId, Option<Handle>),
+    Incoming(Handle, AudienceId, u64),
+    Written(Handle, AudienceId, u64, Vec<u8>),
+    Begin(Start),
+    First(Start, Vec<u8>),
+    Failed(Binding, Option<lalia_proto::sync::pair::Reason>),
+    Complete(Binding, SyncScope, bool),
+}
+
+impl Fact {
+    fn capture(fact: O<'_>) -> Option<Self> {
+        Some(match fact {
+            O::PairInput(key, pair, facts, event) => Self::Before(Before {
+                key,
+                event,
+                state: pair.state(),
+                head: Current::current(facts.trust),
+                scope: facts.trust.session(key.0, key.1),
+                agreed: facts
+                    .keeper
+                    .snapshot(key.0, 0)
+                    .into_iter()
+                    .flat_map(|s| s.links.keys().copied())
+                    .filter(|&h| facts.keeper.agreed(h))
+                    .collect(),
+                ready: facts.ready,
+                cut: facts.cut,
+                observed: facts.observed,
+            }),
+            O::PairResult(key, pair, effects) => {
+                Self::After(key, pair.state(), pair.demand().clone(), effects.to_vec())
+            }
+            O::Refresh(peer, lists, Ok(())) => {
+                Self::Refresh(peer, lists.outgoing(peer).map(|(_, h)| h))
+            }
+            O::Input(h, Network::Want(a, g)) => Self::Incoming(h, *a, *g),
+            O::NetworkWrite(h, Network::Want(a, g), bytes, Poll::Ready(Ok(n)))
+                if *n == bytes.len() =>
+            {
+                Self::Written(h, *a, *g, bytes.to_vec())
+            }
+            O::Begin(s, Ok(_)) => Self::Begin(*s),
+            O::Write(s, bytes, 0, Poll::Ready(Ok(n))) if n == bytes.len() => {
+                Self::First(*s, bytes.to_vec())
+            }
+            O::Write(s, _, _, Poll::Ready(Err(reason))) => Self::Failed(s.binding, reason),
+            O::WalkResult(s, _, Ok(walk::Effect::Complete(done))) => {
+                Self::Complete(s.binding, done.scope, done.complete)
+            }
+            _ => return None,
+        })
+    }
+}
+
+// Match an outgoing Open to the other endpoint across independent process
+// restarts. Handles are local; the opener's start and counter are on the wire.
+type Opens = BTreeMap<Session, Open>;
+
+pub(super) fn check(history: &History, t: &mut Trace) {
+    for peer in &history.peers {
+        assert_eq!(peer.node.recovery().unwrap(), Recovery::NoHolder);
+        peer.node.set_sync_observer(None);
+    }
+    let mut opens = Opens::new();
+    let mut processes = Vec::new();
+    for p in history
+        .retired
+        .iter()
+        .chain(history.peers.iter().map(|p| &p.wiring))
+    {
+        let log = std::mem::take(&mut *p.log.lock().unwrap());
+        if let Some(tail) = &p.tail {
+            log.push.check_tail(tail);
+            t.observed("N", "queue", "draining", "skippedTail", "draining");
+        }
+        let replaced = p.replaced.as_deref();
+        log.walk.check(p.local, replaced, history, t);
+        log.push.check(p.local, replaced, history, t);
+        log.lists.check(p.local, history, t);
+        let mut opening = BTreeMap::new();
+        for fact in &log.pairs {
+            match fact {
+                Fact::After(_, _, _, effects) => {
+                    for e in effects {
+                        if let Effect::Open(start, open) = e {
+                            assert!(opening.insert(start.binding.id, (*start, *open)).is_none());
+                        }
+                    }
+                }
+                Fact::First(start, bytes) => {
+                    if let Some((expected, open)) = opening.remove(&start.binding.id) {
+                        assert_eq!(expected, *start);
+                        assert_eq!(Message::decode(bytes).unwrap(), Message::Open(open));
+                        assert!(opens.insert(start.binding.id, open).is_none());
+                        t.wiring("Pair", "Effect", "Open");
+                    }
+                }
+                _ => {}
+            }
+        }
+        processes.push((p.local, log.pairs));
+    }
+    for (local, facts) in processes {
+        check_pairs(local, facts, &opens, history, t);
+    }
+}
+
+fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &History, t: &mut Trace) {
+    let mut before = None;
+    let mut previous = BTreeMap::new();
+    let mut fresh = BTreeMap::new();
+    let mut accepted = BTreeMap::new();
+    let mut wake = BTreeMap::new();
+    let mut sent = BTreeSet::new();
+    let mut incoming = None;
+    let mut completed = None;
+    let mut failed = None;
+    let mut closing = BTreeSet::new();
+    for fact in facts {
+        let (key, state, demand, effects) = match fact {
+            Fact::Before(b) => {
+                assert!(before.replace(b).is_none());
+                continue;
+            }
+            Fact::After(key, state, demand, effects) => (key, state, demand, effects),
+            Fact::Refresh(peer, h) => {
+                fresh.insert(peer, h);
+                continue;
+            }
+            Fact::Written(h, a, g, bytes) => {
+                assert_eq!(Network::decode(&bytes).unwrap(), Network::Want(a, g));
+                assert!(sent.insert((h, a, g)));
+                if wake.remove(&(h.peer, a)) == Some(g) {
+                    t.wiring("Pair", "Effect", "WakeNetwork");
+                }
+                continue;
+            }
+            Fact::Incoming(h, a, g) => {
+                assert!(incoming.replace((h, a, g)).is_none());
+                continue;
+            }
+            Fact::Begin(start) => {
+                if local > start.binding.id.peer {
+                    assert_eq!(accepted.remove(&start.binding.id), Some(start));
+                    t.wiring("Pair", "Effect", "Accept");
+                }
+                continue;
+            }
+            Fact::Complete(b, scope, ok) => {
+                completed = Some((b, scope, ok));
+                continue;
+            }
+            Fact::Failed(b, reason) => {
+                failed = Some((b, reason));
+                continue;
+            }
+            Fact::First(..) => continue,
+        };
+        let b = before.take().unwrap();
+        assert_eq!(b.key, key);
+        let (peer, a) = key;
+        let prior = previous.insert(key, (state, b.agreed.clone()));
+        if let Some((last, _)) = &prior {
+            assert_eq!(*last, b.state);
+        }
+        match b.event {
+            Input::Trigger if prior.is_none() && !b.agreed.is_empty() => {
+                assert!(fresh[&peer].is_some_and(|h| b.agreed.contains(&h)));
+                assert!(b.head.is_some() && b.scope != SyncScope::None);
+                t.wiring("Pair", "Event", "Trigger");
+            }
+            Input::Lost(h) => {
+                assert_eq!(h.peer, peer);
+                assert!(!b.agreed.contains(&h));
+                if prior.is_some_and(|(_, old)| old.contains(&h)) {
+                    t.wiring("Pair", "Event", "Lost");
+                    if closing.remove(&h) {
+                        t.wiring("Pair", "Effect", "Close");
+                    }
+                }
+            }
+            Input::Sent(h, g) => {
+                assert_eq!(h.peer, peer);
+                if sent.remove(&(h, a, g)) {
+                    t.wiring("Pair", "Event", "Sent");
+                }
+            }
+            Input::Want(h, g) => {
+                assert_eq!(h.peer, peer);
+                assert_eq!(incoming.take(), Some((h, a, g)));
+                t.wiring("Pair", "Event", "Want");
+            }
+            Input::Open(h, o) => {
+                assert_eq!((h.peer, o.opener, o.audience), (peer, peer, a));
+                let outbound = Session {
+                    peer: local,
+                    audience: a,
+                    start: o.start,
+                    counter: o.counter,
+                };
+                assert_eq!(opens.get(&outbound), Some(&o));
+                t.wiring("Pair", "Event", "Open");
+            }
+            Input::Done(binding, scope, ok) => {
+                assert_eq!(completed.take(), Some((binding, scope, ok)));
+                assert!(matches!(b.state,State::Open(s,Stage::Walking) if s.binding==binding));
+                t.wiring("Pair", "Event", "Done");
+            }
+            Input::Ended(binding, reason) if failed == Some((binding, reason)) => {
+                assert!(matches!(b.state, State::Open(s,_) if s.binding==binding));
+                failed = None;
+                t.wiring("Pair", "Event", "Ended");
+            }
+            _ => {}
+        }
+        for effect in effects {
+            match effect {
+                Effect::Open(s, _) | Effect::Accept(s) => {
+                    assert_eq!(state, State::Open(s, Stage::Walking));
+                    assert!(b.ready && b.agreed.contains(&s.binding.handle));
+                    assert_eq!((s.binding.id.peer, s.binding.id.audience), key);
+                    assert_eq!(
+                        (Some(s.head), s.cut, s.observed),
+                        (b.head, b.cut, b.observed)
+                    );
+                    if matches!(effect, Effect::Accept(_)) {
+                        assert!(accepted.insert(s.binding.id, s).is_none());
+                    }
+                }
+                Effect::WakeNetwork => {
+                    let Demand::High {
+                        generation,
+                        pending: true,
+                        ..
+                    } = demand
+                    else {
+                        panic!("no pending Want")
+                    };
+                    wake.insert(key, generation);
+                }
+                Effect::Cancel(binding, reason) => {
+                    assert!(matches!(b.state,State::Open(s,_) if s.binding==binding));
+                    let traffic = if peer == id(3) || local == id(3) {
+                        &history.secondary_traffic
+                    } else {
+                        &history.traffic
+                    };
+                    let stream = Session {
+                        peer: local,
+                        ..binding.id
+                    };
+                    let wire = traffic.lock().unwrap();
+                    if let Some(actual) = wire.resets.get(&stream) {
+                        assert_eq!(*actual, reason);
+                        assert_eq!(wire.stops.get(&stream), Some(&reason));
+                        t.wiring("Pair", "Effect", "Cancel");
+                    }
+                }
+                Effect::Close(h) => {
+                    closing.insert(h);
+                }
+                Effect::Exhausted => panic!("local counter exhausted"),
+                Effect::ConsumeRoom(_) | Effect::Refuse(..) => {}
+            }
+        }
+    }
+    assert!(before.is_none() && incoming.is_none());
+}

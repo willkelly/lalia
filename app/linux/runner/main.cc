@@ -1,5 +1,7 @@
 #include "my_application.h"
+#ifdef LALIA_MEDIA
 #include "player.h"
+#endif
 
 int main(int argc, char** argv) {
   // glibc caches a named TZ even across tzset(). Both spellings mean
@@ -15,7 +17,9 @@ int main(int argc, char** argv) {
   g_autofree char* snooper = g_strdup(g_getenv("IBUS_DISABLE_SNOOPER"));
   g_setenv("IBUS_ENABLE_SYNC_MODE", "1", TRUE);
   g_setenv("IBUS_DISABLE_SNOOPER", "1", TRUE);
+#ifdef LALIA_MEDIA
   init_player();
+#endif
   g_autoptr(MyApplication) app = my_application_new(sync_mode, snooper);
   return g_application_run(G_APPLICATION(app), argc, argv);
 }

@@ -112,6 +112,7 @@ test("native sign-in returns only the code, state and issuer to the initiating a
       return route.fulfill({ body: "Return to Lalia" });
     }
     if (url.origin !== issuer) return route.abort();
+    if (url.pathname === "/account/info") return route.fulfill({ json: { user, recoveryFresh: true, inviteNetwork: endpoint } });
     const file = assets[url.pathname];
     if (file) return route.fulfill({ path: fileURLToPath(new URL(`../${file}`, import.meta.url)) });
     if (request.method() !== "POST") return route.abort();
@@ -121,6 +122,7 @@ test("native sign-in returns only the code, state and issuer to the initiating a
   });
   const start = `${issuer}/account/native`;
   for (const invalid of ["?resume=missing", `#${params}&state=${state}`,
+    `#${params}&service_account=unknown`, `#${params}&service_account=new&invitation=${endpoint}`,
     `#${params.toString().replace("127.0.0.1", "localhost")}`]) {
     await page.goto(start + invalid);
     await page.getByText(/Return to Lalia and try again/).waitFor();
@@ -143,6 +145,37 @@ test("native sign-in returns only the code, state and issuer to the initiating a
   await page.goto(issuer + posts[0][1].callbackURL);
   await page.getByText(/Return to Lalia and try again/).waitFor();
   assert.equal(posts.length, 2);
+  const digest = "d1".repeat(32);
+  for (const confirm of [false, true]) {
+    await page.goto(`${start}#${params}&invitation=${digest}`);
+    await button.click();
+    await page.getByText(user.discordId, { exact: true }).waitFor();
+    await page.getByText(endpoint, { exact: true }).waitFor();
+    assert.equal(posts.at(-1)[0], "/api/auth/sign-in/social");
+    assert.ok(!JSON.stringify(posts.at(-1)).includes(digest));
+    if (!confirm) {
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await page.getByText(/Invitation cancelled/).waitFor();
+      assert.equal(posts.length, 3);
+    } else {
+      await page.getByRole("button", { name: "Confirm invitation" }).click();
+      await page.waitForURL(redirect_uri + "?**");
+      assert.deepEqual(posts.at(-1)[1].invitation, { digest, network: endpoint, discordId: user.discordId });
+    }
+  }
+  for (const service_account of ["new", nextEndpoint]) {
+    await page.goto(`${start}#${params}&service_account=${service_account}`);
+    await page.getByText("Set up a Lalia service").waitFor();
+    await button.click();
+    await page.getByText(user.discordId, { exact: true }).waitFor();
+    await page.getByText(service_account === "new" ? /founder key/ : nextEndpoint).waitFor();
+    assert.equal(posts.at(-1)[0], "/api/auth/sign-in/social");
+    assert.ok(!JSON.stringify(posts.at(-1)).includes("service_account"));
+    await page.getByRole("button", { name: "Confirm service setup" }).click();
+    await page.waitForURL(redirect_uri + "?**");
+    assert.deepEqual(posts.at(-1)[1].service, { service_account, network: endpoint, discordId: user.discordId });
+    assert.deepEqual(Object.fromEntries(callback.searchParams), { code, state, iss: issuer });
+  }
 });
 
 test("first admission via Discord, then link and use Google", async t => {
@@ -650,6 +683,8 @@ test("Discord-linked recovery requires an enabled service and a fresh Discord lo
   info.recoveryFresh = false;
   await page.reload();
   await see(/Sign out and sign in again with Discord to link recovery/);
+  await see("Sign out and sign in again with Discord to manage your devices.");
+  assert.ok(!await button("Manage devices").isVisible());
   assert.ok(!await button(getChallenge).isVisible());
   assert.ok(!await page.getByLabel(signupLabel).isVisible());
   assert.ok(!await button(reviewCancellation).isVisible());
@@ -667,6 +702,79 @@ test("Discord-linked recovery requires an enabled service and a fresh Discord lo
   info.recoveryFresh = true;
   await submit("Continue with Discord", "/api/auth/sign-in/social");
   await see(getChallenge);
+  assert.ok(await button("Manage devices").isVisible());
+});
+
+test("device management survives signing out for a fresh Discord login", async t => {
+  const { page, info, see, submit } = await fixture(t);
+  Object.assign(info, { user, recoveryService: service, recoveryFresh: false });
+  await page.goto(`${origin}/account#devices`);
+  await see("Sign out and sign in again with Discord to manage your devices.");
+  info.user = null;
+  await submit("Sign out", "/api/auth/sign-out", {});
+  await see("Sign in to Lalia");
+  assert.equal(page.url(), `${origin}/account#devices`);
+  const callbackURL = "/account#devices";
+  await submit("Continue with Discord", "/api/auth/sign-in/social", {
+    provider: "discord", callbackURL, errorCallbackURL: callbackURL, disableRedirect: true,
+  });
+});
+
+test("a device link lists accounts without approving any removal, including on later pages", async t => {
+  const { page, info, see, button } = await fixture(t);
+  Object.assign(info, { user, recoveryService: service, recoveryFresh: true });
+  const scope = { network: ticket, account: endpoint };
+  const other = { network: nextTicket, account: nextEndpoint };
+  const after = scope.network + scope.account;
+  const requests = [];
+  await page.route(`${origin}${recoveryPath}`, route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    const json = body.kind === "linked_accounts"
+      ? body.after === "" ? { accounts: [scope], after } : { accounts: [other], after: null }
+      : { ...scope, tip: nextTicket, devices: [{ device: ticket, endpoint, witnesses: 0, signup: true }] };
+    return route.fulfill({ json });
+  });
+  await page.goto(`${origin}/account#devices`);
+  await see(endpoint);
+  await button("Show more networks").click();
+  await see(`Unable to check network ${other.network}. Reload to try again.`);
+  assert.equal(await button("Remove device").count(), 1);
+  assert.ok(!await button("Show more networks").isVisible());
+  assert.deepEqual(requests, [
+    { kind: "linked_accounts", after: "" }, { kind: "devices", ...scope },
+    { kind: "linked_accounts", after }, { kind: "devices", ...other },
+  ]);
+});
+
+test("the founder replaces the reviewed always-on choices with exact sorted installation IDs", async t => {
+  const { page, info, see, button } = await fixture(t);
+  Object.assign(info, { user, recoveryService: service, recoveryFresh: true });
+  const scope = { network: ticket, account: endpoint };
+  const devices = ["01".repeat(32), "02".repeat(32)];
+  const changes = [];
+  await page.route(`${origin}${recoveryPath}`, route => {
+    const body = route.request().postDataJSON();
+    if (body.kind === "linked_accounts") return route.fulfill({ json: { accounts: [scope], after: null } });
+    if (body.kind === "placement") {
+      changes.push(body);
+      return route.fulfill({ json: { tip: ticket, devices } });
+    }
+    return route.fulfill({ json: { ...scope, devices: [], tip: changes.length ? ticket : nextTicket,
+      placement: { conflict: !changes.length, choices: [
+        { device: devices[1], endpoint: nextEndpoint, selected: true },
+        { device: devices[0], endpoint: service, selected: !!changes.length },
+      ] } } });
+  });
+  await page.goto(`${origin}/account#devices`);
+  await see(/Choices disagree/);
+  assert.ok(await page.getByRole("checkbox", { name: nextEndpoint }).isChecked());
+  await page.getByRole("checkbox", { name: service }).check();
+  assert.deepEqual(changes, []);
+  await button("Save always-on choices").click();
+  await see(/Always-on choices saved/);
+  assert.deepEqual(changes, [{ kind: "placement", ...scope, request: { ...scope, tip: nextTicket, devices } }]);
+  assert.ok(await button("Save always-on choices").isDisabled());
 });
 
 test("sign-up exchanges only public JSON with consent for this request and Discord ID", async t => {

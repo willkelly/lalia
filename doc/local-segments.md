@@ -1101,7 +1101,7 @@ making this path the default.
 
 ### Encrypted managed backups
 
-**Owner decision; design for review.** A managed backup restores the
+**Decided; design for review.** A managed backup restores the
 complete local history at its snapshot, offline, including message
 text, notes and drafts. No replica, original installation key or live
 KEK is needed to recover the content. This is separate from [account
@@ -1318,13 +1318,13 @@ bodies; the private tip binds exact ciphertext reopenable by the device;
 current General deposits or archive copies can be reopened using surviving
 keys. All three need detached commitments or authoritative replacements
 and elimination of every surviving live decryption path. An outer wrap is
-insufficient. Resolve [network durability](history.md#deletion-and-media)
+insufficient. Resolve network durability
 before pruning. Preserve existing short-lived expiry before moving that
 data. No recall of independent exports or other readers' copies.
 
 ## Compression inputs
 
-Owner choice: **zstd level 3**, self-describing codec tag. Cached and
+We chose **zstd level 3**, self-describing codec tag. Cached and
 live source SHA-256 checked against [Cargo.lock](../Cargo.lock) on
 15 December 2026. Recheck at publication.
 

@@ -87,11 +87,18 @@ upgrade. Exact replays upgrade locally without a submission.
 Keep each configuration in a nonempty, regular mode-0600 file outside the
 checkout. Put the **bot** token in a dedicated controller password-store
 entry: one printable ASCII line without spaces, metadata or `Bot ` prefix.
-Grant the bot only **View Channel** and **Read Message History** in the
+For the inbound pilot, grant the bot only **View Channel** and **Read Message History** in the
 approved channels. Enable the privileged **Message Content** intent.
 Use a different dedicated Ed25519 SSH identity
 for each writer connection, separate from both signing identities. Only
 reference the bare OpenSSH **public** key files by path in inventory.
+
+**Wave 2 outbound setup (planned).** We want every channel
+available for mirroring. Grant the sender bot **Manage Webhooks** at guild
+level when deploying outbound support. Sending remains opt-in per channel.
+The bot creates or reuses its own `Lalia` webhook. Do not provision
+webhooks by hand or add webhook URLs to `pass`. See the
+[sender transitions](../../bridge/README.md#outbound-delivery-wave-2).
 
 For previously bootstrapped hosts keep the existing state and skip `init`.
 Remove `discord_bootstrap` and `discord_token` from inventory. Retain the

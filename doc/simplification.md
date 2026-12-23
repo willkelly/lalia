@@ -19,7 +19,7 @@ the short-lived authorization code and state return through the browser.
 The recovery code stays in Lalia. This needs support at the login
 service; it is not a feature of the existing signup endpoint.
 
-**Owner decision: the service alone can authorize a new sender.** Drop
+**Decided: the service alone can authorize a new sender.** Drop
 the native countersignature. A stolen login or dishonest service can
 add a device with the owner's full message access, past and future.
 Warn each existing device persistently and let it remove the new one.
@@ -90,7 +90,7 @@ cuts above are not claims that the replacements have shipped.
   trusts service time. Keep the distinction between adding a device and
   replacing the root. A compromised service is a reason to show the
   persistent notice. Independently retained copies and keys make a
-  [fork](history.md#recovery-onto-a-new-network) possible in principle.
+  fork possible in principle.
 
 ## Could a new run on every launch replace the witness?
 

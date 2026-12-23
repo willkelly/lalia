@@ -1,0 +1,79 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -14 +14,2 @@
+-use http::StatusCode;
++mod access;
++use access::HttpAccess;
+@@ -38,3 +38,0 @@
+-/// Deprecated name for `X-Iroh-Endpoint-Id`. Sent temporarily so existing auth services keep working.
+-// Removal tracked in https://github.com/n0-computer/iroh/issues/4585
+-const X_IROH_NODE_ID_DEPRECATED: &str = "X-Iroh-NodeId";
+@@ -52 +50 @@
+-#[clap(version, about, long_about = None)]
++#[clap(version = "1.7.0-lalia", about, long_about = None)]
+@@ -247,5 +245 @@
+-    /// to connect to the relay. For backwards compatibility, the same value is also sent in the
+-    /// deprecated `X-Iroh-NodeId` header, which will be removed in a future release.
+-    ///
+-    /// To grant access, the HTTP endpoint must return a `200` response with `true` as the response text.
+-    /// In all other cases, the endpoint will be denied access.
++    /// to connect to the relay. Lalia remembers verified approvals for an authority outage.
+@@ -302,0 +297,2 @@
++                    .redirect(reqwest::redirect::Policy::none())
++                    .retry(reqwest::retry::never())
+@@ -309 +305 @@
+-                Ok(Arc::new(HttpAccess { client, config }))
++                Ok(Arc::new(HttpAccess::new(client, config).std_context("relay access")?))
+@@ -364,52 +359,0 @@
+-    }
+-}
+-
+-/// An [`AccessControl`] that delegates the decision to an HTTP endpoint.
+-#[derive(Debug)]
+-struct HttpAccess {
+-    client: reqwest::Client,
+-    config: HttpAccessConfig,
+-}
+-
+-impl AccessControl for HttpAccess {
+-    #[tracing::instrument("http-access-check", skip_all, fields(endpoint_id=%request.endpoint_id().fmt_short()))]
+-    async fn on_connect(&self, request: &ClientRequest) -> Access {
+-        debug!(url=%self.config.url, "Check relay access via HTTP POST");
+-
+-        match http_access_check_inner(&self.client, &self.config, request.endpoint_id()).await {
+-            Ok(()) => {
+-                debug!("HTTP access check OK: Allow access");
+-                Access::Allow
+-            }
+-            Err(err) => {
+-                debug!("HTTP access check failed: Deny access (reason: {err:#})");
+-                Access::Deny { reason: None }
+-            }
+-        }
+-    }
+-}
+-
+-async fn http_access_check_inner(
+-    client: &reqwest::Client,
+-    config: &HttpAccessConfig,
+-    endpoint_id: EndpointId,
+-) -> Result<()> {
+-    let mut request = client
+-        .post(config.url.clone())
+-        .header(X_IROH_ENDPOINT_ID, endpoint_id.to_string())
+-        .header(X_IROH_NODE_ID_DEPRECATED, endpoint_id.to_string());
+-    if let Some(token) = config.bearer_token.as_ref() {
+-        request = request.header(http::header::AUTHORIZATION, format!("Bearer {token}"));
+-    }
+-
+-    match request.send().await {
+-        Err(err) => {
+-            warn!("Failed to retrieve response for HTTP access check: {err:#}");
+-            Err(err).std_context("Failed to fetch response")
+-        }
+-        Ok(res) if res.status() == StatusCode::OK => match res.text().await {
+-            Ok(text) if text == "true" => Ok(()),
+-            Ok(_) => bail_any!("Invalid response text (must be 'true')"),
+-            Err(err) => Err(err).std_context("Failed to read response"),
+-        },
+-        Ok(res) => bail_any!("Received invalid status code ({})", res.status()),

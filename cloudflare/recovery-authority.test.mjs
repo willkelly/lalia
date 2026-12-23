@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { RecoveryStore } from "./recovery-store.mjs";
 import { MoreRecoveryChecks } from "./recovery-wasm.mjs";
 import { recoveryMigrations } from "./tests/migrations.mjs";
 import { recoveryStorage } from "./tests/recovery-storage.mjs";
+import { relayAccess } from "./worker.mjs";
 
 const { service, cases } = JSON.parse(readFileSync(new URL("../doc/vectors/recovery-service.json", import.meta.url)));
 const { request, pending, begin: signatures, cancel } = cases[0];
@@ -59,6 +61,87 @@ async function fixture(t) {
   }
   return { storage, archive, open, start, db };
 }
+
+test("a linked relay route fences legacy approval across failed commits, restart and a cut", async t => {
+  const { storage, db, open } = await fixture(t);
+  const endpoint = id(61), retired = id(62), token = id(63);
+  const origin = "https://auth.example.org";
+  const env = { PUBLIC_ORIGIN: origin, RELAY_TOKEN_SHA256: hash("sha256", token),
+    AUTH_DB: db, RECOVERY_SERVICE: service };
+  let legacy = 0;
+  const ctx = { exports: {
+    Registration: { getByName: () => ({ fetch() { legacy++; return Response.json(true); } }) },
+    Recovery: { getByName(name) {
+      assert.equal(name, `${origin}:${network}:${account}`);
+      return { async fetch(request) {
+        assert.equal(request.headers.has("Authorization"), false);
+        const allowed = open(assert.fail).relayAllowed(await request.json());
+        return Response.json(allowed, { status: allowed ? 200 : 403 });
+      } };
+    } },
+  } };
+  async function check(key, allowed) {
+    const reply = await relayAccess(new Request(`${origin}/relay-auth`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "X-Iroh-Endpoint-Id": key },
+    }), env, ctx);
+    assert.equal(reply.status, allowed ? 200 : 403);
+    assert.equal(reply.headers.get("X-Lalia-Endpoint"), key);
+    assert.equal(await reply.json(), allowed);
+  }
+  await check(endpoint, true);
+  assert.equal(legacy, 1);
+  const proof = { pin: {}, directory: { changes: [] } };
+  const server = open(({ operation }) => operation.kind === "bootstrap" ? { bootstrap: scope, enrollment }
+    : { ...initial, relay: { [endpoint]: true, [retired]: false } });
+  const upload = () => server.advanceStep(scope, proof, { login });
+  db.exec(`CREATE TRIGGER block_route BEFORE INSERT ON relay_directory
+    BEGIN SELECT RAISE(ABORT, 'routing unavailable'); END`);
+  await assert.rejects(upload(), /routing unavailable/);
+  assert.equal(storage.sql.exec("SELECT tip FROM recovery_views").toArray().length, 0);
+  db.exec("DROP TRIGGER block_route");
+  assert.equal(await upload(), true);
+  await check(endpoint, true);
+  await check(retired, false);
+  db.exec("UPDATE user SET suspended=1");
+  await check(endpoint, false);
+  db.exec("UPDATE user SET suspended=0");
+  await check(endpoint, true);
+  const added = id(64);
+  const change = () => open(() => ({ ...advanced, relay: { [endpoint]: false, [added]: true } }))
+    .advance(scope, proof);
+  storage.failCommit = true;
+  await assert.rejects(change(), /commit failed/);
+  storage.failCommit = false;
+  await check(added, false);
+  await check(endpoint, true);
+  assert.equal(await change(), true);
+  await check(endpoint, false);
+  await check(added, true);
+  storage.sql.exec("DELETE FROM recovery_confirmed");
+  await check(added, false);
+  assert.equal(legacy, 1);
+});
+
+test("a displaced removal hint cannot deny another revision or outlive the verified cut", async t => {
+  const { db, open, start } = await fixture(t);
+  await start();
+  const target = id(73), link = enrollment.link;
+  const query = { network, account, target, link };
+  const removed = () => open(assert.fail).relayRemoved(query);
+  const hint = () => db.prepare(`SELECT observer FROM relay_removals WHERE genesis=? AND account=?`)
+    .get(network, target)?.observer;
+  const proof = { pin: {}, directory: { changes: [] } };
+  const relay_cuts = { [target]: { link, endpoints: [] } };
+  assert.ok(await open(() => ({ ...advanced, relay_cuts })).advance(scope, proof));
+  assert.equal(hint(), account);
+  assert.equal(removed(), true);
+  for (const key of ["network", "account", "target", "link"]) {
+    assert.equal(open(assert.fail).relayRemoved({ ...query, [key]: id(74) }), false);
+  }
+  assert.ok(await open(() => ({ ...revoked, relay_cuts: {} })).advance(scope, proof));
+  assert.equal(hint(), account);
+  assert.equal(removed(), false);
+});
 
 for (const sameTip of [false, true]) {
   test(`a late verification ${sameTip ? "can share the winning tip" : "cannot replace a newer frontier"}`, async t => {
@@ -242,6 +325,36 @@ test("an unauthorized reservation never invokes the directory verifier, even aft
     const authorization = { ...credentials.authorization, device: actor, membership: network, tip };
     assert.equal(await server.advanceStep(scope, {}, { authorization, now }), false);
   }
+});
+
+test("only a stored device can propose a new upload authority and the result must match", async t => {
+  const { open, storage } = await uploadFixture(t);
+  const key = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const next = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey)).toHex();
+  const uploaders = { authority, devices: { [device]: next } };
+  assert.equal(await open(() => ({ ...initial, uploaders })).advanceStep(scope, {}, { login }), true);
+  let checks = 0;
+  const server = open(() => {
+    if (++checks === 1) throw new MoreRecoveryChecks();
+    return advanced; // Right tip, wrong authority.
+  });
+  async function propose(asDevice) {
+    const challenge = await server.advanceChallenge(now);
+    const message = Buffer.concat([Buffer.from("lalia/recovery/advance-proof\0"),
+      Buffer.from(challenge.signature + network + account + next + (asDevice ? "01" + device : "00")
+        + network + advanced.current_tip, "hex")]);
+    const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key.privateKey, message)).toHex();
+    const authorization = { network, account, authority: next, device: asDevice ? device : null,
+      challenge, membership: network, tip: advanced.current_tip, signature };
+    return server.advanceStep(scope, {}, { authorization, now });
+  }
+  assert.equal(await propose(false), false);
+  assert.equal(checks, 0);
+  const step = await propose(true);
+  assert.ok(step.resume);
+  assert.equal(await server.advanceStep(scope, step), false);
+  assert.equal(checks, 2);
+  assert.equal(storage.sql.exec("SELECT tip FROM recovery_views").toArray()[0].tip, tip);
 });
 
 test("an upload continuation is scoped, single-use and lost on eviction without losing work", async t => {

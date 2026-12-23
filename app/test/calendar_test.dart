@@ -517,46 +517,46 @@ void main() {
     expect(sent.command.args['action'], containsPair('revision', revision));
   });
 
-  test('strict wall clocks, explicit folds and full UTC bounds', () {
-    for (final input in [
-      '2023-02-29 00:00',
-      '2024-12-31 24:00',
-      '2026-03-01 16:60',
-      '2024-12-01 00:00+24:00',
-      '2024-12-01 00:00+01:60',
-      '2024-11-03 01:30 PST',
-      '2024-11-03 01:30:02.0001',
-      '275760-09-13 00:00:00.001Z',
-      '-271821-04-19 23:59Z',
-    ]) {
-      expect(parseEventTime(input), isNull, reason: input);
-    }
-    final early = parseEventTime('2024-11-03 01:30-04:00')!;
-    final late = parseEventTime('2024-11-03 01:30-05:00')!;
-    expect(late - early, 3600000);
+  test('saving a repeated hour requires a choice; a gap cannot be saved', () {
+    final early = DateTime.utc(2024, 11, 3, 5, 30).millisecondsSinceEpoch;
+    final late = early + 3600000;
     int eastern(int at) =>
         (at < DateTime.utc(2024, 3, 10, 7).millisecondsSinceEpoch ||
                 at >= DateTime.utc(2024, 11, 3, 6).millisecondsSinceEpoch
             ? -5
             : -4) *
         3600000;
-    expect(parseEventTime('2024-11-03 01:30', offset: eastern), isNull);
-    expect(parseEventTime('2024-03-10 02:30', offset: eastern), isNull);
+    var s = UiState(clientId: 'a');
+    void apply(UiEvent event) => s = step(s, event).state;
+    apply(CoreSnapshot(calendar(1, [])));
+    apply(ShowCalendar('#dev', time: (nowMs: early, offset: eastern)));
+    final view = s.dialog;
+    if (view is! CalendarDialog) fail('Expected calendar');
+    apply(CalendarEdit(view));
+    apply(CalendarTyped(view, CalendarField.title, 'Meeting'));
+    final draft = s.agenda!.draft!;
+    final repeat = DateTime.utc(2024, 11, 3, 1, 30);
+    final save = CalendarSave(view, draft);
+    for (final wall in [DateTime.utc(2024, 3, 10, 2, 30), repeat]) {
+      apply(CalendarPicked(view, draft, CalendarEdge.start, wall));
+      expect(step(s, save).effects, isEmpty);
+      expect(s.agenda!.wallTime(CalendarEdge.start), wall);
+    }
+    apply(
+      CalendarPicked(view, draft, CalendarEdge.start, repeat, instant: late),
+    );
+    apply(
+      CalendarPicked(
+        view,
+        draft,
+        CalendarEdge.end,
+        DateTime.utc(2024, 11, 3, 3),
+      ),
+    );
+    apply(save);
+    expect(s.calendarRequest!.action.details!.startMs, late);
     expect(eventTime(early, offset: eastern), '2024-11-03 01:30 UTC-04:00');
     expect(eventTime(late, offset: eastern), '2024-11-03 01:30 UTC-05:00');
-    for (final ms in [
-      early,
-      late,
-      -8640000000000000,
-      8640000000000000,
-      -1,
-      0,
-    ]) {
-      expect(
-        parseEventTime(editableTime(ms, offset: eastern), offset: eastern),
-        ms,
-      );
-    }
   });
 
   property('skipped and repeated times require an explicit offset', (tc) {
@@ -565,25 +565,19 @@ void main() {
     final change = DateTime.utc(2026, 4, 1, 5).millisecondsSinceEpoch;
     final minute = tc.draw(integers(min: -1, max: shift));
     final wall = change + (base + minute) * 60000;
-    final stamp = DateTime.fromMillisecondsSinceEpoch(
-      wall,
-      isUtc: true,
-    ).toIso8601String().substring(0, 16);
+    final stamp = DateTime.fromMillisecondsSinceEpoch(wall, isUtc: true);
     for (final forward in [false, true]) {
       int zone(int at) =>
           (base + ((at >= change) == forward ? shift : 0)) * 60000;
-      final parsed = parseEventTime(stamp, offset: zone);
+      final parsed = calendarInstants(stamp, zone);
       if (minute >= 0 && minute < shift) {
-        expect(parsed, isNull);
+        expect(parsed, hasLength(forward ? 0 : 2));
       } else {
         final extra = (minute < 0) == forward ? 0 : shift;
-        expect(parsed, change + (minute - extra) * 60000);
+        expect(parsed.single, change + (minute - extra) * 60000);
       }
       for (final at in [wall - base * 60000, wall - (base + shift) * 60000]) {
-        expect(
-          parseEventTime(editableTime(at, offset: zone), offset: zone),
-          at,
-        );
+        expect(calendarInstants(calendarWall(at, zone), zone), contains(at));
       }
     }
   });
@@ -627,7 +621,6 @@ void main() {
             eventTime(at * 60000, offset: agenda.time.offset),
             '$local UTC$suffix',
           );
-          expect(parseEventTime(local, offset: zone), at * 60000);
         }
         final expected = now >= end
             ? EventPhase.past
@@ -701,19 +694,32 @@ void main() {
     }
   });
 
-  property('offset clocks agree with ISO instants through an edit', (tc) {
+  property('title edits preserve exact instants through an all-day toggle', (
+    tc,
+  ) {
     final ms = tc.draw(integers(min: -2208988800000, max: 4102444800000));
     final offset = tc.draw(integers(min: -48, max: 56)) * 15;
-    final wall = DateTime.fromMillisecondsSinceEpoch(
-      ms + offset * 60000,
-      isUtc: true,
+    var s = UiState(clientId: 'a');
+    void apply(UiEvent event) => s = step(s, event).state;
+    apply(
+      CoreSnapshot(
+        calendar(1, [
+          {...event, 'start_ms': ms, 'end_ms': ms + 1},
+        ]),
+      ),
     );
-    final stamp =
-        '${wall.toIso8601String().split('Z').first}'
-        '${offset < 0 ? '-' : '+'}${(offset.abs() ~/ 60).toString().padLeft(2, '0')}:'
-        '${(offset.abs() % 60).toString().padLeft(2, '0')}';
-    expect(parseEventTime(stamp), ms);
-    expect(parseEventTime(editableTime(ms)), ms);
+    apply(
+      ShowCalendar('#dev', time: (nowMs: 0, offset: (_) => offset * 60000)),
+    );
+    final view = s.dialog;
+    if (view is! CalendarDialog) fail('Expected calendar');
+    apply(CalendarEdit(view, s.core.calendar!.single));
+    apply(CalendarTyped(view, CalendarField.title, 'New title'));
+    apply(CalendarDecide(view, CalendarChoice.toggleAllDay));
+    apply(CalendarDecide(view, CalendarChoice.toggleAllDay));
+    apply(CalendarSave(view, s.agenda!.draft!));
+    expect(s.calendarRequest!.action.details!.startMs, ms);
+    expect(s.calendarRequest!.action.details!.endMs, ms + 1);
   });
 
   property('UTF-8 budgets, controls and intervals guard even a direct create', (
@@ -775,8 +781,11 @@ void main() {
     final view = s.dialog;
     if (view is! CalendarDialog) fail('No calendar');
     apply(CalendarEdit(view));
-    expect(s.agenda!.fields[CalendarField.start], '2030-03-15 10:00');
-    expect(s.agenda!.fields[CalendarField.end], '2030-03-15 11:00');
+    expect(
+      s.agenda!.wallTime(CalendarEdge.start),
+      DateTime.utc(2030, 3, 15, 10),
+    );
+    expect(s.agenda!.wallTime(CalendarEdge.end), DateTime.utc(2030, 3, 15, 11));
     final ask = CalendarSave(view, s.agenda!.draft!);
     apply(ask);
     expect(s.agenda!.problem, isNotNull);
@@ -874,10 +883,20 @@ void main() {
     if (!guest) expect(step(s, Schedule(view, action)).effects, isEmpty);
     if (op == 'edit') {
       apply(CalendarEdit(view, before));
+      final draft = s.agenda!.draft ?? 'not-open';
       apply(CalendarTyped(view, CalendarField.title, 'New'));
       apply(CalendarTyped(view, CalendarField.description, ''));
-      apply(CalendarTyped(view, CalendarField.start, '1970-01-01 00:00Z'));
-      apply(CalendarTyped(view, CalendarField.end, '1970-01-01 00:00:00.001Z'));
+      apply(
+        CalendarPicked(view, draft, CalendarEdge.start, DateTime.utc(1970)),
+      );
+      apply(
+        CalendarPicked(
+          view,
+          draft,
+          CalendarEdge.end,
+          DateTime.utc(1970, 1, 1, 0, 0, 0, 1),
+        ),
+      );
     } else if (op == 'cancel') {
       apply(CalendarCancel(view, before));
     }

@@ -513,7 +513,7 @@ void main() {
       tester.testTextInput.enterText('local only');
       store.dispatch(_view(2));
       await tester.pumpAndSettle();
-      expect(store.state.name(_id), _id);
+      expect(store.state.name(_id), 'Unavailable channel');
       expect(store.state.activeChat, _id);
       expect(
         find.text('Channel unavailable. Your draft stays here.'),

@@ -331,7 +331,7 @@ void main() {
         // A missing listing now installs the editor and consumes pending.
         // Check the wire proof before that transfer, then the actual editor.
         final effects = <Effect>[];
-        final restored = read.restore(missing, effects, newEditToken);
+        final restored = read.restore(missing, effects, newActionId);
         expect(effects, isEmpty);
         expect(read.pending, isEmpty);
         if (n.sent != null || n.text != n.base) {
@@ -861,7 +861,7 @@ void main() {
       // checkpoint. An early editor after open must not take ownership.
       if (!stopped) drafts.open(early.state.core);
       final effects = <Effect>[];
-      final state = drafts.restore(early.state, effects, newEditToken);
+      final state = drafts.restore(early.state, effects, newActionId);
       expect(effects, isEmpty);
       if (stopped) {
         drafts.capture(state);

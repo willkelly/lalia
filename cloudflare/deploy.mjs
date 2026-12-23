@@ -29,9 +29,10 @@ if (!source || build?.source !== source || build.sourceURL !== sourceLink(source
 }
 const config = JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json"));
 const object = { type: "durable-object", storage: "sqlite" };
-const publicBindings = ["PUBLIC_ORIGIN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID",
-  "DISCORD_ROLE_ID", "GOOGLE_CLIENT_ID", "RESET_FROM"];
+const publicBindings = ["PUBLIC_ORIGIN", "RELAY_TOKEN_SHA256", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID",
+  "DISCORD_ROLE_ID", "DISCORD_ADMISSION", "GOOGLE_CLIENT_ID", "RESET_FROM"];
 const types = new Map(publicBindings.map(name => [name, "text"]));
+types.set("SOURCE", "assets");
 types.set("AUTH_DB", "d1");
 types.set("AUTH_BURST", "rate-limit");
 types.set("BETTER_AUTH_SECRET", "secret");

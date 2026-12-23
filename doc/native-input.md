@@ -1,6 +1,6 @@
 # Native input checks
 
-The [Linux typing test](../README.md#linux-desktop) uses GTK's simple
+The [Linux typing test](first-network.md#linux-desktop) uses GTK's simple
 input method on Xvfb. It checks messages at the receiving peer, not just
 the visible draft. Test any engine upgrade with the actual release bundle.
 The runner depends on Flutter handling keys before GTK text input and on

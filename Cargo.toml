@@ -1,17 +1,42 @@
 [workspace]
-members = ["backend", "backend/core", "backend/embedded", "backend/voice"]
-default-members = ["backend", "backend/core"]
+members = [
+    "backend/proto",
+    "backend/contract",
+    "backend/features",
+    "backend/core",
+    "backend/node",
+    "backend/api",
+    "backend/voice",
+    "backend/test-fixtures",
+]
+default-members = [
+    "backend/proto",
+    "backend/contract",
+    "backend/features",
+    "backend/core",
+    "backend/node",
+    "backend/api",
+]
 resolver = "3"
 
 [workspace.package]
+edition = "2024"
 license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+unused_must_use = "warn"
+
+[workspace.lints.clippy]
+let_underscore_must_use = "warn"
+let_underscore_future = "warn"
+wildcard_enum_match_arm = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
 
 # Opening a profile verifies every saved signature, including subgroup
 # checks. Keep the curve arithmetic fast even with the debugger attached.
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
-
-# Reconnecting can release an entire run of queued note changes at once.
-# Keep the document engine fast even when debugging the peer.
-[profile.dev.package.automerge]
-opt-level = 2

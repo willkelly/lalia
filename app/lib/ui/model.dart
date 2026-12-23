@@ -12,7 +12,7 @@ import 'dart:math';
 
 import '../core/links.dart';
 import '../core/protocol.dart';
-import '../core/setup.dart' show validAccountName;
+import '../core/setup.dart' show deviceManagementPage, validAccountName;
 import 'calendar_time.dart';
 import 'commands.dart';
 import 'file_card.dart';
@@ -28,8 +28,10 @@ part 'composer_model.dart';
 part 'layout_model.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
+part 'download_model.dart';
 part 'folder_model.dart';
 part 'library_model.dart';
+part 'post_model.dart';
 part 'voice_model.dart';
 
 /// How many channels the sidebar shows before "More channels".
@@ -68,12 +70,14 @@ class ChannelPreferences {
     this.hiddenNotes = const {},
     this.lastChat,
     this.variableWidth = true,
+    this.externalMedia = true,
   });
   final Set<String> muted;
   final Set<String> dimmed;
   final Set<String> hiddenNotes;
   final String? lastChat;
   final bool variableWidth;
+  final bool externalMedia;
 
   ChannelPreferences copyWith({
     Set<String>? muted,
@@ -81,12 +85,14 @@ class ChannelPreferences {
     Set<String>? hiddenNotes,
     String? lastChat,
     bool? variableWidth,
+    bool? externalMedia,
   }) => ChannelPreferences(
     muted: muted ?? this.muted,
     dimmed: dimmed ?? this.dimmed,
     hiddenNotes: hiddenNotes ?? this.hiddenNotes,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
+    externalMedia: externalMedia ?? this.externalMedia,
   );
 
   bool enabled(String id, SidebarOption option) => switch (option) {
@@ -114,12 +120,20 @@ class ChannelPreferences {
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
+    if (!externalMedia) 'externalMedia': false,
   };
 }
 
 sealed class Dialog {
+  bool get fromSettings => false;
   const Dialog();
   Map<String, Object?> toJson();
+}
+
+class SettingsDialog extends Dialog {
+  const SettingsDialog();
+  @override
+  Map<String, Object?> toJson() => {'dialog': 'settings'};
 }
 
 class OverviewDialog extends Dialog {
@@ -226,7 +240,9 @@ class DraftsDialog extends Dialog {
 }
 
 class NetworkSetupDialog extends Dialog {
-  const NetworkSetupDialog({required this.alerts});
+  const NetworkSetupDialog({required this.alerts, this.fromSettings = false});
+  @override
+  final bool fromSettings;
   final bool alerts;
   @override
   Map<String, Object?> toJson() => {
@@ -247,14 +263,23 @@ class StatusDialog extends Dialog {
   };
 }
 
+enum PickerFilter { all, people, channels, messages, files, notes }
+
 class PickerDialog extends Dialog {
-  const PickerDialog({this.query = '', this.beside = false, this.target});
+  const PickerDialog({
+    this.query = '',
+    this.beside = false,
+    this.target,
+    this.filter = PickerFilter.all,
+  });
+  final PickerFilter filter;
   final String query;
   final bool beside;
   final String? target;
   @override
   Map<String, Object?> toJson() => {
     'dialog': 'picker',
+    if (filter != PickerFilter.all) 'filter': filter.name,
     'query': query,
     'beside': beside,
     'target': ?target,
@@ -552,6 +577,7 @@ class UiState {
   /// The rows of the window, top to bottom.  The last one is empty and
   /// waits for a column; no other one is.
   List<Space> spaces = [Space()];
+  ({Set<String> waiting, String? keepFocus})? _restoring;
 
   /// The position in [spaces] of the space on screen.  The active item,
   /// where typing goes, is its focused column's focused item.
@@ -560,8 +586,6 @@ class UiState {
   ({int seq, CourierChange change})? _courierRequest;
   ({int seq, BlockReview review})? _blockRequest;
   bool get savingBlocks => _blockRequest != null;
-  int? _removingSignIn;
-  bool get removingSignIn => _removingSignIn != null;
   bool get savingCouriers => _courierRequest != null;
   bool get _needsDisclosure => core.useCouriers && !core.couriersDisclosed;
   String? courierError;
@@ -572,6 +596,7 @@ class UiState {
   CalendarAgenda? agenda;
   // Parked forms are never mutated. Resume a copy in a fresh dialog.
   final calendarDrafts = <String, CalendarAgenda>{};
+  final dismissedEvents = <((String, String, String), int, String?)>{};
 
   bool hasCalendar(String chat) =>
       activeChat == chat &&
@@ -631,6 +656,7 @@ class UiState {
   String? catalogNotice;
   int? folderSeq;
   String? folderError;
+  FolderBatch? folderBatch;
 
   /// The digits typed since Alt+J, or null outside jump mode.
   String? jump;
@@ -652,7 +678,15 @@ class UiState {
   final Map<int, PendingSubmit> pending = {};
   final Map<int, PendingReact> reacting = {};
   final Set<int> previewing = {};
-  ({int seq, FileRow card, String? hex})? _image;
+  // Only mounted transcript cards retain replies. The single disk worker
+  // verifies them in turn; a long log must not become an image cache.
+  final _images = <String, ({int seq, FileRow card, String? hex})>{};
+  final _hiddenImages = <String>{};
+  final _copies = <FileKey, _Copy>{};
+  final _folderCopies = <(String, String, FolderEntry), String>{};
+  DownloadReceipt? completedDownload;
+  DownloadQueue? downloads;
+  String? downloadError;
   final Map<int, (String, String)> displaying = {};
   final Map<int, FileAsked> filing = {};
 
@@ -714,6 +748,7 @@ class UiState {
 
   VoiceCall? voice;
   VoiceEvent? voiceReview;
+  HoldMic? micHold;
   String? voiceError;
   ({int seq, VoiceAction action, bool cancel})? _voiceRequest;
   final _supersededVoice = <int>{};
@@ -741,16 +776,16 @@ class UiState {
         : null;
   }
 
-  // The requested set, not the most recently acknowledged one: a fast
-  // A → B → A switch can finish before the first answer arrives.
-  Set<String> get _discordPanes {
+  // Compare requested order, not acknowledgements: a fast focus switch
+  // A → B → A can finish before the first answer arrives.
+  List<String> get _discordPanes {
     final directory = core.discordChannels;
-    if (directory == null || directory.isEmpty) return const {};
+    if (directory == null || directory.isEmpty) return const [];
     return {
       if (directory.containsKey(activeChat)) activeChat!,
       for (final item in visibleItems)
         if (directory.containsKey(item.chat)) item.chat,
-    }.take(32).toSet();
+    }.take(32).toList();
   }
 
   /// The `seq` of each offer of a file the core has not answered yet,
@@ -771,6 +806,7 @@ class UiState {
   /// until it has; [revealToken] tells one request from the next.
   FileKey? reveal;
   int revealToken = 0;
+  ({String chat, String query, LogPosition? target})? finding;
 
   UiState copy() {
     final n = UiState(clientId: clientId)
@@ -778,6 +814,9 @@ class UiState {
       ..recoveredPostIds = recoveredPostIds
       ..nextSeq = nextSeq
       ..core = core
+      .._nameView = _nameView
+      .._nameCodes = _nameCodes
+      .._accountEndpoints = _accountEndpoints
       ..channelPrefs = channelPrefs
       ..channelError = channelError
       .._cleanReviewPush = _cleanReviewPush
@@ -787,15 +826,16 @@ class UiState {
       .._refusal = _refusal
       ..coreStopped = coreStopped
       ..spaces = [for (final sp in spaces) sp.copy()]
+      .._restoring = _restoring
       ..space = space
       ..dialog = dialog
       .._courierRequest = _courierRequest
       .._blockRequest = _blockRequest
       ..voice = voice
       ..voiceReview = voiceReview
+      ..micHold = micHold
       ..voiceError = voiceError
       .._voiceRequest = _voiceRequest
-      .._removingSignIn = _removingSignIn
       ..courierError = courierError
       ..creation = creation
       ..noteTitle = noteTitle
@@ -811,6 +851,7 @@ class UiState {
       ..catalogUnconfirmed = catalogUnconfirmed
       ..catalogNotice = catalogNotice
       ..folderSeq = folderSeq
+      ..folderBatch = folderBatch
       ..folderError = folderError
       ..jump = jump
       ..jumpToken = jumpToken
@@ -821,15 +862,23 @@ class UiState {
       ..drawerOpen = drawerOpen
       ..discordRequest = discordRequest
       ..reveal = reveal
+      ..finding = finding
       ..revealToken = revealToken;
     n.filing.addAll(filing);
     n._supersededVoice.addAll(_supersededVoice);
-    n._image = _image;
+    n._images.addAll(_images);
+    n._hiddenImages.addAll(_hiddenImages);
+    n._copies.addAll(_copies);
+    n._folderCopies.addAll(_folderCopies);
+    n.completedDownload = completedDownload;
+    n.downloads = downloads?.copy();
+    n.downloadError = downloadError;
     n.revealDiscord.addAll(revealDiscord);
     n._subscribing.addAll(_subscribing);
     n._savingCommands.addAll(_savingCommands);
     n.calendarRequests.addAll(calendarRequests);
     n.calendarDrafts.addAll(calendarDrafts);
+    n.dismissedEvents.addAll(dismissedEvents);
     n.catalogDrafts.addAll(catalogDrafts);
     n.offering.addAll(offering);
     n.browsing.addAll(browsing);
@@ -870,6 +919,7 @@ class UiState {
         channelPrefs.hiddenNotes.isNotEmpty ||
         channelPrefs.dimmed.isNotEmpty ||
         channelPrefs.variableWidth ||
+        !channelPrefs.externalMedia ||
         channelPrefs.lastChat != null)
       'channelPrefs': channelPrefs.toJson(),
     'channelError': ?channelError,
@@ -944,12 +994,22 @@ class UiState {
     final general = core.networkId != null && keep(generalChannel);
     // A withdrawn channel loses its rows and name immediately. Don't tear
     // down a pane under the keyboard or lose a local draft with it.
-    final absent = [
+    final missing = [
       for (final id in convs.keys)
         if ((isDiscord(id) && core.discordChannels?.containsKey(id) != true ||
                 isNative(id) && !listed(id)) &&
             (isOpen(id) || conv(id).hasDraft || conv(id).copies.isNotEmpty))
-          Chat(id: id, name: id, kind: 'channel'),
+          id,
+    ]..sort();
+    final absent = [
+      for (final (i, id) in missing.indexed)
+        Chat(
+          id: id,
+          name: missing.length == 1
+              ? 'Unavailable channel'
+              : 'Unavailable channel ${i + 1}',
+          kind: 'channel',
+        ),
     ];
     // A private pane can exist before either person has sent a message.
     // Once history arrives, use the same account and the same composer.
@@ -1076,46 +1136,59 @@ class UiState {
     final endpoint = _activeAccounts[account];
     final name = endpoint == null
         ? networkAccountName(account)
-        : networkName(endpoint) == null
-        ? account.substring(0, 8)
         : memberName(endpoint);
     return Chat(id: id, name: '@$name', kind: 'dm', encrypted: true);
   }
 
   // Compute disambiguators once per directory, not once per message.
-  Map<String, NetworkName>? _nameHints;
-  final _nameCodes = <String, String>{};
-  final _accountEndpoints = <String, String>{};
+  Snapshot? _nameView;
+  Map<(String, String), String> _nameCodes = const {};
+  Map<String, String> _accountEndpoints = const {};
+  String _person(String id) =>
+      core.networkMembers?[id] ?? core.networkNames[id]?.account ?? id;
 
   void _indexNames() {
-    if (!identical(_nameHints, core.networkNames)) {
-      _nameHints = core.networkNames;
-      _nameCodes.clear();
-      _accountEndpoints.clear();
+    if (!identical(_nameView, core)) {
+      _nameView = core;
+      // Copies can share the index until the next snapshot. Keep each
+      // alias separate: two devices on one account may have different
+      // namesakes, or only one may have a name at all.
+      _nameCodes = {};
+      _accountEndpoints = {};
       final groups = <String, Set<String>>{};
-      for (final MapEntry(key: id, value: hint) in core.networkNames.entries) {
-        (groups[hint.collisionKey] ??= {}).add(hint.account ?? id);
-        if (hint.account case final account?
-            when hint.localLabel != null ||
-                !_accountEndpoints.containsKey(account)) {
-          _accountEndpoints[account] = id;
-        }
+      final devices = <String, List<String>>{};
+      for (final id in {
+        ...core.networkNames.keys,
+        ...?core.networkMembers?.keys,
+        ...core.routes.keys,
+        for (final row in core.postRows)
+          if (!row.outgoing &&
+              row.gap == null &&
+              row.discord == null &&
+              isEndpointId(row.author))
+            row.author,
+      }) {
+        final hint = core.networkNames[id];
+        final person = _person(id);
+        (groups[hint?.collisionKey ?? ''] ??= {}).add(person);
+        (devices[person] ??= []).add(id);
+      }
+      for (final MapEntry(key: account, value: ids) in devices.entries) {
+        _accountEndpoints[account] = memberEndpoint(ids..sort());
       }
       for (final MapEntry(key: name, value: ids) in groups.entries) {
         if (ids.length == 1 &&
             name != 'you' &&
+            name != 'this device' &&
+            name != 'other device' &&
+            name != 'unnamed member' &&
             name != 'your other device' &&
             name != 'unknown' &&
-            !RegExp(r'^[a-f0-9]{8,64}$').hasMatch(name)) {
+            !_hexLabel.hasMatch(name)) {
           continue;
         }
-        var length = 8;
-        while (ids.map((id) => id.substring(0, length)).toSet().length <
-            ids.length) {
-          length++;
-        }
-        for (final id in ids) {
-          _nameCodes[id] = id.substring(0, length);
+        for (final (i, id) in (ids.toList()..sort()).indexed) {
+          _nameCodes[(name, id)] = '#${i + 1}';
         }
       }
     }
@@ -1123,15 +1196,16 @@ class UiState {
 
   String networkAccountName(String account) {
     _indexNames();
-    final endpoint = _accountEndpoints[account];
-    return endpoint == null ? account.substring(0, 8) : memberName(endpoint);
+    final endpoint = _activeAccounts[account] ?? _accountEndpoints[account];
+    return endpoint == null ? 'Unnamed member' : memberName(endpoint);
   }
 
   String? networkCode(String endpoint) {
     _indexNames();
-    final id = core.networkNames[endpoint]?.account ?? endpoint;
-    return _nameCodes[id] ??
-        (networkName(endpoint) == null ? id.substring(0, 8) : null);
+    return _nameCodes[(
+      core.networkNames[endpoint]?.collisionKey ?? '',
+      _person(endpoint),
+    )];
   }
 
   /// Isolate a name from surrounding punctuation in notices and excerpts.
@@ -1143,7 +1217,14 @@ class UiState {
       if (!isEndpointId(author)) return 'Unknown';
       final name = networkName(author);
       final code = networkCode(author);
-      if (name == null) return code!;
+      if (name == null) {
+        if (author == core.localEndpoint) return 'This device';
+        if (core.localEndpoint case final local?
+            when _person(local) == _person(author)) {
+          return 'Other device';
+        }
+        return code == null ? 'Unnamed member' : 'Unnamed member $code';
+      }
       return '\u2068$name\u2069${code == null ? '' : ' · $code'}';
     }
     final names = dms;
@@ -1153,7 +1234,7 @@ class UiState {
         names.single.name.length > 1) {
       return names.single.name.substring(1);
     }
-    return author.length == 64 ? author.substring(0, 8) : author;
+    return isEndpointId(author) ? 'Unnamed member' : author;
   }
 
   Chat? chat(String id) {
@@ -1175,6 +1256,11 @@ class UiState {
   /// directory: a draft for a missing channel cannot make it a destination.
   String? get initialNetworkChat {
     if (core.networkId == null) return null;
+    if (initialPane case final chat?) return chat;
+    if (core.paneLayout != null &&
+        (core.discordPreparing || core.checkingBlocks)) {
+      return null;
+    }
     final last = channelPrefs.lastChat;
     if (last != null && listed(last)) return last;
     // An invitation must never opt the person into public Safe mode.
@@ -1291,6 +1377,33 @@ class UiState {
             (core.networkId == null || !note.unavailable);
   }
 
+  /// Network editor entries are display labels, not author identities.
+  /// The peer can supply the same name twice or an eight-digit ID prefix.
+  List<String> networkEditorLabels(List<String> editors) {
+    final labels = [
+      for (final entry in editors)
+        if (isEndpointId(entry))
+          memberName(entry)
+        else if (!validAccountName(entry) || _hexLabel.hasMatch(entry))
+          'Unnamed member'
+        else
+          entry,
+    ];
+    final groups = <String, List<int>>{};
+    for (final (i, name) in labels.indexed) {
+      (groups[foldName(name)] ??= []).add(i);
+    }
+    for (final indices in groups.values) {
+      if (indices.length == 1) continue;
+      for (final (n, i) in indices.indexed) {
+        labels[i] = '\u2068${labels[i]}\u2069 · #${n + 1}';
+      }
+    }
+    return labels;
+  }
+
+  static final _hexLabel = RegExp(r'^[a-f0-9]{8,64}$', caseSensitive: false);
+
   String documentLabel(Doc doc) {
     if (core.networkId == null || doc.id == 'notes') return doc.title;
     final others = documents.where(
@@ -1300,11 +1413,10 @@ class UiState {
           (d.successor == null) == (doc.successor == null),
     );
     if (others.isEmpty) return doc.title;
-    var end = 'note-'.length + 4;
-    while (others.any((d) => d.id.startsWith(doc.id.substring(0, end)))) {
-      end++;
-    }
-    return '${doc.title} (${doc.id.substring('note-'.length, end)})';
+    final preceding = others.where(
+      (d) => d.id == 'notes' || d.id.compareTo(doc.id) < 0,
+    );
+    return '${doc.title} (${preceding.length + 1})';
   }
 
   /// What an item showing [key] is called.
@@ -1319,7 +1431,14 @@ class UiState {
   /// Isolate peer-supplied titles when combining them with local text.
   /// Keep other labels verbatim, including desktop accessibility names.
   String labelName(String id, [String? title]) {
-    final text = title ?? name(id) ?? id;
+    final text =
+        title ??
+        name(id) ??
+        (isDirect(id)
+            ? 'Unnamed member'
+            : isDiscord(id) || isNative(id)
+            ? 'Unavailable channel'
+            : id);
     return isDiscord(id) || isNative(id)
         ? '\u2068${text.replaceAll(_titleControls, '\uFFFD')}\u2069'
         : text;
@@ -1445,8 +1564,9 @@ class UiState {
   /// shows.
   List<Col> columnsFor(int fit) {
     final sp = activeSpace;
-    final first = _first(sp, fit);
-    return sp.columns.sublist(first, min(sp.columns.length, first + fit));
+    final count = sp.capacity(fit);
+    final first = _first(sp, count);
+    return sp.columns.sublist(first, min(sp.columns.length, first + count));
   }
 
   /// The items on screen in a window [fit] columns wide and [lines]
@@ -1487,6 +1607,7 @@ class UiState {
   /// frame before Flutter exposes its focus action.
   bool canComposeIfVisible(String id) =>
       dialog == null &&
+      finding == null &&
       jump == null &&
       !drawerOpen &&
       !(core.notesPaused && notes.containsKey(id)) &&
@@ -1501,9 +1622,13 @@ class UiState {
       isNative(id);
 
   bool canShare(String id) =>
-      !core.textOnly && !_allowsPlainText(id) && !isDiscord(id);
+      !core.recoveryHold &&
+      !core.textOnly &&
+      !_allowsPlainText(id) &&
+      !isDiscord(id);
 
   bool canSendText(String id) =>
+      !core.recoveryHold &&
       (core.networkReadOnly == null ||
           id == safeChannel.id && core.networkSafeSend) &&
       (isDirect(id) ? canMessage(id.substring(1)) : listed(id)) &&
@@ -1521,11 +1646,12 @@ class UiState {
   }
 
   bool canSubmitIfVisible(String id) {
-    if (!canComposeIfVisible(id)) return false;
+    if (core.recoveryHold || !canComposeIfVisible(id)) return false;
     // Navigation, help and errors are local even when posting is paused.
     // The command handler checks posting permissions before releasing text.
     if (hasCommand(id)) return true;
-    return canPostDraft(id);
+    // First the person says what the text is; see [Conv.sentAs].
+    return conv(id).sentAs == null && canPostDraft(id);
   }
 
   bool canPostDraft(String id) {
@@ -1632,6 +1758,23 @@ class UiState {
       if (r.chat == id) r,
   ];
 
+  // An opaque client ID may have exactly the same spelling as an event ID.
+  LogPosition positionOf(Row row) {
+    final event = core.networkId == null ? null : row.eventId;
+    return (event: event != null, id: event ?? row.id);
+  }
+
+  Iterable<Row> messageMatches(String query, {String? chat}) {
+    final q = query.trim().toLowerCase();
+    return core.rows.reversed.where(
+      (r) =>
+          (chat == null || r.chat == chat) &&
+          r.gap == null &&
+          r.file == null &&
+          (q.isEmpty || r.text.toLowerCase().contains(q)),
+    );
+  }
+
   Row? row(String chat, String id) {
     for (final r in core.rows) {
       if (r.chat == chat && r.id == id && r.gap == null) return r;
@@ -1646,6 +1789,7 @@ class UiState {
     if (!canSendText(post.chat) || replyPause(post.chat, post.copy) != null) {
       return false;
     }
+    if (core.answersActions) return true;
     if (!post.retry) return !_hasPostId(post.chat, post.id);
     return core.matchPost(post.chat, post.copy).retryable;
   }
@@ -1661,7 +1805,7 @@ class UiState {
   /// core says, by its own id or else by the card being `outgoing`,
   /// and never a guess from names: a paired peer names both sides by
   /// ids of 64 hex digits, and this device is then [me].  The other is
-  /// called what its conversation is, or else by the start of its id.
+  /// called what its conversation is, or else left unnamed.
   String fileParty(FileRow f, String who, {String me = 'You'}) {
     final local = core.localEndpoint ?? (f.outgoing ? f.sender : f.recipient);
     if (who == local) return me;
@@ -1679,7 +1823,7 @@ class UiState {
         names.single.name.length > 1) {
       return names.single.name.substring(1);
     }
-    return shortEndpoint(who);
+    return unnamedParty(who);
   }
 
   /// The card of the file with that key, if the core lists it.
@@ -1741,6 +1885,9 @@ class UiState {
           filesOf(chat).isNotEmpty ||
           core.networkId == null && catalogIn(chat));
 
+  Iterable<FileRow> get searchableFiles =>
+      core.sharedFiles.where((f) => _fileChat(f.chat));
+
   bool canTransferIn(String chat) => core.networkId == null
       ? canShare(chat)
       : _fileChat(chat) && !core.textOnly && core.networkReadOnly == null;
@@ -1766,12 +1913,14 @@ class UiState {
   );
 
   ({int seq, String? hex})? imageFor(FileRow f) {
-    final image = _image;
-    if (image == null || !_sameImage(image.card, f)) return null;
+    final image = _images[f.id];
+    if (image == null || !_sameFile(image.card, f)) return null;
     return (seq: image.seq, hex: image.hex);
   }
 
-  static bool _sameImage(FileRow a, FileRow b) =>
+  bool get imageSlotFree => _images.length < 8;
+  bool imageHidden(FileRow file) => _hiddenImages.contains(file.id);
+  static bool _sameFile(FileRow a, FileRow b) =>
       a.sameKey(b.chat, b.sender, b.id) &&
       a.blob.id == b.blob.id &&
       a.blob.size == b.blob.size;
@@ -1960,7 +2109,9 @@ class UiState {
   // Each network event identifies just one position per snapshot. Share
   // the lookup across visible excerpts, drafts and reaction chips.
   List<Row>? _indexedRows;
-  Map<String, Row> _events = const {};
+  Map<(String, String), Row> _events = const {};
+
+  Row? messageRow(String chat, String msg) => _message(chat, msg);
 
   Row? _message(String chat, String msg) {
     if (core.networkId == null) return row(chat, msg);
@@ -1968,11 +2119,11 @@ class UiState {
       _indexedRows = core.rows;
       _events = {
         for (final r in core.rows)
-          if (r.gap == null) ?r.eventId: r,
+          if (r.gap == null)
+            if (r.eventId case final event?) (r.chat, event): r,
       };
     }
-    final event = _events[msg];
-    return event?.chat == chat ? event : null;
+    return _events[(chat, msg)];
   }
 
   bool _generalPost(Row row) =>
@@ -1980,7 +2131,7 @@ class UiState {
       row.gap == null &&
       row.status != 'rejected' &&
       (row.file != null || row.text.trim().isNotEmpty) &&
-      isEndpointId(row.eventId ?? '');
+      isMessageId(row.eventId ?? '');
 
   /// Look up excerpts in the current log, independent of write access.
   Row? replyTarget(String chat, String? msg) {
@@ -2029,17 +2180,27 @@ class UiState {
   }
 
   /// Peers can queue reactions offline, but not on a rejected post.
+  /// Whether the person may edit or delete this message.
+  bool canChange(Row row) =>
+      coreStopped == null &&
+      core.changesPosts &&
+      row.outgoing &&
+      row.status != 'rejected' &&
+      isMessageId(row.eventId ?? '') &&
+      visible(row.chat) &&
+      canSendText(row.chat);
+
   bool canReact(Row row) {
     if (row.gap != null || coreStopped != null || core.textOnly) return false;
     if (core.networkId != null) {
       final event = row.eventId;
-      return row.chat == generalChannel.id &&
+      return (row.chat == generalChannel.id || core.reactsEverywhere) &&
           core.reactions == true &&
           canSendText(row.chat) &&
           visible(row.chat) &&
           row.status != 'rejected' &&
           event != null &&
-          isEndpointId(event);
+          isMessageId(event);
     }
     return canShare(row.chat) &&
         (core.simulated ||
@@ -2057,8 +2218,15 @@ class UiState {
             (r.status == 'unconfirmed' || r.status == 'rejected'),
       );
 
+  // A temporary focus while the saved destination is being checked
+  // must not acknowledge anything on the person's behalf.
   bool _reading(String id) =>
-      windowFocused && dialog == null && !drawerOpen && activeChat == id;
+      windowFocused &&
+      dialog == null &&
+      !drawerOpen &&
+      activeChat == id &&
+      (_restoring?.keepFocus != null ||
+          !(_restoring?.waiting.contains(core.paneLayout?.focus) ?? false));
 
   /// W10: only reading at the end clears the unread count.
   bool readable(String id) {
@@ -2111,12 +2279,30 @@ class UiState {
   };
 
   List<Chat> _matches(PickerDialog d) {
+    if (d.filter != PickerFilter.all &&
+        d.filter != PickerFilter.channels &&
+        d.filter != PickerFilter.people) {
+      return const [];
+    }
     final q = d.query.trim().toLowerCase();
     final folded = foldName(q);
     final exact = <Chat>[];
     final partial = <Chat>[];
     final aliases = <Chat>[];
-    for (final c in sidebarOrder) {
+    final candidates = sidebarOrder;
+    if (d.filter != PickerFilter.channels && core.directMessages) {
+      final existing = candidates.map((c) => c.id).toSet();
+      for (final account in _activeAccounts.keys) {
+        if (canMessage(account) && !existing.contains('@$account')) {
+          candidates.add(_directChat('@$account'));
+        }
+      }
+    }
+    for (final c in candidates) {
+      if (d.filter == PickerFilter.people && !c.isDm ||
+          d.filter == PickerFilter.channels && c.isDm) {
+        continue;
+      }
       if (d.beside && c.id == activeChat) continue;
       if (_exactMatch(c, q)) {
         exact.add(c);
@@ -2191,6 +2377,7 @@ String? deliveryLabel(Row row) {
     }
   }
   return switch (row.status) {
+    'checking' => null, // A verified window has no delivery evidence.
     'queued' => 'Queued on this device',
     'sending' => row.attempt > 1 ? 'Retrying…' : 'Sending…',
     'unconfirmed' => 'No confirmation',
@@ -2247,6 +2434,11 @@ class ReviewDrafts extends UiEvent {
   const ReviewDrafts();
 }
 
+class CopyRecovered extends UiEvent {
+  const CopyRecovered(this.row);
+  final RecoveredText row;
+}
+
 class OpenNetworkSetup extends UiEvent {
   const OpenNetworkSetup({this.alerts = false});
   final bool alerts;
@@ -2257,10 +2449,18 @@ class RecognizeSignIn extends UiEvent {
   final String grant;
 }
 
-class RemoveSignIn extends UiEvent {
-  const RemoveSignIn(this.grant, this.tip);
-  final String grant;
-  final String tip;
+class DismissHomeNotice extends UiEvent {
+  const DismissHomeNotice(this.database);
+  final String database;
+}
+
+class DiscardRecovered extends UiEvent {
+  const DiscardRecovered(this.review);
+  final String review;
+}
+
+class ManageDevices extends UiEvent {
+  const ManageDevices();
 }
 
 class OpenNewNote extends UiEvent {
@@ -2335,6 +2535,10 @@ class Escape extends UiEvent {
   const Escape();
 }
 
+class OpenSettings extends UiEvent {
+  const OpenSettings();
+}
+
 class OpenOverview extends UiEvent {
   const OpenOverview();
 }
@@ -2346,13 +2550,30 @@ class OverviewChoose extends UiEvent {
 }
 
 class OpenPicker extends UiEvent {
-  const OpenPicker({this.beside = false});
+  const OpenPicker({this.beside = false, this.filter = PickerFilter.all});
+  final PickerFilter filter;
   final bool beside;
 }
 
 class PickerQuery extends UiEvent {
-  const PickerQuery(this.query);
+  const PickerQuery(this.query, {this.filter});
   final String query;
+  final PickerFilter? filter;
+}
+
+typedef LogPosition = ({bool event, String id});
+
+class FindInChat extends UiEvent {
+  const FindInChat(
+    this.chat, {
+    this.query = '',
+    this.target,
+    this.beside = false,
+  });
+  final String chat;
+  final String query;
+  final LogPosition? target;
+  final bool beside;
 }
 
 /// Chooses [chat] in the picker, or its first match when null (Enter).
@@ -2393,6 +2614,11 @@ class ToggleChannelOption extends ChannelInput {
   /// The choice offered when the menu opened, even if the initial load
   /// finishes before the person chooses it.
   final bool? target;
+}
+
+class SetExternalMedia extends ChannelInput {
+  const SetExternalMedia(super.scope, this.enabled);
+  final bool enabled;
 }
 
 class SetChatFont extends ChannelInput {
@@ -2519,8 +2745,14 @@ class ShowFileImage extends UiEvent {
 }
 
 class HideFileImage extends UiEvent {
-  const HideFileImage(this.seq);
+  const HideFileImage(this.seq, {this.remember = true});
   final int seq;
+  final bool remember;
+}
+
+class ShowSavedFolder extends UiEvent {
+  const ShowSavedFolder(this.card);
+  final FileRow card;
 }
 
 /// Opens the list of the files shared in [chat].
@@ -2717,22 +2949,58 @@ Step step(
   }
   if (calendarTime != null) s.agenda?.time = calendarTime;
   _apply(s, event, wiring);
+  if (state._restoring case final restore?) {
+    if (event is LayoutEvent ||
+        event is Navigate ||
+        s.dialog != null ||
+        state.activeChat != s.activeChat ||
+        state.core.layoutDatabase != s.core.layoutDatabase) {
+      s._restoring = null;
+    } else if (event is ComposerEvent) {
+      // A draft or Send chooses the current pane, not a different
+      // layout. Keep its siblings and never move focus when they arrive.
+      s._restoring = (waiting: restore.waiting, keepFocus: s.activeChat);
+    } else if (event is CoreSnapshot &&
+        (restore.waiting.any(s.listed) ||
+            !s.core.discordPreparing && !s.core.checkingBlocks)) {
+      _restorePanes(s, keepFocus: restore.keepFocus);
+    }
+  }
   _settle(s);
+  if (s.finding?.chat != s.activeChat ||
+      s.dialog != null ||
+      s.drawerOpen ||
+      event is FocusItem ||
+      event is SelectChat ||
+      event is Reply ||
+      event is JumpToLatest) {
+    s.finding = null;
+  }
   if (s.activeChat != state.activeChat) s.convs[state.activeChat]?._endRecall();
   if (s.coreStopped == null &&
       (s.core.discordChannels != null || state.core.discordChannels != null)) {
     final before = state._discordPanes;
     final after = s._discordPanes;
-    if (after.length != before.length || !before.containsAll(after)) {
+    if (after.length != before.length ||
+        after.indexed.any((entry) => before[entry.$1] != entry.$2)) {
       s._subscribing.add(s.nextSeq);
-      _send(s, effects, Command.discordChannels(after.toList()));
+      _send(s, effects, Command.discordChannels(after));
     }
   }
   _settleLibrary(state, s, effects);
   _settleFolders(state, s);
+  _advanceFolderBatch(state, s, effects);
+  _downloads(s, event, wiring);
   if (s.voiceReview?.action case final action?
       when !s.canPerformVoice(action)) {
     s.voiceReview = null;
+  }
+  if (s.micHold case final hold?) {
+    if (!s.windowFocused || event is Escape) {
+      _releaseMic(s, hold, effects);
+    } else if (!hold.current(s) || s.control(VoiceOp.mute) == null) {
+      s.micHold = null;
+    }
   }
   // The path typed for a file to share is dropped with its dialog, and
   // the dialog goes with the chat it was for and with the core.
@@ -3036,6 +3304,7 @@ void _installView(UiState s, Snapshot snap) {
     if (s.dialog is CalendarDialog) s.dialog = null;
     s.agenda = null;
     s.calendarDrafts.clear();
+    s.dismissedEvents.clear();
     s.calendarRequests.clear();
     s.catalogDrafts.clear();
     s.catalogNotice = null;
@@ -3048,6 +3317,11 @@ void _installView(UiState s, Snapshot snap) {
   s.calendarDrafts.removeWhere(
     (_, form) => !snap.chats.any((c) => c.id == form.chat),
   );
+  if (s.dismissedEvents.isNotEmpty && snap.calendarUsable) {
+    s.dismissedEvents.retainAll({
+      for (final row in snap.calendar!) row.bannerKey,
+    });
+  }
   s.catalogDrafts.removeWhere(
     (chat, _) => !snap.chats.any((c) => c.id == chat),
   );
@@ -3166,6 +3440,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   final libraryReply = _libraryReply(s, snap, late: late);
   if (!late) {
     if (changedProfile) {
+      s.previewEpoch++;
       s.channelPrefs = const ChannelPreferences();
       s.channelError = null;
     }
@@ -3191,29 +3466,45 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
     _checkBlockReview(s);
   }
   final voiceReply = _voiceSnapshot(s, snap, effects, late: late);
-  // Withdrawal retires even a request whose reply hasn't arrived.
-  // A returning post must wait for a new explicit Show image.
-  if (s._image case final image?) {
+  // Retire withdrawn requests before accepting a reply. A returning card
+  // needs fresh verification, even if its digest did not change.
+  for (final image in s._images.values.toList()) {
     final card = image.card;
-    final current = s.file((chat: card.chat, sender: card.sender, id: card.id));
+    final current = s._media.files[card.id];
     if (current == null ||
-        !UiState._sameImage(card, current) ||
+        !UiState._sameFile(card, current) ||
         !s.canPreviewImage(current)) {
-      s._image = null;
+      s._images.remove(card.id);
     } else if (seq == image.seq && image.hex == null) {
-      s._image = late || snap.error != null || snap.fileError != null
-          ? null
-          : (
-              seq: image.seq,
-              card: card,
-              hex: preview?.length == card.blob.size * 2 ? preview : '',
-            );
+      if (late || snap.error != null || snap.fileError != null) {
+        s._images.remove(card.id);
+        s._hiddenImages.add(card.id);
+      } else {
+        s._images[card.id] = (
+          seq: image.seq,
+          card: card,
+          hex: preview?.length == card.blob.size * 2 ? preview : '',
+        );
+      }
     }
   }
+  if (s._copies.isNotEmpty) {
+    final cards = {for (final f in s.searchableFiles) keyOf(f): f};
+    s._copies.removeWhere((key, saved) {
+      final card = saved.file.folder ? s.folderFile(key) : cards[key];
+      return changedProfile || card == null || s.savedPath(card) == null;
+    });
+  }
+  if (s.completedDownload?.file case final key?
+      when !s._copies.containsKey(key)) {
+    s.completedDownload = null;
+  }
+  s._folderCopies.removeWhere(
+    (key, _) => s.liveFolder(key.$1)?.revision != key.$2,
+  );
   // An unsolicited push can overtake the directory reply. Settle this
   // receipt even then, without replacing the newer directory or losing
   // commands accepted while the request was outstanding.
-  if (seq != null && s._removingSignIn == seq) s._removingSignIn = null;
   if (seq != null && s._commandRequest == seq) {
     s._commandRequest = null;
     if (snap.error == null) {
@@ -3263,7 +3554,11 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   if (folderReply) {
     s.folderSeq = null;
     final refusal = _folderRefusal(snap);
-    if (s.dialog is FolderDialog && s.hasFolders(s.activeChat ?? '')) {
+    if (s.folderBatch?.sent == seq && (refusal != null || late)) {
+      s.folderBatch = null;
+    }
+    if ((s.dialog is FolderDialog || s.dialog is SettingsDialog) &&
+        s.hasFolders(s.folderChat ?? '')) {
       s.folderError = refusal;
     } else if (refusal != null) {
       s.lastError = refusal;
@@ -3455,6 +3750,17 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       }
       return;
     }
+    if (s.dialog case PostDialog d when d.sent == seq) {
+      if (snap.alreadySent == null) {
+        s.dialog = error == null ? null : d._refused(error);
+        return;
+      }
+      // An earlier text of this edit was saved. If the person has seen
+      // it, saving goes on as a new edit; if not, they see it now.
+      s.dialog = d._next();
+      _postEvent(s, const SavePost(), effects);
+      return;
+    }
     if (s.creation case _Creating d when d.sent == seq) {
       final created = snap.createdChannel;
       if (snap.error == null && created != null && s.listed(created)) {
@@ -3480,6 +3786,12 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       return;
     }
     if (s.previewing.remove(seq) || noted) return;
+    // An automatic image read must not clear an unrelated send error.
+    // Failed images already fall back to the ordinary file card.
+    if (s.filing[seq]?.op == 'preview') {
+      s.filing.remove(seq);
+      return;
+    }
   }
   // A watch probe neither raises nor clears a chat or file error.
   if (watchNotice || libraryReply || folderReply || voiceReply) return;
@@ -3505,6 +3817,8 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       limit: snap.networkId == null ? snap.fileMaxBytes : null,
     );
   }
+  // The composer asks about it.
+  if (snap.alreadySent != null && s.pending.containsKey(seq)) message = null;
   if (snap.error == 'catalog_handoff_failed') {
     message = catalogErrorText(snap.error!);
   }
@@ -3543,7 +3857,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
     s.folderError = snap.error == null ? null : s.lastError;
   }
   // The dialog that asked for a copy is still open: a copy saved closes
-  // it, and is opened from the path it has, which nothing else keeps;
+  // it, and is opened from the path it has;
   // a refusal is said in it, over the path as it was typed.
   if (s.dialog case FileExportDialog(
     :final file,
@@ -3556,6 +3870,15 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       s.dialog = null;
       // That copy, and nothing the answer names, is opened.
       if (open && !snap.simulated) effects.add(OpenFile(path));
+      final card = s.file(file);
+      if (!snap.simulated &&
+          snap.networkId != null &&
+          !late &&
+          snap.fileError == null &&
+          card != null &&
+          s.folderRevision(card) == folderRevision) {
+        s._copies[file] = (file: card, revision: folderRevision, path: path);
+      }
     } else {
       s.dialog = FileExportDialog(
         file,
@@ -3586,7 +3909,9 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   // In General the same client ID may now label a different post, even
   // one with identical text in reply to a different event.
   bool matches(Row r) => r.chat == sent.chat && r.id == sent.id;
-  final seen = snap.networkId == null
+  final seen = snap.answersActions
+      ? snap.error == null
+      : snap.networkId == null
       ? row != null || late && snap.rows.any((r) => matches(r) && r.outgoing)
       : sent.retry ||
             sent.chat == generalChannel.id ||
@@ -3596,7 +3921,10 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       : snap.rows.where(matches).singleOrNull?.outgoing == true;
   if (snap.error != null || !seen) {
     _restore(s, sent, ambiguous: snap.error == null);
+    final c = s.convs[sent.chat];
+    if (c?.composer.postId == sent.id) c?.sentAs = snap.alreadySent;
   } else if (s.canShare(sent.chat) &&
+      s.channelPrefs.externalMedia &&
       !snap.textOnly &&
       sent.previewEpoch == s.previewEpoch &&
       row != null &&
@@ -3645,6 +3973,16 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
   switch (event) {
     case VoiceEvent():
       _voiceEvent(s, event, effects);
+    case HoldMic(:final action):
+      if (s.windowFocused &&
+          s.micHold == null &&
+          action.op == VoiceOp.unmute &&
+          s.canPerformVoice(action)) {
+        s.micHold = event;
+        _voiceEvent(s, VoiceEvent(action), effects);
+      }
+    case ReleaseMic(:final hold):
+      _releaseMic(s, hold, effects);
     case CancelVoiceStart(:final seq):
       if (s._voiceRequest case final request?
           when request.seq == seq && s.voice?.phase == VoicePhase.idle) {
@@ -3663,7 +4001,6 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.voiceError = null;
       s._voiceRequest = null;
       s._supersededVoice.clear();
-      s._removingSignIn = null;
       s._creatingNote = null;
       s._continuing = null;
       s._blockRequest = null;
@@ -3677,6 +4014,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s._saveCommands = false;
       s._commands = const [];
       s.convs[s.activeChat]?._endRecall();
+      if (s.dialog case PostDialog d) s.dialog = d._refused(reason);
       s.creation = s.dialog is NewChannelDialog
           ? _CreationRefused(s.creation.name, reason)
           : const _Naming();
@@ -3693,6 +4031,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s._renaming = null;
       s.catalogUnconfirmed = null;
       s.folderSeq = null;
+      s.folderBatch = null;
       for (final sent in s.pending.values) {
         _restore(s, sent, ambiguous: true);
       }
@@ -3704,7 +4043,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.revealDiscord.clear();
       s._subscribing.clear();
       s.filing.clear();
-      s._image = null;
+      s._images.clear();
+      s._hiddenImages.clear();
+      s._copies.clear();
+      s._folderCopies.clear();
+      s.completedDownload = null;
+      s.downloads = null;
       // Nothing that waited for an answer will have one.
       s.calendarRequests.clear();
       s.offering.clear();
@@ -3719,31 +4063,70 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (s.dialog == null || s.dialog is NetworkSetupDialog || s.inFriends) {
         s.dialog = const DraftsDialog();
       }
+    case CopyRecovered(:final row):
+      if (s.dialog is! DraftsDialog ||
+          s.inFriends ||
+          s.coreStopped != null ||
+          row.note != null ||
+          !s.core.recoveredWork.contains(row) ||
+          !(s.listed(row.chat) ||
+              s.isDirect(row.chat) && s.canMessage(row.chat.substring(1)))) {
+        return;
+      }
+      _select(s, row.chat, beside: false);
+      if (s.activeChat != row.chat) return;
+      final c = s.conv(row.chat);
+      c._endRecall();
+      if (c.hasDraft || c.composer.tail.isNotEmpty) c.copies.add(c.composer);
+      final end = row.text.length;
+      c.composer = (
+        draft: _unsentDraft((
+          text: row.text,
+          quote: null,
+          base: end,
+          extent: end,
+        )),
+        legacyQuote: false,
+        postId: null,
+        tail: [],
+        rename: null,
+      );
+      s.dialog = null;
+    case DiscardRecovered(:final review):
+      if (s.dialog is DraftsDialog &&
+          !s.inFriends &&
+          s.coreStopped == null &&
+          s.core.recoveryReview == review) {
+        _send(s, effects, Command.discardRecovered(review));
+      }
+    case DismissHomeNotice(:final database):
+      if (s.dialog == null &&
+          !s.drawerOpen &&
+          s.core.homeNoticeDatabase == database) {
+        _send(s, effects, Command.dismissHomeNotice(database));
+      }
     case RecognizeSignIn(:final grant):
       if (s.dialog == null &&
-          !s.removingSignIn &&
           !s.drawerOpen &&
           s.core.signInNotice?.grant == grant) {
         _send(s, effects, Command.recognizeSignIn(grant));
       }
-    case RemoveSignIn(:final grant, :final tip):
-      final notice = s.core.signInNotice;
-      if (s.dialog == null &&
-          !s.drawerOpen &&
-          s.jump == null &&
-          !s.removingSignIn &&
-          s.coreStopped == null &&
-          notice?.grant == grant &&
-          notice?.removeAt == tip) {
-        s._removingSignIn = s.nextSeq;
-        _send(s, effects, Command.removeSignIn(grant, tip));
+    case ManageDevices():
+      if (s.core.networkId != null &&
+          (s.dialog is NetworkSetupDialog ||
+              s.dialog == null && !s.drawerOpen && s.jump == null)) {
+        s.dialog = null;
+        effects.add(LaunchLink(deviceManagementPage));
       }
     case OpenNetworkSetup(:final alerts):
-      if (s.dialog == null &&
+      if ((s.dialog == null || s.dialog is SettingsDialog && !alerts) &&
           s.core.networkId != null &&
           (!alerts || s.core.networkReplacement != null && !s.drawerOpen)) {
         s.drawerOpen = false;
-        s.dialog = NetworkSetupDialog(alerts: alerts);
+        s.dialog = NetworkSetupDialog(
+          alerts: alerts,
+          fromSettings: s.dialog is SettingsDialog,
+        );
       }
     case SubmitWithheld(:final seq):
       final sent = s.pending.remove(seq);
@@ -3833,7 +4216,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         _note(s, key, CoreDoc(doc), w);
         if (s.coreStopped != null) _note(s, key, const Stopped(), w);
       }
-      if (s.dialog is DraftsDialog) s.dialog = null;
+      if (s.dialog is DraftsDialog || s.dialog is PickerDialog) s.dialog = null;
       _select(s, key, beside: beside);
     case NoteInput(:final key, :final event):
       if (s.core.notesPaused) return;
@@ -3849,10 +4232,15 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case LayoutEvent():
       _layoutEvent(s, event);
+    case PostEvent():
+      _postEvent(s, event, effects);
     case ComposerEvent():
       _composerEvent(s, event, effects);
     case Escape():
-      if (s.jump != null) {
+      if (s.micHold != null) return;
+      if (s.voiceReview != null) {
+        s.voiceReview = null;
+      } else if (s.jump != null) {
         s.jump = null;
       } else if (s.dialog case MembersDialog d when d.review != null) {
         if (s.savingBlocks) return;
@@ -3862,10 +4250,14 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       } else if (s.dialog case CatalogDialog d) {
         if (d.sent != null && s.coreStopped == null) s.catalogWaiting = d;
         s.dialog = null;
+      } else if (s.dialog case PostDialog d) {
+        _closePost(s, d);
       } else if (s.dialog != null) {
         s.dialog = null;
       } else if (s.drawerOpen) {
         s.drawerOpen = false;
+      } else if (s.finding != null) {
+        s.finding = null;
       } else if (s.notes[s.activeChat] case NotesSync(
         unavailable: true,
         :final chat,
@@ -3880,17 +4272,36 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       } else {
         s.convs[s.activeChat]?.quote = null;
       }
+    case OpenDownloads():
+      if (s.dialog is SettingsDialog &&
+          s.canSetDownloads &&
+          s.folderSeq == null &&
+          s.folderBatch == null) {
+        s.dialog = FolderDialog(
+          FolderPanel.downloads,
+          fromSettings: true,
+          path: s.core.folders!.destination ?? '',
+        );
+      }
+    case OpenSettings():
+      if (s.dialog == null || s.dialog!.fromSettings) {
+        s.drawerOpen = false;
+        s.dialog = const SettingsDialog();
+      }
     case OpenOverview():
       if (s.dialog == null && s.activeItem != null) {
         s.dialog = const OverviewDialog();
       }
     case OpenCouriers():
-      if (s.dialog == null &&
+      if ((s.dialog == null || s.dialog is SettingsDialog) &&
           s.core.hasStorageSettings &&
           s.coreStopped == null) {
         s.drawerOpen = false;
         s.courierError = null;
-        s.dialog = CourierDialog(s.memberScope);
+        s.dialog = CourierDialog(
+          s.memberScope,
+          fromSettings: s.dialog is SettingsDialog,
+        );
       }
     case CourierChange():
       _changeCouriers(s, effects, event);
@@ -3956,18 +4367,27 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         s.drawerOpen = false;
         s.dialog = null;
       }
-    case OpenPicker(:final beside):
+    case OpenPicker(:final beside, :final filter):
       if (s.dialog == null && (s.activeItem != null || s.chats.isNotEmpty)) {
-        s.dialog = PickerDialog(beside: beside);
+        s.dialog = PickerDialog(
+          beside: beside,
+          filter: filter,
+          query: filter == PickerFilter.messages ? s.finding?.query ?? '' : '',
+        );
       }
-    case PickerQuery(:final query):
+    case PickerQuery(:final query, :final filter):
       final d = s.dialog;
       if (d is PickerDialog) {
-        final next = PickerDialog(query: query, beside: d.beside);
+        final next = PickerDialog(
+          query: query,
+          beside: d.beside,
+          filter: filter ?? d.filter,
+        );
         s.dialog = s.core.networkId == null
             ? next
             : PickerDialog(
                 query: query,
+                filter: next.filter,
                 beside: d.beside,
                 target: s._pickerTarget(next, s._matches(next)),
               );
@@ -3982,6 +4402,28 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (target == null) return;
       s.dialog = null;
       _select(s, target, beside: d.beside || beside);
+    case FindInChat(:final chat, :final query, :final target, :final beside):
+      if (s.chat(chat) == null) return;
+      final matches = s.messageMatches(query, chat: chat);
+      final hit =
+          target ??
+          (query.trim().isEmpty ? null : matches.map(s.positionOf).firstOrNull);
+      if (target != null && !matches.any((r) => s.positionOf(r) == target)) {
+        return;
+      }
+      if (s.dialog is PickerDialog && target != null) {
+        s.dialog = null;
+        _select(s, chat, beside: beside);
+        if (beside) _focus(s, chat);
+      }
+      if (s.dialog != null || s.activeChat != chat || s.drawerOpen) return;
+      if (hit != null && s.finding?.target != hit) {
+        s.conv(chat)
+          ..atEnd = false
+          ..restoreAnchor = null
+          ..catchUp = null;
+      }
+      s.finding = (chat: chat, query: query, target: hit);
     case OpenAccount():
       if (s.dialog == null) {
         s.drawerOpen = false;
@@ -3998,6 +4440,11 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.dialog ??= LinkDialog(url);
     case ToggleMore():
       s.moreExpanded = !s.moreExpanded;
+    case SetExternalMedia(:final scope, :final enabled):
+      if (scope == s.channelScope && enabled != s.channelPrefs.externalMedia) {
+        s.channelPrefs = s.channelPrefs.copyWith(externalMedia: enabled);
+        s.previewEpoch++;
+      }
     case SetChatFont(:final scope, :final variableWidth):
       if (scope == s.channelScope &&
           variableWidth != s.channelPrefs.variableWidth) {
@@ -4018,7 +4465,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case ChannelPreferencesReceived(:final scope, :final choices, :final error):
       if (!s.baseline || scope != s.channelScope) return;
-      if (choices != null) s.channelPrefs = choices;
+      if (choices != null) {
+        if (s.channelPrefs.externalMedia != choices.externalMedia) {
+          s.previewEpoch++;
+        }
+        s.channelPrefs = choices;
+      }
       s.channelError = error;
     case JumpStart():
       if (s.dialog != null) return;
@@ -4045,6 +4497,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (c == null) return;
       c.atEnd = atEnd;
       c.scroll = offset;
+      c.restoreAnchor = null;
+      c.catchUp = null;
     case Displayed(:final row):
       final eventId = row.eventId;
       if (eventId == null || !s.shouldReportDisplay(row)) return;
@@ -4055,6 +4509,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       _send(s, effects, Command.displayed(row.chat, eventId));
     case JumpToLatest(:final chat):
       if (!_focus(s, chat)) return;
+      s.convs[chat]?.restoreAnchor = null;
+      s.convs[chat]?.catchUp = null;
       if (s.discordHistory?.newer != null) {
         _browseDiscord(s, effects, DiscordDirection.latest);
       } else {
@@ -4107,16 +4563,81 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       final key = (chat: card.chat, sender: card.sender, id: card.id);
       final current = s.file(key);
       if (current == null ||
-          !UiState._sameImage(card, current) ||
+          !UiState._sameFile(card, current) ||
           !s.canPreviewImage(current) ||
+          !s.imageSlotFree ||
+          s._images.containsKey(card.id) ||
           s.diskBusy ||
           s.fileBusy(current)) {
         return;
       }
-      s._image = (seq: s.nextSeq, card: current, hex: null);
+      s._hiddenImages.remove(card.id);
+      s._images[card.id] = (seq: s.nextSeq, card: current, hex: null);
       _askFile(s, effects, key, 'preview');
-    case HideFileImage(:final seq):
-      if (s._image?.seq == seq) s._image = null;
+    case HideFileImage(:final seq, :final remember):
+      s._images.removeWhere((id, image) {
+        if (image.seq != seq) return false;
+        if (remember) s._hiddenImages.add(id);
+        return true;
+      });
+    case DownloadFiles(:final files):
+      final listed = {for (final f in s.searchableFiles) keyOf(f): f};
+      if (s.downloads != null ||
+          files.isEmpty ||
+          files.map(keyOf).toSet().length != files.length ||
+          files.any(
+            (file) =>
+                file.chat != files.first.chat ||
+                !s.canDownload(file) ||
+                listed[keyOf(file)] != file,
+          )) {
+        return;
+      }
+      s.downloadError = null;
+      s.completedDownload = null;
+      s.downloads = DownloadQueue(event, s.core.folders?.destination);
+    case DownloadReady(:final request, :final path):
+      final queue = s.downloads;
+      if (queue == null || queue.preparing != request) return;
+      if (path == null) {
+        s.downloads = null;
+        s.lastError = s.downloadError =
+            'Cannot use the Downloads folder. Try Save as…';
+      } else {
+        queue.path = path;
+        queue.preparing = null;
+      }
+    case CancelDownloads():
+      break;
+    case FinishDownload(:final receipt, :final reveal):
+      if (s.completedDownload != receipt) return;
+      if (reveal) effects.add(OpenFile(receipt.directory));
+      s.completedDownload = null;
+    case OpenFolderCopy(:final dialog, :final entry, :final reveal):
+      final view = s.core.folders;
+      final share = dialog.target;
+      if (s.dialog != dialog ||
+          view == null ||
+          share == null ||
+          !s.hasFolders(s.folderChat ?? '') ||
+          s.liveFolder(share.sender) != share ||
+          dialog.pageIn(view)?.entries.contains(entry) != true) {
+        return;
+      }
+      if (s.folderCopy(share, entry) case final path?) {
+        effects.add(OpenFile(reveal ? _parent(path) : path));
+      }
+    case ShowSavedFolder(:final card):
+      final current = s.file(keyOf(card));
+      final path = s.savedPath(card);
+      if (current != null &&
+          UiState._sameFile(card, current) &&
+          path != null &&
+          (s.dialog == null ||
+              s.dialog is FilesDialog ||
+              s.dialog is FolderDialog)) {
+        effects.add(OpenFile(_parent(path)));
+      }
     case FileAct(:final file, :final op):
       final f = s.file(file);
       // Only what the card's controls allow, and one thing at a time.
@@ -4132,6 +4653,10 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           !s.fileActionAllowed(file.chat, op) ||
           s.fileBusy(f) ||
           s.coreStopped != null) {
+        return;
+      }
+      if (op == 'open' && s.savedPath(f) != null) {
+        effects.add(OpenFile(s.savedPath(f)!));
         return;
       }
       // A real core has a file to save, and is asked where. To open
@@ -4150,6 +4675,10 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         return;
       }
       _askFile(s, effects, file, op, path: op == 'export' ? 'demo' : null);
+    case DismissEvent(:final row):
+      if (s.hasCalendar(row.chat) && s.core.calendar?.contains(row) == true) {
+        s.dismissedEvents.add(row.bannerKey);
+      }
     case ShowCalendar(:final chat, :final time):
       if (s.dialog == null && s.hasCalendar(chat)) {
         s.dialog = CalendarDialog(chat);
@@ -4194,6 +4723,15 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
       _sendCalendar(s, effects, action);
     case ShowFiles(:final chat, :final first):
+      if (s.dialog is PickerDialog &&
+          first != null &&
+          first.chat == chat &&
+          s.file(first) != null &&
+          s._fileChat(chat) &&
+          s.chat(chat) != null) {
+        s.dialog = null;
+        _select(s, chat, beside: false);
+      }
       if (s.dialog == null && s.chat(chat) != null && s._fileChat(chat)) {
         s.dialog = FilesDialog(chat, first: first);
       }

@@ -18,10 +18,29 @@ Reserve the `iroh-relay` service name for systemd's dynamic user.
 
 ## Private inputs
 
-Use ansible-core 2.20+ with PyNaCl in the controller's Python environment
-(`guix shell ansible-core python-pynacl`).
-Supply a trusted `iroh-relay` **1.7.0** executable built with `server`,
-runnable on the controller and both hosts. Pin its independently verified
+Use ansible-core 2.20+ (`guix shell ansible-core`).
+Supply the patched `iroh-relay` **1.7.0-lalia** executable, runnable
+on the controller and both hosts. The CLI suffix distinguishes the
+local HTTP access policy from stock; the server reports `1.7.0` on
+`/healthz`. Build from a clean directory outside the checkout using
+the published crate, its Cargo.lock and the files here. Set `RELAY`
+to this directory and `CRATE` to the absolute path of the
+`iroh-relay-1.7.0.crate` archive. With its dependencies cached:
+
+```sh
+set -eu
+printf '%s  %s\n' 36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa "$CRATE" > SHA256SUMS
+sha256sum --check SHA256SUMS
+tar -xf "$CRATE"
+cd iroh-relay-1.7.0
+patch --fuzz=0 -p1 < "$RELAY/iroh-relay-1.7.0.patch"
+cp "$RELAY/access.rs" src/
+cargo test --frozen --features server --bin iroh-relay -- access::tests
+cargo build --frozen --release --features server --bin iroh-relay
+target/release/iroh-relay --version
+```
+
+Pin the resulting executable's independently verified
 binary SHA-256, not the crate checksum. Keep a mode-0600 YAML inventory
 outside the checkout; use existing SSH configuration and sudo access.
 Replace every placeholder:
@@ -35,15 +54,15 @@ relays:
     relay_binary: "/absolute/path/to/iroh-relay"
     relay_sha256: "<64 lowercase hex digits>"
     relay_qad: true
-    relay_allowlist:
-      - "<public endpoint ID of a current member device>"
+    relay_http_token: "<64 random lowercase hex digits>"
 ```
 
-List every authorized **public Iroh endpoint ID**, including both ends
-of each relayed connection. Use distinct, quoted 64-character lowercase
-hex IDs verified against current membership. The controller rejects an
-absent/empty list, malformed IDs and invalid Ed25519 points. Never supply
-client private keys, passwords or tokens.
+Generate one independent 32-byte random bearer for the two relays. Keep
+its lowercase hex encoding in the private inventory. Configure the
+[Worker](../../cloudflare/README.md) with `RELAY_TOKEN_SHA256`, the lowercase
+SHA-256 of those 64 ASCII characters without a newline. Only the digest
+goes into the Worker build or unit. Systemd reads the bearer from a
+root-only environment file. Never use a client key or account token.
 
 ## Optional fair queuing on rebuild
 
@@ -102,19 +121,25 @@ Systemd passes the chain and key as read-only credentials to Iroh's
 `Manual` TLS mode. Monitor certificate expiry and renewal failures on
 both hosts; check `certbot renew --dry-run` after setup.
 
-The allowlist gates authenticated relay connections at handshake time.
-It does not track membership, restrict peers by network or conversation,
-protect public HTTP probes or QAD, or prevent direct connections. Clients
-must support relay v3 and use the configured HTTPS hostname. On removal or
-rotation, update **all** affected device IDs and rerun promptly on **both**
-hosts. A failed run can leave old permissions active; verify both restarts.
-To revoke everyone, stop and disable both services; an empty list aborts
-installation and does not shut down an existing relay.
+Each new authenticated relay v3 connection checks
+`https://auth.wilk.dev/relay-auth` once, with a two-second deadline.
+The Worker echoes the endpoint in `X-Lalia-Endpoint` on a registration
+decision. A live denial evicts that endpoint. Without a valid decision
+(including a timeout, 5xx or edge challenge), require a positive decision from the past seven days
+on this host. Fallback does not renew it. The cache holds public IDs and
+timestamps in the service's private `/var/lib/iroh-relay/confirmed.json`;
+never distribute it between hosts. A device revoked during an outage may
+still reach a relay until its next live decision or expiry.
+Registration or removal needs no inventory refresh.
+Rotation requires updating the Worker
+digest and both relays; expect a denial interval. An existing link is
+not rechecked. Peer membership checks apply separately to direct and
+relayed traffic. HTTP probes and QAD remain public.
 
 Check `systemctl status iroh-relay`, `journalctl -u iroh-relay` and `ss -lntu`
 on each host (metrics only on `127.0.0.1:9090`). Verify trusted HTTPS at
 `https://<hostname>/healthz` for each published address family, then test
-an allowed relay-only connection and rejection of an unlisted endpoint.
+an allowed relay-only connection and rejection of an unregistered endpoint.
 An active unit or a successful health check alone does not prove admission.
 From a controller with outbound UDP and HTTPS, run the following from
 the repository root to verify QAD and explicit rejection at both hosts:

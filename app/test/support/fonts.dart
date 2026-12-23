@@ -1,9 +1,36 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:ui' show ImageByteFormat;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/ui/private_fonts.dart';
 import 'package:yaml/yaml.dart';
+
+/// Set LALIA_FONT_PACK to a pack from `tool/private-fonts.py pack` to run
+/// a test the way the private build looks.
+final String? fontPack = Platform.environment['LALIA_FONT_PACK'];
+
+/// Registers the private faces as the app does. Call it before anything
+/// reads a style of `Lalia`. Does nothing without a pack.
+Future<void> loadPackedFonts() async {
+  if (fontPack case final path?) {
+    await loadPrivateFonts(bundle: OnePack(File(path).readAsBytesSync()));
+  }
+}
+
+/// The assets of a build whose font pack is [pack], or that has none.
+class OnePack extends CachingAssetBundle {
+  OnePack(this.pack);
+
+  final Uint8List? pack;
+
+  @override
+  Future<ByteData> load(String key) async => key == privatePack && pack != null
+      ? ByteData.sublistView(pack!)
+      : throw FlutterError('No asset $key');
+}
 
 /// The font files `pubspec.yaml` bundles, by the family it gives them.
 final Map<String, List<String>> bundledFonts = switch (loadYaml(
@@ -94,4 +121,37 @@ Set<String> undrawable(WidgetTester tester) {
     }
   }
   return missing;
+}
+
+final String? _pictures = Platform.environment['LALIA_PICTURES'];
+
+/// A test draws text in a font of plain boxes until the real ones are here.
+Future<void> loadFontsForPictures() async {
+  if (_pictures == null) return;
+  final icons =
+      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/'
+      'material_fonts/MaterialIcons-Regular.otf';
+  for (final MapEntry(key: family, value: files) in {
+    ...bundledFonts,
+    'MaterialIcons': [icons],
+  }.entries) {
+    final loader = FontLoader(family);
+    for (final f in files) {
+      loader.addFont(
+        File(f).readAsBytes().then((bytes) => bytes.buffer.asByteData()),
+      );
+    }
+    await loader.load();
+  }
+}
+
+/// Saves the window as NAME.png in the directory `LALIA_PICTURES`, if set.
+/// Only for tests in real time.
+Future<void> picture(WidgetTester tester, String name) async {
+  if (_pictures == null) return;
+  final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+  final image = await layer.toImage(layer.offset & tester.view.physicalSize);
+  final png = await image.toByteData(format: ImageByteFormat.png);
+  image.dispose();
+  await File('$_pictures/$name.png').writeAsBytes(png!.buffer.asUint8List());
 }

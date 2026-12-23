@@ -52,7 +52,8 @@ const digits = [
 ];
 const tooltips = [
   'Overview',
-  'Find a conversation',
+  'Quick switcher',
+  'Search in conversation',
   'Open beside',
   'Close',
   'Stack under',
@@ -167,6 +168,7 @@ Future<String> act(
   if (store.core case final SharedPeer peer
       when s.chat(s.activeChat ?? '') != null &&
           s.dialog == null &&
+          s.finding == null &&
           !s.drawerOpen &&
           s.jump == null &&
           tc.draw(booleans(p: 0.2))) {
@@ -218,12 +220,14 @@ Future<String> act(
       final expected = {
         for (final e in s.convs.entries) e.key: e.value.draft,
         for (final e in s.notes.entries) e.key: e.value.text,
-        if (!s.notes.containsKey(chat) ||
-            (s.docAt(chat)?.editable ?? grants.contains(chat)))
+        if (s.finding == null &&
+            (!s.notes.containsKey(chat) ||
+                (s.docAt(chat)?.editable ?? grants.contains(chat))))
           chat: typed,
       };
       tester.testTextInput.enterText(typed);
       await tester.pump();
+      if (s.finding != null) expect(store.state.finding?.query, typed);
       expect(
         {
           for (final e in store.state.convs.entries) e.key: e.value.draft,
@@ -239,6 +243,7 @@ Future<String> act(
       final submits =
           chat != null &&
           !s.notes.containsKey(chat) &&
+          s.finding == null &&
           s.dialog == null &&
           s.jump == null &&
           !s.drawerOpen &&
@@ -279,7 +284,9 @@ Future<String> act(
       return 'Escape';
     case 6:
       final key = pick(const [
-        LogicalKeyboardKey.keyK, LogicalKeyboardKey.space, //
+        LogicalKeyboardKey.keyK,
+        LogicalKeyboardKey.keyF,
+        LogicalKeyboardKey.space, //
       ]);
       await chord(tester, key, control: true);
       return 'Ctrl+${key.keyLabel}';
@@ -394,7 +401,7 @@ Future<String> act(
       return 'name space ${at + 1} "$name"';
     case 20:
       // The move menu of a column in Overview, and one of its entries.
-      final f = find.byTooltip('Move to space');
+      final f = find.byTooltip('Move column');
       if (f.evaluate().isEmpty) return 'move (absent)';
       final at = tc.draw(integers(min: 0, max: f.evaluate().length - 1));
       await tester.ensureVisible(f.at(at));
@@ -500,6 +507,7 @@ Future<String> act(
       final chat = s.activeChat;
       if (chat == null ||
           s.notes.containsKey(chat) ||
+          s.finding != null ||
           s.dialog != null ||
           s.drawerOpen ||
           s.jump != null) {
@@ -654,7 +662,7 @@ void main() {
         case SharedScreen.eventEditor:
           expect(find.text('Event saved here.'), findsOneWidget);
           await scrollToEvent(tester, find.text(title));
-          expect(find.textContaining('All day ·'), findsOneWidget);
+          expect(find.textContaining('· All day'), findsOneWidget);
           final row = state.core.calendar!.singleWhere((r) => r.mine);
           expect(row.details?.allDay, isTrue);
           expect(row.details?.title, title);
@@ -869,6 +877,7 @@ void main() {
         final arranged = tc.draw(integers(min: 0, max: 10));
         final n = tc.draw(integers(min: 0, max: 25));
         for (var i = 0; i < arranged + n; i++) {
+          final first = store.state.activeSpace.first;
           log.add(
             i < arranged
                 ? await arrange(tester, tc)
@@ -876,7 +885,11 @@ void main() {
           );
           // Twice: the first frame may itself report a size or focus.
           await tester.pump();
-          await tester.pump();
+          if (store.state.activeSpace.first != first) {
+            await tester.pump(const Duration(milliseconds: 200));
+          } else {
+            await tester.pump();
+          }
           final why = log.join('\n');
           checkInteraction(tester, store, why);
           // The active item keeps the keyboard even across an omission.
@@ -897,7 +910,18 @@ void main() {
                 reason: why,
               );
             }
-            if (store.state.notes.containsKey(chat) &&
+            if (store.state.finding != null) {
+              expect(
+                typingGoesTo(tester, chat),
+                isFalse,
+                reason: 'search\n$why',
+              );
+              expect(
+                store.state.canSubmit(chat),
+                isFalse,
+                reason: 'search\n$why',
+              );
+            } else if (store.state.notes.containsKey(chat) &&
                 composer(chat).evaluate().isEmpty) {
               // The narrow preview replaces the field and holds focus.
               final note = store.state.notes[chat]!;

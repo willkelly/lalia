@@ -11,7 +11,7 @@ chain Bob can host both viewers; Alice and Carol can also connect if
 they are neighbors and both use a shared relay with member links enabled
 (the default for either relay mode).
 Iroh relay-only links work. Parties do not traverse other chat clients.
-Watch parties use the [General permissions](history.md#implemented-general-channel) and
+Watch parties use the General permissions and
 file grants. Existing networks can add them with `network enable-watch`
 and `network enable-files` on the founder's device.
 
@@ -148,7 +148,27 @@ card cannot show the invitation.
 | Offer, creation or permission withdrawn | Stop the affected room and its pending work. Apply the existing local-only exception solely to an already verified solo player. | Retire the invitation and player controls that need network access. A returning card cannot resume a visit. |
 
 Local Hide is not withdrawal. Safe, imports, live folder entries and
-direct messages are not public Watch destinations.
+direct messages are not public Watch destinations in the pilot.
+
+### Wave 3: stream announcements and party voice
+
+Treat a watch party as a video stream announcement with synchronized
+playback controls. Bind the announcement to its host, audience, source
+and session. A future screen or game stream need not have a seekable
+source or support playback commands.
+
+| State and input | Required transition |
+| --- | --- |
+| Browse another member's shared folder → choose Watch | Resolve the exact authorized video revision and verify Bao blocks on demand. Preview the source and audience. Neither a complete download nor ownership of the folder is required. Recheck access on each read; a replacement at the same path cannot retarget the party. |
+| Preview → Join party | Start video only. Offer a separate **Join voice muted** action naming this party. Never join or announce into the channel's normal voice room. |
+| Watching → Join voice muted | Scope voice to this party session. Use the [one-call reducer](voice.md#joining-and-leaving), with explicit switching from any other call. Keep positional tracks separate by speaker. Transmit only after explicit unmute. |
+| Leave voice | Continue watching. Leaving, ending or losing the party retires its voice generation and pending join. Rehosting creates a fresh room; no inherited microphone state. |
+| Seek, change speed or switch output | Preserve pitch with librubberband, bypass at 1× and discard old buffered samples on seek. Keep the media clock and video aligned. Route the rendered samples through the [shared media bus](linux-playback.md#sharing-the-render-clock-with-a-call) for in-call mixing and echo cancellation. |
+
+Check simultaneous channel and party conversations for audience isolation,
+including late callbacks after rehosting. Test synthetic music and speech
+at each speed, 1× passthrough, accurate seeks and call handoff. Include
+librubberband in the Guix runtime, source kit and license notices.
 
 ## Paired profiles
 

@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// Colours, spacing and type from the visual reference.  The app is dark
@@ -92,33 +91,36 @@ abstract final class Lalia {
   // a font server for any character the style's own families lack, so
   // every style names what it may need.  Emoji come before the symbols,
   // which would otherwise draw a red heart in the colour of the text.
-  static const privateFonts =
-      !kIsWeb && bool.fromEnvironment('LALIA_PRIVATE_FONTS');
-  static const _sans = privateFonts ? 'Concourse' : 'Roboto';
+  /// True once private_fonts.dart has registered the private faces. It
+  /// changes at most once, before anything reads a style below.
+  static bool privateFonts = false;
+  static final _sans = privateFonts ? 'Concourse' : 'Roboto';
   // Concourse's tailed lowercase l distinguishes it from capital I.
-  static const sansFeatures = [if (privateFonts) FontFeature.enable('ss15')];
-  static const capitals = [
+  static final sansFeatures = [
+    if (privateFonts) const FontFeature.enable('ss15'),
+  ];
+  static final capitals = [
     ...sansFeatures,
     if (privateFonts) FontFeature.enable('case'),
   ];
-  static const sectionFeatures = [
+  static final sectionFeatures = [
     ...capitals,
     if (privateFonts) FontFeature.enable('c2sc'),
   ];
-  static const _sansFallback = [
+  static final _sansFallback = [
     'Noto Color Emoji',
     if (privateFonts) 'Roboto',
     'DejaVu Sans',
   ];
-  static const sans = TextStyle(
+  static final sans = TextStyle(
     fontFamily: _sans,
     fontFamilyFallback: _sansFallback,
     fontFeatures: privateFonts ? sansFeatures : null,
   );
   // ThemeData sets the family but doesn't propagate OpenType features.
   // Merge only the feature into Material's existing sizes and weights.
-  static const _alternate = TextStyle(fontFeatures: sansFeatures);
-  static const _concourse = TextTheme(
+  static final _alternate = TextStyle(fontFeatures: sansFeatures);
+  static final _concourse = TextTheme(
     displayLarge: _alternate,
     displayMedium: _alternate,
     displaySmall: _alternate,
@@ -136,24 +138,24 @@ abstract final class Lalia {
     labelSmall: _alternate,
   );
 
-  static const _fixed = privateFonts ? 'Triplicate' : 'DejaVu Sans Mono';
-  static const _fixedFallback = [
+  static final _fixed = privateFonts ? 'Triplicate' : 'DejaVu Sans Mono';
+  static final _fixedFallback = [
     'Noto Color Emoji',
     if (privateFonts) 'DejaVu Sans Mono',
     'DejaVu Sans',
   ];
-  static const mono = TextStyle(
+  static final mono = TextStyle(
     fontFamily: _fixed,
     fontFamilyFallback: _fixedFallback,
     fontFeatures: privateFonts ? [] : null,
   );
-  static const _poly = TextStyle(
+  static final _poly = TextStyle(
     fontFamily: _fixed,
     fontFamilyFallback: _fixedFallback,
     fontFeatures: [FontFeature.enable('ss01')],
   );
   // Use the OT family's Code glyphs without changing the underlying text.
-  static const code = TextStyle(
+  static final code = TextStyle(
     fontFamily: _fixed,
     fontFamilyFallback: _fixedFallback,
     fontFeatures: [
@@ -162,15 +164,15 @@ abstract final class Lalia {
       FontFeature.disable('calt'),
     ],
   );
-  static const document = TextStyle(
+  static final document = TextStyle(
     fontFamily: privateFonts ? 'Heliotrope' : 'Roboto',
     fontFamilyFallback: _sansFallback,
     fontFeatures: [if (privateFonts) FontFeature.oldstyleFigures()],
   );
-  static const documentBold = privateFonts ? FontWeight.w600 : FontWeight.bold;
+  static final documentBold = privateFonts ? FontWeight.w600 : FontWeight.bold;
 
   // Triplicate has fixed digits and raises the colon between them.
-  static const clockFeatures = [
+  static final clockFeatures = [
     if (privateFonts)
       FontFeature.enable('calt')
     else ...[
@@ -180,7 +182,7 @@ abstract final class Lalia {
   ];
   static final tabular = privateFonts
       ? sans.copyWith(
-          fontFeatures: const [
+          fontFeatures: [
             ...sansFeatures,
             FontFeature.tabularFigures(),
             FontFeature.disable('calt'),
@@ -189,7 +191,7 @@ abstract final class Lalia {
       : mono.copyWith(fontFeatures: clockFeatures);
   static final time = privateFonts
       ? sans.copyWith(
-          fontFeatures: const [
+          fontFeatures: [
             ...sansFeatures,
             FontFeature.tabularFigures(),
             FontFeature.enable('calt'),
@@ -260,6 +262,7 @@ abstract final class Lalia {
       side: BorderSide(color: divider),
       borderRadius: BorderRadius.all(Radius.circular(radius)),
     );
+    const button = RoundedRectangleBorder(borderRadius: tileCorners);
     return ThemeData(
       brightness: Brightness.dark,
       fontFamily: _sans,
@@ -273,6 +276,15 @@ abstract final class Lalia {
       hoverColor: hover,
       highlightColor: hover,
       splashColor: focus,
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(shape: button),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(shape: button, foregroundColor: text),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(shape: button, foregroundColor: textDim),
+      ),
       primaryTextTheme: privateFonts ? _concourse : null,
       textTheme: (privateFonts ? _concourse : const TextTheme()).copyWith(
         bodyMedium: sans.copyWith(fontSize: 15, height: 1.45, color: text),
@@ -291,8 +303,8 @@ abstract final class Lalia {
         fillColor: panelRaised,
         hintStyle: TextStyle(color: textFaint),
       ),
-      tooltipTheme: const TooltipThemeData(
-        decoration: ShapeDecoration(color: panelRaised, shape: outline),
+      tooltipTheme: TooltipThemeData(
+        decoration: const ShapeDecoration(color: panelRaised, shape: outline),
         // The overlay doesn't inherit the text theme of the widget below.
         textStyle: TextStyle(
           fontFamily: _sans,

@@ -1,0 +1,396 @@
+//! Reach each way an own entry can keep or miss its delivery credit. The
+//! schedule arranges the cause on purpose and reads the real saved flag on
+//! both sides of it.
+use super::*;
+use credit::{Entry, Push};
+use lalia_core::StoreFault;
+use lalia_core::sync::{Job, Record};
+use lalia_proto::sync::pair::Reason;
+use link::{Delay, Reply, Traffic};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Edge {
+    writer: usize,
+    reader: usize,
+    room: Room,
+    position: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Act {
+    LostAck(Edge),
+    /// Both readers store one hub post. This edge answers last.
+    Duplicate(Edge),
+    Rollback(Edge),
+    /// These posts wait for one Ack and cannot share a frame.
+    Large(Edge, [usize; 3]),
+    /// Damage the older or the newer of two own posts that a saved proof
+    /// covers. Optionally repair it before that proof gets its turn.
+    Damage(Edge, bool, bool),
+    /// One reader's clock is right and the other's is wrong.
+    Clocks,
+}
+
+/// A fixed block of steps must stay whole. A returning writer also needs
+/// every confirmation in that block before anything can drain.
+pub(super) fn after_blocks(changes: &[Change]) -> usize {
+    let mut from = changes
+        .iter()
+        .rposition(|c| {
+            matches!(
+                c,
+                Change::WrapCut(..)
+                    | Change::SkippedTail(_)
+                    | Change::Resume(..)
+                    | Change::RepairWrap(..)
+            )
+        })
+        .map_or(0, |i| i + 1);
+    while matches!(
+        changes.get(from),
+        Some(Change::Post(..) | Change::Confirm(..))
+    ) {
+        from += 1;
+    }
+    from
+}
+
+pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::TestCase) {
+    let mut third = changes.iter().find_map(|c| {
+        if let Change::AddPeer(_, now) = c {
+            Some(*now)
+        } else {
+            None
+        }
+    });
+    let coin = || usize::from(tc.draw(gs::booleans()));
+    // Let the reader that goes missing confirm some posts first. The Link is
+    // down before its last own post.
+    let removal = changes
+        .iter()
+        .position(|c| matches!(c, Change::RemoveWriter(..)));
+    if let Some(at) = removal.filter(|_| third.is_none()) {
+        let post = || Change::Post(0, CHANNELS[coin()]);
+        let steps = [Change::Link, post(), post(), Change::Drain, Change::Link];
+        changes.splice(at - 1..at - 1, steps);
+    }
+    // Both readers of the hub take part from here on, if there are two.
+    let joined = changes
+        .iter()
+        .position(|c| matches!(c, Change::AddPeer(..)));
+    let mut from = after_blocks(changes).max(joined.map_or(0, |at| at + 1));
+    if third.is_none() && tc.draw(gs::integers::<u8>().max_value(7)) == 7 {
+        // One good and one bad clock are too rare among the other draws. Only
+        // a few histories get this late device: with a second reader nothing
+        // tells who confirmed a post of the hub first, so the pages and Acks
+        // of the hub are only matched while it has one.
+        let (min, max) = if skewed(clocks[0], clocks[1]) {
+            (0, 300_000)
+        } else {
+            (300_001, 600_000)
+        };
+        let gap = tc.draw(gs::integers::<i64>().min_value(min).max_value(max));
+        let now = clocks[0] + if coin() == 1 { gap } else { -gap };
+        let at = tc.draw(
+            gs::integers::<usize>()
+                .min_value(from)
+                .max_value(changes.len()),
+        );
+        changes.insert(at, Change::AddPeer(coin(), now));
+        from = at + 1;
+        third = Some(now);
+    }
+    let mixed = third.is_some_and(|now| skewed(clocks[0], clocks[1]) != skewed(clocks[0], now));
+    let mut damaged = false;
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(3)) {
+        let position =
+            tc.draw(gs::integers::<usize>().max_value(lalia_proto::link::MAX_SENT_FRAME_BYTES));
+        // With two readers the hub's first credit has two possible causes.
+        let leaf = if third.is_some() { 1 + coin() } else { 1 };
+        let hub = third.is_none() && coin() == 0;
+        let edge = Edge {
+            writer: if hub { 0 } else { leaf },
+            reader: if hub { leaf } else { 0 },
+            room: CHANNELS[coin()],
+            position,
+        };
+        let act = match tc.draw(gs::integers::<u8>().max_value(6)) {
+            0 => Act::LostAck(edge),
+            1 => Act::Rollback(edge),
+            2 => {
+                let size = || tc.draw(gs::integers::<usize>().min_value(90_000).max_value(180_000));
+                Act::Large(edge, [size(), size(), size()])
+            }
+            3 | 4 if !damaged && edge.writer != 2 => {
+                damaged = true;
+                Act::Damage(edge, coin() == 0, coin() == 0)
+            }
+            5 if mixed => Act::Clocks,
+            _ if third.is_some() => Act::Duplicate(Edge {
+                writer: 0,
+                reader: leaf,
+                ..edge
+            }),
+            _ => Act::LostAck(edge),
+        };
+        let at = tc.draw(
+            gs::integers::<usize>()
+                .min_value(from)
+                .max_value(changes.len()),
+        );
+        changes.insert(at, Change::Credit(act));
+    }
+}
+
+fn skewed(a: i64, b: i64) -> bool {
+    a.abs_diff(b) > 300_000
+}
+
+pub(super) fn proof_job(node: &Node, r: Room) -> Option<Job> {
+    let jobs = node.jobs(0).unwrap();
+    jobs.into_iter()
+        .find(|j| (j.position.kind, j.position.audience) == (JobKind::Proof, Some(r.a())))
+}
+
+impl Edge {
+    fn traffic(self, h: &History) -> &Arc<Mutex<Traffic>> {
+        if self.writer.max(self.reader) == 2 {
+            &h.secondary_traffic
+        } else {
+            &h.traffic
+        }
+    }
+
+    /// Hold the reader's next Ack on its way back to the writer.
+    fn delay_ack(self, h: &History) -> Delay {
+        self.traffic(h).lock().unwrap().delay(
+            id(h.peers[self.writer].seed),
+            self.room.a(),
+            Reply::PushAck,
+            self.position,
+        )
+    }
+
+    fn row(self, h: &History, i: usize, hash: EntryHash) -> Option<Record> {
+        h.peers[i].node.record(self.room.a(), hash).unwrap()
+    }
+}
+
+impl History {
+    pub(super) async fn act(&mut self, act: Act, first: usize, t: &mut Trace, totals: &mut Totals) {
+        let up = self.connected.is_some();
+        if !up {
+            self.connect(t).await;
+        }
+        self.drain(first).await;
+        match act {
+            Act::LostAck(e) => self.lost_ack(e, t, totals).await,
+            Act::Duplicate(e) => self.duplicate(e, totals).await,
+            Act::Rollback(e) => self.rollback(e, t, totals).await,
+            Act::Large(e, sizes) => self.large(e, sizes, totals).await,
+            Act::Damage(e, older, repair) => self.damaged_proof(e, older, repair, t, totals).await,
+            Act::Clocks => {
+                for _ in 0..2 {
+                    self.disconnect(t).await;
+                    self.connect(t).await;
+                }
+            }
+        }
+        match (up, self.connected.is_some()) {
+            (true, false) => self.connect(t).await,
+            (false, true) => self.disconnect(t).await,
+            _ => {}
+        }
+    }
+
+    // The ledger names the row while it takes the Link down.
+    async fn lost_ack(&mut self, e: Edge, t: &mut Trace, totals: &mut Totals) {
+        let delay = e.delay_ack(self);
+        self.post(e.writer, e.room, totals).await;
+        let (hash, _, _) = self.last_post(e.writer, e.room);
+        delay.arrived.cancelled().await;
+        assert!(e.row(self, e.reader, hash).is_some());
+        assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+        self.disconnect(t).await;
+        assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+    }
+
+    async fn duplicate(&mut self, e: Edge, totals: &mut Totals) {
+        let a = e.room.a();
+        let readers = self.push_readers(e.writer, e.room);
+        assert_eq!(readers.len(), 2);
+        let delay = e.delay_ack(self);
+        self.post(e.writer, e.room, totals).await;
+        let (hash, _, _) = self.last_post(e.writer, e.room);
+        delay.arrived.cancelled().await;
+        let mut progress = self.peers[e.writer].node.watch_progress();
+        while !e.row(self, e.writer, hash).unwrap().delivered {
+            progress.changed().await.unwrap();
+        }
+        assert_eq!(self.peers[e.writer].node.unconfirmed(a).unwrap(), 0);
+        let &(reader, start) = readers.iter().find(|(j, _)| *j == e.reader).unwrap();
+        let entry = Entry {
+            writer: e.writer,
+            room: e.room,
+            hash,
+        };
+        let tick = self.tick(entry, true);
+        self.credit
+            .pushes
+            .insert((e.writer, e.room), Push::again(entry, reader, start));
+        let mut reads = e.traffic(self).lock().unwrap().reads.subscribe();
+        delay.release.cancel();
+        while self.credit.pushes.contains_key(&(e.writer, e.room)) {
+            reads.changed().await.unwrap();
+            self.check_acks();
+        }
+        assert_eq!(self.peers[e.writer].node.unconfirmed(a).unwrap(), 0);
+        assert_eq!(self.tick(entry, true), tick);
+    }
+
+    // Jobs only run when stepped, so the receiver's next commit is the push.
+    async fn rollback(&mut self, e: Edge, t: &mut Trace, totals: &mut Totals) {
+        let (writer, reader) = (self.peers[e.writer].seed, self.peers[e.reader].seed);
+        let mut reads = e.traffic(self).lock().unwrap().reads.subscribe();
+        self.peers[e.reader]
+            .node
+            .set_store_fault(StoreFault::FailNextCommit("push rollback".into()));
+        let start = self.peers[e.writer].reader(id(reader), e.room).unwrap();
+        self.post(e.writer, e.room, totals).await;
+        let (hash, _, _) = self.last_post(e.writer, e.room);
+        let answered = || {
+            let traffic = e.traffic(self).lock().unwrap();
+            traffic.answers.iter().any(|a| {
+                a.session.audience == e.room.a() && a.acks.iter().any(|ack| ack.id == hash)
+            })
+        };
+        while self.peers[e.writer].reader(id(reader), e.room).is_some() && !answered() {
+            reads.changed().await.unwrap();
+        }
+        assert!(!answered(), "an answer followed a failed commit");
+        self.peers[e.reader].node.inspect_sync(|_, _, _, pairs| {
+            assert_eq!(
+                pairs[&(id(writer), e.room.a())].state(),
+                PairState::Idle(Reason::Local)
+            );
+        });
+        assert!(e.row(self, e.reader, hash).is_none());
+        assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+        let origin = Session {
+            peer: id(writer),
+            ..start.binding.id
+        };
+        assert!(e.traffic(self).lock().unwrap().sent(origin, hash));
+        t.observed("N", "handoff", "awaiting", "rollback", "awaiting");
+        // Nothing else is due to commit here. A new contact tries again.
+        self.disconnect(t).await;
+    }
+
+    async fn large(&mut self, e: Edge, sizes: [usize; 3], totals: &mut Totals) {
+        let delay = e.delay_ack(self);
+        self.post(e.writer, e.room, totals).await;
+        delay.arrived.cancelled().await;
+        for size in sizes {
+            let text = format!("{} {}", self.posts.len(), "x".repeat(size));
+            self.post_text(e.writer, e.room, text, totals).await;
+        }
+        delay.release.cancel();
+    }
+
+    async fn damaged_proof(
+        &mut self,
+        e: Edge,
+        older: bool,
+        repair: bool,
+        t: &mut Trace,
+        totals: &mut Totals,
+    ) {
+        let (i, a) = (e.writer, e.room.a());
+        self.disconnect(t).await;
+        let mut posts = Vec::new();
+        for n in 0..2 {
+            // The window reads the signed bytes of a post that it shows.
+            self.post_text(i, e.room, format!("proof {n}"), totals)
+                .await;
+            posts.push(self.last_post(i, e.room).0);
+        }
+        // One session saves the proof. Its own job must not run yet.
+        self.connected = Some(self.connect_edge(1, false, t).await);
+        let end = e.row(self, i, posts[1]).unwrap().sequence.unwrap();
+        let mut progress = self.peers[i].node.watch_progress();
+        let job = loop {
+            if let Some(job) = proof_job(&self.peers[i].node, e.room) {
+                break job;
+            }
+            progress.changed().await.unwrap();
+        };
+        let cut = job.proof.unwrap().cut;
+        assert!(cut >= end && job.next.is_none());
+        self.disconnect(t).await;
+        let (lost, kept) = if older {
+            (posts[0], posts[1])
+        } else {
+            (posts[1], posts[0])
+        };
+        assert!(!e.row(self, i, lost).unwrap().delivered);
+
+        let bytes = self.corrupt(i, a, lost).await;
+        assert!(
+            self.peers[i]
+                .node
+                .window::<ChatFeature>(a, None, 50)
+                .is_err()
+        );
+        let row = e.row(self, i, lost).unwrap();
+        assert_eq!((row.raw, row.sequence, row.delivered), (bytes, None, false));
+        assert!(row.damage.is_some());
+        assert!(
+            self.credit
+                .damaged
+                .replace((self.peers[i].seed, e.room))
+                .is_none()
+        );
+        if repair {
+            self.repair(e, lost, cut, t).await;
+        }
+        assert_eq!(proof_job(&self.peers[i].node, e.room), Some(job));
+        while proof_job(&self.peers[i].node, e.room).is_some() {
+            assert!(self.step(i).await);
+        }
+        // The same page credits the entry that was never damaged.
+        assert!(e.row(self, i, kept).unwrap().delivered);
+        assert!(!e.row(self, i, lost).unwrap().delivered);
+        let event = if repair {
+            "repaired"
+        } else {
+            self.repair(e, lost, cut, t).await;
+            "removedBeforePage"
+        };
+        t.observed("N", "proofId", "unconfirmed", event, "unconfirmed");
+        // A repair came from this contact. Only a later one can confirm it.
+        self.disconnect(t).await;
+    }
+
+    async fn repair(&mut self, e: Edge, lost: EntryHash, cut: i64, t: &mut Trace) {
+        self.connected = Some(self.connect_edge(1, false, t).await);
+        let p = &self.peers[e.writer];
+        let mut progress = p.node.watch_progress();
+        let row = loop {
+            let row = e.row(self, e.writer, lost).unwrap();
+            if row.damage.is_none() {
+                break row;
+            }
+            progress.changed().await.unwrap();
+        };
+        self.original(e.room, lost, &row);
+        assert!(row.sequence.unwrap() > cut && !row.delivered);
+        // Wait for the whole walk. Its equal cut adds no later proof.
+        while p.reader(id(self.peers[e.reader].seed), e.room).is_none() {
+            progress.changed().await.unwrap();
+        }
+        let start = p.reader(id(self.peers[e.reader].seed), e.room).unwrap();
+        assert_eq!(start.binding.id.peer, id(self.peers[e.reader].seed));
+        assert_eq!(row.origin, Some(start.binding.id));
+        self.credit.repair = Some((lost, start.binding.id));
+    }
+}

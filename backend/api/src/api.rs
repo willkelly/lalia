@@ -1,0 +1,1446 @@
+//! Doc 2 UI-Backend typed seam (in-process via `flutter_rust_bridge`).
+//!
+//! Exposes `next_frame`, which the app calls in a loop, and `do_` operations backed directly by `lalia-node` (`iroh` + SQLite + `lalia-proto` reducers).
+
+#[cfg(feature = "test-support")]
+mod observe;
+mod profile;
+#[cfg(feature = "test-support")]
+pub use observe::{
+    App, administer_session, cached_windows, connect_sessions, read_window, rows, session_node,
+};
+use profile::Profile;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use flutter_rust_bridge::frb;
+use lalia_node::DmError;
+use lalia_node::fido2::{Fido2Provider, ProviderError};
+use lalia_node::link_io::Route;
+use lalia_node::sync::app::{Channels, Directory, TimelineToken};
+use lalia_node::sync::{Confirmation, Node, Recovery, profile::Admin};
+use lalia_node::{
+    AudienceId, ChatCommand, ChatFeature, ChatStatus, CommandOutcome, CommandRefusal,
+    CommandRequest, DEFAULT_FIDO2_RP_ID, DeviceEnrollmentProof, DeviceId, DmRecoveryError,
+    DraftRecord, FeatureDef, FeatureLabel, ItemRef, MAX_WINDOW_PAGE_SIZE, MemberId, MessageRef,
+    NetworkId, PersonalCommand, PersonalFeature, ReactionState, RosterEffect, RosterEvent,
+    RosterState, SignedEnvelope, SigningKey, StageError, X25519Public, chat_item_key,
+    check_fido2_enroll_eligibility, decode_chat_item_key, derive_fido2_reader_device_id,
+    derive_fido2_reader_secret, derive_fido2_salt, derive_personal_replica_id, roster_step,
+};
+use lalia_node::{Change, DmBody, TrustError};
+use lalia_node::{UnreadCount, WindowReadError};
+use tokio::runtime::Runtime;
+
+use crate::view::{View, item_row};
+
+pub use crate::error::ApiError;
+
+// Rust callers match typed refusals. The app displays the reason, so the
+// bridge must send the message rather than an opaque Rust handle.
+#[frb(rust2dart(dart_type = "String", dart_code = "{}"))]
+pub fn error_message(error: ApiError) -> String {
+    error.to_string()
+}
+
+#[frb(dart2rust(dart_type = "String", dart_code = "{}"))]
+pub fn message_error(message: String) -> ApiError {
+    ApiError::Other(message)
+}
+
+fn runtime() -> &'static Runtime {
+    static RT: OnceLock<Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build lalia tokio runtime")
+    })
+}
+
+fn sessions() -> &'static Mutex<HashMap<u64, Arc<SessionRuntime>>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, Arc<SessionRuntime>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("chmod 0700 {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn os_bytes<const N: usize>() -> Result<[u8; N], String> {
+    lalia_node::os_bytes().map_err(|e| e.to_string())
+}
+
+fn parse_hex<const N: usize>(label: &str, s: &str) -> Result<[u8; N], String> {
+    hex::decode(s)
+        .map_err(|e| format!("invalid hex for {label}: {e}"))?
+        .try_into()
+        .map_err(|_| format!("{label} must be {N} bytes ({} hex chars)", N * 2))
+}
+
+fn parse_hex32(label: &str, s: &str) -> Result<[u8; 32], String> {
+    parse_hex(label, s)
+}
+
+/// The app's ID of a message is its item key.
+fn message_id(message: MessageRef) -> String {
+    hex::encode(chat_item_key(message))
+}
+
+/// Only the form that [`message_id`] writes is an ID.
+fn parse_message(id: &str) -> Result<MessageRef, String> {
+    hex::decode(id)
+        .ok()
+        .and_then(|key| decode_chat_item_key(&key))
+        .filter(|&message| message_id(message) == id)
+        .ok_or_else(|| format!("invalid message id: {id}"))
+}
+
+fn session_and_aud(
+    session_id: u64,
+    label: &str,
+    hex_id: &str,
+) -> Result<(Arc<SessionRuntime>, AudienceId), String> {
+    Ok((
+        get_session(session_id)?,
+        AudienceId::from_bytes(parse_hex32(label, hex_id)?),
+    ))
+}
+
+/// A device asking to be admitted to one network. Holds no secret.
+#[derive(Debug, Clone, minicbor::Encode, minicbor::Decode)]
+#[cbor(map)]
+pub struct JoinRequest {
+    #[n(0)]
+    pub member_id_hex: String,
+    #[n(1)]
+    pub member_name: String,
+    #[n(2)]
+    pub device_id_hex: String,
+    #[n(3)]
+    pub enc_pub_hex: String,
+    #[n(4)]
+    pub enrollment_proof_hex: String,
+}
+
+/// The network as its admin exports it. An admitted device is listed in the roster.
+#[derive(Debug, Clone, minicbor::Encode, minicbor::Decode)]
+#[cbor(map)]
+pub struct Join {
+    #[n(0)]
+    pub network_id_hex: String,
+    #[n(1)]
+    pub service_signer_hex: String,
+    #[n(2)]
+    pub default_chat_id_hex: String,
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub roster_cbor: Vec<u8>,
+}
+
+/// What a window shows: its chat, feature and item, as the app wrote them.
+type Address = (String, FeatureDto, Option<String>);
+type Parsed = (AudienceId, Option<Vec<u8>>);
+
+/// The windows that the app has open.
+/// An address that cannot be parsed fails alone and never rejects `show_windows`.
+#[frb(ignore)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ShowSpec {
+    number: u64,
+    windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, String>)>,
+}
+
+struct SessionRuntime {
+    member_id: MemberId,
+    node: Arc<Node>,
+    network_id: NetworkId,
+    service_vk: DeviceId,
+    /// Shown first while this device can read it, else the first readable channel.
+    preferred_channel: Option<AudienceId>,
+    /// Only a dev founder has a local service signing key.
+    dev_roster_signer: Option<SigningKey>,
+    closed_tx: tokio::sync::watch::Sender<bool>,
+    /// V1: Authoritative visible windows `{ chat -> size }` tagged with monotonic `show_number`.
+    show_tx: tokio::sync::watch::Sender<ShowSpec>,
+    /// What the app's one reading loop holds. Locked while a frame is read.
+    reader: Mutex<Reader>,
+    /// Counts the calls for a frame. Only the newest one is answered.
+    calls: tokio::sync::watch::Sender<u64>,
+}
+
+impl SessionRuntime {
+    fn build_channels_view(
+        &self,
+        snapshot: Channels,
+        store_error: Option<String>,
+    ) -> ChannelsViewDto {
+        let directory = &snapshot.directory;
+        let channels = snapshot
+            .list
+            .channels
+            .into_iter()
+            .map(|c| ChannelViewDto {
+                id_hex: hex::encode(c.audience_id.as_bytes()),
+                name: c.name,
+                kind: c.kind.to_owned(),
+                archived: c.archived,
+                unread_count: match c.summary.unread {
+                    UnreadCount::Known(n) => Some(u32::try_from(n).unwrap_or(u32::MAX)),
+                    UnreadCount::Unknown | UnreadCount::None => None,
+                },
+                status: c.status.into(),
+                muted: c.summary.muted,
+                dimmed: c.summary.dimmed,
+                unconfirmed: c.unconfirmed,
+                unconfirmed_at_leave: c.unconfirmed_at_leave,
+            })
+            .collect();
+        let named_device = |(a, d): (AudienceId, DeviceId)| AudienceDeviceDto {
+            audience_id_hex: hex::encode(a.as_bytes()),
+            device_hex: hex::encode(d.as_bytes()),
+            name: directory.device_name(d),
+        };
+        let pending_readers = snapshot
+            .list
+            .pending_readers
+            .into_iter()
+            .map(named_device)
+            .collect();
+        let waiting = snapshot
+            .list
+            .waiting
+            .into_iter()
+            .map(named_device)
+            .collect();
+        let network_names = directory
+            .devices()
+            .map(|(dev, mem, active)| NetworkNameDto {
+                device_hex: hex::encode(dev.as_bytes()),
+                member_id_hex: hex::encode(mem.as_bytes()),
+                display_name: directory.member_name(mem).map(str::to_owned),
+                active,
+            })
+            .collect();
+        let online = !snapshot.routes.is_empty();
+        let routes = snapshot
+            .routes
+            .into_iter()
+            .map(|(dev, path)| PeerRouteDto {
+                device_hex: hex::encode(dev.as_bytes()),
+                status: "online".to_owned(),
+                path: match path {
+                    Route::Direct => "direct",
+                    Route::Relay => "relay",
+                    Route::Unknown => "unknown",
+                }
+                .to_owned(),
+            })
+            .collect();
+        ChannelsViewDto {
+            online,
+            clock_skew_seconds: snapshot.clock_skew_seconds,
+            local_endpoint: self.node.endpoint().id().to_string(),
+            network_id_hex: hex::encode(self.network_id.as_bytes()),
+            default_chat_id_hex: self.default_chat_id_hex(directory),
+            personal_chat_id_hex: hex::encode(
+                derive_personal_replica_id(self.network_id, self.member_id).as_bytes(),
+            ),
+            channels,
+            pending_readers,
+            waiting,
+            network_names,
+            routes,
+            last_error: store_error.or(snapshot.problem),
+        }
+    }
+
+    /// The one place that names every feature.
+    fn read_window(
+        &self,
+        request: &WindowRequestDto,
+        address: &Parsed,
+    ) -> Result<WindowDto, WindowReadError> {
+        match request.feature {
+            FeatureDto::Chat => self.read::<ChatFeature>(request, address),
+            FeatureDto::Personal => self.read::<PersonalFeature>(request, address),
+        }
+    }
+
+    /// Release the writer between pages.
+    fn read<F: View>(
+        &self,
+        request: &WindowRequestDto,
+        (chat, item): &Parsed,
+    ) -> Result<WindowDto, WindowReadError> {
+        let limit = request.limit.max(1) as usize;
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut read = self.node.window_with_names::<F>(
+                *chat,
+                item.as_deref(),
+                cursor.as_ref(),
+                (limit - rows.len()).min(MAX_WINDOW_PAGE_SIZE),
+            )?;
+            if !matches!(read.page.status, ChatStatus::Ready { .. }) {
+                rows.clear();
+            }
+            let page = std::mem::take(&mut read.page.rows).into_iter().rev();
+            rows.extend(page.map(|row| item_row::<F>(row, &read, self.member_id)));
+            cursor = read.page.older_cursor;
+            if rows.len() >= limit || cursor.is_none() {
+                // The last page read is first in display order. If a post
+                // moved across the cursor, keep that later observation.
+                let mut seen = HashSet::new();
+                return Ok(WindowDto {
+                    rows: Some(
+                        rows.into_iter()
+                            .rev()
+                            .filter(|row: &ItemRowDto| seen.insert(row.id.clone()))
+                            .collect(),
+                    ),
+                    has_more: read.page.has_more,
+                    ..WindowDto::new(request, read.page.status.into())
+                });
+            }
+        }
+    }
+}
+
+impl WindowRequestDto {
+    fn parse(&self) -> Result<Parsed, String> {
+        let chat = AudienceId::from_bytes(parse_hex32("chat_id", &self.chat_id_hex)?);
+        let item = self.item.as_ref().map(hex::decode).transpose();
+        Ok((chat, item.map_err(|e| format!("invalid item: {e}"))?))
+    }
+}
+
+impl WindowDto {
+    fn new(request: &WindowRequestDto, status: StatusDto) -> Self {
+        Self {
+            chat_id_hex: request.chat_id_hex.clone(),
+            feature: request.feature,
+            item: request.item.clone(),
+            limit: request.limit,
+            status,
+            rows: None,
+            has_more: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelViewDto {
+    pub id_hex: String,
+    pub name: String,
+    pub kind: String,
+    pub archived: bool,
+    pub unread_count: Option<u32>,
+    pub status: StatusDto,
+    pub muted: bool,
+    pub dimmed: bool,
+    pub unconfirmed: u64,
+    pub unconfirmed_at_leave: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionViewDto {
+    pub emoji: String,
+    pub authors: Vec<String>,
+    pub member_endpoints: Vec<String>,
+}
+
+/// Every feature with items that the app can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FeatureDto {
+    Chat,
+    Personal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowStatusDto {
+    Shown,
+    Deleted,
+    Damaged,
+}
+
+/// Only the field of the window's feature is set, and none for a damaged row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BodyDto {
+    pub chat: Option<ChatBodyDto>,
+    pub setting: Option<SettingBodyDto>,
+}
+
+/// One item. The head means the same for every feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRowDto {
+    /// The item key in hex. A damaged row names no item: `entry:<device><event>`,
+    /// or `nr:<number>` if even that is unreadable.
+    pub id: String,
+    pub status: RowStatusDto,
+    /// Only carried. Rows arrive in order.
+    pub place: i64,
+    pub changed: i64,
+    /// The arrival number, or 0 if the row never counts as unread.
+    pub unread: i64,
+    pub author: String,
+    pub author_device_hex: String,
+    pub mine: bool,
+    /// Absent for other members and while the authenticated clock disagrees.
+    pub delivered: Option<bool>,
+    pub client_id: Option<String>,
+    /// Why the row is damaged.
+    pub reason: Option<String>,
+    pub body: BodyDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatBodyDto {
+    pub text: String,
+    pub posted_ms: i64,
+    pub edited: bool,
+    pub reply_to: Option<String>,
+    pub reactions: Vec<ReactionViewDto>,
+}
+
+/// A setting of one chat. One of the last three is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingBodyDto {
+    pub chat_id_hex: String,
+    pub muted: Option<bool>,
+    pub dimmed: Option<bool>,
+    /// The item that is read, and everything before it.
+    pub read: Option<String>,
+}
+
+/// The newest `limit` items of a feature in a chat, or only `item`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowRequestDto {
+    pub chat_id_hex: String,
+    pub feature: FeatureDto,
+    pub item: Option<String>,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateDto {
+    /// Without a row, the item is not on this device.
+    Ready,
+    /// `done` of `total` entries.
+    Preparing,
+    /// Preparing met the error in `text` and will go on.
+    Stalled,
+    NoAccess,
+    /// The address or the read failed, as `text` says.
+    Failed,
+}
+
+/// Whether a chat, or a window on it, can be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusDto {
+    pub state: StateDto,
+    pub done: u64,
+    pub total: u64,
+    pub text: Option<String>,
+}
+
+impl From<ChatStatus> for StatusDto {
+    fn from(status: ChatStatus) -> Self {
+        let (state, done, total, text) = match status {
+            ChatStatus::Ready { .. } => (StateDto::Ready, 0, 0, None),
+            ChatStatus::Denied => (StateDto::NoAccess, 0, 0, None),
+            ChatStatus::Preparing { done, total, .. } => (StateDto::Preparing, done, total, None),
+            ChatStatus::Stalled {
+                done, total, error, ..
+            } => (StateDto::Stalled, done, total, Some(error)),
+        };
+        Self {
+            state,
+            done,
+            total,
+            text,
+        }
+    }
+}
+
+/// Everything one window shows now.
+#[derive(Debug, Clone)]
+pub struct WindowDto {
+    pub chat_id_hex: String,
+    pub feature: FeatureDto,
+    pub item: Option<String>,
+    pub limit: u32,
+    pub status: StatusDto,
+    /// Absent if they are the same as in the frame before.
+    pub rows: Option<Vec<ItemRowDto>>,
+    pub has_more: bool,
+}
+
+/// Everything the app shows now. It covers every commit up to `state_rev`.
+#[derive(Debug, Clone)]
+pub struct SessionFrameDto {
+    pub number: u64,
+    pub show_number: u64,
+    pub state_rev: u64,
+    pub channels: ChannelsViewDto,
+    pub windows: Vec<WindowDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatFlagDto {
+    Muted,
+    Dimmed,
+}
+
+/// Why nothing new was saved. Only `Later` can succeed without any other change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKindDto {
+    Later,
+    NoAccess,
+    NotFound,
+    /// The action ID was used before, for the item in the answer. That is
+    /// absent if the store can no longer tell.
+    Conflict,
+    TooLarge,
+    Feature,
+    Other,
+}
+
+/// The answer to every command. An error instead says nothing about
+/// whether it was saved: send it again with the same action ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerDto {
+    pub state_rev: u64,
+    /// The key of the item that the command acted on.
+    pub item: Option<String>,
+    pub refusal: Option<RefusalKindDto>,
+    /// The detail of a refusal. Show it only for `Feature`.
+    pub reason: String,
+}
+
+/// Persisted draft returned by `do_load_draft` (`C10`).
+#[derive(Debug, Clone)]
+pub struct DraftDto {
+    pub chat_id_hex: String,
+    pub item_hex: String,
+    pub action_id: String,
+    pub text: String,
+    pub base_nr: i64,
+    pub base_fp_hex: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudienceDeviceDto {
+    pub audience_id_hex: String,
+    pub device_hex: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DmCreatedDto {
+    pub dm_id_hex: String,
+    pub reused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DmLeftDto {
+    pub record_id_hex: String,
+    pub unconfirmed_at_leave: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fido2EnrolledDto {
+    pub reader_device_hex: String,
+    pub roster_cbor: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryStatusDto {
+    NoHolder,
+    Incomplete,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryStopDto {
+    DeviceRevoked,
+    ReaderRevoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredDmDto {
+    pub dm_id_hex: String,
+    pub installed: u64,
+    pub already_present: u64,
+    pub unreadable_wrap: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DmRecoveryReportDto {
+    pub chats: Vec<RecoveredDmDto>,
+    pub installed: u64,
+    pub already_present: u64,
+    /// Number of chats with neither a new nor an existing key.
+    pub unavailable: u64,
+    pub recovery: RecoveryStatusDto,
+    /// A revoked device or reader interrupted the walk. Only an
+    /// uninterrupted Complete walk checked every chat.
+    pub stopped: Option<RecoveryStopDto>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NetworkNameDto {
+    pub device_hex: String,
+    pub member_id_hex: String,
+    pub display_name: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerRouteDto {
+    pub device_hex: String,
+    pub status: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelsViewDto {
+    pub online: bool,
+    pub clock_skew_seconds: Option<u64>,
+    pub local_endpoint: String,
+    pub network_id_hex: String,
+    pub default_chat_id_hex: String,
+    /// Holds the member's settings.
+    pub personal_chat_id_hex: String,
+    pub channels: Vec<ChannelViewDto>,
+    pub pending_readers: Vec<AudienceDeviceDto>,
+    pub waiting: Vec<AudienceDeviceDto>,
+    pub network_names: Vec<NetworkNameDto>,
+    pub routes: Vec<PeerRouteDto>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionOpenDto {
+    pub session_id: u64,
+    pub local_endpoint: String,
+    pub member_id_hex: String,
+    pub device_id_hex: String,
+    pub network_id_hex: String,
+    pub service_signer_hex: String,
+    pub default_chat_id_hex: String,
+}
+
+#[frb(sync)]
+pub fn handshake_ping(message: String) -> String {
+    format!("lalia-v2: {message}")
+}
+
+/// Reopen a profile that has joined a network. Works offline.
+pub fn open_local_session(data_dir: String, local_only: bool) -> Result<SessionOpenDto, ApiError> {
+    Profile::inspect(data_dir.into())?.reopen(local_only)
+}
+
+/// Found a network with this device as its only member.
+pub fn create_profile(
+    data_dir: String,
+    member_name: String,
+    local_only: bool,
+) -> Result<SessionOpenDto, ApiError> {
+    profile::check_name(&member_name)?;
+    Profile::inspect(data_dir.into())?.create(member_name, local_only)
+}
+
+/// Save this device's keys, then ask to be admitted to the network of `join`.
+/// A replacement device names the member it belongs to.
+pub fn prepare_join(
+    data_dir: String,
+    member_name: String,
+    existing_member_id_hex: Option<String>,
+    join: Join,
+) -> Result<JoinRequest, ApiError> {
+    profile::check_name(&member_name)?;
+    Profile::inspect(data_dir.into())?.prepare(member_name, existing_member_id_hex, &join)
+}
+
+/// Add a device to the signed roster and to every channel.
+pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError> {
+    let rt = get_session(session_id)?;
+    let proof = parse_hex::<64>("enrollment_proof", &request.enrollment_proof_hex)?;
+    let admit = Admin::Admit {
+        member: MemberId::from_bytes(parse_hex32("member_id", &request.member_id_hex)?),
+        name: (!request.member_name.trim().is_empty()).then_some(request.member_name),
+        device: DeviceId::from_bytes(parse_hex32("device_id", &request.device_id_hex)?),
+        key: X25519Public::from_bytes(parse_hex32("enc_pub", &request.enc_pub_hex)?),
+        proof: DeviceEnrollmentProof {
+            signature: proof.into(),
+        },
+    };
+    Ok(rt.join_offer(runtime().block_on(rt.administer(admit))?))
+}
+
+/// Export the exact committed signed envelope, including additive fields.
+pub fn export_join(session_id: u64) -> Result<Join, ApiError> {
+    let rt = get_session(session_id)?;
+    Ok(rt.join_offer(rt.node.export_roster()?))
+}
+
+/// Bind a prepared device to its network, or offer a joined one a newer roster.
+pub fn open_joined_session(
+    data_dir: String,
+    join: Join,
+    local_only: bool,
+) -> Result<SessionOpenDto, ApiError> {
+    Profile::inspect(data_dir.into())?.join(&join, local_only)
+}
+
+fn get_session(session_id: u64) -> Result<Arc<SessionRuntime>, String> {
+    sessions()
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| format!("unknown session {session_id}"))
+}
+
+/// What the app was given last.
+#[frb(ignore)]
+#[derive(Default)]
+struct Reader {
+    /// Of the last frame, or 0 before the first.
+    number: u64,
+    /// The show and state numbers that frame covers.
+    covers: (u64, u64),
+    windows: BTreeMap<Address, WatchedWindow>,
+}
+
+#[frb(ignore)]
+struct WatchedWindow {
+    /// From before the read, so a change during it causes another read.
+    /// A failed window has none and is always read again.
+    token: Option<TimelineToken>,
+    /// Without its rows.
+    window: WindowDto,
+    rows: Vec<ItemRowDto>,
+}
+
+impl SessionRuntime {
+    /// The newest state, if the app does not have it yet.
+    fn frame(&self, reader: &mut Reader, last_number: u64) -> Option<SessionFrameDto> {
+        let show = self.show_tx.borrow().clone();
+        // Any other number: a new program, or one that lost the last answer.
+        let taken = last_number != 0 && last_number == reader.number;
+        if taken && reader.covers == (show.number, *self.node.watch_state().borrow()) {
+            return None;
+        }
+        let chats = show.windows.values();
+        let shown: Vec<_> = chats
+            .filter_map(|(_, parsed)| Some(parsed.as_ref().ok()?.0))
+            .collect();
+        let channels = self.node.channels(&shown);
+        let mut store_error = None;
+        let mut before = std::mem::take(&mut reader.windows);
+        let mut windows = Vec::new();
+        for (address, (request, parsed)) in show.windows {
+            let token = parsed.as_ref().ok().map(|(chat, _)| channels.tokens[chat]);
+            let old = before.remove(&address);
+            let (now, same) = match old {
+                Some(old)
+                    if token.is_some()
+                        && old.token == token
+                        && old.window.limit == request.limit =>
+                {
+                    (old, true)
+                }
+                old => {
+                    let now = self.watched(&request, parsed, token, &mut store_error);
+                    let same = old.is_some_and(|old| old.rows == now.rows);
+                    (now, same)
+                }
+            };
+            windows.push(WindowDto {
+                rows: (!taken || !same).then(|| now.rows.clone()),
+                ..now.window.clone()
+            });
+            reader.windows.insert(address, now);
+        }
+        reader.number += 1;
+        reader.covers = (show.number, channels.revision);
+        Some(SessionFrameDto {
+            number: reader.number,
+            show_number: show.number,
+            state_rev: channels.revision,
+            channels: self.build_channels_view(channels, store_error),
+            windows,
+        })
+    }
+
+    fn watched(
+        &self,
+        request: &WindowRequestDto,
+        parsed: Result<Parsed, String>,
+        token: Option<TimelineToken>,
+        store_error: &mut Option<String>,
+    ) -> WatchedWindow {
+        let read = parsed.and_then(|address| {
+            self.read_window(request, &address).map_err(|e| {
+                let error = e.to_string();
+                store_error.get_or_insert_with(|| error.clone());
+                error
+            })
+        });
+        let (token, mut window) = match read {
+            Ok(read) => (token, read),
+            Err(error) => {
+                let status = StatusDto {
+                    state: StateDto::Failed,
+                    done: 0,
+                    total: 0,
+                    text: Some(error),
+                };
+                (None, WindowDto::new(request, status))
+            }
+        };
+        WatchedWindow {
+            token,
+            rows: window.rows.take().unwrap_or_default(),
+            window,
+        }
+    }
+}
+
+/// Wait until there is something newer than the frame `last_number`, 0 for
+/// none, and answer with the newest state. The answer is empty once the
+/// session has closed or a newer call has come. See the table in `app-layer.md`.
+pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFrameDto> {
+    let rt = get_session(session_id).ok()?;
+    let mut call = 0;
+    rt.calls.send_modify(|n| {
+        *n += 1;
+        call = *n;
+    });
+    // Before the first look, so that nothing is missed between the two.
+    let mut calls = rt.calls.subscribe();
+    let mut closed = rt.closed_tx.subscribe();
+    let mut show = rt.show_tx.subscribe();
+    let mut state = rt.node.watch_state();
+    loop {
+        {
+            let mut reader = rt.reader.lock().unwrap();
+            if *rt.closed_tx.borrow() || *rt.calls.borrow() != call {
+                return None;
+            }
+            let frame = AssertUnwindSafe(|| rt.frame(&mut reader, last_number));
+            match std::panic::catch_unwind(frame) {
+                Ok(Some(frame)) => return Some(frame),
+                Ok(None) => {}
+                // The next change is read from scratch. Trying again at once
+                // could panic for ever.
+                Err(_) => reader.windows.clear(),
+            }
+        }
+        let woken = tokio::select! {
+            woken = calls.changed() => woken,
+            woken = closed.changed() => woken,
+            woken = show.changed() => woken,
+            woken = state.changed() => woken,
+        };
+        woken.ok()?;
+    }
+}
+
+/// V1 / W2: Declare the session's entire set of open windows tagged with a
+/// monotonic `show_number`. Highest `show_number` wins atomically; late older calls are ignored.
+/// An address that cannot be parsed fails alone.
+pub fn show_windows(
+    session_id: u64,
+    show_number: u64,
+    windows: Vec<WindowRequestDto>,
+) -> Result<(), String> {
+    let rt = get_session(session_id)?;
+    let mut parsed = BTreeMap::new();
+    let mut first_valid_aud = None;
+    for w in windows {
+        let address = w.parse();
+        if let Ok((chat, _)) = &address {
+            first_valid_aud.get_or_insert(*chat);
+        }
+        let key = (w.chat_id_hex.clone(), w.feature, w.item.clone());
+        parsed.insert(key, (w, address));
+    }
+    let next = ShowSpec {
+        number: show_number,
+        windows: parsed,
+    };
+    rt.show_tx.send_if_modified(|cur| {
+        if next.number > cur.number {
+            // Serialize the priority with the same winning show declaration.
+            rt.node.set_priority_rebuild_chat(first_valid_aud);
+            *cur = next;
+            true
+        } else {
+            false
+        }
+    });
+    Ok(())
+}
+
+fn refusal_kind<R>(refusal: &CommandRefusal<R>) -> RefusalKindDto {
+    use CommandRefusal as C;
+    use RefusalKindDto as Kind;
+    match refusal {
+        C::NotOpenYet { .. } | C::StoreError(_) | C::Staging(StageError::EntropyUnavailable) => {
+            Kind::Later
+        }
+        C::NoAccess => Kind::NoAccess,
+        C::NotFound => Kind::NotFound,
+        C::Conflict(_) => Kind::Conflict,
+        C::RecordTooLarge(_) => Kind::TooLarge,
+        C::Feature(_) => Kind::Feature,
+        // No command of the app sends a base yet.
+        C::FromFuture { .. }
+        | C::BaseGone { .. }
+        | C::FingerprintMismatch
+        | C::StampOverflow
+        | C::Staging(_) => Kind::Other,
+    }
+}
+
+fn run<F: FeatureDef>(
+    session_id: u64,
+    chat_id_hex: &str,
+    action_id: String,
+    command: F::Command,
+) -> Result<AnswerDto, ApiError>
+where
+    F::Command: Send + 'static,
+    F::Refuse: std::fmt::Display + Send + 'static,
+{
+    let (rt, chat) = session_and_aud(session_id, "chat_id", chat_id_hex)?;
+    let target = F::command_target(&command);
+    let request = CommandRequest {
+        chat,
+        action_id,
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command,
+    };
+    let outcome = runtime()
+        .block_on(rt.node.command::<F>(request))
+        .map_err(|e| e.to_string())?;
+    let (item, refusal, reason) = match outcome {
+        CommandOutcome::Done {
+            device, event_id, ..
+        } => (
+            Some(target.saved_item(device, event_id)),
+            None,
+            String::new(),
+        ),
+        CommandOutcome::Refused(refusal) => {
+            let (kind, reason) = (refusal_kind(&refusal), refusal.to_string());
+            let item = if let CommandRefusal::Conflict(item) = refusal {
+                item
+            } else {
+                None
+            };
+            (item, Some(kind), reason)
+        }
+    };
+    Ok(AnswerDto {
+        state_rev: *rt.node.watch_state().borrow(),
+        item: item.map(hex::encode),
+        refusal,
+        reason,
+    })
+}
+
+pub fn do_send_post(
+    session_id: u64,
+    chat_id_hex: String,
+    client_msg_id: String,
+    text: String,
+    reply_to_ui_id_hex: Option<String>,
+    posted_ms: i64,
+) -> Result<AnswerDto, ApiError> {
+    let reply_to = reply_to_ui_id_hex
+        .as_deref()
+        .map(parse_message)
+        .transpose()?;
+    run::<ChatFeature>(
+        session_id,
+        &chat_id_hex,
+        client_msg_id,
+        ChatCommand::Post {
+            text,
+            reply_to,
+            posted_time_ms: posted_ms,
+            attachments: None,
+            link_preview: None,
+            mentioned_member_ids: None,
+            bridge_author: None,
+        },
+    )
+}
+
+pub fn do_edit_post(
+    session_id: u64,
+    chat_id_hex: String,
+    op_id: String,
+    target_ui_id_hex: String,
+    text: String,
+) -> Result<AnswerDto, ApiError> {
+    run::<ChatFeature>(
+        session_id,
+        &chat_id_hex,
+        op_id,
+        ChatCommand::Edit {
+            target: parse_message(&target_ui_id_hex)?,
+            text,
+            link_preview: None,
+        },
+    )
+}
+
+pub fn do_withdraw_post(
+    session_id: u64,
+    chat_id_hex: String,
+    op_id: String,
+    target_ui_id_hex: String,
+) -> Result<AnswerDto, ApiError> {
+    run::<ChatFeature>(
+        session_id,
+        &chat_id_hex,
+        op_id,
+        ChatCommand::Delete {
+            target: parse_message(&target_ui_id_hex)?,
+        },
+    )
+}
+
+pub fn do_set_reaction(
+    session_id: u64,
+    chat_id_hex: String,
+    op_id: String,
+    target_ui_id_hex: String,
+    emoji: String,
+    present: bool,
+) -> Result<AnswerDto, ApiError> {
+    let desired = if present {
+        ReactionState::Present
+    } else {
+        ReactionState::Absent
+    };
+    run::<ChatFeature>(
+        session_id,
+        &chat_id_hex,
+        op_id,
+        ChatCommand::React {
+            target: parse_message(&target_ui_id_hex)?,
+            emoji,
+            desired,
+        },
+    )
+}
+
+/// Settings of a chat live in the member's own Personal chat.
+pub fn do_mark_read(
+    session_id: u64,
+    personal_chat_id_hex: String,
+    chat_id_hex: String,
+    op_id: String,
+    target_ui_id_hex: String,
+) -> Result<AnswerDto, ApiError> {
+    let chat = AudienceId::from_bytes(parse_hex32("chat_id", &chat_id_hex)?);
+    let item = ItemRef {
+        feature: FeatureLabel::Chat,
+        item: chat_item_key(parse_message(&target_ui_id_hex)?),
+    };
+    run::<PersonalFeature>(
+        session_id,
+        &personal_chat_id_hex,
+        op_id,
+        PersonalCommand::MarkRead(chat, item),
+    )
+}
+
+pub fn do_set_flag(
+    session_id: u64,
+    personal_chat_id_hex: String,
+    chat_id_hex: String,
+    op_id: String,
+    flag: ChatFlagDto,
+    on: bool,
+) -> Result<AnswerDto, ApiError> {
+    let chat = AudienceId::from_bytes(parse_hex32("chat_id", &chat_id_hex)?);
+    let command = match flag {
+        ChatFlagDto::Muted => PersonalCommand::SetMute(chat, on),
+        ChatFlagDto::Dimmed => PersonalCommand::SetDim(chat, on),
+    };
+    run::<PersonalFeature>(session_id, &personal_chat_id_hex, op_id, command)
+}
+
+pub fn do_save_draft(
+    session_id: u64,
+    chat_id_hex: String,
+    item_hex: String,
+    action_id: String,
+    text: String,
+    base_nr: i64,
+    base_fp_hex: String,
+) -> Result<(), String> {
+    let (rt, aud) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    let item = if item_hex.is_empty() {
+        Vec::new()
+    } else {
+        hex::decode(&item_hex).map_err(|e| format!("invalid item_hex: {e}"))?
+    };
+    let base_fp = if base_fp_hex.is_empty() {
+        Vec::new()
+    } else {
+        hex::decode(&base_fp_hex).map_err(|e| format!("invalid base_fp_hex: {e}"))?
+    };
+    runtime()
+        .block_on(rt.node.save_draft(DraftRecord {
+            feature: FeatureLabel::Chat,
+            chat: aud,
+            item,
+            action_id,
+            text,
+            base_nr,
+            base_fp,
+        }))
+        .map_err(|e| e.to_string())
+}
+
+pub fn do_load_draft(
+    session_id: u64,
+    chat_id_hex: String,
+    item_hex: String,
+    action_id: String,
+) -> Result<Option<DraftDto>, String> {
+    let (rt, aud) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    let item = if item_hex.is_empty() {
+        Vec::new()
+    } else {
+        hex::decode(&item_hex).map_err(|e| format!("invalid item_hex: {e}"))?
+    };
+    let opt = rt
+        .node
+        .load_draft(FeatureLabel::Chat, aud, &item, &action_id)
+        .map_err(|e| e.to_string())?;
+    Ok(opt.map(|d| DraftDto {
+        chat_id_hex,
+        item_hex: hex::encode(&d.item),
+        action_id: d.action_id,
+        text: d.text,
+        base_nr: d.base_nr,
+        base_fp_hex: hex::encode(&d.base_fp),
+    }))
+}
+
+/// Create locally. Other participants receive the chat by Introduce.
+pub fn do_create_dm(
+    session_id: u64,
+    member_ids_hex: Vec<String>,
+) -> Result<DmCreatedDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let mut participants = vec![rt.member_id];
+    for hex_id in member_ids_hex {
+        participants.push(MemberId::from_bytes(parse_hex32("member_id", &hex_id)?));
+    }
+    participants.sort_unstable();
+    participants.dedup();
+    let body = match participants.as_slice() {
+        [] | [_] => return Err(ApiError::Dm(DmError::TooFewParticipants)),
+        &[a, b] => DmBody::direct(rt.network_id, [a, b]),
+        _ => DmBody::group(rt.network_id, participants, os_bytes()?),
+    }
+    .map_err(|e| {
+        if let TrustError::Wire(error) = e {
+            ApiError::from(error)
+        } else {
+            ApiError::Other(format!("invalid private chat: {e:?}"))
+        }
+    })?;
+    let id = body.id();
+    let change =
+        runtime()
+            .block_on(rt.node.create_dm(body))
+            .map_err(|e| match e.downcast::<DmError>() {
+                Ok(reason) => ApiError::Dm(reason),
+                Err(error) => ApiError::Other(error.to_string()),
+            })?;
+    Ok(DmCreatedDto {
+        dm_id_hex: hex::encode(id.as_bytes()),
+        reused: matches!(change, Change::Unchanged),
+    })
+}
+
+/// A group member can leave once. Use the same action on every attempt,
+/// including after a restart. Lookup of its receipt precedes access checks.
+pub fn do_leave_dm(session_id: u64, dm_id_hex: String) -> Result<DmLeftDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let dm_id = AudienceId::from_bytes(parse_hex32("dm_id", &dm_id_hex)?);
+    if dm_id.is_direct_dm_id() {
+        return Err(ApiError::Dm(DmError::DirectDmCannotBeLeft));
+    }
+    let request = lalia_node::sync::app::leave_request(dm_id, rt.member_id);
+    let receipt = runtime()
+        .block_on(rt.node.leave(dm_id, request))
+        .map_err(|e| e.to_string())?;
+    Ok(DmLeftDto {
+        record_id_hex: hex::encode(receipt.id.as_bytes()),
+        unconfirmed_at_leave: receipt.unconfirmed,
+    })
+}
+
+/// Internal provider-parameterized FIDO2 enrollment helper (F1/F2/F4/F9):
+/// - Checks device activity, roster signer availability, and non-empty
+///   PIN BEFORE touching the hardware key!
+/// - Uses a fresh random 32-byte `user_id` per enrollment so re-enrolling never overwrites an
+///   existing resident credential on the same hardware key.
+#[frb(ignore)]
+pub fn do_enroll_fido2_reader_with_provider(
+    session_id: u64,
+    rp_id: Option<String>,
+    pin: String,
+    provider: &dyn Fido2Provider,
+) -> Result<Fido2EnrolledDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let rp = rp_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FIDO2_RP_ID.to_owned());
+    check_fido2_enroll_eligibility(
+        rt.node
+            .active_principal(rt.member_id)
+            .map_err(|e| e.to_string())?,
+        rt.dev_roster_signer.is_some(),
+        !pin.is_empty(),
+    )
+    .map_err(ApiError::Enrollment)?;
+
+    runtime().block_on(rt.preflight_reader())?;
+    let user = os_bytes()?;
+    let salt = derive_fido2_salt(rt.network_id, rt.member_id);
+    let hmac_secret = provider
+        .enroll_resident_hmac_secret(&rp, &user, &salt, &pin)
+        .map_err(ApiError::Provider)?;
+    drop(pin);
+    let reader_pub =
+        derive_fido2_reader_secret(rt.network_id, rt.member_id, &hmac_secret).public_key();
+    drop(hmac_secret);
+    let reader_device = derive_fido2_reader_device_id(rt.network_id, rt.member_id, reader_pub);
+    let roster_cbor = runtime()
+        .block_on(rt.enroll_reader(reader_pub))
+        .map_err(|error| ApiError::ReaderEnrolled {
+            user,
+            reader_device,
+            reason: Box::new(error),
+        })?;
+
+    Ok(Fido2EnrolledDto {
+        reader_device_hex: hex::encode(reader_device.as_bytes()),
+        roster_cbor,
+    })
+}
+
+/// Doc 4 FIDO2 enrollment via `libfido2` (secret material NEVER crosses FRB).
+pub fn do_enroll_fido2_reader(
+    session_id: u64,
+    rp_id: Option<String>,
+    pin: String,
+) -> Result<Fido2EnrolledDto, ApiError> {
+    #[cfg(feature = "libfido2")]
+    return do_enroll_fido2_reader_with_provider(
+        session_id,
+        rp_id,
+        pin,
+        &lalia_node::fido2::LibFido2Provider,
+    );
+    #[cfg(not(feature = "libfido2"))]
+    {
+        let _ = (session_id, rp_id, pin);
+        Err(ApiError::Fido2Disabled)
+    }
+}
+
+/// Reserve the foreground run before touch. The provider waits on the
+/// calling thread, outside all locks and outside the writer.
+#[frb(ignore)]
+pub fn do_recover_dms_with_provider(
+    session_id: u64,
+    rp_id: Option<String>,
+    pin: String,
+    provider: &dyn Fido2Provider,
+) -> Result<DmRecoveryReportDto, ApiError> {
+    if pin.is_empty() {
+        return Err(ApiError::Provider(ProviderError::PinRequired));
+    }
+    let rt = get_session(session_id)?;
+    let rp = rp_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FIDO2_RP_ID.to_owned());
+    let run = rt
+        .node
+        .begin_recovery(rt.member_id, rt.closed_tx.subscribe())
+        .map_err(ApiError::Recovery)?;
+    let salt = derive_fido2_salt(rt.network_id, rt.member_id);
+    let candidates = provider
+        .assert_resident_hmac_secrets(&rp, &salt, &pin)
+        .map_err(ApiError::Provider)?;
+    drop(pin);
+    let report = runtime()
+        .block_on(run.recover(candidates))
+        .map_err(ApiError::Recovery)?;
+    let mut chats = Vec::with_capacity(report.chats.len());
+    for (id, dm) in report.chats {
+        chats.push(RecoveredDmDto {
+            dm_id_hex: hex::encode(id.as_bytes()),
+            installed: u64::try_from(dm.installed).map_err(|e| e.to_string())?,
+            already_present: u64::try_from(dm.already_present).map_err(|e| e.to_string())?,
+            unreadable_wrap: dm.unreadable_wrap,
+        });
+    }
+    Ok(DmRecoveryReportDto {
+        installed: chats.iter().map(|dm| dm.installed).sum(),
+        already_present: chats.iter().map(|dm| dm.already_present).sum(),
+        unavailable: chats
+            .iter()
+            .map(|dm| u64::from(dm.installed == 0 && dm.already_present == 0))
+            .sum(),
+        chats,
+        recovery: match report.recovery {
+            Recovery::NoHolder => RecoveryStatusDto::NoHolder,
+            Recovery::Incomplete => RecoveryStatusDto::Incomplete,
+            Recovery::Complete => RecoveryStatusDto::Complete,
+        },
+        stopped: match report.stopped {
+            None => None,
+            Some(DmRecoveryError::ReaderRevoked) => Some(RecoveryStopDto::ReaderRevoked),
+            Some(DmRecoveryError::DeviceNotActive | DmRecoveryError::NotAMemberDevice) => {
+                Some(RecoveryStopDto::DeviceRevoked)
+            }
+            Some(other) => return Err(ApiError::Recovery(other)),
+        },
+    })
+}
+
+/// Check the private chats here now. A later arrival needs another touch.
+pub fn do_recover_dms(
+    session_id: u64,
+    rp_id: Option<String>,
+    pin: String,
+) -> Result<DmRecoveryReportDto, ApiError> {
+    #[cfg(feature = "libfido2")]
+    return do_recover_dms_with_provider(
+        session_id,
+        rp_id,
+        pin,
+        &lalia_node::fido2::LibFido2Provider,
+    );
+    #[cfg(not(feature = "libfido2"))]
+    {
+        let _ = (session_id, rp_id, pin);
+        Err(ApiError::Fido2Disabled)
+    }
+}
+
+/// Confirm a waiting DM or Personal reader. The ordinary Share job supplies the wraps.
+pub fn do_confirm_reader(
+    session_id: u64,
+    audience_id_hex: String,
+    target_device_hex: String,
+) -> Result<(), ApiError> {
+    let (rt, chat) = session_and_aud(session_id, "audience_id", &audience_id_hex)?;
+    let target = DeviceId::from_bytes(parse_hex32("target_device", &target_device_hex)?);
+    match runtime()
+        .block_on(rt.node.confirm_reader(chat, target))
+        .map_err(|e| e.to_string())?
+    {
+        Confirmation::Saved | Confirmation::AlreadyReached => Ok(()),
+        Confirmation::Refused => Err(ApiError::ReaderConfirmationRefused {
+            audience: chat,
+            reader: target,
+        }),
+    }
+}
+
+/// Appends warnings and panics to the file at `path`, without any text that
+/// a person wrote (see `log.rs`).
+#[frb(sync)]
+pub fn start_log(path: String) -> Result<(), String> {
+    crate::log::start(&path).map_err(|e| e.to_string())
+}
+
+/// Wait until no other process holds a lock on the file at `path`. The app
+/// cannot wait for it by itself: a blocked thread of Dart keeps the whole
+/// process from ending, and a person must be able to close the window.
+pub fn wait_until_unlocked(path: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{FlockOperation, fcntl_lock};
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared))
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Save what was asked for and take no more. After this the process may end
+/// at any moment; [`close_session`] still says goodbye to the network.
+pub fn stop_session(session_id: u64) -> Result<(), String> {
+    let Some(rt) = sessions().lock().unwrap().get(&session_id).cloned() else {
+        return Ok(());
+    };
+    rt.closed_tx.send_replace(true);
+    drop(rt.reader.lock());
+    runtime()
+        .block_on(rt.node.stop())
+        .map_err(|e| format!("{e:#}"))
+}
+
+pub fn close_session(session_id: u64) -> Result<(), String> {
+    let Some(rt) = sessions().lock().unwrap().remove(&session_id) else {
+        return Ok(());
+    };
+    // Retain closure even when a recovery caller has obtained the session
+    // but has not yet subscribed to its close signal.
+    rt.closed_tx.send_replace(true);
+    // A frame that is being read is finished first. None begins after it.
+    drop(rt.reader.lock());
+    runtime().block_on(async {
+        if rt.node.shutdown().await.is_err() {
+            // A failed shutdown may retain the writer. Never let another
+            // session reuse this process or expose profile data in the log.
+            use std::io::Write;
+            let status = match writeln!(std::io::stderr(), "Lalia: node shutdown failed; exiting") {
+                Ok(()) => 1,
+                Err(_) => 2,
+            };
+            std::process::exit(status);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

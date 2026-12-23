@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""The public snapshot refuses private details and lets examples through."""
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+path = Path(__file__).with_name("public-snapshot.py")
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("snapshot", path)
+snapshot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(snapshot)
+
+
+def found(text, name="doc/a.md", words=()):
+    data = text if isinstance(text, bytes) else text.encode()
+    return list(snapshot.problems(name, data, words))
+
+
+class Snapshot(unittest.TestCase):
+    def test_refuses(self):
+        # Put together here, or the snapshot would refuse this file.
+        for text in ("-----BEGIN OPENSSH " + "PRIVATE KEY-----\nabc", "gh" + "p_" + "a" * 36,
+                     "to" + "ken = '" + "a1" * 16 + "'", "someone" + "@posteo.de",
+                     "ssh 192.168" + ".77.5", "100.101" + ".102.103", "/home" + "/someone/x",
+                     "C:\\Users" + "\\someone", "/mnt" + "/disk"):
+            self.assertEqual(len(found(text)), 1, text)
+
+    def test_lets_examples_through(self):
+        for text in ("192.168.1.20", "a@example.org", "/home/alice/x", "git@github.com", "token = token()"):
+            self.assertEqual(found(text), [], text)
+
+    def test_names_of_this_computer(self):
+        self.assertEqual(found("on Mybox, today", words=["mybox"]), ["line 1: the name mybox"])
+        self.assertEqual(found("", "doc/mybox.md", ["mybox"]), ["line 0: the name mybox"])
+        self.assertEqual(found("myboxes", words=["mybox"]), [])
+
+    def test_links_to_files_left_out(self):
+        text = "See [the\nplan](history.md#a), [this](files.md) and [that](https://example.org/history.md)."
+        self.assertEqual(snapshot.unlink("doc/a.md", text),
+                         "See the\nplan, [this](files.md) and [that](https://example.org/history.md).")
+
+    def test_unknown_files(self):
+        self.assertEqual(found(b"\xff\x00", "a.sqlite3"), ["an unknown binary file"])
+        self.assertIn("a font that is not known as free", found(b"x", "app/fonts/typefaces.pack"))
+
+    def test_only_notices_may_name_authors(self):
+        mail = "someone" + "@posteo.de"
+        self.assertEqual(found(mail, "tool/notice-supplements/a.txt"), [])
+
+
+unittest.main()

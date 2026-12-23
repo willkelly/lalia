@@ -404,6 +404,17 @@ void _party(String name) {
         expect(store.watch.room!.canControl, store == c);
         expect(player.pipe.count, 1);
       }
+      // The guest who controls the party can still stop just their player.
+      await _press(c, 'pause_for_me');
+      expect(c.watch.room!.status, 'paused_here');
+      expect(right.pipe.calls.last.$2['playing'], isFalse);
+      expect(c.watch.room!.controls, containsAll(['pause', 'rejoin']));
+      expect(c.watch.room!.playing, isTrue);
+      await _press(c, 'rejoin');
+      expect(right.pipe.calls.last.$2['playing'], isTrue);
+      right.say(right.pipe.align());
+      await until(c, (_) => c.watch.room?.status == 'in_sync');
+      expect(c.watch.room!.canControl, isTrue);
       await stopBob();
       for (final (store, player, _) in live) {
         await until(store, (_) => store.watch.room?.status == 'interrupted');

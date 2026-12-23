@@ -49,6 +49,7 @@ CoreSnapshot _view({
   int budget = 0,
   int? sharing,
   int? stored,
+  Map<String, Object?>? alwaysOn,
   bool partial = false,
   String? copies,
   List<Row> rows = const [],
@@ -78,6 +79,7 @@ CoreSnapshot _view({
     'error': ?error,
     'history_sharing_bytes': ?sharing,
     'history_sharing_used': ?stored,
+    'always_on': ?alwaysOn,
     if (partial) 'private_history_partial': true,
     'history_sharing_review': ?copies,
     if (couriers != null) ...{
@@ -474,6 +476,58 @@ void main() {
     );
 
     testWidgets(
+      'always-on storage shows pressure and withdraws stale coverage at $width',
+      (tester) async {
+        final wire = Wire(ReferenceMachine())..hold = true;
+        final store = await pumpApp(tester, core: wire, size: Size(width, 640));
+        void report(int rev, String state, String status) {
+          store.dispatch(
+            _view(
+              rev: rev,
+              sharing: 0,
+              stored: 0,
+              alwaysOn: {
+                'state': state,
+                'conflict': false,
+                'stores': [
+                  {
+                    'device': _third,
+                    'status': status,
+                    if (status == 'almost_full') ...{
+                      'used': 90000000,
+                      'limit': 100000000,
+                    },
+                  },
+                ],
+              },
+            ),
+          );
+        }
+
+        report(1, 'covered', 'almost_full');
+        store.dispatch(const OpenCouriers());
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Almost full · At least 90 MB of 100 MB used'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('confirmed for each eligible DM'),
+          findsOneWidget,
+        );
+        report(2, 'waiting', 'offline');
+        await tester.pumpAndSettle();
+        expect(find.textContaining('91 MB'), findsNothing);
+        expect(
+          find.textContaining('confirmed for each eligible DM'),
+          findsNothing,
+        );
+        expect(find.text('Waiting for an always-on copy'), findsOneWidget);
+        expect(find.textContaining('· Offline'), findsOneWidget);
+        expect(wire.ops('set_history_sharing'), isEmpty);
+      },
+    );
+    testWidgets(
       'turning off history sharing keeps copies until reviewed at $width',
       (tester) async {
         final wire = Wire(ReferenceMachine())..hold = true;
@@ -584,6 +638,8 @@ void main() {
         expect(store.state.conv(_general).draft, text);
         expect(wire.ops('submit'), isEmpty);
         if (width > 1000) {
+          await tester.tap(byId('settings'));
+          await tester.pumpAndSettle();
           await tester.ensureVisible(byId('courier-settings'));
           await tester.tap(byId('courier-settings'));
         } else {
@@ -605,7 +661,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('0 bytes of 16 MiB used'), findsOneWidget);
+        expect(find.text('0 B of 16 MiB used'), findsOneWidget);
         expect(store.state.core.couriersDisclosed, isFalse);
       },
     );
@@ -1051,7 +1107,7 @@ void main() {
       ]) {
         update(status);
         await tester.pumpAndSettle();
-        expect(find.text('Device 55555555 · $label'), findsOneWidget);
+        expect(find.text('Other device · $label'), findsOneWidget);
         expect(
           byId('review-recovery'),
           status == 'future' ? findsNothing : findsOneWidget,

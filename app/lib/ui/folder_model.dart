@@ -31,6 +31,15 @@ String? folderPathProblem(String path, {required bool source}) {
 }
 
 extension SharedFolders on UiState {
+  bool get canSetDownloads =>
+      core.folders?.supportsSync == true && hasFolders(generalChannel.id);
+
+  // A device-wide preference uses General even from a DM or a note.
+  String? get folderChat => switch (dialog) {
+    SettingsDialog() || FolderDialog(fromSettings: true) => generalChannel.id,
+    _ => activeChat,
+  };
+
   bool hasFolders(String id) =>
       (id == generalChannel.id ||
           core.folders?.publicChannels == true && isNative(id)) &&
@@ -103,7 +112,6 @@ extension SharedFolders on UiState {
     if (view.follows.any((f) => f.status == FolderSync.syncing)) {
       return 'Syncing folders';
     }
-    if (view.saved != null) return 'Download complete';
     return null;
   }
 
@@ -191,6 +199,7 @@ extension Removals on FolderSubscription {
 class FolderDialog extends Dialog {
   FolderDialog(
     this.panel, {
+    this.fromSettings = false,
     this.path = '',
     this.target,
     this.rebind,
@@ -202,6 +211,8 @@ class FolderDialog extends Dialog {
     this.removedOffsets = const {},
   });
   final FolderPanel panel;
+  @override
+  final bool fromSettings;
   final String path;
   final FolderShare? target;
   final FolderRebind? rebind;
@@ -269,6 +280,10 @@ class ShowFolders extends FolderEvent {
   final bool choose;
 }
 
+class OpenDownloads extends UiEvent {
+  const OpenDownloads();
+}
+
 class FolderPath extends FolderEvent {
   const FolderPath(this.path);
   final String path;
@@ -303,9 +318,150 @@ class FolderRemovedPage extends FolderEvent {
 /// Bind even an unaddressed cancel or rescan to what was on the screen.
 class FolderAct extends FolderEvent {
   const FolderAct(this.dialog, this.view, this.action);
-  final FolderDialog dialog;
+  final Dialog dialog;
   final FolderView view;
   final FolderAction action;
+}
+
+class DownloadSelection extends FolderEvent {
+  const DownloadSelection(this.dialog, this.view, this.files);
+  final FolderDialog dialog;
+  final FolderView view;
+  final List<FolderEntry> files;
+}
+
+class CancelSelection extends FolderEvent {
+  const CancelSelection();
+}
+
+/// A folder save starts with a receipt and finishes on a later snapshot.
+/// Capture the authorized entries once. Browsing another page does not
+/// change the source, revision, paths or destination of queued downloads.
+typedef FolderBatch = ({
+  String chat,
+  FolderDialog listing,
+  FolderShare share,
+  String name,
+  List<FolderEntry> files,
+  int index,
+  String? destination,
+  String? previousSave,
+  int sent,
+  bool cancelling,
+});
+
+void _advanceFolderBatch(UiState before, UiState s, List<Effect> effects) {
+  final batch = s.folderBatch;
+  if (batch == null ||
+      s.core == before.core &&
+          s.folderSeq == before.folderSeq &&
+          batch == before.folderBatch) {
+    return;
+  }
+  final view = s.core.folders;
+  final share = batch.share;
+  final page = view == null ? null : batch.listing.pageIn(view);
+  final save = view?.save;
+  if (view == null ||
+      !view.supportsSync && batch.listing.panel != FolderPanel.save ||
+      !s.hasFolders(batch.chat) ||
+      s.liveFolder(share.sender)?.revision != share.revision ||
+      view.destination != batch.destination ||
+      page != null &&
+          !batch.files.skip(batch.index).every(page.entries.contains) ||
+      save != null &&
+          (save.sender != share.sender || save.revision != share.revision) ||
+      view.problem != null) {
+    s.folderBatch = null;
+    s.lastError =
+        view?.problem ??
+        'Download stopped. Check the folder and select the files again.';
+    if (s.dialog is FolderDialog) s.folderError ??= s.lastError;
+    return;
+  }
+  if (s.folderSeq != null) return;
+  if (batch.cancelling) {
+    s.folderBatch = null;
+    if (save != null) {
+      s.folderSeq = s.nextSeq;
+      _send(s, effects, Command.folder(batch.chat, const FolderCancelSave()));
+    }
+    return;
+  }
+  if (save != null) return;
+  s.folderBatch = null;
+  final path = view.saved;
+  if (path == null ||
+      path == batch.previousSave ||
+      pathProblem(path) != null ||
+      !safeLibraryLabel(path) ||
+      batch.listing.panel == FolderPanel.save && path != batch.listing.path) {
+    s.lastError = 'Download not confirmed.';
+    if (s.dialog is FolderDialog) s.folderError = s.lastError;
+    return;
+  }
+  if (batch.files.isNotEmpty) {
+    s._folderCopies[(share.sender, share.revision, batch.files[batch.index])] =
+        path;
+  }
+  final next = batch.index + 1;
+  if (next >= batch.files.length) {
+    s.completedDownload = DownloadReceipt(path, count: next);
+    return;
+  }
+  _startFolderFile(s, effects, batch.chat, batch.listing, batch.files, next);
+}
+
+void _startFolderFile(
+  UiState s,
+  List<Effect> effects,
+  String chat,
+  FolderDialog listing,
+  List<FolderEntry> files,
+  int index,
+) {
+  final share = listing.target!;
+  final entry = files[index];
+  _startFolderSave(
+    s,
+    effects,
+    chat,
+    listing,
+    share,
+    FolderDownload(share.sender, share.revision, entry.path, file: true),
+    entry.path.split('/').last,
+    files: files,
+    index: index,
+  );
+}
+
+void _startFolderSave(
+  UiState s,
+  List<Effect> effects,
+  String chat,
+  FolderDialog listing,
+  FolderShare share,
+  FolderAction action,
+  String name, {
+  List<FolderEntry> files = const [],
+  int index = 0,
+}) {
+  s.completedDownload = null;
+  s.folderError = null;
+  s.folderBatch = (
+    chat: chat,
+    listing: listing,
+    share: share,
+    name: name,
+    files: files,
+    index: index,
+    destination: s.core.folders!.destination,
+    previousSave: s.core.folders!.saved,
+    sent: s.nextSeq,
+    cancelling: false,
+  );
+  s.folderSeq = s.nextSeq;
+  _send(s, effects, Command.folder(chat, action));
 }
 
 bool _validOffset(int offset, int total) =>
@@ -380,7 +536,33 @@ bool _currentReplacement(UiState s, FolderDialog dialog) {
 }
 
 void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
-  final chat = s.activeChat;
+  if (s.folderBatch case final batch?) {
+    if (event is CancelSelection ||
+        event is FolderAct &&
+            event.action is FolderCancelSave &&
+            event.dialog == s.dialog &&
+            event.view == s.core.folders) {
+      s.folderBatch = (
+        chat: batch.chat,
+        listing: batch.listing,
+        share: batch.share,
+        name: batch.name,
+        files: batch.files,
+        index: batch.index,
+        destination: batch.destination,
+        previousSave: batch.previousSave,
+        sent: batch.sent,
+        cancelling: true,
+      );
+      return;
+    }
+    if (event is! ShowFolders &&
+        !(event is FolderNavigate && event.panel == FolderPanel.home) &&
+        !(event is FolderAct && event.action is FolderBrowse)) {
+      return;
+    }
+  }
+  final chat = s.folderChat;
   if (chat == null || !s.hasFolders(chat) || s.folderSeq != null) {
     return;
   }
@@ -408,10 +590,44 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
     s.folderError = null;
     return;
   }
+  if (d is SettingsDialog &&
+      event is FolderAct &&
+      event.dialog == d &&
+      event.view == view &&
+      view.supportsSync &&
+      event.action is FolderReshare) {
+    final action = event.action;
+    if (action is FolderReshare && action.enabled != view.reshare) {
+      s.folderSeq = s.nextSeq;
+      s.folderError = null;
+      _send(s, effects, Command.folder(chat, action));
+    }
+    return;
+  }
   if (d is! FolderDialog) return;
+  if (d.fromSettings && event is! FolderPath && event is! FolderAct) return;
   switch (event) {
     case ShowFolders():
       return;
+    case CancelSelection():
+      return;
+    case DownloadSelection(:final dialog, view: final seen, :final files):
+      final page = d.pageIn(view);
+      if (dialog != d ||
+          seen != view ||
+          !view.supportsSync ||
+          view.save != null ||
+          view.problem != null ||
+          page == null ||
+          page.sender == s.core.localEndpoint ||
+          s.liveFolder(page.sender) != d.target ||
+          files.isEmpty ||
+          files.length > page.entries.length ||
+          files.toSet().length != files.length ||
+          files.any((e) => e.directory || !page.entries.contains(e))) {
+        return;
+      }
+      _startFolderFile(s, effects, chat, d, List.unmodifiable(files), 0);
     case FolderReviewReplacement(
       :final dialog,
       view: final seen,
@@ -467,7 +683,12 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
           !(d.panel == FolderPanel.choose && canChoose)) {
         return;
       }
-      s.dialog = FolderDialog(d.panel, path: path, target: d.target);
+      s.dialog = FolderDialog(
+        d.panel,
+        path: path,
+        target: d.target,
+        fromSettings: d.fromSettings,
+      );
     case FolderNavigate(:final dialog, :final panel):
       if (dialog != d) return;
       switch (panel) {
@@ -516,6 +737,7 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
       );
     case FolderAct(:final dialog, view: final seen, :var action):
       if (dialog != d || view != seen) return;
+      if (d.fromSettings && action is! FolderDestination) return;
       final review = view.review;
       final target = action is FolderReviewPage || action is FolderConfirm
           ? s._reviewChat
@@ -609,7 +831,29 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
               )) {
             return;
           }
-          if (action is FolderDownload && view.save != null) return;
+          if (action is FolderDownload) {
+            if (view.save != null) return;
+            if (action.file) {
+              final entry = d
+                  .pageIn(view)!
+                  .entries
+                  .singleWhere((e) => e.path == prefix);
+              _startFolderFile(s, effects, chat, d, [entry], 0);
+            } else {
+              _startFolderSave(
+                s,
+                effects,
+                chat,
+                d,
+                share,
+                action,
+                prefix.isEmpty
+                    ? share.name ?? 'Shared folder'
+                    : prefix.split('/').last,
+              );
+            }
+            return;
+          }
           if (action is FolderFollow &&
               (share.name == null || view.following(share, prefix) != null)) {
             return;
@@ -700,6 +944,16 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
             return;
           }
           s.dialog = FolderDialog(FolderPanel.home);
+          _startFolderSave(
+            s,
+            effects,
+            chat,
+            d,
+            share,
+            action,
+            path.split('/').last,
+          );
+          return;
         case FolderCancelSave():
           if (view.save == null) return;
           s.dialog = FolderDialog(FolderPanel.home);
@@ -714,15 +968,18 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
 /// a review even if no dialog is open, including on the first view.
 void _settleFolders(UiState before, UiState s) {
   final d = s.dialog;
+  if (d is SettingsDialog) return;
   if (d is! FolderDialog) {
     s.folderError = null;
     return;
   }
-  final chat = s.activeChat;
+  final chat = s.folderChat;
   if (chat == null ||
-      before.activeChat != chat ||
+      before.activeChat != s.activeChat ||
       !s.hasFolders(chat) ||
-      s.core.folders?.review != null && s._reviewChat == null) {
+      !d.fromSettings &&
+          s.core.folders?.review != null &&
+          s._reviewChat == null) {
     s.dialog = null;
     s.folderError = null;
     return;
@@ -736,7 +993,9 @@ void _settleFolders(UiState before, UiState s) {
     case FolderPanel.downloads:
       if (!view.supportsSync ||
           before.folderSeq != null && !waiting && s.folderError == null) {
-        s.dialog = FolderDialog(FolderPanel.home);
+        s.dialog = d.fromSettings
+            ? const SettingsDialog()
+            : FolderDialog(FolderPanel.home);
       }
       return;
     case FolderPanel.choose:

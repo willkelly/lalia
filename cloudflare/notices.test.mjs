@@ -84,7 +84,10 @@ function fixture(t, { zod, missingLicense = false } = {}) {
   git("add", "..");
   commit();
   write(`${output}/config.json`, "{}");
-  write(`${worker}/worker.config.json`, JSON.stringify({ env: { AUTH_BURST: authBurst }, binding: "not for publication" }));
+  write(`${worker}/worker.config.json`, JSON.stringify({
+    assets: { runWorkerFirst: true }, env: { AUTH_BURST: authBurst, SOURCE: { type: "assets" } },
+    binding: "not for publication",
+  }));
   write(`${worker}/bundle/assets/lazy.js`, "lazy");
   return { cwd, file, read, write, git, commit, node, build, run, packages, archives, env };
 }
@@ -131,7 +134,9 @@ test("deployment requires the auth burst limit and only the production hostname"
   };
   Object.assign(env, settings, { GOOGLE_CLIENT_ID: "", RESET_FROM: "", RECOVERY_SERVICE: "" });
   const config = {
+    assets: { runWorkerFirst: true },
     env: {
+      SOURCE: { type: "assets" },
       ...Object.fromEntries(Object.entries(settings).map(([key, value]) => [key, { type: "text", value }])),
       AUTH_DB: { type: "d1", name: "lalia-accounts" },
       BETTER_AUTH_SECRET: { type: "secret" }, DISCORD_CLIENT_SECRET: { type: "secret" },
@@ -231,18 +236,43 @@ test("release rejects a stale SOURCE.json digest for the anonymous download", t 
   node("check-runtime.mjs", /AssertionError .*Anonymous download differs from SOURCE\.json/, "--release");
 });
 
-test("a matching output stamp does not excuse a different embedded archive", t => {
+test("a matching output stamp does not excuse a different asset or advertised digest", t => {
   const { build, run, read, write } = fixture(t);
   build();
   run();
-  const entry = "v1/workers/default/bundle/index.js";
-  const file = `.cloudflare/output/${entry}`;
-  const changed = read(file).replace('const __LALIA_SOURCE_BASE64__ = "', '$&AAAA');
-  write(file, changed);
+  const { sourceURL } = JSON.parse(read(stamp));
+  for (const entry of ["v1/workers/default/bundle/index.js", `v1/workers/default/assets${sourceURL}`]) {
+    build();
+    const changed = "changed";
+    write(`.cloudflare/output/${entry}`, changed);
+    const metadata = JSON.parse(read(stamp));
+    metadata.outputSHA256[entry] = hash("sha256", changed);
+    write(stamp, JSON.stringify(metadata));
+    run(/Worker source asset or notices changed/, "--check");
+  }
+});
+
+test("the sole static asset is bounded and never takes precedence over the Worker", t => {
+  const { build, run, read, write, file } = fixture(t);
+  const config = `${worker}/worker.config.json`;
+  const original = JSON.parse(read(config));
+  write(config, JSON.stringify({ ...original, assets: { runWorkerFirst: false } }));
+  build();
+  run(/handle requests before its source asset/);
+  write(config, JSON.stringify(original));
+  const extra = `${worker}/assets/local.txt`;
+  write(extra, "private");
+  build();
+  run(/metadata does not cover/);
+  rmSync(file(extra));
   const metadata = JSON.parse(read(stamp));
-  metadata.outputSHA256[entry] = hash("sha256", changed);
+  const path = `v1/workers/default/assets${metadata.sourceURL}`;
+  const oversized = Buffer.alloc(25 * 1024 * 1024 + 1);
+  write(`.cloudflare/output/${path}`, oversized);
+  delete metadata.outputSHA256["v1/workers/default/assets/local.txt"];
+  metadata.outputSHA256[path] = hash("sha256", oversized);
   write(stamp, JSON.stringify(metadata));
-  run(/Embedded Worker source or notices changed/, "--check");
+  run(/25 MiB static asset limit/);
 });
 
 test("the same commit, inputs and notices produce the same archive bytes", t => {
@@ -255,7 +285,8 @@ test("the same commit, inputs and notices produce the same archive bytes", t => 
   assert.equal(hash("sha256", first), archiveSHA256);
   rmSync(archive);
   write(".env", "Other private settings");
-  write(`${worker}/worker.config.json`, '{"binding":"other build settings"}');
+  const config = `${worker}/worker.config.json`;
+  write(config, JSON.stringify({ ...JSON.parse(read(config)), binding: "other build settings" }));
   delete env.npm_config_cache;
   build();
   run();
@@ -288,6 +319,7 @@ test("recovery provenance binds the module, source list, crates, notices and exa
     packages: [{ archive, sha256: hash("sha256", "crate") }],
     noticesSHA256: hash("sha256", "licenses"),
     wasmSHA256: hash("sha256", wasm),
+    rekeySHA256: hash("sha256", wasm),
   };
   for (const [name, text] of Object.entries(inputs)) write(`../${name}`, text);
   write("recovery-entry.mjs", "export class Recovery {}");
@@ -296,7 +328,7 @@ test("recovery provenance binds the module, source list, crates, notices and exa
   env.TEST_VERIFIER = "1";
   env.LALIA_RECOVERY_WASM = file(`${dir}/lalia_core.wasm`);
   const originals = {
-    [archive]: "crate", "RUST-NOTICES.txt": "licenses", "lalia_core.wasm": wasm,
+    [archive]: "crate", "RUST-NOTICES.txt": "licenses", "lalia_core.wasm": wasm, "lalia_rekey.wasm": wasm,
     "index.json": JSON.stringify(index),
   };
   for (const [name, data] of Object.entries(originals)) write(`${dir}/${name}`, data);
@@ -320,6 +352,7 @@ test("recovery provenance binds the module, source list, crates, notices and exa
   write(`${dir}/index.json`, originals["index.json"]);
   for (const [name, bytes, error] of [
     ["lalia_core.wasm", Buffer.concat([wasm, Buffer.from([0, 1, 0])]), /exact import-free recovery verifier/],
+    ["lalia_rekey.wasm", imported, /exact import-free browser rekey module/],
     [archive, "modified", /Changed verifier input: example/],
     ["RUST-NOTICES.txt", "modified", /Changed verifier input: RUST-NOTICES/],
     ["index.json", JSON.stringify(index, null, 2), /Verifier changed since build/],

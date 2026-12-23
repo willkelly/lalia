@@ -25,7 +25,7 @@ The pinned desktop shell includes GStreamer, base, good and gst-libav. The
 runner loads individual modules from the Guix store, with a private
 registry, before GTK starts. The bundle relies on those store paths.
 Tested combinations are WebM VP8 with and without Vorbis, WebM VP9/Opus
-and Ogg Theora/Vorbis. The [Linux build](../README.md#linux-desktop)
+and Ogg Theora/Vorbis. The [Linux build](first-network.md#linux-desktop)
 requires the AVI demuxer and FFmpeg via `libgstlibav.so`. The player
 selects H.264, HEVC and MPEG-4 Part 2 video, and AAC, AC-3, E-AC-3,
 FLAC and MP3 audio from this module. CMake checks every module path;
@@ -186,7 +186,7 @@ notifications and state changes. There is no polling clock.
 ## Native check
 
 Use an absolute, disk-backed `TMPDIR` and the Guix manifests below.
-Populate the [browser caches](../README.md#browser-properties) first.
+Populate the [browser caches](first-network.md#browser-properties) first.
 The release check regenerates
 the [Safe mode vectors](vectors/safe-event.json) in memory, rejects drift
 and checks the Rust implementation against them. It also runs the Rust
@@ -207,8 +207,9 @@ drivers' final runtime paths, it hashes the installed binaries and runs:
   fail the gate.
 * The `sqlcipher` check runs `packaged_sqlcipher` against the Guix shared
   library with OpenSSL configuration, external providers and engines
-  disabled. Verify AES-256-CBC and HMAC-SHA512, reject damaged pages and
-  wrong keys, check trigram search and WAL truncation, and distinguish
+  disabled. Verify 4 KiB AES-256-CBC pages with HMAC-SHA512, reject tag
+  damage, page substitution and wrong keys, check trigram search and WAL
+  truncation, and distinguish
   independent-key export from same-key `VACUUM INTO`.
 * The `reaction-courier` check runs the otherwise ignored `network_peers`
   test `ordinary::an_older_courier_forwards_the_grant_and_opaque_reaction`.
@@ -221,7 +222,7 @@ drivers' final runtime paths, it hashes the installed binaries and runs:
   upgrade fixture, with both all-current and mixed-generation routes.
   Differential tests compare generated commands on the bundled core
   and the Dart reference machine.
-* [Frontend properties](../README.md#browser-properties) in Flutter and
+* [Frontend properties](first-network.md#browser-properties) in Flutter and
   Bombadil in headless Chromium, each with only loopback networking. The
   browser exercises the semantics-enabled web build of the same sources.
   Both headless Flutter runs require complete test reports, with no
@@ -240,7 +241,7 @@ not include historical binaries or a Git checkout.
 
 For `--check-playback`, set `LALIA_PRE_REACTION_PEER` to the absolute
 path of an executable `lalia-peer` built at `223eb809`. From a Git
-checkout containing that commit, after [populating the Cargo cache](../README.md#linux-desktop),
+checkout containing that commit, after [populating the Cargo cache](first-network.md#linux-desktop),
 build it in scratch outside the checkout and release materials:
 
 ```sh
@@ -291,6 +292,16 @@ the reader to learn the addition over a full link, refuse General,
 exchange Safe text both ways, learn a `remove-sign-in` cut, keep
 exchanging Safe text, preserve the cut and tip on disk and resume
 General on upgrade.
+
+For service-managed devices, build `LALIA_PRE_SERVICE_PEER` at
+`805e13273a491e8bb22da828406bc7ed5393a3ff` (the linked signup reader
+before `service-add`). With that path and the current `LALIA_PEER`,
+`LALIA_RECOVERY_AUTHORITY` and `LALIA_RECOVERY_WASM` exported, run
+`../tool/linux-loopback node --test --test-name-pattern='pre-service reader'
+tests/recovery-peer.mjs` from `cloudflare/`. Require independent refusal
+of an addition and a last-device removal at genesis, both at merge and
+on opening a published profile. Check the profile bytes after each refusal.
+
 Check the release relay log for three passes: `live_member_relay`,
 `asymmetric_member_relays` and `managed_member_relays`.
 

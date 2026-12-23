@@ -128,6 +128,7 @@ void main() {
     expect(pane('#dev'), findsNothing);
     expect(pane('#music'), findsOneWidget);
     expect(typingIn(tester), ['#design']);
+    await tester.pumpAndSettle();
     checkScreen(tester, store.state, 'scrolled');
   });
 
@@ -188,7 +189,8 @@ void main() {
       tester.getSemantics(byId('space:1')).label,
       '#general + 1 more, on screen',
     );
-    expect(tester.getSemantics(byId('space:2')).label, 'New space');
+    expect(byId('space:2'), findsNothing);
+    expect(store.state.spaces.last.columns, isEmpty);
     expect(byId('space:3'), findsNothing);
     await escape(tester);
     // Moved below the last space, it starts a new one.
@@ -203,9 +205,54 @@ void main() {
     await alt(tester, pageUp, shift: true);
     expect(arrangement(store.state), hasLength(1));
     await overview(tester);
-    expect(tester.getSemantics(byId('space:2')).label, 'New space');
+    expect(byId('space:2'), findsNothing);
+    expect(store.state.spaces.last.columns, isEmpty);
     expect(byId('space:3'), findsNothing);
     handle.dispose();
+  });
+
+  testWidgets('Overview reorders whole columns and closes individual cards', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester);
+    await openBeside(tester, '#dev');
+    await alt(tester, LogicalKeyboardKey.bracketLeft);
+    await openBeside(tester, '#music');
+    await tester.tap(byId('overview'));
+    await tester.pumpAndSettle();
+    final drag = await tester.startGesture(
+      tester.getCenter(byId('overview-column:#general')),
+    );
+    await drag.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await drag.moveTo(tester.getCenter(byId('overview:#music')));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(arrangement(store.state).single, [
+      ['#music'],
+      ['#general', '#dev'],
+    ]);
+    expect(store.state.activeChat, '#general');
+    await tester.tap(byId('move:#music'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move right'));
+    await tester.pumpAndSettle();
+    expect(arrangement(store.state).single, [
+      ['#general', '#dev'],
+      ['#music'],
+    ]);
+    final dialog = byId('dialog');
+    Finder close(String chat) =>
+        find.descendant(of: dialog, matching: find.byTooltip('Close $chat'));
+    for (final id in ['#general', '#music']) {
+      await tester.tap(close(id));
+      await tester.pumpAndSettle();
+    }
+    expect(close('#dev'), findsNothing);
+    await tester.tap(byId('overview:#dev'));
+    await tester.pumpAndSettle();
+    expect(typingIn(tester), ['#dev']);
+    checkScreen(tester, store.state, 'last card');
   });
 
   testWidgets('in Overview a column dragged by its header to another row '
@@ -275,7 +322,7 @@ void main() {
     expect(store.state.activeChat, '#general');
   });
 
-  testWidgets('"Move to space" moves a column without the mouse, to a named '
+  testWidgets('"Move column" moves a column without the mouse, to a named '
       'space or a new one', (tester) async {
     final handle = tester.ensureSemantics();
     final store = await twoSpaces(tester);
@@ -285,7 +332,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: byId('move:#general'),
-        matching: find.byTooltip('Move to space'),
+        matching: find.byTooltip('Move column'),
       ),
     );
     await tester.pumpAndSettle();
@@ -307,7 +354,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: byId('move:#design'),
-        matching: find.byTooltip('Move to space'),
+        matching: find.byTooltip('Move column'),
       ),
     );
     await tester.pumpAndSettle();

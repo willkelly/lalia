@@ -58,6 +58,8 @@ class ChannelFile {
             : const {},
         lastChat: lastChat is String ? lastChat : null,
         variableWidth: json['variableWidth'] == true,
+        externalMedia:
+            !json.containsKey('externalMedia') || json['externalMedia'] == true,
       ),
       fields: json,
     );
@@ -70,6 +72,11 @@ class ChannelFile {
     final changes = choices.toJson();
     if (fields.containsKey('hiddenNotes')) {
       changes['hiddenNotes'] = choices.hiddenNotes.toList();
+    }
+    if (fields['externalMedia'] is bool) {
+      changes['externalMedia'] = choices.externalMedia;
+    } else if (fields.containsKey('externalMedia')) {
+      changes.remove('externalMedia');
     }
     // A newer representation is opaque. Keep it even on explicit selection.
     if (fields['lastChat'] is! String?) changes.remove('lastChat');

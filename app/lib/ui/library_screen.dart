@@ -14,9 +14,6 @@ import 'theme.dart';
 
 const _detail = TextStyle(fontSize: 13, color: Lalia.soft);
 
-String _audience(String id, String? name) =>
-    name != null && name != id && safeLibraryLabel(name) ? '$name ($id)' : id;
-
 String _recipient(UiState s, String id) {
   // A paired directory names its peer via the sole DM, not by using
   // the endpoint as a chat id. Only use a DM shared with this file peer.
@@ -24,10 +21,13 @@ String _recipient(UiState s, String id) {
   if (s.core.filePeer != id ||
       dms.length != 1 ||
       s.core.fileOfferChats?.contains(dms.single.id) != true) {
-    return id;
+    return 'Paired device';
   }
   final name = dms.single.name;
-  return _audience(id, name.startsWith('@') ? name.substring(1) : name);
+  final label = name.startsWith('@') ? name.substring(1) : name;
+  return safeLibraryLabel(label) && !isEndpointId(label)
+      ? label
+      : 'Paired device';
 }
 
 String _order(String key) => switch (key) {
@@ -160,11 +160,14 @@ class LibraryScreen extends StatelessWidget {
 
   List<Widget> _review(UiState s, LibraryReview r) {
     final network = s.core.networkId != null;
+    final title = s.name(r.chat);
     return [
       Semantics(header: true, child: Text(quotedPath(r.filename))),
-      Text('${r.blob.size} bytes'),
+      Text(byteSize(r.blob.size)),
       const SizedBox(height: 8),
-      Text('Conversation: ${_audience(r.chat, s.chat(r.chat)?.name)}'),
+      Text(
+        'Conversation: ${title != null && safeLibraryLabel(title) ? title : 'Unavailable channel'}',
+      ),
       if (network)
         const Text(publicFileAudience)
       else

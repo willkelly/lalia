@@ -118,27 +118,25 @@ Map<String, String> watchNames(Snapshot view, WatchRoom? room) {
     if (room != null)
       for (final member in room.members) member.id,
   }..removeWhere((id) => !isEndpointId(id));
-  int width(Set<String> ids) {
-    var length = 8;
-    while (ids.map((id) => id.substring(0, length)).toSet().length <
-        ids.length) {
-      length++;
-    }
-    return length;
-  }
-
-  final devices = width(ids);
-  final accounts = width({
-    for (final id in ids) ?view.networkNames[id]?.account,
-  });
-  String label(String id) {
+  return deviceLabels(ids, (id) {
     final hint = view.networkNames[id];
     final name = hint?.localLabel ?? hint?.selfName;
-    final device = id.substring(0, devices);
-    final account = hint?.account?.substring(0, accounts);
-    final code = account == null ? device : '$account / $device';
-    return name == null ? code : '\u2068$name\u2069 · $code';
-  }
+    return name == null ? 'Unnamed member' : '\u2068$name\u2069';
+  });
+}
 
-  return {for (final id in ids) id: label(id)};
+/// Only add a device number when two labels would be identical.
+Map<String, String> deviceLabels(
+  Iterable<String> ids,
+  String Function(String) name,
+) {
+  final groups = <String, List<String>>{};
+  for (final id in ids.toSet().toList()..sort()) {
+    (groups[name(id).toLowerCase()] ??= []).add(id);
+  }
+  return {
+    for (final group in groups.values)
+      for (final (i, id) in group.indexed)
+        id: group.length == 1 ? name(id) : '${name(id)} · Device ${i + 1}',
+  };
 }

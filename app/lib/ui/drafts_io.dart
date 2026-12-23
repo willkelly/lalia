@@ -6,13 +6,16 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show listEquals;
 
 import '../core/core.dart';
+import '../core/line_core.dart';
 import '../core/private_files.dart';
 import '../core/protocol.dart' show isEndpointId;
 import 'drafts.dart';
 
 NoteDrafts? draftsFor(Core core) =>
     core is LocalCore && core.stateFile != null && Platform.isLinux
-    ? NoteDrafts.using(DraftWorker(core.stateFile!))
+    ? NoteDrafts.using(
+        DraftWorker(core.stateFile!, peer: core is LineCore ? core : null),
+      )
     : null;
 
 enum _Control { setAside, close }
@@ -21,17 +24,28 @@ enum _Control { setAside, close }
 /// of the window. Each request has exactly one response. An unexpected
 /// exit also wakes the pending operation, without leaking exception text.
 class DraftWorker implements DraftWriter {
-  DraftWorker(this.path);
+  DraftWorker(this.path, {this.peer});
   final String path;
+  final LineCore? peer;
+  late final DraftProfile _profile;
   final _port = ReceivePort();
   late final _responses = StreamIterator<Object?>(_port);
   SendPort? _commands;
 
   Future<T> _receive<T>() async {
-    if (await _responses.moveNext()) {
+    while (await _responses.moveNext()) {
       final response = _responses.current;
+      if (response case (final SendPort reply, final Object batch)) {
+        try {
+          reply.send(await peer!.draftBatch(_profile, batch));
+        } on Object {
+          reply.send(null);
+        }
+        continue;
+      }
       if (response is DraftFailure) throw response;
       if (response is T) return response;
+      break;
     }
     _commands = null;
     throw DraftFailure.unexpected;
@@ -39,9 +53,10 @@ class DraftWorker implements DraftWriter {
 
   @override
   Future<DraftBook> open(DraftProfile profile) async {
+    _profile = profile;
     await Isolate.spawn(
       _serve,
-      (path, _port.sendPort),
+      (path, _port.sendPort, peer?.draftDatabase != null),
       onExit: _port.sendPort,
       debugName: 'local drafts',
     );
@@ -75,8 +90,20 @@ class DraftWorker implements DraftWriter {
   }
 }
 
-Future<void> _serve((String, SendPort) start) async {
-  final (path, replies) = start;
+Future<void> _serve((String, SendPort, bool) start) async {
+  final (path, replies, selected) = start;
+  Future<Map<String, Object?>> exchange(Object batch) async {
+    final port = ReceivePort();
+    try {
+      replies.send((port.sendPort, batch));
+      final result = await port.first;
+      if (result is Map<String, Object?>) return result;
+      throw DraftFailure.storage;
+    } finally {
+      port.close();
+    }
+  }
+
   final file = LocalDraftFile(path);
   late final DraftWriter storage;
   final commands = ReceivePort();
@@ -86,7 +113,9 @@ Future<void> _serve((String, SendPort) start) async {
       try {
         switch (request) {
           case DraftProfile profile:
-            storage = profile.networkId == null
+            storage = selected
+                ? PeerDraftStorage(exchange)
+                : profile.networkId == null
                 ? DraftStorage(file)
                 : NetworkDraftStorage(file);
             replies.send(await storage.open(profile));

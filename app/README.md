@@ -43,12 +43,14 @@ follows from two measurements the shell reports with `ViewportChanged`:
 
 - `fit`, how many columns fit side by side: one at or below 955 px of
   window width, otherwise one for each 480 px and at least two. A strip
-  with more columns shows `fit` neighbours. Alt+Left and Alt+Right move
+  normally shows up to `fit` neighbours. Alt+Left and Alt+Right move
   focus along it (`FocusColumn`) and it scrolls only as far as brings
   the focused column in; a wheel turned sideways, or turned with Shift
   held, scrolls it a column for each 100 px (`ScrollStrip`), and focus
   then moves only as far as keeps it on screen. With a `fit` of one,
-  only the active item shows.
+  only the active item shows, at full width. On wider screens, click
+  the sliver at either edge to bring the next column into view. A
+  sliver is a button, not another open log or editor.
 - `lines`, the lines of log a column shows when it holds one item: the
   height above the shared input in lines of the log, less `itemChromeLines`
   for the item's one-line header, divider and the log's padding, which
@@ -72,18 +74,29 @@ follows from two measurements the shell reports with `ViewportChanged`:
   and Enter. On phones the header keeps its buttons at least 48 × 48.
   At small text sizes the strip reserves any extra height for those
   targets across the nine lines of a minimum-size item before counting
-  lines. One composer follows the active column. Other columns extend
-  to the bottom without moving their dividers. If enlarged controls leave
-  too little typing space, the composer spans the strip.
+  lines. One composer spans the visible strip and follows the focused
+  conversation. A mint edge marks the active pane among several.
   A message's menu stays one line high. Each further item of a stack
   takes `itemChromeLines` more, and every item keeps at least six
   (`heights`); a column too short for that shows only its focused item,
   whose header then says where it is in the stack.
 
-The shell (`lib/ui/app.dart`) draws the space on screen as that strip:
-the visible columns side by side and equally wide, each a stack of its
-items at the model's heights with a divider between them that can be
-dragged. A pane keeps its log when it moves between columns. The active
+Click a channel, private message or note to visit it in place, keeping
+back and forward history. Shift+click, **Open beside** in the sidebar
+context menu, or Shift+Enter in the switcher adds a column to the right
+without taking focus. Choosing an already open item goes to it instead.
+
+Alt+W or **Cycle column width** in the pane's ⋮ menu changes the focused
+column's width on wide screens. Automatic shares the strip equally and
+centres a lone column at up to 1120 px at normal text size, allowing more
+room for enlarged text. The other stops are half (skipped
+if already sharing equally in two slots), two thirds where space permits,
+and full. Each column remembers its setting when focus moves. Opening a
+neighbour beside a full column switches it to half.
+
+The shell (`lib/ui/app.dart`) draws each column as a stack of items at
+the model's heights with a draggable divider between them. A pane keeps
+its log when it moves between columns. The active
 chat's composer shows the destination and opens the conversation picker
 when pressed there. Switching chats swaps editors, keeping each draft,
 selection and reply separate. Notes keep their own editors; an active
@@ -95,14 +108,14 @@ are offered where columns show side by side.
 The title bar shows the current space's name only if you gave it one.
 It lists conversations with
 unread messages in other spaces by shortcut number, or by name when
-the two-digit shortcuts run out. Overview
-(`lib/ui/dialogs.dart`) shows every space as a row of its columns, a
-stack as one column of cards; a space is named by typing in its label,
-and a column moves to another space by dragging its header to that row
-or from its "Move to space" menu. In a window one column wide only the
-active item shows, and Overview is the way to the rest.
+the two-digit shortcuts run out. The grid button or Ctrl+Space opens
+Overview (`lib/ui/dialogs.dart`). Click a card to jump, × to close it
+or Escape to return. Drag a grip onto another column to reorder, or
+use **Move column** to reorder or create a space. With multiple spaces,
+each has its own row and editable label. Drag across rows to move a
+whole stack. Cards indicate unsent drafts without showing their text.
 
-Choose **Licenses and source** in Overview (Ctrl+Space) or on the pairing
+Choose **Licenses and source** in Settings or on the pairing
 screen to read Lalia's [AGPL-3.0-or-later license](LICENSE) and the
 package and font notices offline. Look beside each release for its
 matching `<release>-src.tar.gz` source archive. After unpacking, start
@@ -355,24 +368,26 @@ screen.
 
 ## Calendar
 
-Open **Calendar** in the active paired chat’s header (or **More actions**).
+Open **Calendar** in the active chat’s header (or **More actions**).
+In paired chats and General, the next event appears below the header
+within 48 hours. Open it to see the agenda or dismiss its reminder.
 The list opens at the first ongoing or upcoming event. Scroll up for
 earlier events, including past and cancelled events. All-day
 events come before timed events on the same local date. Times use this
-device’s time zone and 12- or 24-hour clock. **Details** shows the full
-title, description, organizer and event ID.
+device’s time zone and 12- or 24-hour clock. Tap a card for the full
+title, description, exact times, organizer and event ID.
 
 Choose **Going**, **Maybe** or **Decline** on an invitation to reply
-immediately. Choose another answer on the card to change it. The organizer
+immediately. Only a saved answer is highlighted. Choose another answer
+on the card to change it. The organizer
 can edit or cancel an event when the core allows it. Both actions clear
 the guest’s reply; cancellation is final.
 
-**New event** and **Edit** open a short form. Type local start and end
-times as `YYYY-MM-DD HH:MM` (24-hour), or give an explicit offset, e.g.
-`2030-03-31T09:00+05:30` or `2030-03-31T03:30Z`. Use an offset for a
-skipped or repeated local hour. For **All day**, enter dates only. **Last
-day** is inclusive; leave it blank for one day. **Save** submits the
-form. **Cancel** returns to the list. Tab moves between controls, Space
+**New event** and **Edit** open a short form. Pick local dates and times.
+New events default to one hour. If the clock repeats an hour, choose
+which occurrence you mean. For **All day**, **Last day** is inclusive;
+use the same date for one day. **Save** submits the form.
+**Discard draft** returns to the list. Tab moves between controls, Space
 toggles **All day**, and Enter activates a focused button. Escape or
 Close leaves the calendar.
 
@@ -545,19 +560,25 @@ over.
 | `preview` | invitation in the chat: "Mira is watching Alpine Light · 12:48"; "You left…" after leaving | Join (Join again), Dismiss |
 | `syncing` | "Syncing to the group…" with the simulator, whose target is reported `ready` at once; with a real core what the player says (see "The player"), and `ready` only once it is in place | as `in_sync` |
 | `in_sync` | "In sync · 2 watching" | Pause for me, Leave (End for everyone when hosting), Request control or Cancel request; with control: Play or Pause for everyone, the seek bar, Speed, Give control back; Give control or Decline while asked; Take control back as host |
-| `paused_here` | "Paused here. The group continues." | Rejoin, and the rest as `in_sync` |
+| `paused_here` | "Paused here" and the group's position in amber | Play jumps to the group's current position (`rejoin`); the other controls stay available as in `in_sync` |
 | `interrupted` | "The connection was lost. The room is paused…"; "Mira stopped watching…" for `reason: peer_escaped`; "Mira wants to host…" while `peer_wants_to_host` | Retry connection, or Stop connecting while the stream is being set up; Resume, Host again and Discard room (`dismiss`) for the room's host; Offer to host (`host`) and Dismiss for its guest |
 | `ended` | "Mira ended the room." | Watch something else, Dismiss |
 | `dismissed` | "Mira is watching Alpine Light" in the chat | Reopen preview |
 | `error` set | "Watching together stopped (…)" | Stop watching here, Retry connection |
 | any other | "Update Lalia to continue…" | only Leave, Dismiss, Stop watching here, Retry connection, Stop connecting |
 
+During playback, viewers have one Pause button, which stops only their
+own picture. Controllers have two: the person controls their picture,
+the globe controls playback for everyone. Each turns into Play
+independently. While the group is stopped, there is no private Pause.
+The same controls appear in fullscreen.
+
 `ready` is never a button. "Stop watching here" (`escape`) shows only
 while something is under way, or where a room one is in cannot be left
 properly. While a command awaits the other side (`pending`, or an
 answer not yet come) every button is disabled under "Waiting for
 Mira…" but that one and those that are this device's alone (Pause for
-me, Rejoin). A button is sent with the `session` and `revision`
+me, jump to the group). A button is sent with the `session` and `revision`
 of the view it was pressed on. Ending one's own room as host dismisses
 what is left of it at once.
 
@@ -804,22 +825,14 @@ loses its picture at once (a texture is a slot the runner uses again),
 and a stamped file the runner finds changed (`unreadable`) is no longer
 the one the core checked; either way the core is asked for the file
 again, with its stamp, and it is opened again, once. After that it says
-why with "Try again", and nothing is opened in a loop or without its
-stamp.
+why and offers manual playback recovery. Nothing is opened in a loop
+or without its stamp.
 
-**Opening afresh.** "Reload this video" (`watch-player-reload`) is under
-the picture for as long as a player is open or opening, whatever the
-player does or does not say: it closes it and opens the file again, and
-is the way on from a target that is never answered. "Try again"
-(`watch-player-retry`) beside it does the same, and is offered over a
-player only on evidence, never on time passing: the player said it is
-somewhere else than told; or, with the newest target not yet reached,
-it said something else of that target (`position`, `stalled`, `resumed`,
-`ended`, or an event this version does not know, carrying that target's
-revision); or the room changed and gave no newer target; or the player
-is the one opened unasked after another broke and has not been in place
-since. A seek that simply lands shows it in no frame. It keeps its room
-while it is not offered, so nothing moves when it is. A file
+**Opening afresh.** While the player is out of place, the local Play
+button can reopen the video (`watch-player-reload`), even if a target
+is never answered. On evidence of a problem, not just time passing,
+the same button retries (`watch-player-retry`). A private pause takes
+precedence: Play first returns to the group. A file
 with sound on a device with nothing to play it on (`audio: silent`)
 reads "No sound on this device" under the picture; any other word on
 sound shows nothing.
@@ -1029,7 +1042,7 @@ and token.
 What the wiring owes the machine, and where it is kept:
 
 - Every edit carries a token no other edit ever has: the `Store` draws
-  128 random bits for each (`newEditToken`). The core refuses an edit
+  128 random bits for each (`newActionId`). The core refuses an edit
   that carries the token of the last one it took.
 - A paired core is told where the person is in a note (`doc_selection`)
   only when no edit is on its way and the editor holds the core's text,
@@ -1133,10 +1146,11 @@ associate your Discord identity with the network account.
    challenge JSON, then **Paste challenge** in Lalia. **Copy enrollment
    request** and paste it only into that same browser exchange. Copy the
    receipt JSON back with **Paste receipt**. Keep it until signup finishes.
-2. For either mode, **Generate recovery code** in private. Write down all
-   14 groups, **Hide and retype** from paper, then finish signup. Never
-   enter the code in the browser. Keep it offline, separate from the
-   profile and archives.
+2. For either mode, **Generate recovery code** in private. Choose **Copy
+   recovery code** or write down all 14 groups. Keep it safe, separate
+   from this device and your archives. Choose **I saved the code**, then
+   paste or type it back into Lalia to finish signup. Never enter the
+   code in the browser.
 3. Founders can now share their network pin. Guests choose **Copy request**,
    send the membership request to their inviter and paste the returned
    invitation to join. This is a separate exchange from the recovery page.
@@ -1153,7 +1167,7 @@ it and choose **Check profile**.
   JSON and choose **Paste new challenge** in Lalia. This refreshes the
   saved request for the same account. **Copy enrollment request** again
   and paste the refreshed request into the new browser exchange.
-* **Already signed:** retry with the original receipt and paper code.
+* **Already signed:** retry with the original receipt and saved code.
   Once the peer finishes, guests can copy the membership request again
   while waiting for the invitation.
 
@@ -1169,8 +1183,8 @@ synced device and the trusted recovery settings from signup. Use the same
 profile throughout. Replacing a code does not revoke a lost device.
 
 1. Choose **Replacement alerts** → **Replace a lost code**. Generate the
-   code in private, write down all 14 groups offline, then **Hide and
-   retype**. Choose **Prepare request**.
+   code in private. Copy or write down all 14 groups, then choose **I
+   saved the code**. Paste or type the code and choose **Prepare request**.
 2. **Open in browser** and sign in again with the linked Discord account.
    **Copy replacement request** into **Replace a lost code** on that page.
    Compare the network, account and initiating device IDs before sharing
@@ -1182,7 +1196,7 @@ profile throughout. Replacing a code does not revoke a lost device.
    root device or fourteen on a paired device, starting at service acceptance.
    The old code stays active during the wait. On the initiating device,
    choose **Use saved status** or paste the pending status, then choose
-   **Prepare final approval** and retype
+   **Prepare final approval** and paste or type
    the same new code. Sign in afresh with Discord and repeat the browser
    exchange using **Copy final approval**. Finalization closes cancellation.
 4. Paste the complete finalized status into Lalia. **Install replacement**
@@ -1193,8 +1207,8 @@ If interrupted, reopen **Replacement alerts** and choose **Use saved
 status** on the initiating device. This checks the signed receipt on disk;
 the service checks for changes before approving. If you lost the reply, use
 **Prepare request again** (or **Replace a lost code** if no alert was
-saved) and **Use saved paper code**. Review the same request in the
-browser to retrieve the status. Keep the new paper code for every retry.
+saved) and **Use saved code**. Review the same request in the
+browser to retrieve the status. Keep the new code for every retry.
 
 If the service has membership changes this device missed, choose **Catch
 up directory** → **Copy scope**. In **Catch up an enrolled device** on
@@ -1284,7 +1298,7 @@ invocations. Use separate checkouts for concurrent Flutter commands.
 `tool/linux-test --paired BUNDLE [FLUTTER [NEXT_PEER]]` runs the chat
 and calendar suites headlessly on private loopback. It sets `LALIA_PEER`
 to the bundle's executable and forces skipped tests to run. Use the
-[Linux build environment](../README.md#linux-desktop) and the bundle
+[Linux build environment](../doc/first-network.md#linux-desktop) and the bundle
 from the same checkout; dependencies must already be resolved.
 
 - `peers_test.dart` — two stores, each on its own real `lalia-peer`
@@ -1446,15 +1460,16 @@ never share a name, and an id with neither character is spelled as it is.
 | `excerpt:<chat>:<msg>` | a reply's excerpt of the message it answers; jumps there |
 | `reaction:<chat>:<msg>:<emoji>` | a reaction chip |
 | `dialog` | the open dialog; `overview:<chat>`, `picker-query`, `picker:<chat>` inside |
-| `licenses` | “Licenses and source” in Overview and on the pairing screen |
+| `licenses` | “Licenses and source” in Settings and on the pairing screen |
 | `account` | sidebar button that opens the account screen (label says "not registered" when so); absent without a registration service |
 | `account-begin`, `account-check`, `account-cancel`, `account-submit` | the account screen's buttons |
 | `account-code` | its code field |
 | `account-error`, `account-dismiss` | the remembered failure and the button that lets it go |
-| `space:<n>` | in Overview, the row of the n-th space from the top (label carries its name, "on screen" and "activity"); the last is the empty one |
+| `overview`, `peek:<chat>` | the grid button and the button for an off-screen neighbour |
+| `space:<n>` | in Overview, the row of the n-th space from the top (label carries its name, "on screen" and "activity"); the empty row appears only with multiple spaces |
 | `space-name:<n>` | its label, a text field that names it |
-| `overview-column:<chat>` | in Overview, the header of the column whose top item is `<chat>`; drag it to another row |
-| `move:<chat>` | that column's "Move to space" menu |
+| `overview-column:<chat>` | in Overview, the grip of the column whose top item is `<chat>`; drag it to another column or row |
+| `move:<chat>` | that column's "Move column" menu |
 | `doc:<chat>:<id>` | sidebar row of a shared note (button, selected when active; label is the title and the chat, then "not shared" while it holds text the core does not have) |
 | `note:<chat>:<id>` | the note's Markdown source, a text field; its pane is `pane:<link>` with the note's link for the chat |
 | `note-status:<chat>:<id>` | how its text stands: "Saving…", "Saved on this device · Waiting to sync", "Not shared: …", "Read only" |

@@ -204,6 +204,48 @@ void main() {
     expect(store.state.dialog, isNull);
   });
 
+  testWidgets(
+    'Settings stops new previews and drops a late response even after re-enabling',
+    (tester) async {
+      final requests = <String>[];
+      final pending = Completer<LinkPreview?>();
+      final store = await pumpApp(
+        tester,
+        preview: (address) {
+          requests.add(address);
+          return pending.future;
+        },
+      );
+      Future<void> send() async {
+        await tester.enterText(composer('#general'), url);
+        store.dispatch(const Submit('#general'));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> toggle() async {
+        await tester.tap(byId('settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Load external previews & GIFs'));
+        await tester.pumpAndSettle();
+        store.dispatch(const Escape());
+        await tester.pumpAndSettle();
+      }
+
+      await send();
+      expect(requests, [url]);
+      await toggle();
+      await send();
+      expect(requests, [url]);
+      await toggle();
+      pending.complete(const LinkPreview(url, 'Late title', ''));
+      await tester.pumpAndSettle();
+      expect(find.text('Late title'), findsNothing);
+      await send();
+      expect(requests, [url, url]);
+      expect(find.text('Late title'), findsOneWidget);
+    },
+  );
+
   testWidgets('preview URLs must match a whole link, not just a prefix', (
     tester,
   ) async {

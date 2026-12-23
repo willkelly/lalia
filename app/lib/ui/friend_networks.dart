@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../core/core.dart';
+import '../core/line_core.dart' show RecoveryStatus;
 import '../core/network_pairing.dart';
 import 'model.dart';
 import 'store.dart';
@@ -62,9 +63,15 @@ class FriendNetworks {
     final core = await profiles.openProfile(profile);
     final store = makeStore(core);
     final ready = Completer<void>();
+    bool locked() => switch (store.historyRecovery?.status) {
+      null || RecoveryStatus.restored => false,
+      _ => true,
+    };
     void check() {
       if (!ready.isCompleted &&
-          (store.state.baseline || store.state.coreStopped != null)) {
+          (locked() ||
+              store.state.baseline ||
+              store.state.coreStopped != null)) {
         ready.complete();
       }
     }
@@ -73,9 +80,14 @@ class FriendNetworks {
     check();
     await ready.future;
     store.removeListener(check);
+    // The peer checked the requested profile before asking. Show the
+    // choice now: the first snapshot cannot arrive until it is answered.
+    // Do not carry a Message action across a history replacement.
+    if (locked()) return store;
     final state = store.state;
     if (friendProfile(profile.path, state) == profile) {
-      if (recipient == null) return store;
+      // An interrupted replacement can also finish automatically on open.
+      if (recipient == null || store.historyRecovery != null) return store;
       if (state.core.networkReadOnly == null &&
           !state.core.textOnly &&
           !state.core.checkingBlocks &&
@@ -104,6 +116,10 @@ class FriendNetworks {
       next = await _open(target, recipient: recipient);
     } on Exception {
       final original = await _open(source);
+      if (!original.state.baseline) {
+        show(original);
+        return;
+      }
       original.dispatch(
         OpenMembers(
           friends: true,

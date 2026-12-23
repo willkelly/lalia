@@ -8,7 +8,7 @@ String? signInWarning(Snapshot snapshot) {
   final date = issued <= 8640000000000000
       ? _utc(DateTime.fromMillisecondsSinceEpoch(issued, isUtc: true))
       : '$issued ms since the Unix epoch';
-  return 'New device added via sign-in · ${notice.endpoint.substring(0, 8)}… · $date';
+  return 'New device added via sign-in · $date';
 }
 
 /// The banner and its review describe the same saved evidence. In particular,
@@ -29,13 +29,13 @@ String? replacementWarning(ReplacementNotice? notice, {bool review = false}) {
       !review) {
     return null;
   }
-  final id = review ? notice.device : '${notice.device.substring(0, 8)}…';
+  final device = review ? ' (${notice.device})' : '';
   final origin = notice.thisDevice ? 'this device' : 'another known device';
   return [
     if (!notice.knownInitiator)
-      'Alert: unknown device ($id) started a recovery code replacement.'
+      'Alert: unknown device$device started a recovery code replacement.'
     else
-      'Recovery code replacement started on $origin ($id).',
+      'Recovery code replacement started on $origin$device.',
     if (notice.liveStatusLost) '$lost Check the latest signed service status.',
     'Last verified status: ${notice.phase.name}.',
     'Started: ${_utc(notice.started)}.',
@@ -43,7 +43,7 @@ String? replacementWarning(ReplacementNotice? notice, {bool review = false}) {
     if (review) 'Attempt ${notice.attempt} · Binding: ${notice.binding}',
     switch (notice.phase) {
       ReplacementPhase.pending when notice.thisDevice =>
-        'If you started this, keep the new paper code. After the wait, use '
+        'If you started this, keep the new code. After the wait, use '
             '$setup to approve it. You can also cancel there.',
       ReplacementPhase.pending =>
         'Don’t recognize this? Close chat and open $setup to request cancellation now.',

@@ -8,7 +8,7 @@ both the full internal collection and the checked linked kit.
 ## Collect on the builder
 
 Collect on the builder **before garbage collection**, from the clean commit
-used for the [release build and pack](../README.md#linux-desktop). Retain
+used for the [release build and pack](first-network.md#linux-desktop). Retain
 the original pack store path, the Flutter SDK Git checkout (for a wrapper,
 use its writable SDK, not the wrapper's directory), and a local Guix Git
 checkout containing the `channels.scm` commit. `guix describe` must report
@@ -154,7 +154,7 @@ be fixed, not waived. Reuse the cache with a new output path.
   comparison releases in the credits identify the notices, not
   necessarily the exact code revisions used by each author.
   Recheck the default driver features for both targets, separately
-  from the all-features source graph. The release owner accepted the
+  from the all-features source graph. We accepted the
   Vector Class Library change markings in `zlib-rs` 0.6.9. Its AVX512
   source cites the library as a reference. Link the unchanged upstream
   crate.

@@ -10,6 +10,8 @@ import 'package:lalia/core/core.dart';
 import 'package:lalia/core/network_pairing.dart';
 import 'package:lalia/core/network_sign_in_io.dart';
 
+import '../bin/lalia_service.dart' show forwardingCommand, setupService;
+
 const issuer = 'https://auth.wilk.dev';
 const directory = '{"confirmed_directory":{"signed":9007199254740995}}';
 const jsonHeaders = {'content-type': 'application/json'};
@@ -64,6 +66,86 @@ Future<bool> signIn(Uri page) async {
 }
 
 void main() {
+  test(
+    'service setup refuses exposed or linked secrets before login',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('service-');
+      addTearDown(() => dir.delete(recursive: true));
+      final secret = File('${dir.path}/link');
+      await secret.writeAsString('https://auth.wilk.dev/invite#${'A' * 43}');
+      final alias = await Link('${dir.path}/alias').create(secret.path);
+      Future<void> join(String path) => setupService(
+        ['join', 'home', '${dir.path}/host', 'blind_custody', path],
+        'unused',
+        (_) => fail('unexpected login'),
+      );
+      expect((await Process.run('chmod', ['644', secret.path])).exitCode, 0);
+      await expectLater(join(secret.path), throwsFormatException);
+      expect((await Process.run('chmod', ['600', secret.path])).exitCode, 0);
+      await expectLater(join(alias.path), throwsFormatException);
+      await expectLater(
+        setupService(
+          ['code', secret.path],
+          'unused',
+          (_) => fail('unexpected output'),
+        ),
+        throwsA(isA<CoreFailure>()),
+      );
+      expect(
+        await secret.readAsString(),
+        'https://auth.wilk.dev/invite#${'A' * 43}',
+      );
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test(
+    'a failed SSH bind can be cancelled without spending the service login',
+    () async {
+      final flow = NetworkSignIn();
+      final launched = Completer<Uri>();
+      final revision = '02' * 32;
+      final result = flow.receipt(
+        (_) async => fail('prepared a device'),
+        (page) async {
+          launched.complete(page);
+          return true;
+        },
+        serviceAccount: revision,
+        client: MockClient((_) async => fail('unexpected request')),
+      );
+      final page = await launched.future;
+      final params = Uri.splitQueryString(page.fragment);
+      expect(params['service_account'], revision);
+      expect(params.containsKey('invitation'), isFalse);
+      final port = Uri.parse(params['redirect_uri']!).port;
+      final socket = '127.0.0.1:$port';
+      expect(
+        forwardingCommand('user@home', page),
+        'ssh -N -o ExitOnForwardFailure=yes -L $socket:$socket user@home',
+      );
+      for (final host in [
+        '-oProxyCommand=x',
+        'user@host; echo',
+        'host\nnext',
+        'host name',
+      ]) {
+        expect(() => forwardingCommand(host, page), throwsFormatException);
+      }
+      await expectLater(
+        ServerSocket.bind(InternetAddress.loopbackIPv4, port),
+        throwsA(isA<SocketException>()),
+      );
+      flow.cancel();
+      await expectLater(result, throwsA(isA<SignInCancelled>()));
+      final replacement = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        port,
+      );
+      await replacement.close();
+    },
+  );
+
   test('unexpected setup material never leaves the app', () async {
     for (final bad in [
       {...packet, 'recovery': 'private'},

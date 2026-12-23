@@ -110,6 +110,13 @@ async function internal(body, path, registry, now, db) {
   const { ticket, account_id, endpoint } = body;
   const fields = Object.keys(body).length;
   const invalid = () => json(400, { error: "invalid_request" });
+  if (path === "/internal/relay") {
+    if (fields !== 1 || !isId(endpoint)) return invalid();
+    const allowed = await registry.relayAllowed(endpoint, id => db.prepare(
+      "SELECT id FROM user WHERE id = ? AND suspended = 0",
+    ).bind(id).first());
+    return json(allowed ? 200 : 403, allowed);
+  }
   const lookup = path === "/internal/lookup";
   if (!lookup && (typeof account_id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(account_id))) {
     return invalid();
@@ -172,7 +179,7 @@ async function internal(body, path, registry, now, db) {
 const devicePaths = new Set(["/register/begin", "/register/status", "/register/finish"]);
 const privatePaths = new Set([
   "/internal/lookup", "/internal/confirm", "/internal/endpoints", "/internal/remove",
-  "/internal/cancel", "/internal/cancel-account", "/internal/limit",
+  "/internal/cancel", "/internal/cancel-account", "/internal/limit", "/internal/relay",
 ]);
 
 export function rejectDeviceRequest(request, env) {

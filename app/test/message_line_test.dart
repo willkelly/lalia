@@ -76,7 +76,12 @@ void main() {
 
   testWidgets('a short reply never hangs from a stacked name', (tester) async {
     final store = await pumpApp(tester, size: const Size(370, 720));
-    say(store, '#general', 'a', 'A long message that wraps under its author.');
+    say(
+      store,
+      '#general',
+      'a',
+      'A long message that needs room to wrap under its author.',
+    );
     say(store, '#general', 'b', 'Hi');
     say(store, '#general', 'c', 'Bye');
     await tester.pumpAndSettle();
@@ -608,7 +613,8 @@ void main() {
         tester.widget<Text>(nick).style!.color,
         own ? Lalia.accent : nickColor(theirs),
       );
-      expect(find.byTooltip(e.key), findsOneWidget);
+      expect(find.byTooltip(e.key), findsNothing);
+      expect(find.byTooltip(store.state.memberName(e.key)), findsWidgets);
     }
   });
 }

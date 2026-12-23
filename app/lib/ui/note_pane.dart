@@ -10,6 +10,7 @@ import 'markdown_view.dart';
 import 'notes_editor.dart';
 import 'notes_sync.dart';
 import 'pane.dart' show Glyph;
+import 'sidebar.dart' show Pressable;
 import 'theme.dart';
 
 /// The narrowest pane that shows a note's source and how it reads side
@@ -29,13 +30,16 @@ class NoteView extends StatelessWidget {
     required this.onEvent,
     required this.audience,
     this.draftError,
+    this.online = true,
     this.budget,
     this.current,
+    this.predecessor,
     this.onContinue,
     this.onHide,
     this.hidden = false,
     this.onLeave,
     this.memberName = _same,
+    this.editorLabels,
     this.onLink,
     this.onNote,
     this.focusNode,
@@ -46,8 +50,10 @@ class NoteView extends StatelessWidget {
 
   final NotesSync state;
   final String? draftError;
+  final bool online;
   final NoteBudget? budget;
   final String? current;
+  final String? predecessor;
   final VoidCallback? onContinue;
   final VoidCallback? onHide;
   final bool hidden;
@@ -61,6 +67,7 @@ class NoteView extends StatelessWidget {
 
   /// What a member is called.
   final String Function(String member) memberName;
+  final List<String>? editorLabels;
 
   /// A link in the note was chosen: to a web page, or to another note
   /// of the same chat by its id.
@@ -93,9 +100,52 @@ class _NoteLayout extends StatefulWidget {
   State<_NoteLayout> createState() => _NoteLayoutState();
 }
 
+enum _Mode { write, split, preview }
+
+/// A short save and handoff look the same as idle. Only a sustained
+/// wait changes the glyph. Exact receipts remain available throughout.
+class _SaveIndicator extends StatelessWidget {
+  const _SaveIndicator({
+    required this.label,
+    required this.online,
+    required this.waiting,
+  });
+
+  final String label;
+  final bool online;
+  final bool waiting;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: label,
+    excludeFromSemantics: true,
+    child: TweenAnimationBuilder<double>(
+      key: ValueKey(waiting),
+      tween: Tween(begin: 0, end: waiting ? 1 : 0),
+      duration: const Duration(seconds: 1),
+      builder: (_, progress, _) => Padding(
+        padding: const EdgeInsets.all(Lalia.gap),
+        child: Glyph(
+          !online
+              ? Icons.cloud_off_outlined
+              : progress == 1
+              ? Icons.cloud_upload_outlined
+              : Icons.cloud_outlined,
+          color: progress == 1 ? Lalia.amber : Lalia.dim,
+          size: 18,
+        ),
+      ),
+    ),
+  );
+}
+
 class _NoteLayoutState extends State<_NoteLayout> {
-  /// Which of the two a narrow pane shows.
-  bool _reading = false;
+  _Mode? _choice;
+  bool get previous => !note.unavailable && note.facts?.successor != null;
+  _Mode get mode {
+    final choice = _choice ?? (previous ? _Mode.preview : _Mode.split);
+    return !widget.wide && choice == _Mode.split ? _Mode.write : choice;
+  }
 
   // Confirm the exact copy, never whatever happens to occupy its slot
   // when the person answers.
@@ -109,11 +159,18 @@ class _NoteLayoutState extends State<_NoteLayout> {
     super.didUpdateWidget(oldWidget);
     // Widening ends preview-only mode. Do not hide the editor again
     // under someone typing when the pane narrows.
-    if (!oldWidget.wide && widget.wide && _reading) _showSource();
     final before = oldWidget.view.state;
-    if (before.chat != note.chat ||
-        before.id != note.id ||
-        !note.kept.contains(_discarding)) {
+    final changed = before.chat != note.chat || before.id != note.id;
+    final wasPrevious = !before.unavailable && before.facts?.successor != null;
+    if (changed || wasPrevious != previous) {
+      _choice = null;
+    } else if (!previous &&
+        !oldWidget.wide &&
+        widget.wide &&
+        mode == _Mode.preview) {
+      _show(_Mode.split);
+    }
+    if (changed || !note.kept.contains(_discarding)) {
       _discarding = null;
     }
   }
@@ -130,8 +187,10 @@ class _NoteLayoutState extends State<_NoteLayout> {
   /// to open its input connection. Ask the new field directly, only
   /// while this note still has the keyboard. A focused descendant
   /// (e.g. a checkbox) leaving the tree gives a normal focus change.
-  void _showSource() {
-    _reading = false;
+  void _show(_Mode next) {
+    final reading = mode == _Mode.preview;
+    _choice = next;
+    if (!reading || next == _Mode.preview) return;
     final node = view.focusNode;
     if (node == null || !node.hasPrimaryFocus) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -142,40 +201,111 @@ class _NoteLayoutState extends State<_NoteLayout> {
     });
   }
 
-  void _toggle() {
-    if (_reading) {
-      setState(_showSource);
-    } else {
-      setState(() => _reading = true);
-    }
+  Widget _modes() => Container(
+    padding: const EdgeInsets.all(2),
+    decoration: BoxDecoration(
+      color: Lalia.panel,
+      border: Border.all(color: Lalia.line),
+      borderRadius: BorderRadius.circular(Lalia.radius + 2),
+    ),
+    child: Wrap(
+      children: [
+        for (final (value, name, hint) in [
+          (_Mode.write, note.canType ? 'Write' : 'Source', 'Show source'),
+          if (widget.wide) (_Mode.split, 'Split', 'Show source and preview'),
+          (_Mode.preview, 'Preview', 'Show preview'),
+        ])
+          Pressable(
+            identifier: ident(
+              value == _Mode.preview ? 'note-toggle' : 'note-${value.name}',
+              note.chat,
+              note.id,
+            ),
+            label: hint,
+            tooltip: true,
+            selected: mode == value,
+            radius: Lalia.radius,
+            onTap: () => setState(() => _show(value)),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: mode == value ? Lalia.accentTint : null,
+                borderRadius: BorderRadius.circular(Lalia.radius),
+              ),
+              child: Text(
+                name,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: mode == value ? Lalia.accent : Lalia.soft,
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _editors() {
+    final here = {
+      for (final other in note.facts?.selections ?? const <Selection>[])
+        other.member,
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Tooltip(
+        message: 'Editors · ${view.audience ?? note.chat}',
+        child: Wrap(
+          spacing: Lalia.gap,
+          children: [
+            for (final editor in view.editorLabels ?? note.editors)
+              Semantics(
+                identifier: ident('note-editor', note.chat, note.id, editor),
+                container: true,
+                child: Text(
+                  view.editorLabels == null ? view.memberName(editor) : editor,
+                  semanticsLabel: here.contains(editor)
+                      ? '${view.memberName(editor)}, here now'
+                      : null,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Lalia.nick(
+                      editor,
+                      local: view.editorLabels == null && editor == localMember,
+                    ),
+                    fontWeight: here.contains(editor) ? FontWeight.bold : null,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final wide = widget.wide;
     final local = note.unavailable || note.facts?.saved == false;
     final doc = note.unavailable ? null : note.facts;
     final recovery = doc?.recoveryText;
     final recoveryOnly = doc?.recoveryOnly == true;
-    final moved = doc?.successor != null;
-    final copySource = recoveryOnly ? recovery : note.text;
     final supplied = doc?.alternatives ?? const <NoteAlternative>[];
     final alternatives = supplied.length > 8
         ? supplied.sublist(0, 8)
         : supplied;
     final omitted =
         (doc?.alternativesOmitted ?? 0) + supplied.length - alternatives.length;
-    final hasCopies = recovery != null || alternatives.isNotEmpty;
+    final hasCopies =
+        recovery != null || alternatives.isNotEmpty || note.conflict;
     final warnings = [
       if (view.budget?.omitted == true)
         'Some notes are not shown because a note limit was reached.',
-      if (moved)
-        note.conflict || recovery != null
-            ? 'This note moved; reapply your changes.'
-            : 'This is a previous version. It is read only.'
-      else if (view.onContinue != null)
-        'Continue all General notes with their current shared text. Offline edits will need to be reapplied.'
-      else if (view.budget?.full == true)
+      if (previous && (note.conflict || recovery != null))
+        'This note moved; reapply your changes.',
+      if (!previous &&
+          !recoveryOnly &&
+          view.onContinue == null &&
+          view.budget?.full == true)
         'General’s note history is full. All notes are read only. Copy the text to keep working elsewhere.',
       if (doc?.disputed == true)
         'Disputed note. '
@@ -190,11 +320,12 @@ class _NoteLayoutState extends State<_NoteLayout> {
         'This note may be incomplete. Some edits could not be applied '
             'because earlier edits are missing or a limit was reached.',
     ];
-    final problem =
-        note.unavailable ||
-        view.draftError != null ||
-        note.label.startsWith('Not shared') ||
-        note.label.startsWith('Too long');
+    final (statusKind, message) = note.status;
+    final label = local && view.draftError != null
+        ? '$message\n${view.draftError}'
+        : view.draftError ?? message;
+    final kind = view.draftError == null ? statusKind : NoteStatus.notice;
+    final quiet = kind != NoteStatus.notice && kind != NoteStatus.readOnly;
     Widget named(String kind, Widget child, [String? more]) => Semantics(
       identifier: ident(kind, note.chat, note.id, more),
       container: true,
@@ -235,21 +366,27 @@ class _NoteLayoutState extends State<_NoteLayout> {
     );
     const detail = TextStyle(fontSize: 13, color: Lalia.soft);
     Widget copyText(String text) => Padding(
-      padding: const EdgeInsets.all(Lalia.pad),
+      padding: const EdgeInsets.fromLTRB(Lalia.pad, 0, Lalia.pad, Lalia.pad),
       child: SelectableText(
         text,
         style: Lalia.document.copyWith(fontSize: 14, color: Lalia.text),
       ),
     );
     const divider = BoxDecoration(
-      border: Border(top: BorderSide(color: Lalia.line)),
+      color: Lalia.panelRaised,
+      border: Border(left: BorderSide(color: Lalia.amber, width: 3)),
+    );
+    Widget copyButton(String text, String tooltip) => IconButton(
+      tooltip: tooltip,
+      onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+      icon: const Glyph(Icons.copy, size: 18),
     );
     // The core retains these copies. They are never drafts to retry or
     // discard. Keep their text literal, even when it contains Markdown.
     Widget readOnlyCopy({
       String? eventId,
       required String title,
-      required String description,
+      String? description,
       required String? text,
       required String tooltip,
     }) => Container(
@@ -262,21 +399,25 @@ class _NoteLayoutState extends State<_NoteLayout> {
             padding: const EdgeInsets.symmetric(horizontal: Lalia.pad),
             child: m.Row(
               children: [
-                Expanded(child: Text(title, style: detail)),
-                if (text != null)
-                  IconButton(
-                    tooltip: tooltip,
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: text)),
-                    icon: const Glyph(Icons.copy, size: 18),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: detail.copyWith(color: Lalia.amber),
                   ),
+                ),
+                if (text != null)
+                  if (recoveryOnly && eventId == null)
+                    named('note-copy', copyButton(text, tooltip))
+                  else
+                    copyButton(text, tooltip),
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Lalia.pad),
-            child: Text(description, style: detail),
-          ),
+          if (description != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Lalia.pad),
+              child: Text(description, style: detail),
+            ),
           if (text != null)
             copyText(text)
           else
@@ -293,13 +434,7 @@ class _NoteLayoutState extends State<_NoteLayout> {
     Widget recoveryCopy(String text) => named(
       'note-recovery',
       readOnlyCopy(
-        title: moved ? 'Unsaved draft' : 'Local recovery text',
-        description: moved
-            ? 'Your last edit was not included. This copy stays on this device.'
-            : recoveryOnly
-            ? 'Read only. This copy stays on this device.'
-            : 'This edit isn’t in the shared text. This copy stays on this '
-                  'device and won’t be sent.',
+        title: 'Unmerged local edit',
         text: text,
         tooltip: 'Copy recovery text',
       ),
@@ -361,11 +496,10 @@ class _NoteLayoutState extends State<_NoteLayout> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          note.canType
-                              ? 'Unsent copy. Copy what you need into the note.'
-                              : 'Unsent copy. This note is read only.',
-                          style: detail,
+                          'Unsent copy',
+                          style: detail.copyWith(color: Lalia.amber),
                         ),
+                        copyButton(text, 'Copy unsent text'),
                         named(
                           'note-discard',
                           TextButton(
@@ -385,10 +519,42 @@ class _NoteLayoutState extends State<_NoteLayout> {
       ),
       index == 0 ? null : '$index',
     );
-    final here = {
-      for (final other in note.facts?.selections ?? const <Selection>[])
-        other.member,
-    };
+    Widget copies() => ListView.builder(
+      shrinkWrap: !recoveryOnly,
+      itemCount:
+          note.kept.length + alternatives.length + (recovery == null ? 0 : 1),
+      itemBuilder: (context, index) {
+        if (recovery != null) {
+          if (index == 0) return recoveryCopy(recovery);
+          index--;
+        }
+        if (index < note.kept.length) return copy(note.kept[index], index);
+        index -= note.kept.length;
+        return alternativeCopy(alternatives[index], index + 1);
+      },
+    );
+    final showEditors =
+        doc != null && !recoveryOnly && !previous && note.editors.isNotEmpty;
+    final receipt = Semantics(
+      identifier: ident('note-status', note.chat, note.id),
+      container: true,
+      liveRegion: !quiet,
+      label: quiet ? label : null,
+      child: quiet
+          ? _SaveIndicator(
+              label: label,
+              online: view.online,
+              waiting: kind != NoteStatus.saved,
+            )
+          : Text(
+              previous && kind == NoteStatus.readOnly
+                  ? 'Previous version · $label'
+                  : label,
+              style: kind == NoteStatus.readOnly
+                  ? detail
+                  : detail.copyWith(color: Lalia.problem),
+            ),
+    );
     // A wrapped warning must leave room to type, even with large text
     // and the keyboard up. Keep all of it reachable.
     Widget status({required Widget child}) => ConstrainedBox(
@@ -411,142 +577,137 @@ class _NoteLayoutState extends State<_NoteLayout> {
       children: [
         status(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              m.Row(
+              Wrap(
+                spacing: Lalia.gap,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 16,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Semantics(
-                          identifier: ident('note-status', note.chat, note.id),
-                          container: true,
-                          liveRegion: true,
-                          child: Text(
-                            local && view.draftError != null
-                                ? '${note.label}\n${view.draftError}'
-                                : view.draftError ?? note.label,
-                            maxLines: local ? null : 1,
-                            overflow: local
-                                ? TextOverflow.clip
-                                : TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: problem ? Lalia.problem : Lalia.soft,
+                  if (previous || recoveryOnly)
+                    receipt
+                  else
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: _modes(),
+                    ),
+                  Wrap(
+                    spacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (showEditors && widget.wide) _editors(),
+                      if (!previous && !recoveryOnly) receipt,
+                      if (previous)
+                        named(
+                          'note-toggle',
+                          IconButton(
+                            tooltip: mode == _Mode.preview
+                                ? 'Show source'
+                                : 'Show preview',
+                            onPressed: () => setState(() {
+                              _choice = mode == _Mode.preview
+                                  ? _Mode.write
+                                  : _Mode.preview;
+                            }),
+                            icon: Glyph(
+                              mode == _Mode.preview
+                                  ? Icons.code
+                                  : Icons.visibility_outlined,
+                              size: 18,
                             ),
                           ),
                         ),
-                        if (!note.unavailable && !recoveryOnly)
-                          Wrap(
-                            spacing: 8,
-                            children: [
-                              Text(
-                                'Shared with ${view.audience ?? note.chat} · Editors:',
-                                style: detail,
-                              ),
-                              for (final editor in note.editors)
-                                named(
-                                  'note-editor',
-                                  Text(
-                                    view.memberName(editor),
-                                    semanticsLabel: here.contains(editor)
-                                        ? '${view.memberName(editor)}, here now'
-                                        : null,
-                                    style: detail.copyWith(
-                                      color: Lalia.nick(
-                                        editor,
-                                        local: editor == localMember,
-                                      ),
-                                      fontWeight: here.contains(editor)
-                                          ? FontWeight.bold
-                                          : null,
-                                    ),
-                                  ),
-                                  editor,
-                                ),
-                            ],
+                      if (!recoveryOnly &&
+                          (!note.editable || note.stopped || note.paused))
+                        named('note-copy', copyButton(note.text, 'Copy text')),
+                      if (view.current case final current?)
+                        OutlinedButton(
+                          onPressed: () => view.onNote?.call(current),
+                          child: const Text('Open current'),
+                        ),
+                      if (note.stuck && view.draftError == null)
+                        named(
+                          'note-retry',
+                          OutlinedButton(
+                            onPressed: () => _choose(const SendAgain()),
+                            child: const Text('Retry'),
                           ),
+                        ),
+                      if (view.onHide case final hide?)
+                        PopupMenuButton<void>(
+                          tooltip: 'Note options',
+                          icon: const Glyph(Icons.more_vert, size: 18),
+                          itemBuilder: (_) => [
+                            if (!recoveryOnly)
+                              PopupMenuItem(
+                                onTap: () => Clipboard.setData(
+                                  ClipboardData(
+                                    text: noteLink(note.chat, note.id),
+                                  ),
+                                ),
+                                child: const Text('Copy note link'),
+                              ),
+                            if (view.predecessor case final id?
+                                when !recoveryOnly)
+                              PopupMenuItem(
+                                onTap: () => view.onNote?.call(id),
+                                child: const Text('Previous version'),
+                              ),
+                            if (!previous)
+                              PopupMenuItem(
+                                onTap: hide,
+                                child: named(
+                                  'note-hide',
+                                  Text(
+                                    view.hidden
+                                        ? 'Show in sidebar'
+                                        : 'Hide from sidebar on this device',
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+              if (showEditors && !widget.wide) _editors(),
+              if (view.budget case final budget?
+                  when !note.unavailable && !recoveryOnly && !previous) ...[
+                if (budget.documents == 0)
+                  const Text('Note list full', style: detail)
+                else if (budget.accountDocuments == 0)
+                  const Text('Account note limit reached', style: detail),
+                if (view.onContinue case final proceed?)
+                  Container(
+                    decoration: divider,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Lalia.gap,
+                      vertical: 4,
+                    ),
+                    child: Wrap(
+                      spacing: Lalia.gap,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Tooltip(
+                          message: budget.full
+                              ? 'Note history full'
+                              : 'Up to ${budget.events} edits left across all notes',
+                          child: Text(
+                            'General’s note history is ${budget.full ? 'full' : 'almost full'}. '
+                            'Continuing all notes leaves offline edits behind.',
+                            style: detail.copyWith(color: Lalia.amber),
+                          ),
+                        ),
+                        FilledButton(
+                          onPressed: proceed,
+                          child: const Text('Continue notes'),
+                        ),
                       ],
                     ),
                   ),
-                  // The text is kept until it is shared: sent again when
-                  // the person says so, and never on its own.
-                  if (note.stuck && view.draftError == null)
-                    named(
-                      'note-retry',
-                      TextButton(
-                        onPressed: () => _choose(const SendAgain()),
-                        child: const Text('Retry'),
-                      ),
-                    ),
-                  if (!wide && !recoveryOnly)
-                    named(
-                      'note-toggle',
-                      IconButton(
-                        tooltip: _reading ? 'Show source' : 'Show preview',
-                        color: Lalia.soft,
-                        onPressed: _toggle,
-                        icon: Glyph(
-                          _reading ? Icons.edit_note : Icons.visibility,
-                          size: 18,
-                        ),
-                      ),
-                    ),
-                  if (view.onHide case final hide?)
-                    named(
-                      'note-hide',
-                      IconButton(
-                        tooltip: view.hidden
-                            ? 'Show in sidebar'
-                            : 'Hide from sidebar on this device',
-                        onPressed: hide,
-                        icon: Glyph(
-                          view.hidden
-                              ? Icons.visibility
-                              : Icons.visibility_off_outlined,
-                          size: 16,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (copySource != null &&
-                  (!note.editable || note.stopped || note.paused))
-                named(
-                  'note-copy',
-                  TextButton(
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: copySource)),
-                    child: const Text('Copy text'),
-                  ),
-                ),
-              if (view.current case final current?)
-                TextButton(
-                  onPressed: () => view.onNote?.call(current),
-                  child: const Text('Open current note'),
-                ),
-              if (view.budget case final budget?
-                  when !note.unavailable && !recoveryOnly && !moved)
-                Tooltip(
-                  message: [
-                    'Remaining across General: ${budget.documents} new notes · '
-                        '${budget.events} edits · ${budget.bytes} bytes · ${budget.operations} operations',
-                    if (budget.accountDocuments case final left?)
-                      'Your account: $left new notes left',
-                  ].join('\n'),
-                  child: Text(
-                    '${budget.documents == 0
-                        ? 'Note list full'
-                        : budget.accountDocuments == 0
-                        ? 'Account note limit reached'
-                        : 'General'} · '
-                    '${budget.full ? 'Edit limit reached' : 'Up to ${budget.events} edits left across all notes'}',
-                    style: detail,
-                  ),
-                ),
+              ],
               for (final warning in warnings)
                 Semantics(
                   liveRegion: true,
@@ -554,11 +715,6 @@ class _NoteLayoutState extends State<_NoteLayout> {
                     warning,
                     style: detail.copyWith(color: Lalia.amber),
                   ),
-                ),
-              if (view.onContinue case final proceed?)
-                TextButton(
-                  onPressed: proceed,
-                  child: const Text('Continue notes'),
                 ),
               if (note.sharingNotice case final notice?)
                 Semantics(liveRegion: true, child: Text(notice, style: detail)),
@@ -582,43 +738,42 @@ class _NoteLayoutState extends State<_NoteLayout> {
         // Keep the source in the same slot when a move or resize adds
         // or removes the preview. Recreating a focused field leaves
         // its focus node in place but closes its text input connection.
-        if (!recoveryOnly)
+        if (recoveryOnly)
+          Expanded(child: copies())
+        else ...[
           Expanded(
-            flex: 2,
-            child: _reading
-                ? Focus(focusNode: view.focusNode, child: reading)
+            child: previous || mode == _Mode.preview
+                ? Focus(
+                    focusNode: view.focusNode,
+                    child: mode == _Mode.preview
+                        ? reading
+                        : SingleChildScrollView(
+                            padding: const EdgeInsets.all(Lalia.pad),
+                            child: SelectableText(
+                              note.text,
+                              style: Lalia.document,
+                            ),
+                          ),
+                  )
                 : m.Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(child: source),
-                      if (wide) ...[
+                      if (mode == _Mode.split) ...[
                         const VerticalDivider(width: 1, color: Lalia.line),
                         Expanded(child: reading),
                       ],
                     ],
                   ),
           ),
-        if (note.conflict || hasCopies)
-          Flexible(
-            flex: hasCopies ? 2 : 1,
-            child: ListView.builder(
-              itemCount:
-                  note.kept.length +
-                  alternatives.length +
-                  (recovery == null ? 0 : 1),
-              itemBuilder: (context, index) {
-                if (recovery != null) {
-                  if (index == 0) return recoveryCopy(recovery);
-                  index--;
-                }
-                if (index < note.kept.length) {
-                  return copy(note.kept[index], index);
-                }
-                index -= note.kept.length;
-                return alternativeCopy(alternatives[index], index + 1);
-              },
+          if (hasCopies)
+            ConstrainedBox(
+              // Leave the editor at least a quarter of the pane even when
+              // the warnings above use half. Short copies hug the bottom.
+              constraints: BoxConstraints(maxHeight: widget.box.maxHeight / 4),
+              child: copies(),
             ),
-          ),
+        ],
       ],
     );
   }

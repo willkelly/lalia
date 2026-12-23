@@ -1,11 +1,12 @@
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:developer' show Timeline, log;
-import 'dart:math' hide log;
 
 import 'package:flutter/foundation.dart';
 import 'package:pool/pool.dart';
 
 import '../core/core.dart';
+import '../core/line_core.dart';
 import '../core/links.dart' show noteLink;
 import '../core/player_device.dart';
 import '../core/protocol.dart';
@@ -15,27 +16,18 @@ import 'channel_file_web.dart' if (dart.library.io) 'channel_file_io.dart';
 import 'drafts.dart';
 import 'drafts_web.dart' if (dart.library.io) 'drafts_io.dart';
 import 'general_watch.dart';
+import 'klipy.dart';
 import 'launch.dart';
 import 'model.dart';
 import 'notes_sync.dart' show NotesSync, InFlight;
 import 'path.dart';
+import 'path_web.dart'
+    if (dart.library.io) 'path_io.dart'
+    show downloadPath;
 import 'player.dart';
 import 'watch.dart';
 
 part 'store_drafts.dart';
-
-/// A token for one edit to a shared note: 128 random bits, written as
-/// 32 hexadecimal digits.  The core remembers the token of the last
-/// edit it took, restarts included, and refuses an edit that carries
-/// it again: so a token must never come again, which nothing counted
-/// from the start of a run can promise.
-String newEditToken() {
-  final random = Random.secure();
-  return [
-    for (var i = 0; i < 16; i++)
-      random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-  ].join();
-}
 
 /// Holds the current [UiState], feeds it events and carries out the
 /// effects [step] asks for.  This is the only impure part of the UI
@@ -46,13 +38,16 @@ class Store extends ChangeNotifier {
     required String clientId,
     this.launch = launchExternal,
     this.preview,
-    this.editToken = newEditToken,
+    Klipy? klipy,
+    this.editToken = newActionId,
     int Function()? clock,
     this.wallClock = _wallClock,
     this.calendarOffset = deviceOffset,
     this.player,
     SessionDrafts? drafts,
-  }) : _state = UiState(clientId: clientId),
+  }) : klipy = klipy ?? Klipy.fromEnvironment(),
+       _displayOnly = false,
+       _state = UiState(clientId: clientId),
        now = clock ?? _monotonic() {
     final storage = drafts ?? draftsFor(core);
     _drafts = storage == null
@@ -68,6 +63,7 @@ class Store extends ChangeNotifier {
       onDone: () => _play(const DeviceLost('closed')),
     );
     void receive(Snapshot s, int at) {
+      _clearOpening();
       final late = _state.baseline && s.rev <= _state.core.rev;
       final request = _registrations.remove(s.seq);
       final action = _watching.remove(s.seq);
@@ -132,6 +128,23 @@ class Store extends ChangeNotifier {
       if (!network) _follow(at);
     }
 
+    if (core case final LineCore peer) {
+      _opening = peer.openingUpdates.listen((pane) {
+        if (_disposed || _state.baseline || _state.coreStopped != null) return;
+        if (pane == null) {
+          _clearOpening();
+        } else {
+          _pages[pane.chats.single.id] = Store._page(this, pane);
+        }
+        notifyListeners();
+      });
+      _recovery = peer.recovery.listen((notice) {
+        if (_disposed) return;
+        _clearOpening();
+        _historyRecovery = notice;
+        notifyListeners();
+      });
+    }
     _snapshots = core.snapshots.listen(
       (s) {
         if (_state.coreStopped != null) return;
@@ -150,8 +163,79 @@ class Store extends ChangeNotifier {
     dispatch(Inject(Command.discordChannels(const [])));
   }
 
+  // Reuse the normal transcript renderer, with its own scroll state.
+  // This view never listens to the transport, restores drafts, or runs
+  // effects. Its state is discarded when the ordinary reader takes over.
+  Store._page(Store owner, Snapshot pane)
+    : _displayOnly = true,
+      core = owner.core,
+      klipy = owner.klipy,
+      launch = owner.launch,
+      preview = null,
+      editToken = owner.editToken,
+      now = owner.now,
+      wallClock = owner.wallClock,
+      calendarOffset = owner.calendarOffset,
+      player = null,
+      _state = UiState(clientId: owner.state.clientId) {
+    _drafts = null;
+    _state
+      ..core = pane
+      ..windowFocused = false;
+    _state.convs[pane.chats.single.id] = Conv();
+    _state = step(_state, const RestorePanes(), token: editToken).state;
+  }
+
+  final bool _displayOnly;
+  StreamSubscription<Snapshot?>? _opening;
+  final _pages = <String, Store>{};
+  PaneLayout? get openingLayout =>
+      _pages.values.firstOrNull?.state.core.paneLayout;
+  Store? openingPage(String chat) => _pages[chat];
+
+  void _clearOpening() {
+    for (final page in _pages.values) {
+      page.dispose();
+    }
+    _pages.clear();
+  }
+
   final Core core;
+  final Klipy klipy;
+  StreamSubscription<HistoryRecovery>? _recovery;
+  HistoryRecovery? _historyRecovery;
+  HistoryRecovery? get historyRecovery => _historyRecovery;
+
+  void decideRecovery({required bool rebuild}) {
+    if (_disposed || _state.baseline || _state.coreStopped != null) return;
+    if (core case final LineCore peer) peer.decideRecovery(rebuild: rebuild);
+  }
+
   late final _DraftQueue? _drafts;
+  String? get unsavedDrafts {
+    final targets = _drafts?.storage.unsaved;
+    if (targets == null || targets.isEmpty) return null;
+    return targets
+        .map((target) {
+          final (chat, document) = target;
+          final title = document.isEmpty
+              ? null
+              : _state.name(noteLink(chat, document));
+          final label = [
+            _state.labelName(chat),
+            if (document.isNotEmpty)
+              title == null || title.isEmpty ? 'Shared note' : title,
+          ].join(' · ');
+          return '$label: Typing not saved. A newer Lalia wrote this draft. Copy your text before closing.';
+        })
+        .join('\n');
+  }
+
+  String? get draftWarning => switch (_drafts?.storage) {
+    SessionDrafts(damaged: true) => 'Some saved drafts could not be read.',
+    SessionDrafts(newer: true) => 'Some drafts were saved by a newer Lalia.',
+    _ => null,
+  };
   String? get draftError {
     final failure = _drafts?.failure;
     if (failure == null) return null;
@@ -218,25 +302,48 @@ class Store extends ChangeNotifier {
   final Future<LinkPreview?> Function(String)? preview;
   final _requests = Pool(3);
   bool _disposed = false;
-  late final StreamSubscription<Snapshot> _snapshots;
+  bool get closed => _disposed;
+  StreamSubscription<Snapshot>? _snapshots;
   Timer? _jumpTimer;
   UiState _state;
 
   UiState get state => _state;
 
+  // Geometry is sampled from the painted log, never guessed from a row
+  // index. Capture only the currently visible logs at clean shutdown.
+  final paneAnchors = <String, PaneAnchor>{};
+
   _ChannelHistory? _channelHistory;
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
+  // Never fetch on the default while a saved opt-out is being loaded.
+  bool get externalMedia =>
+      !_displayOnly &&
+      !_disposed &&
+      !_state.core.textOnly &&
+      !_state.core.recoveryHold &&
+      _state.coreStopped == null &&
+      _state.channelPrefs.externalMedia &&
+      (_channelHistory == null ||
+          _channelHistory?._choices?.externalMedia == true);
 
   /// Wait for the first read before acting on an invitation. Saving mute
   /// or dim options need not delay reopening an already known selection.
   String? get initialNetworkChat =>
-      channelPreferencesBusy && _state.channelPrefs.lastChat == null
+      _state.initialPane == null &&
+          channelPreferencesBusy &&
+          _state.channelPrefs.lastChat == null
       ? null
       : _state.initialNetworkChat;
 
   void _channelPreferences(UiState previous, UiEvent event) {
+    if (_state.core.recoveryHold) {
+      // The recovery reader permits draft checkpoints only. In particular,
+      // browsing a restored chat must not persist a new channel selection.
+      _channelHistory = null;
+      return;
+    }
     if (!previous.baseline || previous.channelScope != _state.channelScope) {
       _channelHistory = switch (core) {
         LocalCore(stateFile: final path?) => _ChannelHistory(
@@ -245,6 +352,9 @@ class Store extends ChangeNotifier {
         ),
         _ => null,
       };
+    } else if (event is SetExternalMedia &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingMedia = event.enabled;
     } else if (event is SetChatFont &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingFont = event.variableWidth;
@@ -777,6 +887,14 @@ class Store extends ChangeNotifier {
     if (_disposed || event is CoreSnapshot && _state.coreStopped != null) {
       return;
     }
+    if (_displayOnly) {
+      if (event is Scrolled) {
+        _state = step(_state, event, token: editToken).state;
+        notifyListeners();
+      }
+      return;
+    }
+    if (event is CoreStopped) _clearOpening();
     final drafts = _drafts;
     if (event is NoteInput ||
         event is DraftChanged && drafts?.network == true) {
@@ -824,10 +942,11 @@ class Store extends ChangeNotifier {
           unawaited(_open(uri));
         case FetchPreview(:final chat, :final id, :final url):
           final fetch = preview;
-          if (fetch == null) continue;
+          if (fetch == null || !externalMedia || isKlipyGif(url)) continue;
           final epoch = result.state.previewEpoch;
           bool current() =>
               !_disposed &&
+              externalMedia &&
               _state.coreStopped == null &&
               _state.canShare(chat) &&
               _state.previewEpoch == epoch;
@@ -847,6 +966,12 @@ class Store extends ChangeNotifier {
           );
         case OpenFile(:final path):
           unawaited(_open(fileAddress(path)));
+        case PrepareDownload request:
+          unawaited(
+            downloadPath(request.destination, request.filename).then((path) {
+              if (!_disposed) dispatch(DownloadReady(request, path));
+            }),
+          );
         case SendCommand(:final command, :final seq):
           if (command.op == 'edit' && drafts != null) continue;
           if (command.op == 'submit' && drafts?.network == true) continue;
@@ -880,7 +1005,7 @@ class Store extends ChangeNotifier {
   /// a write was in progress. An edit reply may arrive separately later.
   Future<bool> flushDrafts() async {
     await _drafts?.flush();
-    return draftError == null;
+    return draftError == null && unsavedDrafts == null;
   }
 
   Future<bool>? _exit;
@@ -898,14 +1023,17 @@ class Store extends ChangeNotifier {
   /// a chance to copy their work or retry before closing anyway.
   Future<bool> requestExit({
     bool forSetup = false,
+    bool keepHeld = false,
     Future<void> Function()? closeWindow,
   }) => _exit ??= _requestExit(
     forSetup,
+    keepHeld,
     closeWindow,
   ).whenComplete(() => _exit = null);
 
   Future<bool> _requestExit(
     bool forSetup,
+    bool keepHeld,
     Future<void> Function()? closeWindow,
   ) async {
     if (_disposed) {
@@ -929,7 +1057,10 @@ class Store extends ChangeNotifier {
     // of whether this platform has a draft writer.
     await close();
     if (_state.coreStopped == null) {
-      if (forSetup || closeWindow == null) {
+      if (core case LineCore peer when _state.core.recoveryHold) {
+        if (keepHeld) peer.sendLine('{"op":"keep_held"}');
+        await peer.finishRecovery();
+      } else if (forSetup || closeWindow == null) {
         await core.close();
       } else {
         await closeWindow();
@@ -948,12 +1079,26 @@ class Store extends ChangeNotifier {
 
   @override
   void dispose() {
+    _clearOpening();
+    unawaited(_opening?.cancel());
+    if (core case LineCore peer when !_displayOnly) {
+      if (_state.checkpointPanes(paneAnchors) case final layout?) {
+        peer.sendLine(
+          jsonEncode({
+            'op': 'pane-layout',
+            'database': _state.core.layoutDatabase,
+            'layout': layout.toJson(),
+          }),
+        );
+      }
+    }
     unawaited(flushChannelPreferences());
     _disposed = true;
     unawaited(_drafts?.close());
     unawaited(_requests.close());
     _jumpTimer?.cancel();
-    unawaited(_snapshots.cancel());
+    unawaited(_snapshots?.cancel());
+    unawaited(_recovery?.cancel());
     // A player does not outlive the window.
     final device = player, open = _playing.player ?? _playing.opening;
     if (device != null && open != null) unawaited(_close(device, open));
@@ -973,8 +1118,12 @@ class _ChannelHistory {
   String? selection;
   String? pendingChat;
   bool? pendingFont;
+  bool? pendingMedia;
   bool get hasPending =>
-      pending.isNotEmpty || pendingChat != null || pendingFont != null;
+      pending.isNotEmpty ||
+      pendingChat != null ||
+      pendingFont != null ||
+      pendingMedia != null;
   bool busy = false;
   late final _file = ChannelFile(path, scope);
   late final _opened = _open();
@@ -996,6 +1145,8 @@ class _ChannelHistory {
     pendingChat = null;
     final font = pendingFont;
     pendingFont = null;
+    final media = pendingMedia;
+    pendingMedia = null;
     if (loaded == null) {
       pending.clear();
       return ChannelPreferencesReceived(
@@ -1008,8 +1159,13 @@ class _ChannelHistory {
     String? error;
     if (pending.isNotEmpty ||
         chat != null && chat != loaded.lastChat ||
-        font != null && font != loaded.variableWidth) {
-      choices = choices.copyWith(lastChat: chat, variableWidth: font);
+        font != null && font != loaded.variableWidth ||
+        media != null && media != loaded.externalMedia) {
+      choices = choices.copyWith(
+        lastChat: chat,
+        variableWidth: font,
+        externalMedia: media,
+      );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);
       }

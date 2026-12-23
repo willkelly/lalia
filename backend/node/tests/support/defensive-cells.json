@@ -1,0 +1,6 @@
+{
+  "row:global": {
+    "reason": "Only a malformed location in a closed store can supply an invalid chat width or a nonpositive local row number.",
+    "generator": "saved_driver::bad_location"
+  }
+}

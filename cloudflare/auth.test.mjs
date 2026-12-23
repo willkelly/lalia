@@ -122,7 +122,7 @@ test("Discord admission requires a verified email and the exact granted membersh
   assert.equal(f.db.prepare("SELECT * FROM user").get(), undefined);
 });
 
-test("only new Discord users need the configured guild role", async t => {
+test("only new Discord users need the configured guild role to sign in", async t => {
   const f = fixture(t);
   for (const member of [
     { ...f.member, roles: [guild] },
@@ -138,6 +138,34 @@ test("only new Discord users need the configured guild role", async t => {
       assert.equal(f.db.prepare(`SELECT * FROM ${table}`).get(), undefined);
     }
   }
+});
+
+test("the exact role belongs to one Discord callback, not the account or browser", async t => {
+  const f = fixture(t);
+  const check = async expected => {
+    const cookie = await f.oauth("discord");
+    const { session } = await (await f.request("get-session", undefined, cookie)).json();
+    assert.equal(Object.hasOwn(session, "discordRole"), false);
+    const saved = f.db.prepare("SELECT discordSignIn, discordRole FROM session WHERE id = ?").get(session.id);
+    assert.equal(saved.discordSignIn, 1);
+    assert.equal(saved.discordRole, expected);
+  };
+  const exact = `${discordId}:${guild}:${role}`;
+  const good = f.member;
+  await check(exact);
+  for (const member of [
+    { ...good, roles: [] }, { ...good, pending: true }, { ...good, user: { id: "999" } },
+    { ...good, guild_id: "999" }, { ...good, roles: role }, new Response(null, { status: 503 }),
+  ]) {
+    f.member = member;
+    await check(null);
+  }
+  f.member = good;
+  f.scope = "identify email guilds.members.read.other";
+  await check(null);
+  f.scope = scope;
+  await check(exact);
+  assert.equal(f.checks, 8);
 });
 
 test("Discord login follows the provider ID, never a matching email", async t => {
@@ -253,6 +281,10 @@ test("generated provider logins admit only eligible Discord IDs and explicitly l
       const cookie = await f.oauth(provider, "", allowed ? null : error);
       const current = await (await f.request("get-session", undefined, cookie)).json();
       assert.equal(current?.user.discordId, allowed ? id : undefined);
+      if (allowed) {
+        const login = f.db.prepare("SELECT discordRole FROM session WHERE id = ?").get(current.session.id);
+        assert.equal(login.discordRole, provider === "discord" && granted && member ? `${id}:${guild}:${role}` : null);
+      }
       assert.deepEqual(new Set(f.db.prepare("SELECT discordId FROM user").all().map(u => u.discordId)), admitted);
     }
   }), { numRuns: 20 });

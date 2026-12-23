@@ -26,8 +26,11 @@ class TitleBar extends StatelessWidget {
     final review =
         !friends &&
         (store.draftError != null ||
+            store.unsavedDrafts != null ||
             store.draftBackup != null ||
             store.draftsUnchecked ||
+            state.core.recoveredWork.isNotEmpty ||
+            state.core.recoveryMissed ||
             store.unavailableDrafts.isNotEmpty);
     final scaler = MediaQuery.textScalerOf(context);
     final em = scaler.scale(13);
@@ -35,7 +38,8 @@ class TitleBar extends StatelessWidget {
     // em per letter for the labels, even with a wide font.
     const label = 'Review drafts';
     final tabs = friends || state.hasFriends;
-    final available = width - 17 - 2 * 12; // mark and gaps
+    final overview = !friends && state.activeItem != null;
+    final available = width - 17 - 2 * 12 - (overview ? target : 0);
     final words = available >= 15 * em + (review ? 2 : 1) * target + 40;
     final room = available - (tabs ? (words ? 11 * em + 40 : 2 * target) : 0);
     final brandWidth = 'Lalia'.length * em;
@@ -143,6 +147,20 @@ class TitleBar extends StatelessWidget {
           ),
         const SizedBox(width: 12),
         _status(statusWidth, target, em),
+        if (overview)
+          Pressable(
+            identifier: 'overview',
+            label: 'Overview',
+            tooltip: true,
+            radius: Lalia.radius,
+            onTap: () => store.dispatch(const OpenOverview()),
+            child: SizedBox.square(
+              dimension: target,
+              child: const Center(
+                child: Glyph(Icons.grid_view, size: 18, color: Lalia.soft),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -213,8 +231,9 @@ class TitleBar extends StatelessWidget {
     final error = state.coreStopped != null
         ? 'Stopped: ${state.coreStopped}'
         : store.draftError ??
+              store.unsavedDrafts ??
               (state.core.storageError != null
-                  ? 'Could not save: ${state.core.storageError}'
+                  ? 'Problem: ${state.core.storageError}'
                   : state.lastError != null
                   ? '${state.errorUnprompted ? 'Problem' : 'Refused'}: ${state.lastError}'
                   : null);
@@ -228,7 +247,7 @@ class TitleBar extends StatelessWidget {
                   : 'Saving local drafts…'
             : state.core.simulated
             ? simulation
-            : null);
+            : store.draftWarning);
     if (message == null) return const SizedBox.shrink();
     final compact =
         message == simulation && width < target + simulation.length * em;

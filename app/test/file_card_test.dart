@@ -731,7 +731,7 @@ void main() {
     expect(cards['cached']!.progress, isNull);
     expect(
       [for (final a in cards['cached']!.actions) a.label],
-      ['Open a copy…', 'Save a copy…'],
+      ['Open…', 'Save as…'],
     );
     expect(
       cards['cached, being checked']!.status,

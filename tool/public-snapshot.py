@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Make the source snapshot for the public repository, and check it.
+
+    python3 tool/public-snapshot.py OUT [--from COMMIT] [--words FILE] [--on REPOSITORY]
+
+OUT is a new folder: a Git repository with one commit that holds the files of
+COMMIT (HEAD if left out) without their history. With --on it is one commit on
+top of the branch main of REPOSITORY, which is only read; the files are the same,
+and those that were only there are gone. Nothing is sent anywhere.
+A file that looks private stops the script, and OUT is not made. Then clean
+the file, or add it to LEFT_OUT or an example to the lists below.
+
+Besides the fixed patterns, the name of the person who runs this, the name of
+this computer and every line of tool/private-words.txt and of FILE are refused.
+They are not listed here because this file is published too. In the published
+documents, links to files that are left out become plain text.
+"""
+import argparse
+import getpass
+import io
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tarfile
+
+# GitHub would show an address at users.noreply.github.com as the account of that name.
+AUTHOR = "Lalia <noreply@lalia.invalid>"
+ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_WORDS = ROOT / "tool/private-words.txt"
+
+LEFT_OUT = {
+    "doc/design/": "working notes",
+    "doc/protocol/": "working notes",
+    "doc/history.md": "working notes",
+    "old-sync-tests/": "not in the build",
+    "tool/private-words.txt": "the names to refuse",
+    "tool/two-computer-trial.py": "only for the computers at home",
+    "deploy/peer/": "only for the computers at home",
+    "tool/private-fonts.": "only for the private build",
+}
+# License texts must keep the addresses of their authors.
+NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
+# Files that are not text. Every kind here is looked at by a person first.
+BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/fonts/[A-Za-z-]+\.ttf"
+                    r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3")
+FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
+EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1
+    192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0
+    169.254.1.1 169.254.4.5""".split())
+EXAMPLE_FOLDERS = {"a", "x", "me", "you", "will", "alice", "/media/backup", "/media/Backup", "/media/keys"}
+# Made-up keys for the tests, and one address inside a license notice.
+TEST_KEYS = {"app/test/discord_channels_test.dart", "doc/vectors/general-seal.json"}
+CREDITS = {"john@whatisaph.one"}
+
+SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\s*\w|\bgh[pousr]_\w{30}|\bgithub_pat_\w{20}"
+                    r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-\w{10}|\bsk-[\w-]{30}|AGE-SECRET-KEY-1\w{20}"
+                    r"|\bAIza[\w-]{35}|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
+                    r"|\b[MNO][\w-]{23,25}\.[\w-]{6}\.[\w-]{27,}"
+                    r"|(?i:secret|token|passw(or)?d|api_?key)[\"']?\s*[:=]\s*[\"'][A-Za-z0-9+/_=-]{24,}[\"']")
+EMAIL = re.compile(r"[\w.%+-]+@(?:[\w-]+\.)+[A-Za-z]{2,}")
+# Names reserved for examples, and names that only look like addresses.
+NOT_EMAIL = re.compile(r".*@(.*\.)?(example(\.(org|com|net|invalid))?|invalid|test)|.*@users\.noreply\.github\.com"
+                       r"|(noreply|git)@.*|.*\.(png|txt|service|mjs|js|json)|.*@[\d.]+", re.I)
+PRIVATE_IP = re.compile(r"\b(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])"
+                        r"|169\.254)\.\d+\.\d+(?:\.\d+)?\b")
+FOLDER = re.compile(r"(?:(?<!\w)/home/|/Users/|[A-Z]:\\+Users\\+)([\w.-]+)|(?<!\w)(/mnt/\w+|/media/\w+)")
+
+
+def problems(name, data, words):
+    if name.startswith("app/fonts/") and name.endswith((".ttf", ".otf", ".pack")) and Path(name).stem not in FONTS:
+        yield "a font that is not known as free"
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        if not BINARY.fullmatch(name):
+            yield "an unknown binary file"
+        # Names and texts inside a database or picture are found all the same.
+        text = data.decode("latin-1")
+        kinds = [("a secret", SECRET)]
+    else:
+        kinds = [("a secret", SECRET), ("a private address", PRIVATE_IP), ("a local folder", FOLDER)]
+        if not NOTICES.match(name):
+            kinds.append(("an email address", EMAIL))
+    for what, pattern in kinds:
+        for found in pattern.finditer(text):
+            value = found[0]
+            if (what == "a private address" and value in EXAMPLE_ADDRESSES
+                    or what == "a local folder" and (found[1] or found[2]) in EXAMPLE_FOLDERS
+                    or what == "a secret" and name in TEST_KEYS
+                    or what == "an email address" and (value in CREDITS or NOT_EMAIL.fullmatch(value))):
+                continue
+            line = text.count("\n", 0, found.start()) + 1
+            yield f"line {line}: {what}" + ("" if what == "a secret" else f": {value}")
+    for word in words:
+        if found := re.search(rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])", name + "\n" + text, re.I):
+            yield f"line {(name + chr(10) + text).count(chr(10), 0, found.start())}: the name {word}"
+
+
+def left_out(name):
+    return next((reason for path, reason in LEFT_OUT.items() if (name + "/").startswith(path)), None)
+
+
+def unlink(name, text):
+    """The Markdown text of a file without links to files that are left out."""
+    def link(match):
+        target = os.path.normpath(os.path.join(os.path.dirname(name), match[2].split("#")[0]))
+        return match[1] if left_out(target) else match[0]
+    return re.sub(r"\[([^][]*)\]\(([^()\s:]+)\)", link, text)
+
+
+def git(*command, **more):
+    # Nor does the commit tell the time zone.
+    return subprocess.run(["git", *command], check=True, stdout=subprocess.PIPE,
+                          env={**os.environ, "TZ": "UTC"}, **more).stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out", type=lambda p: Path(p).resolve())
+    parser.add_argument("--from", dest="commit", default="HEAD")
+    parser.add_argument("--words", type=Path)
+    parser.add_argument("--on", metavar="REPOSITORY")
+    args = parser.parse_args()
+    if args.out.exists():
+        parser.error(f"{args.out} exists")
+    private = [line.strip() for path in (PRIVATE_WORDS, args.words) if path
+               for line in path.read_text("utf-8").splitlines() if line.strip()]
+    words = {getpass.getuser(), socket.gethostname().split(".")[0], *private} - {"root", "localhost"}
+
+    archive = tarfile.open(fileobj=io.BytesIO(git("-C", str(ROOT), "archive", "--format=tar", args.commit)))
+    keep, refused = [], 0
+    for member in archive:
+        if reason := left_out(member.name):
+            if member.isfile():
+                print(f"left out  {member.name} ({reason})")
+            continue
+        keep.append(member)
+        if member.issym():
+            found = ["a link out of the folder"] if member.linkname.startswith(("/", "..")) else []
+        else:
+            found = problems(member.name, archive.extractfile(member).read(), words) if member.isfile() else []
+        for problem in found:
+            refused += 1
+            print(f"REFUSED   {member.name}: {problem}")
+    if refused:
+        sys.exit(f"{refused} private details. Nothing was made.")
+    for member in keep:
+        if not member.isdir():
+            print(f"publish   {member.name}")
+    archive.extractall(args.out, keep, filter="data")
+    for path in args.out.rglob("*.md"):
+        text = path.read_text("utf-8")
+        plain = unlink(path.relative_to(args.out).as_posix(), text)
+        if plain != text:
+            path.write_text(plain, "utf-8")
+            print(f"unlinked  {path.relative_to(args.out)}")
+    name, mail = AUTHOR[:-1].split(" <")
+    here = ["-C", str(args.out), "-c", f"user.name={name}", "-c", f"user.email={mail}",
+            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null"]
+    git(*here, "init", "--quiet", "--initial-branch=main")
+    if args.on:
+        git(*here, "fetch", "--quiet", "--no-tags", args.on, "main")
+        git(*here, "update-ref", "refs/heads/main", "FETCH_HEAD")
+    git(*here, "add", "--all", "--force")
+    git(*here, "commit", "--quiet", "--message", "Import the Lalia source snapshot")
+    print(f"{sum(not m.isdir() for m in keep)} files, commit {git(*here, 'rev-parse', 'HEAD', text=True).strip()}")
+
+
+if __name__ == "__main__":
+    main()

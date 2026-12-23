@@ -25,7 +25,7 @@ class OutboundTest(unittest.TestCase):
 
     def test_only_exact_text_and_sender_cross_with_pings_and_embeds_disabled(self):
         self.assertEqual(self.payload(), {
-            "username": "Zoë 音", "content": self.post["text"],
+            "username": "<Zoë 音>", "content": self.post["text"],
             "allowed_mentions": {"parse": []}, "flags": 4,
         })
 
@@ -87,13 +87,28 @@ class OutboundTest(unittest.TestCase):
         # Equal bodies can be different events; policy has no hidden send history.
         self.assertEqual(self.payload(), self.payload(event_id="ef" * 32))
 
-    def test_names_are_not_rewritten_or_truncated(self):
-        self.assertEqual(self.payload(public_sender_name="a" * 80)["username"], "a" * 80)
+    def test_irc_names_reserve_brackets_and_preserve_complete_characters(self):
+        for name, expected in [("a" * 128, "a" * 78), ("a" * 77 + "🎵", "a" * 77),
+                               ("a" * 76 + "🎵", "a" * 76 + "🎵")]:
+            self.assertEqual(self.payload(public_sender_name=name)["username"], f"<{expected}>")
         for bad in (None, "", "   ", " Alice", "A  B", "A\nB", "A\u202eB", "\u2800",
-                    "\ud800", "@everyone", "here", "a#b", "a:b", "myClyDe", "DISCORDian",
-                    "Ｄiscord", "a" * 81, "🎵" * 33):
+                    "\ud800", "a" * 129, "🎵" * 33):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.payload(public_sender_name=bad)
+
+    def test_reserved_and_rejected_names_fall_back_without_enabling_mentions(self):
+        for name in ("@everyone", "here", "a#b", "a:b", "myClyDe", "DISCORDian", "Ｄiscord"):
+            self.assertEqual(self.payload(public_sender_name=name), {
+                "username": "<lalia>", "content": f"<{name}> " + self.post["text"],
+                "allowed_mentions": {"parse": []}, "flags": 4,
+            })
+        def fallback(status):
+            return self.route.payload(self.post, destination=("1", "2"), delivery=status,
+                                      name_rejected=True)
+        self.assertEqual(fallback("unattempted")["content"], "<Zoë 音> " + self.post["text"])
+        self.assertIsNone(fallback("uncertain"))
+        with self.assertRaises(ValueError):
+            self.payload(public_sender_name="here", text="x" * 1994)
 
     def test_text_limits_preserve_whole_messages(self):
         for text in ("x" * 2000, "🎵" * 1000):

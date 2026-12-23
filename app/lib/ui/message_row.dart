@@ -86,34 +86,35 @@ Widget _discordLine(
           children: [
             if (time.isNotEmpty)
               Text(time, strutStyle: logStrut, style: _stampStyle),
-            Semantics(
-              label: source,
-              excludeSemantics: true,
-              child: Tooltip(
-                message: source,
-                triggerMode: TooltipTriggerMode.tap,
-                child: m.Row(
-                  mainAxisSize: MainAxisSize.min,
-                  textDirection: TextDirection.ltr,
-                  children: [
-                    Text('[', strutStyle: logStrut, style: nick),
-                    Flexible(
-                      child: ClipRect(
-                        child: Text(
-                          _bounded(name, 24),
-                          key: entry.nick,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          strutStyle: logStrut,
-                          style: nick,
+            if (!discord.damaged)
+              Semantics(
+                label: source,
+                excludeSemantics: true,
+                child: Tooltip(
+                  message: source,
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: m.Row(
+                    mainAxisSize: MainAxisSize.min,
+                    textDirection: TextDirection.ltr,
+                    children: [
+                      Text('[', strutStyle: logStrut, style: nick),
+                      Flexible(
+                        child: ClipRect(
+                          child: Text(
+                            _bounded(name, 24),
+                            key: entry.nick,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            strutStyle: logStrut,
+                            style: nick,
+                          ),
                         ),
                       ),
-                    ),
-                    Text(']', strutStyle: logStrut, style: nick),
-                  ],
+                      Text(']', strutStyle: logStrut, style: nick),
+                    ],
+                  ),
                 ),
               ),
-            ),
             if (discord.edited)
               const Text(
                 'Edited on Discord',
@@ -132,7 +133,8 @@ Widget _discordLine(
                   row.text,
                   key: entry.body,
                   strutStyle: logStrut,
-                  style: discord.deleted
+                  style:
+                      discord.deleted || discord.unavailable || discord.damaged
                       ? detail
                       : chat.copyWith(
                           fontSize: _logFontSize,
@@ -210,11 +212,32 @@ class _MessageLineState extends State<MessageLine> {
     // The post of a file is drawn as the file's card, which has the
     // name to go by; until the card comes, as the message it is.
     final file = s.core.fileOf(row);
+    final gif =
+        store.externalMedia &&
+            row.chat != safeChannel.id &&
+            row.text.contains('.klipy.com/')
+        ? previewLinks(
+            row.text,
+          ).map((link) => link.text).where(isKlipyGif).firstOrNull
+        : null;
     // Media and Watch controls belong to the original file card. Other
     // blocks follow the selectable text and its inline reactions.
     final Widget? block = switch ((file, row.file, row.preview)) {
+      (final file?, _, _)
+          when s.canPreviewImage(file) && !s.imageHidden(file) =>
+        _ImagePost(
+          key: ValueKey((keyOf(file), file.blob.id)),
+          store: store,
+          file: file,
+          row: row,
+        ),
       (final file?, _, _) => FileCard(store: store, file: file),
       (_, final _?, _) => const FileMissing(),
+      _ when gif != null => SizedBox(
+        width: 320,
+        height: 200,
+        child: KlipyImage(key: ValueKey(gif), source: store.klipy, url: gif),
+      ),
       (_, _, final preview?) => LinkCard(
         store: store,
         row: row,
@@ -224,10 +247,9 @@ class _MessageLineState extends State<MessageLine> {
     };
     final (authorId, name, code, display) = _attribution(s, row);
     final account = s.core.networkNames[authorId]?.account;
-    final unnamed = name == null && code != null;
-    final nickText = unnamed ? display : '<$display>';
+    final nickText = '<$display>';
     final nickStyle = Lalia.mono.copyWith(
-      fontSize: unnamed ? 13 : _logFontSize,
+      fontSize: _logFontSize,
       fontWeight: FontWeight.w700,
       color: Lalia.nick(
         account ?? row.author,
@@ -243,22 +265,14 @@ class _MessageLineState extends State<MessageLine> {
       child: Text(
         nickText,
         key: widget._entry.nick,
-        maxLines: unnamed
-            ? null
-            : network
-            ? 2
-            : 1,
+        maxLines: network ? 2 : 1,
         strutStyle: logStrut,
-        overflow: unnamed ? null : TextOverflow.ellipsis,
+        overflow: TextOverflow.ellipsis,
         style: nickStyle,
       ),
     );
     final author = Tooltip(
-      message:
-          authorId ??
-          (row.outgoing || row.author.isEmpty
-              ? s.memberName(row.author)
-              : row.author),
+      message: s.memberName(authorId ?? row.author),
       triggerMode: network ? TooltipTriggerMode.tap : null,
       child: name != null && code != null
           ? Wrap(
@@ -291,42 +305,19 @@ class _MessageLineState extends State<MessageLine> {
               time.isNotEmpty && box.maxWidth - menuWidth >= 16 * em;
           final timeMenu = showTime && !touchTargets(context);
           final room = box.maxWidth - (timeMenu ? 0 : menuWidth);
-          // Only measure potential greetings in narrow panes. A long
-          // paragraph already needs the entire width below the nick.
+          // Let short messages wrap beside the nick instead of leaving
+          // it on a line by itself. Give paragraphs the whole width.
           bool crowded(Row post) {
             if (post.file != null || post.preview != null) {
               return room < FileCard.maxWidth * scale + (showTime ? 8 : 4) * em;
             }
             if (room >= 28 * em) return false;
-            if (code != null ||
+            return code != null ||
                 excerpt != null ||
-                post.text.length > 96 ||
-                _lineBreak.hasMatch(post.text)) {
-              return true;
-            }
-            final width = TextPainter.computeWidth(
-              textDirection: Directionality.of(context),
-              textScaler: scaler,
-              text: TextSpan(
-                style: DefaultTextStyle.of(context).style,
-                children: [
-                  if (showTime) TextSpan(text: time, style: _stampStyle),
-                  TextSpan(text: nickText, style: nickStyle),
-                  TextSpan(
-                    text: post.text,
-                    style: _styleFor(
-                      post.text,
-                    ).copyWith(fontSize: _logFontSize),
-                  ),
-                ],
-              ),
-            );
-            final afterTime = timeMenu
-                ? 12 * iconScale(context)
-                : showTime
-                ? Lalia.gap
-                : 0;
-            return width + afterTime + Lalia.gap > room;
+                post.text.length > 2 * room / em ||
+                (room < 15 * em &&
+                    post.text.length + nickText.length > room / em) ||
+                _lineBreak.hasMatch(post.text);
           }
 
           final above = crowded(row);
@@ -392,11 +383,7 @@ class _MessageLineState extends State<MessageLine> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (above)
-                      if (unnamed)
-                        FittedBox(fit: BoxFit.scaleDown, child: author)
-                      else
-                        author,
+                    if (above) author,
                     if (network && row.clockSkew)
                       const Text(
                         'Check the clock',
@@ -552,6 +539,16 @@ class _MessageLineState extends State<MessageLine> {
       at = link.start + url.length;
     }
     if (body) spans.add(TextSpan(text: row.text.substring(at)));
+    if (row.edited) {
+      spans.add(
+        const WidgetSpan(
+          child: Text(
+            ' (edited)',
+            style: TextStyle(fontSize: 12, color: Lalia.dim),
+          ),
+        ),
+      );
+    }
     // WidgetSpan scales its child with the surrounding text. Give each
     // reaction its own break opportunity, including after a wrapped body.
     final enabled = row.reactions.isNotEmpty && store.state.canReact(row);
@@ -719,6 +716,14 @@ class _MessageLineState extends State<MessageLine> {
             Clipboard.setData(ClipboardData(text: authorId));
             return;
           }
+          if (choice == 'edit' || choice == 'delete') {
+            if (msg != null) {
+              store.dispatch(
+                OpenPost(row.chat, msg, delete: choice == 'delete'),
+              );
+            }
+            return;
+          }
           if (choice == 'reply') {
             if (msg != null) store.dispatch(Reply(row.chat, msg));
           } else {
@@ -732,17 +737,18 @@ class _MessageLineState extends State<MessageLine> {
               value: 'reply',
               child: Text('Reply in ${s.labelName(row.chat)}'),
             ),
+          if (s.canChange(row)) ...const [
+            PopupMenuItem<String>(value: 'edit', child: Text('Edit message')),
+            PopupMenuItem<String>(
+              value: 'delete',
+              child: Text('Delete message'),
+            ),
+          ],
           const PopupMenuItem<String>(value: 'copy', child: Text('Copy text')),
           if (authorId != null)
-            PopupMenuItem<String>(
+            const PopupMenuItem<String>(
               value: 'author',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Copy author ID'),
-                  Text(authorId, style: Lalia.mono),
-                ],
-              ),
+              child: Text('Copy author ID'),
             ),
           if (row.courier
               case CourierCopy(state: 'deposited', untilMs: final until?)

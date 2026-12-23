@@ -27,21 +27,24 @@ TextStyle _type(double size, Color color, {FontWeight? weight}) =>
     Lalia.tabular.copyWith(fontSize: size, color: color, fontWeight: weight);
 
 class Sidebar extends StatelessWidget {
-  const Sidebar({super.key, required this.store, this.canOpenSetup = false});
+  const Sidebar({super.key, required this.store});
 
   final Store store;
-  final bool canOpenSetup;
 
   @override
   Widget build(BuildContext context) {
     final s = store.state;
     final width = (MediaQuery.sizeOf(context).width * 0.2).clamp(216.0, 240.0);
     final docs = [
-      ...s.documents,
+      for (final doc in s.documents)
+        if (doc.successor == null) doc,
       if (s.core.networkId == null)
         for (final note in s.notes.values)
           if (note.unavailable) ?note.facts,
     ];
+    final heading = _Section(
+      s.core.networkId == null ? 'NOTES' : 'NOTES · GENERAL',
+    );
     final hidden = s.core.networkId == null
         ? const <String>{}
         : s.channelPrefs.hiddenNotes;
@@ -49,7 +52,7 @@ class Sidebar extends StatelessWidget {
     // A live direct link is evidence for that peer alone. Several linked
     // devices can identify the same account, including another one of ours.
     final connected = <String, ({String name, Presence link})>{};
-    if (s.online && s.core.networkId != null) {
+    if (s.online && s.core.networkId != null && !s.core.directMessages) {
       final local = s.core.localEndpoint;
       final members = s.core.networkMembers;
       String? owner(String? id) =>
@@ -98,31 +101,9 @@ class Sidebar extends StatelessWidget {
             for (final c in s.more)
               ChatRow(key: ValueKey(c.id), store: store, chat: c),
         ],
-      if (s.dms.isNotEmpty ||
-          s.core.directMessages ||
-          s.core.sharingBytes != null)
+      if (s.dms.isNotEmpty || s.core.directMessages)
         [
-          if (s.core.hasStorageSettings)
-            m.Row(
-              children: [
-                const Expanded(child: _Section('DIRECT MESSAGES')),
-                Pressable(
-                  identifier: 'courier-settings',
-                  label: s.core.sharingBytes == null
-                      ? 'Offline delivery settings'
-                      : 'History sharing and offline delivery settings',
-                  tooltip: true,
-                  radius: Lalia.radius,
-                  onTap: () => store.dispatch(const OpenCouriers()),
-                  child: const SizedBox.square(
-                    dimension: 40,
-                    child: Glyph(Icons.tune, size: 18),
-                  ),
-                ),
-              ],
-            )
-          else
-            const _Section('DIRECT MESSAGES'),
+          const _Section('DIRECT MESSAGES'),
           for (final c in s.dms)
             ChatRow(key: ValueKey(c.id), store: store, chat: c),
           if (s.core.directMessages)
@@ -130,7 +111,8 @@ class Sidebar extends StatelessWidget {
               identifier: 'new-message',
               label: 'New direct message',
               radius: Lalia.radius,
-              onTap: () => store.dispatch(const OpenMembers()),
+              onTap: () =>
+                  store.dispatch(const OpenPicker(filter: PickerFilter.people)),
               child: Padding(
                 padding: const EdgeInsets.all(8),
                 child: m.Row(
@@ -146,11 +128,13 @@ class Sidebar extends StatelessWidget {
             ),
         ],
       if (s.voice case final call?
-          when call.rooms.isNotEmpty || s.listed(generalChannel.id))
+          when call.rooms.values.any((room) => room.root != call.root) ||
+              s.control(VoiceOp.dial, dial: generalChannel.id) != null)
         [
           const _Section('VOICE'),
           for (final room in call.rooms.values)
-            RoomTile(key: ValueKey(room.root), store: store, room: room),
+            if (room.root != call.root)
+              RoomTile(key: ValueKey(room.root), store: store, room: room),
           if (s.control(VoiceOp.dial, dial: generalChannel.id)
               case final start?)
             TextButton.icon(
@@ -161,7 +145,7 @@ class Sidebar extends StatelessWidget {
         ],
       if (s.core.notesPaused)
         [
-          const _Section('DOCUMENTS'),
+          heading,
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Text(s.notesPauseLabel, style: _type(13, Lalia.dim)),
@@ -171,7 +155,7 @@ class Sidebar extends StatelessWidget {
         [
           m.Row(
             children: [
-              const Expanded(child: _Section('DOCUMENTS')),
+              Expanded(child: heading),
               if (hiddenDocs.isNotEmpty)
                 PopupMenuButton<String>(
                   tooltip: 'Show hidden notes',
@@ -234,17 +218,10 @@ class Sidebar extends StatelessWidget {
               ),
             ),
         ],
-      [
-        _RowBox(
-          identifier: 'all-channels',
-          label: 'All channels',
-          selected: false,
-          onTap: () => store.dispatch(const OpenPicker()),
-          children: [
-            Expanded(child: _Line('All channels…', _type(15, Lalia.text))),
-          ],
-        ),
-        if (s.core.networkId != null && !s.core.simulated)
+      if (s.core.networkId != null &&
+          !s.core.simulated &&
+          !s.core.directMessages)
+        [
           _RowBox(
             identifier: 'members',
             label: 'Members',
@@ -254,19 +231,7 @@ class Sidebar extends StatelessWidget {
               Expanded(child: _Line('Members…', _type(15, Lalia.text))),
             ],
           ),
-        if (canOpenSetup && s.core.networkId != null)
-          _RowBox(
-            identifier: 'network-setup',
-            label: 'Devices and recovery',
-            selected: false,
-            onTap: () => store.dispatch(const OpenNetworkSetup()),
-            children: [
-              Expanded(
-                child: _Line('Devices & recovery…', _type(15, Lalia.text)),
-              ),
-            ],
-          ),
-      ],
+        ],
     ];
     return Semantics(
       identifier: 'sidebar',
@@ -279,31 +244,13 @@ class Sidebar extends StatelessWidget {
           color: Lalia.side,
           borderRadius: Lalia.tileCorners,
         ),
-        // Too short for its title, the find button and the status, it
-        // keeps the top of them.
+        // Keep Find reachable even in a short window.
         child: AtLeast(
           height: 150 * lineScale(context),
           alignment: Alignment.topCenter,
           builder: (context, box) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(Lalia.pad, 4, 4, 0),
-                child: m.Row(
-                  children: [
-                    Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: const _Line(
-                          'Channels',
-                          TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ),
-                    _chatFont(s),
-                  ],
-                ),
-              ),
               _Find(store: store),
               Expanded(
                 // Every row is built, so a jump can scroll to any of them.
@@ -328,29 +275,6 @@ class Sidebar extends StatelessWidget {
       ),
     );
   }
-
-  Widget _chatFont(UiState s) => Semantics(
-    identifier: 'chat-font',
-    container: true,
-    child: PopupMenuButton<SetChatFont>(
-      tooltip: 'Chat font on this device',
-      icon: const Glyph(Icons.text_fields, size: 19, color: Lalia.textDim),
-      onSelected: store.dispatch,
-      itemBuilder: (_) => [
-        for (final variable in [false, true])
-          CheckedPopupMenuItem(
-            value: SetChatFont(s.channelScope, variableWidth: variable),
-            checked: s.channelPrefs.variableWidth == variable,
-            child: Text(
-              variable ? 'Variable-width chat' : 'Monospace chat',
-              style: Lalia.chat(variable),
-            ),
-          ),
-        if (s.channelError case final error?)
-          PopupMenuItem(enabled: false, child: Text(error)),
-      ],
-    ),
-  );
 
   Widget _foot(UiState s, double scale) {
     final status = _type(12, Lalia.textDim);
@@ -452,7 +376,18 @@ class Sidebar extends StatelessWidget {
             ),
           ),
           AccountEntry(store: store),
-          WatchFoot(store: store),
+          if (!network) WatchFoot(store: store),
+          Pressable(
+            identifier: 'settings',
+            label: 'Settings',
+            tooltip: true,
+            radius: Lalia.radius,
+            onTap: () => store.dispatch(const OpenSettings()),
+            child: SizedBox.square(
+              dimension: 32 * scale.clamp(1, 1.5),
+              child: const Glyph(Icons.settings_outlined, size: 18),
+            ),
+          ),
         ],
       ),
     );
@@ -483,7 +418,8 @@ class _Find extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
       child: Pressable(
         identifier: 'find',
-        label: 'Find channel or person',
+        label: 'Quick switcher',
+        tooltip: true,
         onTap: open,
         radius: Lalia.radius,
         child: Container(
@@ -495,9 +431,24 @@ class _Find extends StatelessWidget {
             border: Border.all(color: Lalia.divider),
             borderRadius: BorderRadius.circular(Lalia.radius),
           ),
-          child: const _Line(
-            'Find channel or person…',
-            TextStyle(fontSize: 15, color: Lalia.textDim),
+          child: m.Row(
+            children: [
+              const Glyph(Icons.search, size: 16, color: Lalia.dim),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: _Line(
+                  'Search',
+                  TextStyle(fontSize: 15, color: Lalia.textDim),
+                ),
+              ),
+              if (lineScale(context) < 1.4)
+                Text(
+                  Theme.of(context).platform == TargetPlatform.macOS
+                      ? '⌘ K'
+                      : 'Ctrl K',
+                  style: const TextStyle(fontSize: 12, color: Lalia.dim),
+                ),
+            ],
           ),
         ),
       ),
@@ -664,6 +615,7 @@ class _RowBox extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.onMenu,
     required this.children,
   });
 
@@ -671,6 +623,7 @@ class _RowBox extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final void Function([Offset?])? onMenu;
   final List<Widget> children;
 
   @override
@@ -679,6 +632,7 @@ class _RowBox extends StatelessWidget {
     label: label,
     selected: selected,
     onTap: onTap,
+    onMenu: onMenu,
     radius: Lalia.radius,
     child: Container(
       height: (touchTargets(context) ? 32 : 30) * lineScale(context),
@@ -740,6 +694,7 @@ class Pressable extends StatelessWidget {
     this.enabled,
     this.tooltip = false,
     required this.onTap,
+    this.onMenu,
     required this.radius,
     required this.child,
   });
@@ -752,6 +707,7 @@ class Pressable extends StatelessWidget {
   /// Whether [label] is also shown when the pointer rests on the button.
   final bool tooltip;
   final VoidCallback? onTap;
+  final void Function([Offset?])? onMenu;
   final double radius;
   final Widget child;
 
@@ -761,10 +717,14 @@ class Pressable extends StatelessWidget {
       // As in OffButton, start with a fresh Focus when enabled.
       key: ValueKey(onTap != null),
       onTap: onTap,
+      onLongPress: onMenu,
+      onSecondaryTapUp: onMenu == null
+          ? null
+          : (e) => onMenu!(e.globalPosition),
       borderRadius: BorderRadius.circular(radius),
       child: ExcludeSemantics(child: child),
     );
-    return Semantics(
+    final button = Semantics(
       identifier: identifier,
       container: true,
       button: true,
@@ -778,6 +738,15 @@ class Pressable extends StatelessWidget {
       child: tooltip
           ? Tooltip(message: label, excludeFromSemantics: true, child: ink)
           : ink,
+    );
+    final menu = onMenu;
+    if (menu == null) return button;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
+        const SingleActivator(LogicalKeyboardKey.f10, shift: true): menu,
+      },
+      child: button,
     );
   }
 }
@@ -794,11 +763,13 @@ class OffButton extends StatelessWidget {
     super.key,
     required this.off,
     required this.label,
+    this.selected,
     required this.child,
   });
 
   final bool off;
   final String label;
+  final bool? selected;
   final Widget child;
 
   // Mount the enabled button with its own Focus. Reusing a disabled
@@ -811,12 +782,69 @@ class OffButton extends StatelessWidget {
       container: true,
       button: true,
       enabled: false,
+      selected: selected,
       label: label,
       hitTestBehavior: SemanticsHitTestBehavior.transparent,
       excludeSemantics: true,
       child: child,
     );
   }
+}
+
+/// A menu may outlive a preferences load. Keep the option it offered,
+/// including the profile and the desired value, until the tap.
+List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
+  final s = store.state;
+  final muted = s.muted(chat);
+  final dimmed = s.dimmed(chat);
+  PopupMenuItem<void> item(String label, ChannelOption option, bool target) =>
+      PopupMenuItem<void>(
+        onTap: () => store.dispatch(
+          ToggleChannelOption(s.channelScope, chat, option, target: target),
+        ),
+        child: Text(label),
+      );
+  return [
+    item(
+      muted ? 'Unmute notifications' : 'Mute notifications',
+      ChannelOption.mute,
+      !muted,
+    ),
+    item(
+      dimmed ? 'Restore brightness in sidebar' : 'Dim in sidebar',
+      ChannelOption.dim,
+      !dimmed,
+    ),
+  ];
+}
+
+void _rowMenu(
+  BuildContext context,
+  Store store,
+  String id,
+  UiEvent beside,
+  Offset? point,
+) {
+  final overlay = Overlay.of(context).context.findRenderObject();
+  final row = context.findRenderObject();
+  if (overlay is! RenderBox || row is! RenderBox) return;
+  final anchor = point ?? row.localToGlobal(row.size.center(Offset.zero));
+  final state = store.state;
+  showMenu<void>(
+    context: context,
+    position: RelativeRect.fromSize(
+      overlay.globalToLocal(anchor) & Size.zero,
+      overlay.size,
+    ),
+    items: [
+      if (state.canCustomizeChannel(id)) ...channelOptions(store, id),
+      if (!state.isOpen(id))
+        PopupMenuItem<void>(
+          onTap: () => store.dispatch(beside),
+          child: const Text('Open beside'),
+        ),
+    ],
+  );
 }
 
 class ChatRow extends StatefulWidget {
@@ -833,6 +861,14 @@ class _ChatRowState extends State<ChatRow> {
   bool _wasSelected = false;
 
   Store get store => widget.store;
+
+  void _menu([Offset? point]) => _rowMenu(
+    context,
+    store,
+    widget.chat.id,
+    SelectChat(widget.chat.id, beside: true),
+    point,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -852,8 +888,10 @@ class _ChatRowState extends State<ChatRow> {
       });
     }
     _wasSelected = selected;
+    final menu = !s.isOpen(chat.id) || s.canCustomizeChannel(chat.id);
     return _RowBox(
       identifier: ident('chat', chat.id),
+      onMenu: menu ? _menu : null,
       label:
           '${s.labelName(chat.id, chat.name)}'
           '${presence == null ? '' : ', ${presence.label.toLowerCase()}'}'
@@ -927,15 +965,22 @@ class _DocRow extends StatelessWidget {
     final status = switch (doc) {
       _ when note?.unavailable == true => 'Unavailable',
       Doc(recoveryOnly: true) => 'Local copy',
-      Doc(successor: != null) => 'Previous',
       Doc(disputed: true) => 'Disputed',
       Doc(incomplete: true) => 'May be incomplete',
-      Doc(recoveryText: != null) => 'Local recovery text',
       _ => null,
     };
     final unsent = note != null && (note.conflict || note.unsentDraft);
     return _RowBox(
       identifier: ident('doc', doc.chat, doc.id),
+      onMenu: s.isOpen(key)
+          ? null
+          : ([point]) => _rowMenu(
+              context,
+              store,
+              key,
+              OpenNote(doc.chat, doc.id, beside: true),
+              point,
+            ),
       label: [
         doc.recoveryOnly ? title : '$title, shared note in $shared',
         if (status != null) status.toLowerCase(),
@@ -959,7 +1004,9 @@ class _DocRow extends StatelessWidget {
         // Notes of several chats may have one title.
         Expanded(
           child: Tooltip(
-            message: '$title · $shared',
+            message: doc.recoveryOnly
+                ? '$title · Local copy'
+                : '$title · $shared',
             child: _Line(
               '${status == null ? '' : '$status · '}$title'
               '${s.core.networkId == null ? ' · $shared' : ''}',

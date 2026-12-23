@@ -30,6 +30,16 @@ PEER = os.environ.get("LALIA_PEER")
 SIGNER = os.environ.get("LALIA_DISCORD")
 
 
+async def synthetic(rows):
+    return {"manifest": "ab", "parts": [
+        None if row.get("deleted") else json.dumps(row).encode().hex() for row in rows
+    ]}
+
+
+def unpack(page):
+    return [json.loads(bytes.fromhex(part)) for part in delivery.decode(page)["parts"]]
+
+
 class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -169,18 +179,117 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
         self.db.catch_up("2", [message("9"), message("10")])
 
         async def sign(rows):
-            return None if len(rows) > 1 else rows[0]["message_id"].encode().hex().encode()
+            return None if len(rows) > 1 else await synthetic(rows)
 
+        sent = []
         async def exchange(page):
-            if page == b"39":
+            sent.append(page)
+            if page.startswith(delivery.PREPARE):
+                self.assertEqual(delivery.decode(page.removeprefix(delivery.PREPARE))["parts"], [None])
+                return delivery.receipt(page, b"prepared")
+            if unpack(page)[0]["message_id"] == "9":
                 self.db.delete("2", ["9"])
                 return delivery.receipt(page, b"stored")
-            return delivery.receipt(b"39", b"stored")
+            return delivery.receipt(sent[-2], b"stored")
 
         with self.assertRaises(delivery.DeliveryError):
-            await delivery.deliver(self.db, self.db.pending(), sign, exchange)
+            await delivery.deliver(self.db, sign, exchange)
+        self.assertEqual([p.startswith(delivery.PREPARE) for p in sent], [True, True, False, False])
         self.assertEqual([(r["message_id"], r["deleted"]) for r in self.db.pending()],
                          [("9", True), ("10", False)])
+        self.db.close()
+        reopened = Spool(self.root / "one", "1")
+        self.addCleanup(reopened.close)
+        self.assertEqual(delivery.encode(reopened.signed(reopened.claims(1)[0])), sent[-1])
+        self.assertEqual([r["message_id"] for r in reopened.pending(unsigned=True)], ["9"])
+
+    async def test_delete_during_sign_or_preparation_erases_only_affected_slots(self):
+        self.db.catch_up("2", [message(content="rare pear blossom"), message("10")])
+        stale = self.db.pending()
+        self.db.delete("2", ["9"])
+        self.assertIsNone(self.db.stage(stale, **await synthetic(stale)))
+        self.assertFalse(self.db.claims(1))
+        self.db.ingest("2", message("11", content="small green meadow"))
+        sent = []
+
+        async def exchange(page):
+            sent.append(page)
+            if page.startswith(delivery.PREPARE):
+                self.db.delete("2", ["11"])
+                return delivery.receipt(page, b"prepared")
+            return delivery.receipt(page, b"stored")
+
+        await delivery.deliver(self.db, synthetic, exchange)
+        self.assertEqual(len(sent), 1)
+        self.assertFalse(self.db.claims(1))
+        disk = (self.root / "one" / "spool.sqlite3").read_bytes()
+        for text in (b"rare pear blossom", b"small green meadow"):
+            self.assertNotIn(text, disk)
+        await delivery.deliver(self.db, synthetic, exchange)
+        self.assertEqual(delivery.decode(sent[-1])["parts"], [None])
+        await delivery.deliver(self.db, synthetic, exchange)
+        first, survivor, last = delivery.decode(sent[-1])["parts"]
+        self.assertIsNone(first)
+        self.assertIsNone(last)
+        self.assertEqual(json.loads(bytes.fromhex(survivor))["message_id"], "10")
+        self.assertFalse(self.db.pending())
+        self.assertFalse(self.db.claims(1))
+
+    async def test_refused_carrier_is_split_before_admission(self):
+        self.db.catch_up("2", [message(), message("10")])
+        async def reject(page):
+            return delivery.receipt(page, b"split")
+        await delivery.deliver(self.db, synthetic, reject)
+        self.assertEqual(len(self.db.claims(10)), 2)
+        self.assertFalse(self.db.pending(unsigned=True))
+        self.assertEqual(len(self.db.pending()), 2)
+
+    async def test_only_a_complete_current_confirmation_can_release_a_claim(self):
+        class Local(writer.Writer):
+            async def append(self, scope, batch):
+                return self.view
+
+        local = Local(None)
+        self.db.ingest("2", message())
+        page = delivery.encode(await synthetic(self.db.pending()))
+        for view in ({"error": None}, {"error": None, "discord_preparing": False},
+                     {"error": None, "discord_pending": False, "discord_preparing": True},
+                     {"error": "incomplete", "error_kind": "discord_incomplete",
+                      "discord_preparing": False},
+                     {"error": None, "discord_pending": False, "discord_preparing": False,
+                      "network_read_only": True}):
+            local.view = view
+            with self.assertRaises(delivery.DeliveryError):
+                await local.submit("scope", page)
+        for invalid in (delivery.PREPARE + page, b"abcd", b'{"manifest":"ab","parts":[]}',
+                        b'{"manifest":"ab","parts":[null],"seq":9}',
+                        b'{"manifest":"ab","parts":[null],"parts":[null]}'):
+            with self.assertRaises(delivery.DeliveryError):
+                await local.submit("scope", invalid)
+
+    async def test_another_collector_can_ingest_and_interrupt_while_a_proof_waits(self):
+        started = asyncio.Event()
+
+        class Local(writer.Writer):
+            async def append(self, scope, batch):
+                started.set()
+                return {"error": None, "discord_pending": True, "discord_preparing": False}
+
+        local = Local(None)
+        page = delivery.encode({"manifest": "aa", "parts": ["ab"]})
+        request = delivery.CONFIRM + b"1 " + page
+        first, second = [asyncio.get_running_loop().create_future() for _ in range(2)]
+        async with asyncio.TaskGroup() as tasks:
+            waiting = tasks.create_task(local.confirm("a", request, first))
+            await started.wait()
+            self.assertFalse(local.lock.locked())
+            self.assertEqual(await local.submit("b", page), delivery.receipt(page, b"held"))
+            queued = tasks.create_task(local.confirm("b", request, second))
+            second.set_result(delivery.INTERRUPT)
+            self.assertEqual(await queued, delivery.receipt(request, b"interrupted"))
+            self.assertFalse(waiting.done())
+            first.set_result(b"")
+        self.assertEqual(waiting.result(), delivery.receipt(request, b"interrupted"))
 
     async def test_future_title_refusal_keeps_the_connection_delivering_messages(self):
         class Local(writer.Writer):
@@ -192,10 +301,7 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
         self.addCleanup(db.close)
         db.observe_title("2", "private-title", 2**60, fresh=True)
 
-        async def sign(rows):
-            return json.dumps(rows).encode().hex().encode()
-
-        title = await sign(db.pending())
+        title = delivery.PREPARE + delivery.encode({"manifest": "ab", "parts": [None]})
         # Neither human-readable text nor a contradictory success is a refusal.
         for view in ({"error": "Discord channel observation is too far in the future."},
                      {"error": None, "error_kind": "discord_future_title", "discord_pending": False}):
@@ -203,7 +309,7 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
             with self.assertRaises(delivery.DeliveryError):
                 await local.submit("scope", title)
 
-        outbox = delivery.Outbox(db, sign)
+        outbox = delivery.Outbox(db, synthetic)
         a, b = socket.socketpair()
         incoming, outgoing = await asyncio.open_connection(sock=a)
         reader, connection = await asyncio.open_connection(sock=b)
@@ -220,16 +326,22 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
                 self.assertEqual(refusal, delivery.receipt(title, b"future_title"))
                 connection.write(refusal)
 
-                page = (await reader.readline()).removesuffix(b"\n")
-                rows = json.loads(bytes.fromhex(page.decode()))
+                local.view = {"error": None, "discord_pending": False, "discord_preparing": False}
+                async def prepared():
+                    prepare = (await reader.readline()).removesuffix(b"\n")
+                    self.assertTrue(prepare.startswith(delivery.PREPARE))
+                    connection.write(await local.submit("scope", prepare))
+                    return (await reader.readline()).removesuffix(b"\n")
+
+                page = await prepared()
+                rows = unpack(page)
                 self.assertEqual([row["message_id"] for row in rows], ["9", "10"])
                 self.assertTrue(db.observe_title("2", "renamed", 40, fresh=True))
                 outbox.changed.set()
-                local.view = {"error": None, "discord_pending": False}
                 connection.write(await local.submit("scope", page))
 
-                corrected = (await reader.readline()).removesuffix(b"\n")
-                row, = json.loads(bytes.fromhex(corrected.decode()))
+                corrected = await prepared()
+                row, = unpack(corrected)
                 self.assertEqual((row["channel_name"], row["observed_ms"]), ("renamed", 40))
                 connection.write(await local.submit("scope", corrected))
                 await connection.drain()
@@ -241,9 +353,6 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
         self.assertEqual(db.cursor("2"), "10")
 
     async def test_future_title_reply_requires_matching_digest_and_standalone_title(self):
-        async def sign(rows):
-            return b"12"
-
         async def refuse(page):
             return delivery.receipt(page, b"future_title")
 
@@ -255,22 +364,18 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
         db.observe_title("2", "private-title", 2**60)
         title = db.pending()
         with self.assertRaises(delivery.DeliveryError):
-            await delivery.deliver(db, title, sign, mismatch)
+            await delivery.deliver(db, synthetic, mismatch)
         self.assertEqual(db.pending(), title)
         for mid in ("9", "10"):
-            db.ingest("2", message(mid))
-            rows = db.pending()
+            self.db.ingest("2", message(mid))
+            rows = self.db.pending()
             with self.assertRaises(delivery.DeliveryError):
-                await delivery.deliver(db, rows, sign, refuse)
-            self.assertEqual(db.pending(), rows)
-        db.ack(rows)
+                await delivery.deliver(self.db, synthetic, refuse)
+            self.assertEqual(self.db.pending(), rows)
         self.assertEqual(db.pending(), title)
 
     async def test_socket_wakes_on_commit_and_exits_on_eof(self):
-        async def sign(rows):
-            return b"12"
-
-        outbox = delivery.Outbox(self.db, sign)
+        outbox = delivery.Outbox(self.db, synthetic)
         a, b = socket.socketpair()
         incoming, outgoing = await asyncio.open_connection(sock=a)
         reader, connection = await asyncio.open_connection(sock=b)
@@ -279,8 +384,11 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
                 tasks.create_task(outbox.send(incoming, outgoing))
                 self.db.ingest("2", message())
                 outbox.changed.set()
-                self.assertEqual(await reader.readline(), b"12\n")
-                connection.write(delivery.receipt(b"12", b"stored"))
+                prep = (await reader.readline()).removesuffix(b"\n")
+                connection.write(delivery.receipt(prep, b"prepared"))
+                page = (await reader.readline()).removesuffix(b"\n")
+                self.assertEqual(unpack(page), self.db.pending())
+                connection.write(delivery.receipt(page, b"stored"))
                 await connection.drain()
                 connection.write_eof()
             self.assertFalse(self.db.pending())
@@ -288,8 +396,7 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
             outgoing.close()
             connection.close()
 
-    @unittest.skipUnless(PEER and SIGNER, "set LALIA_PEER and LALIA_DISCORD")
-    async def test_two_real_signers_one_encrypted_writer_and_restart(self):
+    def profiles(self):
         profile = self.root / "network"
 
         def cli(*args, data=b""):
@@ -322,12 +429,97 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
             grant = json.loads(cli("authorize-discord", tip, data=json.dumps(request).encode()))
             return grant["authorization"], partial(delivery.sign, SIGNER, key, grant["genesis"])
 
+        return profile, reader, issue
+
+    @unittest.skipUnless(PEER and SIGNER, "set LALIA_PEER and LALIA_DISCORD")
+    async def test_offline_pages_and_later_delete_preempt_confirmation(self):
+        profile, reader, issue = self.profiles()
+        grant, signer = issue("offline")
+        for mid in ["9", "10", "11"]:
+            self.db.ingest("2", message(mid, content="fruit " + mid))
+            await delivery.stage(self.db, self.db.pending(unsigned=True), signer)
+        async with writer.driver(PEER, profile) as local:
+            await delivery.deliver(self.db, signer, partial(local.submit, grant))
+            self.assertEqual(self.db.waiting(), 3)
+            self.assertFalse(self.db.claims(1))
+            self.assertEqual([r["text"] for r in (await local.request({"op": "snapshot"}))["rows"]],
+                             ["fruit 9", "fruit 10", "fruit 11"])
+        self.db.close()
+        released = asyncio.Event()
+
+        class WatchedSpool(Spool):
+            def finish(self, claim, result):
+                super().finish(claim, result)
+                if self.waiting() == 0:
+                    released.set()
+
+        db = WatchedSpool(self.root / "one", "1")
+        self.addCleanup(db.close)
+        self.assertEqual(db.waiting(), 3)
+        outbox = delivery.Outbox(db, signer)
+        a, b = socket.socketpair()
+        incoming, outgoing = await asyncio.open_connection(sock=a)
+        source, sink = await asyncio.open_connection(sock=b, limit=delivery.MAX_REQUEST)
+        self.addCleanup(outgoing.close)
+        self.addCleanup(sink.close)
+        confirmations = asyncio.Queue()
+
+        class Requests:
+            count = None
+
+            async def readline(self):
+                if self.count is not None:
+                    confirmations.put_nowait(self.count)
+                    self.count = None
+                line = await source.readline()
+                if line.startswith(delivery.CONFIRM):
+                    self.count = int(line.split(b" ", 2)[1])
+                return line
+
+        async with writer.driver(PEER, profile) as local, asyncio.TaskGroup() as tasks:
+            await local.request({"op": "snapshot"})
+            await local.prepared.wait()
+            tasks.create_task(local.receive(grant, Requests(), sink))
+            sending = tasks.create_task(outbox.send(incoming, outgoing))
+            self.assertEqual(await confirmations.get(), 3)
+            self.assertIn(b"(3 pages)", local.current_status())
+            db.delete("2", ["9"])
+            outbox.changed.set()
+            self.assertEqual(await confirmations.get(), 4)
+            self.assertEqual(db.waiting(), 4)
+            self.assertEqual(len(db.claims(4, held=True)), 3)  # redacted claim withheld
+            self.assertNotIn(b"fruit 9", (self.root / "one" / "spool.sqlite3").read_bytes())
+            async with local.lock:
+                view = await local.request({"op": "snapshot"})
+            self.assertEqual([r["text"] for r in view["rows"]],
+                             ["deleted on Discord", "fruit 10", "fruit 11"])
+            async with writer.driver(PEER, reader):
+                for count in [3, 2, 1]:
+                    self.assertEqual(await confirmations.get(), count)
+                await released.wait()
+                self.assertFalse(db.pending())
+                self.assertEqual(db.waiting(), 0)
+                outgoing.write_eof()
+                await sending
+
+    @unittest.skipUnless(PEER and SIGNER, "set LALIA_PEER and LALIA_DISCORD")
+    async def test_two_real_signers_one_encrypted_writer_and_restart(self):
+        profile, reader, issue = self.profiles()
         first, sign1 = issue("key1")
         second, sign2 = issue("key2")
         other = Spool(self.root / "two", "1", title_channels=("2",))
         self.addCleanup(other.close)
         channel = "#discord-1-2"
         subscribe = {"op": "snapshot", "discord_channels": [channel]}
+
+        async def confirmed(scope, page):
+            reply = await local.submit(scope, page)
+            if reply == delivery.receipt(page, b"held"):
+                request = delivery.CONFIRM + b"1 " + page
+                receipt = await local.confirm(scope, request, asyncio.get_running_loop().create_future())
+                self.assertEqual(receipt, delivery.receipt(request, b"stored"))
+                return delivery.receipt(page, b"stored")
+            return reply
 
         def check_title(view, name, count):
             self.assertEqual([c["name"] for c in view["chats"] if c["id"] == channel], [name])
@@ -337,17 +529,21 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
         self.assertTrue(other.observe_title("2", "fast clock", 2**60))
         async with writer.driver(PEER, profile) as local:
             with self.assertLogs(Spool.__module__, level="WARNING"):
-                await delivery.deliver(other, other.pending(), sign2, partial(local.submit, second))
+                await delivery.deliver(other, sign2, partial(local.submit, second))
             self.assertFalse(other.pending())
             self.assertNotIn(channel, (await local.request(subscribe))["discord_channels"])
         self.assertTrue(other.observe_title("2", "café", 100))
-        title = await sign2(other.pending())
+        await delivery.stage(other, other.pending(), sign2)
+        title = other.signed(other.claims(1)[0])
         async with writer.driver(PEER, profile) as local:
+            view = await local.append(second, title)
+            self.assertEqual(view["error_kind"], "discord_incomplete")
+            await local.prepared.wait()
             view = await local.append(second, title)
             self.assertTrue(view["discord_pending"])
             self.assertEqual(view["rows"], [])
         async with writer.driver(PEER, reader) as remote, writer.driver(PEER, profile) as local:
-            await delivery.deliver(other, other.pending(), sign2, partial(local.submit, second))
+            await delivery.deliver(other, sign2, partial(confirmed, second))
             self.assertFalse(other.pending())
             view = await remote.request(subscribe)
             check_title(view, "#café", 0)
@@ -355,42 +551,54 @@ pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.readline())
 
         self.db.catch_up("2", [message()])
         other.catch_up("2", [message(), message("10", content="second item")])
-        journal = profile / "network.journal"
+        database = profile / "profile.db"
         async with writer.driver(PEER, profile) as local:
-            page = await sign1(self.db.pending())
+            await delivery.stage(self.db, self.db.pending(), sign1)
+            batch = self.db.signed(self.db.claims(1)[0])
+            page = delivery.encode(batch)
             with self.assertRaises(delivery.DeliveryError):
                 await local.submit(second, page)
-            # A local commit with the reader offline cannot release either outbox.
-            self.assertTrue((await local.append(first, page))["discord_pending"])
-            self.assertTrue((await local.append(second, await sign2(self.db.pending())))["discord_pending"])
+            # The title replay can finish before either append. Whether the
+            # writer waits for it or folds immediately, local custody alone
+            # cannot release an export with the reader offline.
+            overlap = await sign2(self.db.pending())
+            for scope, claim in [(first, page), (second, delivery.encode(overlap))]:
+                self.assertEqual(await local.submit(scope, claim), delivery.receipt(claim, b"held"))
+            self.assertEqual(self.db.signed(self.db.claims(1)[0]), batch)
+            self.assertEqual(len(other.pending()), 2)
         async with writer.driver(PEER, reader), writer.driver(PEER, profile) as local:
-            self.assertEqual(await local.submit(first, page), delivery.receipt(page, b"stored"))
-            original = journal.read_bytes()
+            self.assertEqual(await confirmed(first, page), delivery.receipt(page, b"stored"))
+            witness = profile / "profile.witness"
+            original = witness.read_bytes()
             # Lose the confirmed receipt; the next submission must be a no-op.
-            await delivery.deliver(self.db, self.db.pending(), sign1, partial(local.submit, first))
-            self.assertEqual(original, journal.read_bytes())
+            await delivery.deliver(self.db, sign1, partial(local.submit, first))
+            self.assertEqual(original, witness.read_bytes())
             replies = []
 
             async def exchange(page):
-                ack = await local.submit(second, page)
+                ack = await confirmed(second, page)
                 replies.append(ack.split()[0])
                 return ack
 
-            await delivery.deliver(other, other.pending(), sign2, exchange)
-            self.assertEqual(replies, [b"split", b"stored", b"stored"])
+            await delivery.deliver(other, sign2, exchange)
+            self.assertEqual(replies, [b"prepared", b"stored"])
             self.db.delete("2", ["9"])
-            await delivery.deliver(self.db, self.db.pending(), sign1, partial(local.submit, first))
+            await delivery.deliver(self.db, sign1, partial(confirmed, first))
             check_title(await local.request(subscribe), "#café", 2)
             self.assertTrue(other.observe_title("2", "reading-room", 200))
-            await delivery.deliver(other, other.pending(), sign2, partial(local.submit, second))
+            await delivery.deliver(other, sign2, partial(confirmed, second))
             # A delayed retry of the original observation cannot undo the rename.
-            self.assertEqual(await local.submit(second, title), delivery.receipt(title, b"stored"))
+            old = delivery.encode(title)
+            self.assertEqual(await confirmed(second, old), delivery.receipt(old, b"stored"))
         self.assertFalse(self.db.pending() or other.pending())
-        self.assertNotIn(b"second item", journal.read_bytes())
-        self.assertNotIn(b"reading-room", journal.read_bytes())
+        self.assertNotIn(b"second item", database.read_bytes())
+        self.assertNotIn(b"reading-room", database.read_bytes())
         for directory in (profile, reader):
             async with writer.driver(PEER, directory) as peer:
                 view = await peer.request({"op": "snapshot"})
+                if view.get("discord_preparing"):
+                    await peer.prepared.wait()
+                    view = await peer.request({"op": "snapshot"})
                 texts = ["deleted on Discord", "second item"]
                 self.assertEqual([r["text"] for r in view["rows"]], texts)
                 view = await peer.request(subscribe)

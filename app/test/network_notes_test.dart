@@ -1,7 +1,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart'
-    show Alignment, ListView, Scrollable, SelectableText, Size, TextField;
+    show
+        Alignment,
+        Icons,
+        ListView,
+        Scrollable,
+        SelectableText,
+        Size,
+        TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
@@ -40,6 +47,7 @@ Doc _doc({
   bool pending = false,
   int shared = 0,
   bool editable = true,
+  List<String>? editors,
   bool disputed = false,
   List<NoteAlternative> alternatives = const [],
   int omitted = 0,
@@ -66,7 +74,7 @@ Doc _doc({
   pending: pending,
   shared: shared,
   retained: 0,
-  editors: [localMember, _peer, 'd' * 64],
+  editors: editors ?? [localMember, _peer, 'd' * 64],
   selections: selections,
   editTokens: tokens,
   lastEdit: last,
@@ -192,6 +200,11 @@ void main() {
       store.dispatch(_open);
       driver.type('Offline typing');
       await tester.pumpAndSettle();
+      expect(find.textContaining('almost full'), findsOneWidget);
+      expect(
+        find.byTooltip('Up to 120 edits left across all notes'),
+        findsOneWidget,
+      );
       final stale = ContinueNotes(store.state.channelScope, 'd' * 64);
       store.dispatch(stale);
       expect(driver.ops('continue_notes'), isEmpty);
@@ -226,13 +239,23 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(driver.note.kept, ['Offline typing']);
+      expect(byId('doc:#general:notes'), findsNothing);
+      expect(byId('doc:#general:$next'), findsOneWidget);
       expect(driver.note.canType, isFalse);
       expect(
         find.text('This note moved; reapply your changes.'),
         findsOneWidget,
       );
-      expect(find.text('Copy text'), findsWidgets);
-      await tester.tap(find.text('Open current note'));
+      expect(find.text('Previous version · Read only'), findsOneWidget);
+      expect(composer(_key), findsNothing);
+      expect(byId('note-preview:#general:notes'), findsOneWidget);
+      expect(find.byTooltip('Copy text'), findsOneWidget);
+      await tester.tap(find.byTooltip('Show source'));
+      await tester.pumpAndSettle();
+      expect(byId('note-preview:#general:notes'), findsNothing);
+      expect(composer(_key), findsNothing);
+      expect(find.text('A'), findsOneWidget);
+      await tester.tap(find.text('Open current'));
       await tester.pumpAndSettle();
       final current = noteLink(_chat, next);
       expect(store.state.activeChat, current);
@@ -244,9 +267,13 @@ void main() {
         more: [_doc(id: next)],
         full: false,
       );
-      store.dispatch(_open);
       await tester.pumpAndSettle();
-      expect(find.text('Unsaved draft'), findsOneWidget);
+      await tester.tap(find.byTooltip('Note options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Previous version'));
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, _key);
+      expect(find.text('Unmerged local edit'), findsOneWidget);
       expect(find.text('Late local edit'), findsOneWidget);
       expect(driver.ops('edit'), hasLength(1));
       final latest = 'note-${'3' * 32}';
@@ -259,9 +286,16 @@ void main() {
         full: false,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Open current note'));
+      await tester.tap(find.text('Open current'));
       await tester.pumpAndSettle();
       expect(store.state.activeChat, noteLink(_chat, latest));
+      expect(byId('doc:#general:$next'), findsNothing);
+      expect(byId('doc:#general:$latest'), findsOneWidget);
+      await tester.tap(find.byTooltip('Note options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Previous version'));
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, current);
       expect(driver.ops('edit'), hasLength(1));
     },
   );
@@ -279,7 +313,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Continue notes'), findsNothing);
-    expect(find.text('Copy text'), findsOneWidget);
+    expect(find.byTooltip('Copy text'), findsOneWidget);
     expect(driver.note.canType, isFalse);
   });
 
@@ -327,17 +361,37 @@ void main() {
       expect(store.state.activeChat, key);
       expect(store.state.notes[key]!.text, '# Rehearsal\n\n');
       expect(driver.note.text, 'First draft');
-      expect(find.textContaining('120 edits left'), findsOneWidget);
-      expect(store.state.name(key), 'General notes (ffff)');
+      expect(find.textContaining('edits left'), findsNothing);
+      expect(
+        find.byTooltip('Up to 120 edits left across all notes'),
+        findsNothing,
+      );
+      expect(store.state.name(key), 'General notes (2)');
+      final copied = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') copied.add(call.arguments);
+          return null;
+        },
+      );
+      await tester.tap(find.byTooltip('Note options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Previous version'), findsNothing);
+      await tester.tap(find.text('Copy note link'));
+      await tester.pumpAndSettle();
+      expect(copied.single, {'text': key});
       store.dispatch(NoteInput(key, const Typed('Second draft', 2, 2)));
       expect(driver.ops('edit').last['id'], id);
+      await tester.tap(find.byTooltip('Note options'));
+      await tester.pumpAndSettle();
       await tester.tap(byId('note-hide:#general:$id'));
       await tester.pumpAndSettle();
       expect(byId('doc:#general:$id'), findsNothing);
       expect(store.state.notes[key]!.text, 'Second draft');
       await tester.tap(find.byTooltip('Show hidden notes'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Show General notes (ffff)'));
+      await tester.tap(find.text('Show General notes (2)'));
       await tester.pumpAndSettle();
       expect(byId('doc:#general:$id'), findsOneWidget);
       expect(driver.note.text, 'First draft');
@@ -441,7 +495,7 @@ void main() {
           return null;
         },
       );
-      await tester.tap(find.text('Copy text'));
+      await tester.tap(find.byTooltip('Copy text'));
       expect(copied.single, {'text': text});
       for (final update in [
         () => driver.push(_doc(text: text), readOnly: 'Access lost'),
@@ -666,7 +720,7 @@ void main() {
       for (final part in [
         'Disputed note',
         'may be incomplete',
-        'won’t be sent',
+        'Unmerged local edit',
       ]) {
         final text = find.textContaining(part);
         await Scrollable.ensureVisible(tester.element(text), alignment: 1);
@@ -785,7 +839,8 @@ void main() {
     expect(listing(), isNot(contains('earlier')));
     driver.push(_doc(text: 'shared', revision: 2, recoveryText: 'earlier'));
     await tester.pumpAndSettle();
-    expect(listing(), contains('local recovery text'));
+    expect(textIn('doc:#general:notes', 'General notes'), findsOneWidget);
+    expect(listing(), isNot(contains('local recovery text')));
     expect(driver.note.canType, isTrue);
     expect(driver.note.kept, ['newer']);
     expect(driver.note.text, 'shared');
@@ -795,6 +850,24 @@ void main() {
     expect(find.text('earlier'), findsNothing);
     expect(driver.note.kept, ['newer']);
     expect(driver.ops('edit'), hasLength(1));
+  });
+
+  testWidgets('General shows the supplied editor names and hides ID prefixes', (
+    tester,
+  ) async {
+    final driver = _Driver();
+    final store = driver.store = await pumpApp(tester, core: driver);
+    driver.push(
+      _doc(editors: ['You', 'Home', 'Sam', 'Sam', 'deadbeef', 'a\u202eb']),
+    );
+    store.dispatch(_open);
+    await tester.pumpAndSettle();
+    expect(textIn('note-editor:#general:notes:You', 'You'), findsOneWidget);
+    expect(textIn('note-editor:#general:notes:Home', 'Home'), findsOneWidget);
+    expect(find.text('\u2068Sam\u2069 · #1'), findsOneWidget);
+    expect(find.text('\u2068Sam\u2069 · #2'), findsOneWidget);
+    expect(find.text('deadbeef'), findsNothing);
+    expect(find.text('a\u202eb'), findsNothing);
   });
 
   testWidgets('only a listed General note opens, never Safe or presence', (
@@ -814,13 +887,14 @@ void main() {
       store.dispatch(const OpenNote('#safe-mode', 'notes'));
       store.dispatch(OpenLink(_key));
       await tester.pump();
-      expect(find.text('DOCUMENTS'), findsNothing);
+      expect(find.text('NOTES · GENERAL'), findsNothing);
       expect(store.state.notes, isEmpty);
     }
     driver.push(
       _doc(selections: [Selection(member: _peer, anchor: 0, head: 1)]),
     );
     await tester.pump();
+    expect(find.text('NOTES · GENERAL'), findsOneWidget);
     await tester.tap(byId('doc:#general:notes'));
     await tester.pumpAndSettle();
     expect(store.state.activeChat, _key);
@@ -873,12 +947,16 @@ void main() {
       seq: second.seq,
     );
     await tester.pump();
-    expect(find.text('Saved on this device · Waiting to sync'), findsOneWidget);
+    expect(
+      find.byTooltip('Saved on this device · Waiting to sync'),
+      findsOneWidget,
+    );
     expect(store.state.online, isFalse);
+    expect(find.byIcon(Icons.cloud_off_outlined), findsOneWidget);
     driver.push(_doc(text: 'RAB!', revision: 4, last: second.token, shared: 4));
     await tester.pump();
     expect(
-      find.text('Saved on this device · Shared with a peer'),
+      find.byTooltip('Saved on this device · Shared with a peer'),
       findsOneWidget,
     );
     store.dispatch(NoteInput(_key, const Typed('RAB!', 1, 3)));
@@ -888,7 +966,7 @@ void main() {
     expect(driver.ops('edit'), hasLength(2));
     driver.push(null);
     await tester.pump();
-    expect(find.text('DOCUMENTS'), findsNothing);
+    expect(find.text('NOTES · GENERAL'), findsNothing);
     expect(driver.note.canType, isFalse);
     expect(driver.note.label, contains('Read only'));
     await tester.enterText(field, 'forbidden');

@@ -173,7 +173,7 @@ is unavailable in Safe mode, direct messages and imports.
 | Eligible public channel → open | Advertise `folders.public_channels:true` only with live folders enabled. Reuse `file_offer_chats` and the same creation checks on `folder` commands. | Offer the directory from the header, attachments and files. Require the explicit flag for native channels. Preserve the draft. |
 | Choose → pending first approval | Keep the exact `chat` of `choose` as `folders.review_chat` for the private scan and its review. No listing leaves the device. | Keep the chooser on its original channel. Closing it never approves. Reopening the same review from another public channel still uses its original ID and chat. |
 | Review → confirm | Require the original chat, review ID, unchanged root and current grants. Discard an unapproved scan or review if the creation or authority disappears, even if it returns. | Recheck the original channel and the displayed review before confirming. A namesake cannot replace the original. Show the network audience and a separate automatic publishing choice. |
-| Published → manage | Forget the launch channel. Use the same signed approval, listing, revision, helpers and follow preferences across the network. No new wire fields or posts. | Browse, follow and stop from any eligible channel. Hiding a channel or losing its creation does not stop an approved network share. |
+| Published → manage | Forget the launch channel. Use the same signed approval, listing, revision, helpers and follow preferences across the network. No new wire fields or posts. | Browse, download and stop sharing from any eligible channel. Hiding a channel or losing its creation does not stop an approved network share. |
 
 Folder files have no channel post. Keep their existing `#general` driver
 keys and exact sender, revision and file checks; never treat them as
@@ -266,10 +266,15 @@ writers and a stable directory identity including birth time. Replacing
 the folder requires a fresh review. Other members see **Updates published
 without review** while this is enabled.
 
-**Download** saves a new copy under Downloads/Lalia or the directory you
-choose. Check the size and free space shown there. The staged tree also
-needs room for one encrypted file at a time in the profile. Use **Follow**
-on a folder or subfolder for one-way sync. A signed local preference in
+**Download folder** saves the whole subtree under `~/Downloads/Lalia`
+or the directory you choose in **Settings → Downloads folder**. To save
+individual files, filter the current page, check the files and choose
+**Download**. You can browse elsewhere or close the list while they save.
+The staged tree also needs room for one encrypted file at a time in the
+profile.
+
+**Existing subscriptions.** Under **Following** you can manage one-way
+syncs started in earlier clients. A signed local preference in
 `network.folder-sync` remembers the original device, folder name, subtree,
 destination directory identity and last local file digests. It never grants access. Each run
 requires the original device's current listing. Unchanged files are reused,
@@ -290,9 +295,8 @@ distinguish sibling names, including subfolders. For example, `Art` and
 `art` may name the same directory on your drive. Sync also checks names
 from the previous copy and your removal choices. If names collide, the
 message identifies both paths. Download a new copy to a destination
-that distinguishes them. To resume following there, unfollow the old
-copy and follow again in a new location. Unfollowing keeps the old
-files but forgets removal choices.
+that distinguishes them. **Stop following** keeps the old files but
+forgets removal choices.
 
 Deleting a synced file affects only your copy. **Check now** or the next
 sync marks it **Removed here**. It stays removed even if the source edits,
@@ -300,8 +304,7 @@ removes or republishes the file. Use **Get it again** to fetch the current
 copy or **Restore all removed** for all available files in that follow.
 If a file is in the way, Lalia skips it and restores the others. Move your
 file aside and choose **Get it again** to restore that one too.
-Files the source no longer lists stay removed. Stopping a follow forgets
-these choices; following again starts a new copy.
+Files the source no longer lists stay removed.
 
 Deleting a whole subfolder also skips **new** files anywhere inside it.
 They appear under **Removed here** without downloading. Getting one file
@@ -321,7 +324,6 @@ path, choose **Use this folder…** and confirm. Check the drive first,
 especially if the folder is empty. Lalia downloads missing files again
 and keeps your **Removed here** choices. It doesn’t use the old folder’s
 file digests to overwrite or retire files on the new drive.
-To start over, stop following and follow again.
 
 For each path, Lalia keeps the most recently replaced file and the most
 recently removed file across restarts. It also keeps edited backups and
@@ -335,7 +337,7 @@ can be any size. Copy a backup out before editing it: Lalia checks for
 active writers before pruning, but a concurrent open can resolve the name
 just before the move and reach the inode after its final lease check.
 Updates publish file by file; after interruption the next sync checks the results by
-digest. Stopping sync leaves your copy in place. Turn off **Reshare downloaded
+digest. Stopping sync leaves your copy in place. In **Settings**, turn off **Reshare downloaded
 files** to stop helping others download your copies, including received
 public channel attachments and Watch Together blocks.
 

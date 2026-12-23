@@ -1,6 +1,6 @@
 # Paired recorder service
 
-[Pair A and B](../README.md#chat-between-two-paired-peers) first. Use a
+[Pair A and B](first-network.md#chat-between-two-paired-peers) first. Use a
 dedicated, private profile on B, on durable storage with file locking,
 atomic rename and sync. The service requires the existing identity and
 `peer.json`. Run one process per profile. The recorder is the paired

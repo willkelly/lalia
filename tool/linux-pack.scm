@@ -43,7 +43,8 @@
                          (error "Set LALIA_BUNDLE to the Linux bundle directory"))))
 
 ;; Refuse before local-file can put the asset tree in the shared store.
-(when (file-exists? (string-append bundle "/data/flutter_assets/private-fonts"))
+(when (or (file-exists? (string-append bundle "/data/flutter_assets/typefaces.pack"))
+          (file-exists? (string-append bundle "/data/flutter_assets/private-fonts")))
   (error "Private font builds cannot enter the Guix store"))
 
 (define drivers '("lalia-core" "lalia-peer"))

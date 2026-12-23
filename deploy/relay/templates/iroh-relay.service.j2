@@ -10,7 +10,12 @@ Type=exec
 DynamicUser=yes
 User=iroh-relay
 UMask=0077
+StateDirectory=iroh-relay
+StateDirectoryMode=0700
 Environment=RUST_LOG=error
+EnvironmentFile=/etc/iroh-relay.env
+# Bind rotation to the applied unit revision, including interrupted runs.
+# Relay bearer SHA-256: {{ relay_http_token | hash('sha256') }}
 LoadCredential=fullchain.pem:/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem
 LoadCredential=privkey.pem:/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem
 

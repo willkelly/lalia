@@ -21,6 +21,7 @@ def digest(file):
 
 
 TRIAL = b"LALIA_STORAGE_TRIAL"
+CRASH_TESTS = b"LALIA_CRASH_TESTS"
 
 
 def release_digest(name, file):
@@ -30,7 +31,7 @@ def release_digest(name, file):
         return digest(file)
     # Include markers split across read boundaries in either installed
     # binaries or streamed archive members.
-    overlap = len(TRIAL) - 1
+    overlap = max(len(TRIAL), len(CRASH_TESTS)) - 1
     sha = hashlib.sha256()
     tail = b""
     while chunk := file.read(1024 * 1024):
@@ -38,6 +39,8 @@ def release_digest(name, file):
         data = tail + chunk
         if TRIAL in data:
             sys.exit(f"Storage trial in release binary: {name}")
+        if CRASH_TESTS in data:
+            sys.exit(f"Crash tests in release binary: {name}")
         tail = data[-overlap:]
     return sha.hexdigest()
 
@@ -169,7 +172,7 @@ class PackedBuild:
         self.app = app
         if ".." in path.parts:
             sys.exit(f"Invalid bundle member: {path}")
-        if "private-fonts" in path.parts:
+        if "private-fonts" in path.parts or path.name == "typefaces.pack":
             sys.exit("Private font input in Linux release")
         if path.parts[3:4] != ("bin",):
             return

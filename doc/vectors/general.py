@@ -197,8 +197,39 @@ cases.update(
                           safe_result="unauthorized"),
 )
 
+# The synthetic collector signs no labels or bodies inline. Its key is
+# independent of the member that will carry the manifest in General.
+collector = SigningKey(pin(17))
+
+
+def manifest(entries, parts):
+    wire, record_id = signed("discordManifest", [
+        admission, "#general", "discord", 1, 2, entries, [], {},
+    ], collector)
+    return dict(wire=wire.hex(), id=record_id.hex(),
+                parts=[p.hex() if p is not None else None for p in parts])
+
+
+def commitment(tag, number, part):
+    return digest(tag, [admission, public(collector), 1, 2, number, part])
+
+
+def budget(part):
+    return ((len(part) + 255) // 256) * 256
+
+
+message = encode([pin(18), 4, "Ada", "音楽", "2026-01-01T00:00:00Z",
+                  None, None, 0, 0, [[7, "clip.ogg", 128, None]],
+                  None, None, None, None])
+title = encode([pin(19), "lobby"])
+discord = dict(
+    messages=manifest([[9, budget(message), commitment("discordMessage", 9, message)],
+                       [12]], [message, None]),
+    title=manifest([[None, 42, budget(title), commitment("discordTitle", 42, title)]], [title]),
+)
+
 vectors = dict(pins=pins, accounts=accounts, policies=policies, tampered=tampered,
-               received_ms=now, cases=cases)
+               received_ms=now, cases=cases, discord=discord)
 output = json.dumps(vectors, indent=2) + "\n"
 if sys.argv[1:] == ["--check"]:
     if Path(__file__).with_suffix(".json").read_bytes() != output.encode():

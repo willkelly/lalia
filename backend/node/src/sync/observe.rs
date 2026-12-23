@@ -1,0 +1,98 @@
+pub use super::facts::Observation;
+use super::*;
+use iroh::address_lookup::memory::MemoryLookup;
+use lalia_contract::UnreadCount;
+use lalia_proto::link::Keeper;
+use lalia_proto::sync::pair::{self, Binding, Pair};
+
+type Sink = Arc<dyn for<'a> Fn(Observation<'a>) + Send + Sync>;
+
+#[derive(Default)]
+pub(super) struct Observer(Option<Sink>);
+
+impl Observer {
+    pub(super) fn record<'a>(&self, fact: impl FnOnce() -> Observation<'a>) {
+        if let Some(sink) = &self.0 {
+            sink(fact());
+        }
+    }
+}
+
+impl Node {
+    pub async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>> {
+        let node = Self::launch_with_writer(setup, None, Some(relays)).await?;
+        node.start_worker();
+        Ok(node)
+    }
+
+    /// Without relays there is nobody to ask where a peer is.
+    pub fn add_address(&self, addr: iroh::EndpointAddr) -> Result<()> {
+        let peer = DeviceId::from_bytes(*addr.id.as_bytes());
+        self.endpoint
+            .address_lookup()?
+            .add(MemoryLookup::from_endpoint_info([addr]));
+        self.with_links(|links, _| links.keeper.news(peer));
+        self.driver.wake.notify_one();
+        Ok(())
+    }
+
+    /// Runs under the writer. The subscriber must not call back into this node.
+    pub fn set_sync_observer(&self, sink: Option<Sink>) {
+        self.state.lock().unwrap().observer.0 = sink;
+    }
+
+    pub fn watch_progress(&self) -> watch::Receiver<()> {
+        self.state.lock().unwrap().progress.subscribe()
+    }
+
+    pub fn live_streams(&self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)> {
+        let s = self.state.lock().unwrap();
+        s.pairs
+            .live
+            .iter()
+            .map(|(&key, live)| {
+                let pair::State::Open(start, _) = s.pairs.map[&key].state() else {
+                    panic!("live stream without an open pair");
+                };
+                (key, (start.binding, live.dirty))
+            })
+            .collect()
+    }
+
+    pub fn inspect_sync<T>(
+        &self,
+        inspect: impl FnOnce(&Keeper, &Trust, &Lists, &BTreeMap<(DeviceId, AudienceId), Pair>) -> T,
+    ) -> T {
+        let s = self.state.lock().unwrap();
+        let read = s.store.sync().expect("sync store");
+        inspect(&s.devices.keeper, read.trust(), &s.lists, &s.pairs.map)
+    }
+
+    pub fn contact(&self, peer: DeviceId) -> lalia_proto::link::State {
+        self.state
+            .lock()
+            .unwrap()
+            .devices
+            .keeper
+            .state(peer, self.driver.clock.now())
+    }
+
+    pub fn chat_state(&self, a: AudienceId) -> Result<(ChatStatus, UnreadCount)> {
+        let s = self.state.lock().unwrap();
+        s.worker.chat_state(&s.store, a)
+    }
+
+    pub async fn rebuild(&self, a: AudienceId) -> Result<()> {
+        self.input(move |s| {
+            ensure!(s.store.is_readable(a)?, "rebuild denied");
+            let version = s.store.view_version();
+            s.store.start_chat_rebuild_version(a, version)?;
+            s.work_ready();
+            s.reconcile(WorkItem::Rebuild(a));
+            s.work.notify.notify_one();
+            s.progress.send_replace(());
+            Ok(())
+        })
+        .await
+    }
+}

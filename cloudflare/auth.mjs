@@ -90,10 +90,10 @@ async function discordProfile(env, send, auth, { accessToken, scopes }) {
     user: { name: username, email, emailVerified },
     data: {
       id,
-      // Let Better Auth look up (providerId, accountId) first. Only a new
-      // registration needs the membership request, using this same token.
+      // Look up the binding first. The callback checks membership using
+      // the same token as the profile, never a stored account token.
       async hasRole() {
-        if (!scopes?.includes("guilds.members.read")) return false;
+        if (!Array.isArray(scopes) || !scopes.includes("guilds.members.read")) return false;
         const member = await get(`/guilds/${env.DISCORD_GUILD_ID}/member`);
         return member?.user?.id === id
           && (member.guild_id === undefined || member.guild_id === env.DISCORD_GUILD_ID)
@@ -109,7 +109,7 @@ export function freshMember(session) {
   return snowflake(session?.user?.discordId) && !session.user.suspended && age >= 0 && age < 600_000;
 }
 
-async function validateUserInfo({ user, source }, ctx) {
+async function validateUserInfo({ user, source }, ctx, roles, env) {
   if (source.action === "link-account") {
     if (source.oauth?.providerId === "discord") return { error: "discord_already_bound" };
     // Better Auth also checks that the originating session is still live.
@@ -118,14 +118,20 @@ async function validateUserInfo({ user, source }, ctx) {
     if (!freshMember(session) || session.user.id !== user.id) return { error: "sign_in_again" };
     return;
   }
-  if (source.action !== "create-user") return;
+  const creating = source.action === "create-user";
+  if (!creating && source.action !== "sign-in") return;
   const { providerId, profile } = source.oauth ?? {};
-  if (source.method !== "oauth" || providerId !== "discord" || !user.emailVerified || !await profile.hasRole()) {
-    return { error: "discord_membership_required" };
+  const discord = source.method === "oauth" && providerId === "discord";
+  if (!discord || (creating && !user.emailVerified) || !await profile.hasRole()) {
+    // Losing a role prevents a new automatic admission, not ordinary
+    // sign-in or recovery of an existing linked account.
+    if (creating) return { error: "discord_membership_required" };
+    return;
   }
+  roles.set(ctx.request, `${profile.id}:${env.DISCORD_GUILD_ID}:${env.DISCORD_ROLE_ID}`);
   // This is the pending insert, after Better Auth has stripped input:false
   // fields from the provider mapping. The database also requires this ID.
-  user.discordId = profile.id;
+  if (creating) user.discordId = profile.id;
 }
 
 // Better Auth merges a hook's data into the write, so omitting keys would
@@ -172,6 +178,9 @@ export function createAuth(env, database = env.AUTH_DB, send = fetch, ctx) {
   // The reset hook runs after the credential and session changes. Report a
   // partial result on this request only, without throwing from the hook.
   const resetWarnings = new WeakMap();
+  // Never share a positive result between concurrent callbacks, even for
+  // the same Discord identity. Keep only the exact scope, not the profile.
+  const roles = new WeakMap();
   const auth = betterAuth({
     appName: "Lalia", baseURL: env.PUBLIC_ORIGIN, secret: env.BETTER_AUTH_SECRET,
     database, socialProviders, telemetry: { enabled: false },
@@ -204,7 +213,10 @@ export function createAuth(env, database = env.AUTH_DB, send = fetch, ctx) {
       }),
     },
     session: {
-      additionalFields: { discordSignIn: { type: "boolean", input: false, required: false, defaultValue: false } },
+      additionalFields: {
+        discordSignIn: { type: "boolean", input: false, required: false, defaultValue: false },
+        discordRole: { type: "string", input: false, returned: false, required: false },
+      },
     },
     user: {
       additionalFields: {
@@ -212,7 +224,7 @@ export function createAuth(env, database = env.AUTH_DB, send = fetch, ctx) {
         recoveryBlocked: { type: "boolean", input: false, required: false },
         suspended: { type: "boolean", input: false, required: false },
       },
-      validateUserInfo,
+      validateUserInfo: (data, ctx) => validateUserInfo(data, ctx, roles, env),
     },
     account: {
       updateAccountOnSignIn: false,
@@ -227,7 +239,9 @@ export function createAuth(env, database = env.AUTH_DB, send = fetch, ctx) {
           }
           // The callback creates a session only after exchanging the code
           // with this provider. Linking a provider creates no session.
-          return { data: { discordSignIn: ctx?.path === "/callback/:id" && ctx.params.id === "discord" } };
+          const discordSignIn = ctx?.path === "/callback/:id" && ctx.params.id === "discord";
+          const discordRole = discordSignIn ? roles.get(ctx.request) ?? null : null;
+          return { data: { discordSignIn, discordRole } };
         } },
       },
       account: {

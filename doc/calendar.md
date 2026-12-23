@@ -40,8 +40,8 @@ example, January 15 and 16, 2027, end at the start of January 17:
 {"op":"calendar","seq":5,"action":{"op":"create","chat":"#dev","id":"retreat","title":"Retreat","all_day":true,"start_ms":1799971200000,"end_ms":1800144000000}}
 ```
 
-The editor shows the **last included day**. Leaving it blank means a
-single day. For example, March 31 through April 1 sends an exclusive
+The editor shows the **last included day**. Choose the same date twice
+for one day. For example, March 31 through April 1 sends an exclusive
 April 2 boundary. The agenda compares civil dates with the viewer's
 local date, without shifting an event when the viewer changes time zone.
 

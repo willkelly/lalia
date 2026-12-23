@@ -1,0 +1,717 @@
+//! The IDs that the app gets for Chat and Personal, on two devices of one
+//! member. This suite moves into the feature adapters of the one test kit
+//! (`Exchange`) when that is on this branch, so do not grow it.
+//! The model knows only what was asked, never how the store keeps it.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use hegel::{TestCase, generators as gs};
+use lalia_api::api::*;
+use lalia_contract::{DecideResult, ItemEntry};
+use lalia_node::{
+    AudienceId, ChatFeature, CommandContext, CommandOutcome, CommandRequest, CommandTarget,
+    EventId, FeatureDef, FeatureLabel, ItemAim, ItemRowView, MemberId, NetworkId,
+    TypedRosterRequest, derive_personal_replica_id,
+};
+use tokio::runtime::Runtime;
+
+const LIMIT: u32 = 200;
+const REBUILD: &str = "UPDATE chats SET version=1";
+/// Saving fails, as on a full disk.
+const FAULT: &str = "CREATE TRIGGER fault BEFORE INSERT ON sent
+    BEGIN SELECT RAISE(ABORT, 'fault'); END";
+/// The chat stays unprepared, which only a setting does not mind.
+const STUCK: &str = "UPDATE chats SET version=1 WHERE chat IN (SELECT chat FROM listed_chats);
+    CREATE TRIGGER fault BEFORE UPDATE OF next ON chats WHEN OLD.next IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'fault'); END";
+
+/// Settings that no read accepts, as a disk error, and the way back.
+const BROKEN: &str = "UPDATE items SET stamp=stamp||'x' WHERE feature IN
+    (SELECT feature FROM items WHERE effect_chat IS NOT NULL)";
+const MENDED: &str = "UPDATE items SET stamp=CAST(stamp AS INTEGER) WHERE typeof(stamp)='text'";
+
+/// Writes Chat entries that no version of Chat can read.
+struct Unreadable;
+
+impl FeatureDef for Unreadable {
+    type State = <ChatFeature as FeatureDef>::State;
+    type Decoded = <ChatFeature as FeatureDef>::Decoded;
+    type Command = u8;
+    type Refuse = &'static str;
+    const LABEL: FeatureLabel = FeatureLabel::Chat;
+    const VIEW_VERSION: u32 = 1;
+
+    fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
+        let stamp = payload[2..].try_into().unwrap();
+        (ItemAim::Create, i64::from_be_bytes(stamp), None)
+    }
+    fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
+        ChatFeature::start(create)
+    }
+    fn add(_: &mut Self::State, _: &ItemEntry<'_, Self::Decoded>) {}
+    fn show(state: &Self::State, _: Option<lalia_node::ChatAuthorId>) -> ItemRowView {
+        ChatFeature::show(state, None)
+    }
+    fn command_op(_: &u8) -> &'static str {
+        "unreadable"
+    }
+    fn command_target(_: &u8) -> CommandTarget {
+        CommandTarget::New {
+            draft_scope: Vec::new(),
+        }
+    }
+    fn command_fingerprint(variant: &u8) -> Result<Vec<u8>, Self::Refuse> {
+        Ok(vec![*variant])
+    }
+    fn decide(
+        _: Option<&Self::State>,
+        _: Option<&Self::State>,
+        context: &CommandContext<'_>,
+        variant: &u8,
+    ) -> DecideResult<Self::Refuse> {
+        let stamp = context.stamp_ms.to_be_bytes();
+        DecideResult::Write([&[0xff, *variant], stamp.as_slice()].concat())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Shown {
+    Message {
+        text: String,
+        reply_to: Option<String>,
+        edited: bool,
+        withdrawn: bool,
+        reactions: BTreeSet<String>,
+    },
+    Damaged,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ask {
+    Post(String, Option<String>),
+    Edit(String, String),
+    Withdraw(String),
+    React(String, bool),
+    Read(String),
+    Mute(bool),
+    Dim(bool),
+}
+
+/// A command that was saved, to be sent again later.
+#[derive(Clone)]
+struct Saved {
+    action: String,
+    ask: Ask,
+    item: String,
+}
+
+struct Device {
+    dir: PathBuf,
+    key: String,
+    id: u64,
+    frames: App,
+    latest: SessionFrameDto,
+    settings: BTreeSet<String>,
+}
+
+struct World {
+    root: tempfile::TempDir,
+    member: MemberId,
+    personal: String,
+    calls: Runtime,
+    general: String,
+    devices: [Device; 2],
+    rows: BTreeMap<String, Shown>,
+    /// Muted and dimmed.
+    flags: (bool, bool),
+    actions: u64,
+}
+
+/// The app's windows for Chat and Personal go through the same read.
+fn watch(id: u64, general: &str, personal: &str) -> (App, SessionFrameDto) {
+    let windows = [
+        (general, FeatureDto::Chat),
+        (personal, FeatureDto::Personal),
+    ];
+    let window = |(chat, feature): (&str, _)| WindowRequestDto {
+        chat_id_hex: chat.to_owned(),
+        feature,
+        item: None,
+        limit: LIMIT,
+    };
+    show_windows(id, 1, windows.map(window).to_vec()).unwrap();
+    let mut frames = App::open(id);
+    let first = frames.next().unwrap();
+    (frames, first)
+}
+
+fn window(frame: &SessionFrameDto, feature: FeatureDto) -> &WindowDto {
+    let mut windows = frame.windows.iter();
+    windows.find(|w| w.feature == feature).unwrap()
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for file in std::fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+}
+
+fn bytes(hex: &str) -> [u8; 32] {
+    hex::decode(hex).unwrap().try_into().unwrap()
+}
+
+fn pick(tc: &TestCase, len: usize) -> usize {
+    tc.draw(gs::integers::<usize>().max_value(len - 1))
+}
+
+impl World {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let [a, b] = ["a", "b"].map(|name| root.path().join(name));
+        let path = |dir: &Path| dir.to_str().unwrap().to_owned();
+        let first = create_profile(path(&a), "will".into(), true).unwrap();
+        let general = first.default_chat_id_hex.clone();
+        let network = export_join(first.session_id).unwrap();
+        let member = Some(first.member_id_hex.clone());
+        let owner = MemberId::from_bytes(bytes(&first.member_id_hex));
+        let network_id = NetworkId::from_bytes(bytes(&first.network_id_hex));
+        let request = prepare_join(path(&b), "will".into(), member, network).unwrap();
+        let join = admit_member_device(first.session_id, request).unwrap();
+        let second = open_joined_session(path(&b), join, true).unwrap();
+        connect_sessions(first.session_id, second.session_id).unwrap();
+        let personal = hex::encode(derive_personal_replica_id(network_id, owner).as_bytes());
+        let device = |dir, session: SessionOpenDto| {
+            let (frames, latest) = watch(session.session_id, &general, &personal);
+            Device {
+                dir,
+                key: session.device_id_hex,
+                id: session.session_id,
+                frames,
+                latest,
+                settings: BTreeSet::new(),
+            }
+        };
+        let mut world = Self {
+            root,
+            member: owner,
+            calls: Runtime::new().unwrap(),
+            devices: [device(a, first), device(b, second)],
+            general,
+            personal,
+            rows: BTreeMap::new(),
+            flags: (false, false),
+            actions: 0,
+        };
+        world.exchange();
+        world
+    }
+
+    fn action(&mut self) -> String {
+        self.actions += 1;
+        format!("action-{}", self.actions)
+    }
+
+    /// Wait for a frame that covers everything the device has saved by now
+    /// and for which `done` holds.
+    fn wait(
+        &mut self,
+        at: usize,
+        done: impl Fn(&ChannelViewDto, &[ItemRowDto]) -> bool,
+    ) -> &SessionFrameDto {
+        let device = &mut self.devices[at];
+        let saved = *session_node(device.id).unwrap().watch_state().borrow();
+        loop {
+            let frame = &device.latest;
+            let mut chats = frame.channels.channels.iter();
+            if frame.state_rev >= saved
+                && frame.show_number == 1
+                && window(frame, FeatureDto::Personal).status.state == StateDto::Ready
+                && chats.any(|c| {
+                    let rows = rows(window(frame, FeatureDto::Chat));
+                    c.id_hex == self.general && done(c, rows)
+                })
+            {
+                return &device.latest;
+            }
+            device.latest = device.frames.next().unwrap();
+        }
+    }
+
+    fn check(&mut self) {
+        for at in 0..2 {
+            self.wait(at, |chat, _| {
+                chat.unconfirmed == 0 && chat.status.state == StateDto::Ready
+            });
+        }
+        self.compare();
+    }
+
+    fn compare(&mut self) {
+        for at in 0..2 {
+            self.compare_at(at);
+        }
+    }
+
+    /// The device shows exactly what was asked.
+    fn compare_at(&mut self, at: usize) {
+        let frame = self
+            .wait(at, |chat, _| chat.status.state == StateDto::Ready)
+            .clone();
+        assert_eq!(frame.channels.personal_chat_id_hex, self.personal);
+        let messages = rows(window(&frame, FeatureDto::Chat));
+        // The core's order: by place, and in one place items before damage.
+        let order = |row: &ItemRowDto| {
+            let damaged = row.status == RowStatusDto::Damaged;
+            (row.place, damaged.then_some(row.changed), row.id.clone())
+        };
+        assert!(
+            messages.is_sorted_by_key(order),
+            "device {at}: {messages:?}"
+        );
+        let shown: Vec<_> = messages
+            .iter()
+            .map(|row| (row.id.clone(), shown(row)))
+            .collect();
+        let by_id: BTreeMap<_, _> = shown.iter().cloned().collect();
+        assert_eq!(by_id.len(), shown.len(), "an ID names two rows: {shown:?}");
+        assert_eq!(by_id, self.rows, "device {at}");
+        let settings: BTreeSet<_> = rows(window(&frame, FeatureDto::Personal))
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
+        assert!(settings.is_superset(&self.devices[at].settings));
+        let asked: BTreeSet<_> = self.devices.iter().flat_map(|d| &d.settings).collect();
+        assert!(settings.iter().all(|item| asked.contains(item)));
+        for list in &frame.windows {
+            for row in rows(list) {
+                self.alone(at, list, row);
+            }
+        }
+    }
+
+    /// The row has exactly the body of its feature, and its ID opens a window
+    /// with that row only. A damaged row names no item.
+    fn alone(&self, at: usize, list: &WindowDto, row: &ItemRowDto) {
+        let request = WindowRequestDto {
+            chat_id_hex: list.chat_id_hex.clone(),
+            feature: list.feature,
+            item: Some(row.id.clone()),
+            limit: 1,
+        };
+        let alone = read_window(self.devices[at].id, &request);
+        let damaged = row.status == RowStatusDto::Damaged;
+        assert_eq!(row.reason.is_some(), damaged, "{row:?}");
+        let body = |feature| !damaged && list.feature == feature;
+        assert_eq!(row.body.chat.is_some(), body(FeatureDto::Chat), "{row:?}");
+        assert_eq!(
+            row.body.setting.is_some(),
+            body(FeatureDto::Personal),
+            "{row:?}"
+        );
+        if damaged {
+            assert!(alone.is_err());
+        } else {
+            let alone = alone.unwrap();
+            let rows = rows(&alone);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, row.id);
+            // The sibling may have written or confirmed since the frame.
+            if (rows[0].changed, rows[0].delivered) == (row.changed, row.delivered) {
+                assert_eq!(&rows[0], row);
+            }
+        }
+    }
+
+    fn reopen(&mut self, at: usize) {
+        let device = &mut self.devices[at];
+        let session = open_local_session(device.dir.to_str().unwrap().into(), true).unwrap();
+        device.id = session.session_id;
+        (device.frames, device.latest) = watch(session.session_id, &self.general, &self.personal);
+    }
+
+    fn connect(&self) {
+        connect_sessions(self.devices[0].id, self.devices[1].id).unwrap();
+    }
+
+    fn close(&mut self, at: usize) {
+        self.devices[at].frames.close().unwrap();
+    }
+
+    fn sql(&self, at: usize, sql: &str) {
+        rusqlite::Connection::open(self.devices[at].dir.join("lalia.sqlite3"))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    fn restart(&mut self, at: usize, sql: &str) {
+        self.close(at);
+        self.sql(at, sql);
+        self.reopen(at);
+        self.connect();
+    }
+
+    /// The settings cannot be read for a while. The next commit after that
+    /// is a draft, which shows nothing, but the failed window is read again.
+    fn fail(&mut self, tc: &TestCase, at: usize) {
+        self.close(at);
+        self.sql(at, BROKEN);
+        self.reopen(at);
+        let settings = |w: &Self| {
+            let settings = window(&w.devices[at].latest, FeatureDto::Personal);
+            settings.status.state
+        };
+        let (id, chat, none) = (self.devices[at].id, self.general.clone(), String::new);
+        let commit = || do_save_draft(id, chat.clone(), none(), none(), none(), 0, none()).unwrap();
+        let failed = settings(self) == StateDto::Failed;
+        for (broken, state) in [(true, StateDto::Failed), (false, StateDto::Ready)] {
+            if !broken {
+                self.sql(at, MENDED);
+            }
+            let frames = &mut self.devices[at].frames;
+            let answer = frames.during(commit).flatten();
+            if failed {
+                // The node may commit work of its own, and that heals it too.
+                assert!(answer.is_some() || !broken, "not read again");
+                self.devices[at].latest = self.devices[at].frames.settle().unwrap();
+                assert_eq!(settings(self), state);
+            }
+        }
+        if failed {
+            tc.event("failed window");
+        }
+        self.connect();
+    }
+
+    fn send(&self, at: usize, action: &str, ask: &Ask) -> Result<AnswerDto, ApiError> {
+        let (id, chat, action) = (self.devices[at].id, self.general.clone(), action.to_owned());
+        let personal = self.personal.clone();
+        match ask.clone() {
+            Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, 1_000),
+            Ask::Edit(item, text) => do_edit_post(id, chat, action, item, text),
+            Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
+            Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
+            Ask::Read(item) => do_mark_read(id, personal, chat, action, item),
+            Ask::Mute(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Muted, on),
+            Ask::Dim(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Dimmed, on),
+        }
+    }
+
+    /// Send something new. The answer must name the item it acted on.
+    fn ask(&mut self, at: usize, action: String, ask: Ask) -> Saved {
+        let answer = self.send(at, &action, &ask).unwrap();
+        assert_eq!(answer.refusal, None, "{ask:?}");
+        let item = answer.item.unwrap();
+        let slot = |name| format!("{}{}", hex::encode(name), self.general);
+        match &ask {
+            Ask::Post(text, reply_to) => {
+                // The whole key, so that nothing has to be looked up to use it.
+                assert!(item.starts_with(&self.devices[at].key), "{item}");
+                assert_eq!(item.len(), 96, "{item}");
+                let message = Shown::Message {
+                    text: text.clone(),
+                    reply_to: reply_to.clone(),
+                    edited: false,
+                    withdrawn: false,
+                    reactions: BTreeSet::new(),
+                };
+                assert!(self.rows.insert(item.clone(), message).is_none());
+            }
+            Ask::Edit(target, _) | Ask::Withdraw(target) | Ask::React(target, _) => {
+                assert_eq!(&item, target);
+                let Some(Shown::Message {
+                    text,
+                    edited,
+                    withdrawn,
+                    reactions,
+                    ..
+                }) = self.rows.get_mut(target)
+                else {
+                    panic!("{ask:?} changed no message");
+                };
+                match &ask {
+                    Ask::Edit(_, new) => (*text, *edited) = (new.clone(), true),
+                    Ask::React(_, true) => drop(reactions.insert("🔥".into())),
+                    Ask::React(_, false) => reactions.clear(),
+                    _ => {
+                        *withdrawn = true;
+                        text.clear();
+                        reactions.clear();
+                    }
+                }
+            }
+            Ask::Read(_) => assert_eq!(item, slot("read/")),
+            Ask::Mute(on) => {
+                assert_eq!(item, slot("mute/"));
+                self.flags.0 = *on;
+            }
+            Ask::Dim(on) => {
+                assert_eq!(item, slot("dim/"));
+                self.flags.1 = *on;
+            }
+        }
+        if matches!(ask, Ask::Read(_) | Ask::Mute(_) | Ask::Dim(_)) {
+            self.devices[at].settings.insert(item.clone());
+        }
+        Saved { action, ask, item }
+    }
+
+    fn refused(&self, at: usize, action: &str, ask: &Ask, kind: RefusalKindDto) -> Option<String> {
+        let answer = self.send(at, action, ask).unwrap();
+        assert_eq!(answer.refusal, Some(kind), "{ask:?}");
+        answer.item
+    }
+
+    fn post(&mut self, at: usize, reply_to: Option<String>) -> String {
+        let action = self.action();
+        self.ask(at, action.clone(), Ask::Post(action, reply_to))
+            .item
+    }
+
+    fn unreadable(&mut self, at: usize, event: [u8; 16], variant: u8) {
+        let request = CommandRequest {
+            chat: AudienceId::from_bytes(bytes(&self.general)),
+            action_id: self.action(),
+            base_nr: None,
+            base_fingerprint: None,
+            explicit_event_id: Some(EventId::from_bytes(event)),
+            command: variant,
+        };
+        let node = session_node(self.devices[at].id).unwrap();
+        let outcome = self
+            .calls
+            .block_on(node.command::<Unreadable>(request))
+            .unwrap();
+        assert!(
+            matches!(outcome, CommandOutcome::Done { .. }),
+            "{outcome:?}"
+        );
+        let id = format!("entry:{}{}", self.devices[at].key, hex::encode(event));
+        self.rows.insert(id, Shown::Damaged);
+    }
+
+    /// The device loses its last entry, writes another with the same
+    /// identity, and only then meets its sibling, which holds the first.
+    fn second_copy(&mut self, at: usize, event: [u8; 16]) {
+        self.close(at);
+        let saved = self.root.path().join("copy");
+        copy(&self.devices[at].dir, &saved);
+        self.reopen(at);
+        self.connect();
+        self.unreadable(at, event, 1);
+        self.check();
+        self.close(at);
+        std::fs::remove_dir_all(&self.devices[at].dir).unwrap();
+        std::fs::rename(&saved, &self.devices[at].dir).unwrap();
+        self.reopen(at);
+        self.unreadable(at, event, 2);
+        self.connect();
+        // The copy that loses stays unconfirmed.
+        self.exchange();
+        self.compare();
+    }
+
+    /// A confirmed entry can still wait for its key at the reader.
+    fn exchange(&mut self) {
+        for from in 0..2 {
+            let id = self.post(from, None);
+            self.wait(1 - from, |_, rows| rows.iter().any(|r| r.id == id));
+        }
+    }
+
+    /// Any ID from a frame names a target, whichever device wrote it.
+    fn draw(&self, tc: &TestCase) -> Ask {
+        let ids: Vec<_> = self.rows.keys().collect();
+        let id = ids[pick(tc, ids.len())].clone();
+        let text = format!("text-{}", self.actions);
+        match pick(tc, 7) {
+            0 => Ask::Post(text, Some(id)),
+            1 => Ask::Edit(id, text),
+            2 => Ask::Withdraw(id),
+            3 => Ask::React(id, tc.draw(gs::booleans())),
+            4 => Ask::Read(id),
+            5 => Ask::Mute(tc.draw(gs::booleans())),
+            _ => Ask::Dim(tc.draw(gs::booleans())),
+        }
+    }
+
+    /// An ID that is no message is refused before anything is asked.
+    fn damaged(&self, ask: &Ask) -> bool {
+        let (Ask::Post(_, Some(id))
+        | Ask::Edit(id, _)
+        | Ask::Withdraw(id)
+        | Ask::React(id, _)
+        | Ask::Read(id)) = ask
+        else {
+            return false;
+        };
+        self.rows.get(id) == Some(&Shown::Damaged)
+    }
+
+    fn deleted(&self, ask: &Ask) -> bool {
+        let (Ask::Edit(id, _) | Ask::React(id, true)) = ask else {
+            return false;
+        };
+        matches!(
+            self.rows[id],
+            Shown::Message {
+                withdrawn: true,
+                ..
+            }
+        )
+    }
+
+    fn change(&mut self, tc: &TestCase, at: usize) {
+        let (action, ask) = (self.action(), self.draw(tc));
+        if self.damaged(&ask) {
+            tc.event("damaged target");
+            assert!(self.send(at, &action, &ask).is_err());
+        } else if self.deleted(&ask) {
+            self.refused(at, &action, &ask, RefusalKindDto::Feature);
+        } else {
+            self.ask(at, action, ask);
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        for device in &self.devices {
+            drop(close_session(device.id));
+        }
+    }
+}
+
+fn shown(row: &ItemRowDto) -> Shown {
+    let Some(body) = &row.body.chat else {
+        return Shown::Damaged;
+    };
+    assert!(row.id.starts_with(&row.author_device_hex));
+    Shown::Message {
+        text: body.text.clone(),
+        reply_to: body.reply_to.clone(),
+        edited: body.edited,
+        withdrawn: row.status == RowStatusDto::Deleted,
+        reactions: body.reactions.iter().map(|r| r.emoji.clone()).collect(),
+    }
+}
+
+#[hegel::test(test_cases = 40, show_statistics = true)]
+fn an_id_names_one_item_everywhere(tc: TestCase) {
+    let mut w = World::new();
+    for step in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
+        let at = pick(&tc, 2);
+        let event = [step; 16];
+        match pick(&tc, 9) {
+            0 => {
+                w.post(at, None);
+            }
+            1 => w.unreadable(at, event, 0),
+            2 => w.restart(at, ""),
+            3 => w.restart(at, REBUILD),
+            4 => drop(w.devices[at].frames.lose()),
+            _ => w.change(&tc, at),
+        }
+        w.check();
+    }
+    if tc.draw(gs::booleans()) {
+        w.fail(&tc, pick(&tc, 2));
+        w.check();
+    }
+    if tc.draw(gs::booleans()) {
+        tc.event("second copy");
+        w.second_copy(pick(&tc, 2), [0xee; 16]);
+    }
+}
+
+/// Same operation and action ID, other content.
+fn altered(ask: &Ask, other: &str) -> Ask {
+    let other = other.to_owned();
+    match ask.clone() {
+        Ask::Post(text, reply) => Ask::Post(text + "!", reply),
+        Ask::Edit(id, text) => Ask::Edit(id, text + "!"),
+        Ask::Withdraw(_) => Ask::Withdraw(other),
+        Ask::React(id, on) => Ask::React(id, !on),
+        Ask::Read(_) => Ask::Read(other),
+        Ask::Mute(on) => Ask::Mute(!on),
+        Ask::Dim(on) => Ask::Dim(!on),
+    }
+}
+
+/// Every saved command gives its first answer again, and refuses to take
+/// other content under the same ID.
+fn answer_again(tc: &TestCase, w: &World, saved: &[Saved]) {
+    if saved.is_empty() {
+        return;
+    }
+    let Saved { action, ask, item } = &saved[pick(tc, saved.len())];
+    let again = w.send(0, action, ask).unwrap();
+    assert_eq!((again.item.as_ref(), again.refusal), (Some(item), None));
+    let unknown = "ff".repeat(48);
+    let named = w.refused(0, action, &altered(ask, &unknown), RefusalKindDto::Conflict);
+    assert_eq!(named.as_ref(), Some(item), "{ask:?}");
+}
+
+#[hegel::test(test_cases = 40, show_statistics = true)]
+fn a_command_has_one_answer(tc: TestCase) {
+    let mut w = World::new();
+    let founder = w.devices[0].id;
+    let network = export_join(founder).unwrap();
+    let dir = w.root.path().join("c").to_str().unwrap().to_owned();
+    let other = prepare_join(dir, "bob".into(), None, network).unwrap();
+    let bob = MemberId::from_bytes(bytes(&other.member_id_hex));
+    admit_member_device(founder, other).unwrap();
+    let mut saved = Vec::new();
+    for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
+        let (action, ask) = (w.action(), w.draw(&tc));
+        let setting = matches!(ask, Ask::Mute(_) | Ask::Dim(_));
+        let deleted = w.deleted(&ask);
+        match pick(&tc, 8) {
+            0 => {
+                let unknown = Ask::Edit("ff".repeat(48), "x".into());
+                w.refused(0, &action, &unknown, RefusalKindDto::NotFound);
+                let large = Ask::Post("x".repeat(300_000), None);
+                w.refused(0, &action, &large, RefusalKindDto::TooLarge);
+            }
+            1 => w.restart(0, ""),
+            fault @ 2..=3 if !deleted => {
+                let stuck = fault == 2 && !setting;
+                tc.event(if stuck { "unprepared" } else { "disk error" });
+                w.restart(0, if stuck { STUCK } else { FAULT });
+                w.refused(0, &action, &ask, RefusalKindDto::Later);
+                answer_again(&tc, &w, &saved);
+                w.restart(0, "DROP TRIGGER fault");
+                w.compare_at(0);
+                saved.push(w.ask(0, action, ask));
+            }
+            4 if !setting && !deleted => {
+                tc.event("access lost");
+                let members = |members| TypedRosterRequest::SetChannelMembers {
+                    audience_id: AudienceId::from_bytes(bytes(&w.general)),
+                    members,
+                };
+                administer_session(w.devices[0].id, members(vec![bob])).unwrap();
+                w.refused(0, &action, &ask, RefusalKindDto::NoAccess);
+                answer_again(&tc, &w, &saved);
+                administer_session(w.devices[0].id, members(vec![w.member, bob])).unwrap();
+                w.compare_at(0);
+                saved.push(w.ask(0, action, ask));
+            }
+            _ if deleted => drop(w.refused(0, &action, &ask, RefusalKindDto::Feature)),
+            _ => saved.push(w.ask(0, action, ask)),
+        }
+        answer_again(&tc, &w, &saved);
+        w.compare_at(0);
+        let chats = &w.devices[0].latest.channels.channels;
+        let chat = chats.iter().find(|c| c.id_hex == w.general).unwrap();
+        assert_eq!((chat.muted, chat.dimmed), w.flags);
+        let settings = rows(window(&w.devices[0].latest, FeatureDto::Personal));
+        let on = |flag: fn(&SettingBodyDto) -> Option<bool>| {
+            let mut settings = settings.iter().filter_map(|row| row.body.setting.as_ref());
+            settings.find_map(flag).unwrap_or(false)
+        };
+        assert_eq!((on(|s| s.muted), on(|s| s.dimmed)), w.flags);
+    }
+}

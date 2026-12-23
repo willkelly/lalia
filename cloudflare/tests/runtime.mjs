@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync } from "node:fs";
+import { hash, randomBytes } from "node:crypto";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 import { migrations, recoveryMigrations } from "./migrations.mjs";
 
 export const origin = "https://auth.example.org";
 export const discord = "123456789012345678";
+export const relayToken = randomBytes(32).toString("hex");
 const worker = ".cloudflare/output/v1/workers/default";
 const root = `${worker}/bundle`;
+const directory = `${worker}/assets`;
 const sender = "account@example.org";
 function authBurst() {
   const binding = JSON.parse(readFileSync(`${worker}/worker.config.json`)).env.AUTH_BURST;
@@ -43,8 +46,12 @@ const fixedWindow = limit => ({
 const options = (secret, recovery, identity, modules, burst) => convertV4MiniflareOptions({
   compatibilityDate: "2026-09-01", cf: false,
   modulesRoot: root, modules,
+  ...existsSync(directory) && { assets: {
+    directory, binding: "SOURCE", run_worker_first: true, routerConfig: { has_user_worker: true },
+  } },
   bindings: {
     PUBLIC_ORIGIN: origin, BETTER_AUTH_SECRET: secret,
+    RELAY_TOKEN_SHA256: hash("sha256", relayToken),
     DISCORD_CLIENT_ID: "123456789", DISCORD_CLIENT_SECRET: "mock",
     DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222",
     RESET_FROM: sender,

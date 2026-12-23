@@ -1365,20 +1365,20 @@ void main() {
         });
       }
 
-      test('a peer without a name is the start of its id', () {
+      test('a peer without a name stays unnamed', () {
         final s = paired(named: false).s;
         final own = s.core.files!.singleWhere((f) => f.outgoing);
         expect(s.fileParty(own, own.sender), 'You');
-        expect(s.fileParty(own, own.recorder), 'b2b2b2b2…');
-        expect(fileCard(own).status, 'b2b2b2b2… keeps a copy available');
+        expect(s.fileParty(own, own.recorder), 'Unnamed member');
+        expect(fileCard(own).status, 'Unnamed member keeps a copy available');
         // An id that is neither side's is nobody's name.
-        expect(s.fileParty(own, 'c3' * 32), 'c3c3c3c3…');
+        expect(s.fileParty(own, 'c3' * 32), 'Unnamed member');
       });
 
       test('an id that is neither side\'s is not called the peer', () {
         final s = paired().s;
         final own = s.core.files!.singleWhere((f) => f.outgoing);
-        expect(s.fileParty(own, 'c3' * 32), 'c3c3c3c3…');
+        expect(s.fileParty(own, 'c3' * 32), 'Unnamed member');
       });
     });
 

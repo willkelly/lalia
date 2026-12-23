@@ -236,7 +236,7 @@ void main() {
         expect(note(store).base, isNotEmpty);
       }
     }
-    final many = {for (var i = 0; i < 2000; i++) newEditToken()};
+    final many = {for (var i = 0; i < 2000; i++) newActionId()};
     expect(many, hasLength(2000));
     // All the bits vary: none is the same in every token.
     for (var digit = 0; digit < 32; digit++) {

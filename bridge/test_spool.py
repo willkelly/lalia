@@ -32,6 +32,9 @@ def interrupt_write(directory, operation):
     """Run in a fresh process so os._exit skips cleanup and SQLite close."""
     spool = Spool(directory, "1")
     spool.catch_up("2", [message(str(i), content="committed" * 1000) for i in range(1, 9)])
+    if operation in ("stored", "delete"):
+        claim = spool.stage(spool.pending(), "aa", [(f"part-{i}." * 1500).encode().hex()
+                                                    for i in range(1, 9)])
     db = spool._db
     # Spill dirty pages to disk before COMMIT so recovery needs the journal.
     db.execute("PRAGMA cache_size = 4")
@@ -41,8 +44,14 @@ def interrupt_write(directory, operation):
             os._exit(23)
 
     db.set_trace_callback(crash)
-    if operation == "ack":
+    if operation == "stored":
+        spool.finish(claim, b"stored")
+    elif operation == "delete":
+        spool.delete("2", list("1234567"))
+    elif operation == "ack":
         spool.ack(spool.pending())
+    elif operation == "older":
+        spool.older("2", None, [message("10", content="uncommitted" * 10000)], spool.watermark())
     else:
         spool.catch_up("2", [message("9", content="uncommitted" * 10000)])
 
@@ -58,6 +67,55 @@ class SpoolTest(unittest.TestCase):
     def reopen(self, *, title_channels=()):
         self.spool.close()
         self.spool = Spool(self.directory, "1", title_channels=title_channels)
+
+    def test_backfill_and_both_boundaries_commit_together(self):
+        top = str(2**64 - 1)
+        self.spool.older("2", None, [message(top), message("8")], 0)
+        self.spool.delete("2", ["3"])
+        for bad in ([message("2"), message("5", author={})], [message("2"), message("8")]):
+            with self.assertRaises(ValueError):
+                self.spool.older("2", "8", bad, 0)
+        self.reopen()
+        self.assertEqual(self.spool.before("2"), "8")
+        self.assertEqual(self.spool.cursor("2"), top)
+        self.assertEqual([row["message_id"] for row in self.spool.pending()], ["3", "8", top])
+        self.spool.older("2", "8", [message("3"), message("2")], 0)
+        with self.assertRaises(ValueError):
+            self.spool.older("2", "8", [], 0)
+        self.assertEqual(self.spool.before("2"), "2")
+        self.spool.older("2", "2", [], 0)
+        self.reopen()
+        self.assertEqual(self.spool.before("2"), "0")
+        self.assertIsNone(self.spool.before("4"))
+        self.assertEqual([mid for mid, _ in self.spool.known_page("2", 1, top, 10)],
+                         [top, "8", "2"])
+
+    def test_signing_alternates_backfill_and_current_even_with_a_retained_export(self):
+        def page(expected):
+            rows = self.spool.pending(unsigned=True)
+            self.assertEqual([int(row["message_id"]) for row in rows], expected)
+            claim = self.spool.stage(rows, "aa", ["bb" if not r["deleted"] else None for r in rows])
+            self.spool.hold(claim)
+
+        self.spool.older("2", None, [message(str(i)) for i in range(200, 100, -1)], 0)
+        self.spool.older("2", "101", [message(str(i)) for i in range(100, 0, -1)], 0)
+        self.spool.ingest("2", message("201"))
+        self.spool.delete("2", ["120"])
+        page([120, 201])
+        self.spool.ingest("3", message("202", channel_id="3"))
+        page([i for i in range(101, 166) if i != 120])
+        page([202])
+        self.reopen()
+        self.spool.delete("2", ["150"])
+        page([150])
+        page([*range(1, 30), *range(166, 201)])
+        page(list(range(30, 94)))
+        page(list(range(94, 101)))
+        self.assertEqual(self.spool.pending(unsigned=True), [])
+        self.assertEqual(self.spool.waiting(), 7)
+        with self.assertRaises(ValueError):
+            self.spool.unstage(self.spool.claims(1, held=True)[0])
+        self.assertEqual(self.spool.waiting(), 7)
 
     def test_title_receipts_under_churn_restart_and_message_backlog(self):
         for case, events in enumerate(product(("ack", "reject", "restart", "replace"), repeat=3)):
@@ -490,6 +548,44 @@ class SpoolTest(unittest.TestCase):
         self.assertEqual([r["content"] for r in self.spool.pending()],
                          ["Changed", page[1]["content"]])
 
+    def test_delete_erases_every_staged_edit_and_attachment_in_only_its_source(self):
+        def stage():
+            rows = self.spool.pending(unsigned=True)
+            return self.spool.stage(rows, "ab", [json.dumps(r).encode().hex() for r in rows])
+
+        def observation(label, edited=None):
+            return message(content=f"body-{label}", edited_timestamp=edited,
+                           attachments=[{"id": "13", "size": 48, "filename": f"{label}.png",
+                                         "url": "https://fixture.invalid/unretained-url"}])
+
+        self.spool.catch_up("2", [observation("plum"), message("10", content="sibling")])
+        first = stage()
+        self.spool.hold(first)
+        self.spool.ingest("2", observation("orchid", "2026-01-01T01:00:00Z"))
+        second = stage()
+        self.spool.ingest("3", message(channel_id="3", content="other-source"))
+        other = stage()
+        database = self.directory / "spool.sqlite3"
+        before = database.read_bytes()
+        private = (b"body-plum", b"plum.png", b"body-orchid", b"orchid.png")
+        for marker in private:
+            self.assertIn(marker, before)
+        self.assertNotIn(b"unretained-url", before)
+        self.spool.delete("2", ["9"])
+        self.reopen()
+        self.assertEqual(list(self.directory.iterdir()), [database])
+        after = database.read_bytes()
+        for marker in private:
+            self.assertNotIn(marker, after)
+        self.assertIsNone(self.spool.signed(first))
+        self.assertIsNone(self.spool.signed(second))
+        self.assertIn(b"other-source", bytes.fromhex(self.spool.signed(other)["parts"][0]))
+        self.spool.ack(self.spool.pending(unsigned=True))
+        removed, sibling = self.spool.signed(first)["parts"]
+        self.assertIsNone(removed)
+        self.assertIn(b"sibling", bytes.fromhex(sibling))
+        self.assertEqual(self.spool.signed(second)["parts"], [None])
+
     def test_ack_cannot_discard_delivery_when_journal_write_fails(self):
         self.spool.catch_up("2", [message()])
         page = self.spool.pending()
@@ -507,7 +603,7 @@ class SpoolTest(unittest.TestCase):
         self.assertEqual(self.spool.pending(), [])
 
     def test_crash_during_page_or_ack_recovers_committed_outbox(self):
-        for operation in ("catch_up", "ack"):
+        for operation in ("catch_up", "older", "ack", "stored", "delete"):
             with self.subTest(operation=operation):
                 self.spool.close()
                 self.directory = self.directory.with_name(operation)
@@ -522,10 +618,29 @@ class SpoolTest(unittest.TestCase):
                 self.spool = Spool(self.directory, "1")
                 self.assertNotEqual(database.read_bytes(), interrupted)
                 self.assertEqual(self.spool.cursor("2"), "8")
+                self.assertIsNone(self.spool.before("2"))
                 page = self.spool.pending()
                 self.assertEqual([r["message_id"] for r in page], list("12345678"))
                 self.assertTrue(all(r["content"] == "committed" * 1000 for r in page))
-                self.spool.ack(page)
+                if operation in ("stored", "delete"):
+                    claim, = self.spool.claims(1)
+                    original = [(f"part-{i}." * 1500).encode().hex() for i in range(1, 9)]
+                    self.assertEqual(self.spool.signed(claim)["parts"], original)
+                    if operation == "delete":
+                        self.spool.delete("2", list("1234567"))
+                        self.reopen()
+                        self.assertIsNone(self.spool.signed(claim))
+                        self.assertNotIn(b"part-1.", database.read_bytes())
+                        self.assertIn(b"part-8.", database.read_bytes())
+                        deletes = self.spool.pending(unsigned=True)
+                        tombstones = self.spool.stage(deletes, "bb", [None] * 7)
+                        self.spool.finish(tombstones, b"stored")
+                        self.assertEqual(self.spool.signed(claim)["parts"], [None] * 7 + original[-1:])
+                    self.spool.finish(claim, b"stored")
+                    self.assertNotIn(b"part-8.", database.read_bytes())
+                    self.assertFalse((self.directory / "spool.sqlite3-journal").exists())
+                else:
+                    self.spool.ack(page)
                 self.reopen()
                 self.assertEqual(self.spool.pending(), [])
 

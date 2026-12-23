@@ -6,8 +6,7 @@ import 'core.dart';
 import 'network_pairing.dart';
 import 'setup.dart';
 
-/// Only the public exchange goes on the clipboard. Keep the original signed
-/// evidence intact for the peer to verify, and never quote it in an error.
+/// Keep signed evidence intact for the peer. Never quote it in an error.
 Fields _object(String json) {
   try {
     if (jsonDecode(json) case final Fields fields) return fields;
@@ -17,17 +16,10 @@ Fields _object(String json) {
   throw const FormatException();
 }
 
-String _comparison(String kind, List<String> fields) {
-  final input = jsonEncode(['lalia/signup', kind, ...fields]);
-  final digest = sha256.convert(utf8.encode(input)).toString();
-  return [for (var i = 0; i < 24; i += 4) digest.substring(i, i + 4)].join(' ');
-}
-
 class EnrollmentConfigurationFailure extends CoreFailure {
   const EnrollmentConfigurationFailure()
     : super(
-        'For recovery enrollment, reopen with LALIA_PAIR_PROFILE and set '
-        'LALIA_RECOVERY_ORIGIN to the trusted HTTPS origin (no trailing slash) '
+        'For recovery enrollment, set LALIA_RECOVERY_ORIGIN to https://auth.wilk.dev '
         'and LALIA_RECOVERY_SERVICE to its public key (64 lowercase hex digits).',
       );
 }
@@ -51,7 +43,7 @@ class EnrollmentService {
     return EnrollmentService._(Uri.parse('$origin/account#recovery'), key);
   }
 
-  // Only these fixed-size public fields may cross the clipboard/file boundary.
+  // Only these fixed-size public fields may cross the service boundary.
   // The peer verifies the signatures and exact binding to the local draft.
   static const _account = ['network', 'root', 'revision', 'link'];
 
@@ -71,14 +63,7 @@ class EnrollmentService {
     return fields;
   }
 
-  String challenge(String json, {String? previousRequest}) {
-    final challenge = _message(json, const ['nonce']);
-    if (previousRequest != null &&
-        challenge['nonce'] == _object(previousRequest)['nonce']) {
-      throw const FormatException();
-    }
-    return jsonEncode(challenge);
-  }
+  String challenge(String json) => jsonEncode(_message(json, const ['nonce']));
 
   String request(String json) =>
       jsonEncode(_message(json, const [..._account, 'nonce']));
@@ -95,107 +80,84 @@ class EnrollmentService {
   }
 }
 
-sealed class SignupResult {}
-
-class SignupPin extends SignupResult {
-  SignupPin._(this.json, this.genesis, this.comparison);
-  final String json, genesis, comparison;
+class SignupPin {
+  SignupPin._(this.json);
+  final String json;
 
   factory SignupPin(String json) {
     final fields = _object(json);
     if (fields.length != 4) throw const FormatException();
-    final genesis = _id(fields['genesis']);
-    return SignupPin._(
-      json.trim(),
-      genesis,
-      _comparison('pin', [
-        _id(fields['network']),
-        genesis,
-        _id(fields['safe_conversation']),
-        _id(fields['initial_key']),
-      ]),
-    );
-  }
-
-  static String _id(Object? bytes) {
-    if (bytes is! List<Object?> || bytes.length != 32) {
-      throw const FormatException();
+    for (final key in [
+      'network',
+      'genesis',
+      'safe_conversation',
+      'initial_key',
+    ]) {
+      final bytes = fields[key];
+      if (bytes is! List ||
+          bytes.length != 32 ||
+          bytes.any((b) => b is! int || b < 0 || b > 255)) {
+        throw const FormatException();
+      }
     }
-    return bytes.map((b) {
-      if (b is! int || b < 0 || b > 255) throw const FormatException();
-      return b.toRadixString(16).padLeft(2, '0');
-    }).join();
-  }
-}
-
-/// The endpoint and address are unverified until the peer accepts the message.
-class SignupContact extends SignupResult {
-  SignupContact._(this.json, this.endpoint, this.address);
-  final String json, endpoint, address;
-  String get comparison => _comparison('contact', [endpoint, address]);
-
-  factory SignupContact.request(String json) {
-    final fields = _object(json);
-    if (fields.length != 3 || fields['account'] is! Fields) {
-      throw const FormatException();
-    }
-    SignupPin(jsonEncode(fields['pin']));
-    return SignupContact._parse(json, fields['contact']);
-  }
-
-  factory SignupContact.invitation(String json) {
-    final fields = _object(json);
-    if (fields.length != 2 || fields['directory'] is! Fields) {
-      throw const FormatException();
-    }
-    return SignupContact._parse(json, fields['contact']);
-  }
-
-  factory SignupContact._parse(String json, Object? contact) {
-    if (contact case {
-      'endpoint': String endpoint,
-      'address': String address,
-      'signature': String _,
-    } when isEndpoint(endpoint) && routeScope(address) != null) {
-      return SignupContact._(json.trim(), endpoint, address);
-    }
-    throw const FormatException();
+    return SignupPin._(json);
   }
 }
 
 enum SignupProfile { empty, enrolling, requested, installed }
 
+/// Never use an incoming URL as a browser or HTTP destination.
+class InvitationLink {
+  InvitationLink._(this.token);
+  static const page = 'https://auth.wilk.dev/invite';
+  static const prefix = '$page#';
+  final String token;
+  String get address => '$prefix$token';
+  String get digest => sha256.convert(ascii.encode(token)).toString();
+
+  factory InvitationLink(String address) {
+    final text = address.trim();
+    if (!text.startsWith(prefix)) throw const FormatException();
+    final token = text.substring(prefix.length);
+    if (!RegExp(r'^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$').hasMatch(token)) {
+      throw const FormatException();
+    }
+    return InvitationLink._(token);
+  }
+}
+
+typedef InviteReview = ({String tip, Map<String, String?> removed});
+typedef Readmission = ({String predecessor, String guest});
+
 abstract interface class SignupCapable {
   NetworkSignup get signup;
 }
 
-/// Offline commands for a stopped profile. No chat or setup stream is open.
+/// The two logins authorize separate operations. The recovery code is
+/// consumed locally and never passed to the browser exchange.
 abstract interface class NetworkSignup {
   String get profile;
-  EnrollmentService? get enrollment;
   Future<SignupProfile> status();
-  Future<String> prepareEnrollment(
-    String address,
-    String challenge, {
-    SignupPin? pin,
-    String? name,
-  });
-
-  /// Only a confirmed signed signup returns null. A failed read must throw.
-  Future<String?> pendingEnrollment();
-  Future<String> renewEnrollment(String challenge);
-  Future<SignupResult> finishEnrollment(String receipt, RecoveryCode code);
-  Future<SignupPin> pin();
   Future<String?> accountFingerprint();
-  Future<SignupContact> pending();
   Future<RecoveryCode> recoveryCode();
-  Future<SignupPin> create(String address, RecoveryCode code, {String? name});
-  Future<SignupContact> request(
-    String address,
-    SignupPin pin,
+  bool get canRegister;
+  void cancelRegistration();
+  Future<InviteReview> reviewInvitations();
+  Future<InvitationLink> createInvitation(
+    Future<bool> Function(Uri) launch,
+    String tip, {
+    Readmission? readmit,
+  });
+  Future<String> signupRevision();
+  Future<void> register(
+    Future<bool> Function(Uri) launch,
     RecoveryCode code, {
     String? name,
+    InvitationLink? invitation,
   });
-  Future<SignupContact> invite(SignupContact request);
-  Future<void> join(SignupContact invitation);
+  Future<void> joinWithDiscord(
+    Future<bool> Function(Uri) launch, {
+    bool refresh = false,
+    InvitationLink? invitation,
+  });
 }

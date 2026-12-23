@@ -62,7 +62,9 @@ def https(url):
 
 
 def check_links(expected, links):
-    private = {line.split()[0] for line in Path(__file__).with_name("private-fonts.sha256").read_text().splitlines()}
+    # The public copy of the source comes without this list.
+    listed = Path(__file__).with_name("private-fonts.sha256")
+    private = {line.split()[0] for line in listed.read_text().splitlines()} if listed.exists() else set()
     for output, link in links.items():
         notices["check_public"](output)
         url = parse.unquote(link["url"])

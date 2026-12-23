@@ -9,9 +9,17 @@
   <header><strong>Lalia</strong> · Account</header>
   <p id="status" role="status">Checking your sign-in…</p>
   <section id="native" hidden>
-    <h1>Sign in to Lalia on this computer</h1>
-    <p>Continue only if you opened this page from Lalia. This computer will be able to send and receive your messages.</p>
+    <h1 id="native-heading">Sign in to Lalia on this computer</h1>
+    <p id="native-effect">Continue only if you opened this page from Lalia. This computer will be able to send and receive your messages.</p>
     <button id="native-discord" class="primary">Sign in with Discord</button>
+  </section>
+  <section id="invite" hidden>
+    <h1 id="invite-heading">Use this invitation?</h1>
+    <p>Network: <samp id="invite-network"></samp></p>
+    <p>Discord account: <strong id="invite-name"></strong> (ID: <span id="invite-owner"></span>)</p>
+    <p id="invite-effect">Confirm only if you want Lalia on this computer to join this network with this account.</p>
+    <button id="invite-confirm" class="primary">Confirm invitation</button>
+    <button id="invite-cancel">Cancel</button>
   </section>
   <section id="login" hidden>
     <h1>Sign in to Lalia</h1>
@@ -52,6 +60,15 @@
         <input type="hidden" name="ticket">
         <button class="primary">Get a code for this device</button>
       </form>
+      <section id="devices" hidden>
+        <h2>Devices</h2>
+        <p id="device-reauth" hidden>Sign out and sign in again with Discord to manage your devices.</p>
+        <fieldset id="device-controls" hidden>
+          <button id="manage-devices">Manage devices</button>
+          <div id="network-devices"></div>
+          <button id="more-devices" hidden>Show more networks</button>
+        </fieldset>
+      </section>
       <section id="recovery" hidden>
         <h2>Discord-linked recovery</h2>
         <p><strong>Never enter a recovery code in this browser.</strong> Only exchange JSON with your own local copy of Lalia. Don’t paste anyone else’s request.</p>

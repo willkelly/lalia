@@ -12,24 +12,12 @@ class ProcessCore extends LineCore {
   ProcessCore._(this._process, String? stateFile, bool pairing)
     : super(_lines(_process), stateFile, pairing, broadcast: true);
 
-  static Stream<String> _lines(Process process) async* {
-    var empty = true;
-    await for (final line
-        in process.stdout
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())) {
-      empty = false;
-      yield line;
-    }
-    if (empty) {
-      switch (await process.exitCode) {
-        case 4:
-          throw const ProfileBusy();
-        case 5:
-          throw const EarlierTrial();
-      }
-    }
-  }
+  static Stream<String> _lines(Process process) =>
+      process.stdout.transform(utf8.decoder).transform(const LineSplitter());
+
+  @override
+  Future<void> checkStartupExit() async =>
+      checkProfileExit(await _process.exitCode);
 
   /// Starts [executable], optionally keeping its state in [stateFile].
   static Future<ProcessCore> start(
@@ -61,7 +49,13 @@ class ProcessCore extends LineCore {
     final process =
         voice != null && !pairing && stateFile != null && Platform.isLinux
         ? await _network(executable, arguments, voice)
-        : await Process.start(executable, arguments);
+        : await Process.start(
+            executable,
+            arguments,
+            environment: !pairing && Platform.isLinux && stateFile != null
+                ? _desktop
+                : null,
+          );
     // The core logs to stderr; pass it through for whoever runs the app.
     process.stderr.listen(stderr.add);
     // A write after the core has gone fails here.  The end of [snapshots]
@@ -69,6 +63,11 @@ class ProcessCore extends LineCore {
     process.stdin.done.ignore();
     return ProcessCore._(process, stateFile, pairing);
   }
+
+  static const _desktop = {
+    'LALIA_HISTORY_RECOVERY': '1',
+    'LALIA_OPENING_PANES': '1',
+  };
 
   static Future<Process> _network(
     String executable,
@@ -81,7 +80,7 @@ class ProcessCore extends LineCore {
       process = await Process.start(
         executable,
         arguments,
-        environment: {'LALIA_VOICE': name ?? ''},
+        environment: {..._desktop, 'LALIA_VOICE': name ?? ''},
       );
     } on Object {
       if (name != null) await runner.cancel(name);
@@ -109,6 +108,26 @@ class ProcessCore extends LineCore {
     _process.stdin.close().ignore();
     _process.kill(ProcessSignal.sigkill);
     await _process.exitCode;
+  }
+
+  @override
+  Future<void> finishRecovery() async {
+    final int status;
+    try {
+      status = await close();
+    } on IOException {
+      // A broken input pipe does not say whether publication succeeded.
+      // Prefer a specific disk failure if the peer reported one.
+      final code = await _process.exitCode;
+      if (code == 6 || code == 7) checkProfileExit(code);
+      rethrow;
+    }
+    if (status == 6 || status == 7) checkProfileExit(status);
+    if (status != 0) {
+      throw const CoreFailure(
+        'Lalia couldn’t finish restoring your history. Keep this folder and reopen it to check recovery.',
+      );
+    }
   }
 
   /// Closes the core's input, which makes it persist and exit, and

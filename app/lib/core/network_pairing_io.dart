@@ -33,7 +33,11 @@ Future<PairProfile> pairProfile(
     return PairProfile.signingIn;
   }
   if (await File('$path/network.json').exists()) return PairProfile.installed;
-  if (await File('$path/network.pair-request').exists()) {
+  if (await FileSystemEntity.type(
+        '$path/network.pair-request',
+        followLinks: false,
+      ) !=
+      FileSystemEntityType.notFound) {
     return PairProfile.pending;
   }
   if (await File('$path/network.request').exists()) {
@@ -73,12 +77,14 @@ class PeerPairing
     this.profile,
     this.initial, {
     this.voice,
+    this.recoverySource,
     Map<String, String>? environment,
   }) : _recoveryService = {
          for (final name in _serviceSettings)
            name: ?(environment ?? Platform.environment)[name],
        };
   final String _peer;
+  final String? recoverySource;
   final VoiceRunner? voice;
   static const _serviceSettings = [
     'LALIA_RECOVERY_ORIGIN',
@@ -100,6 +106,7 @@ class PeerPairing
     Future<bool> Function(Uri) launch,
     void Function() installing, {
     http.Client? client,
+    String? serviceAccount,
   }) async {
     if (!canSignIn || _flow != null) {
       throw const EnrollmentConfigurationFailure();
@@ -112,13 +119,20 @@ class PeerPairing
       'sign-in',
       enrollment: (service: service, json: jsonEncode(command)),
       input: location,
+      arguments: [?serviceAccount],
     );
     try {
       final receipt = await flow.receipt(
         (directory) async {
           installing();
           location = directory;
-          final output = await step({'prepare': await localAddress()});
+          final bind = await localAddress();
+          final output = await step({
+            if (recoverySource case final source?)
+              'recover': {'bind': bind, 'source': source}
+            else
+              'prepare': bind,
+          });
           if (output.isEmpty) return null;
           final packet = jsonDecode(output);
           if (packet case {'attempt': String id} when packet is Fields) {
@@ -129,6 +143,7 @@ class PeerPairing
         },
         launch,
         client: client,
+        serviceAccount: serviceAccount,
       );
       if (receipt != null) {
         final output = await step({
@@ -204,59 +219,32 @@ class PeerPairing
       DeviceReview.fromJson(jsonDecode(await _run('devices')));
 
   @override
-  Future<void> revokeDevice(DeviceReview review, String endpoint) async {
-    if (!review.canRevoke || !review.revocable.contains(endpoint)) {
+  Future<void> replaceAccountKey(
+    DeviceReview review,
+    RecoveryCode previous,
+    RecoveryCode fresh,
+  ) async {
+    if (!review.replaceKey ||
+        review.finishKey ||
+        previous.printed == fresh.printed) {
       throw const FormatException();
     }
-    await _run('revoke-device', arguments: [endpoint, review.tip]);
-  }
-
-  @override
-  Future<PairMessage> offer() async => PairMessage(await _run('pair-offer'));
-
-  @override
-  Future<PairMessage> request(String address, PairMessage offer) async {
-    if (routeScope(address) == null) throw const FormatException();
-    return PairMessage(
-      await _run('pair-request', address: address, input: offer),
+    await NetworkCommands(_peer, profile).run(
+      'replace-account-key',
+      environment: _recoveryService,
+      arguments: [review.tip],
+      code: '${previous.printed}\n${fresh.printed}',
     );
   }
 
   @override
-  Future<PairMessage> pending() async =>
-      PairMessage(await _run('pair-pending'));
-
-  @override
-  Future<PairMessage> reveal(PairMessage request) async =>
-      PairMessage(await _run('pair-reveal', input: request));
-
-  @override
-  Future<String> code(PairMessage reveal) async {
-    final output = await _run('pair-code', input: reveal);
-    if (output.length != 13 || !output.endsWith('\n')) {
-      throw const FormatException();
-    }
-    final code = output.substring(0, 12);
-    if (!pairCodePattern.hasMatch(code)) throw const FormatException();
-    return code;
-  }
-
-  @override
-  Future<PairMessage> approve(PairMessage request, String typedCode) async {
-    if (!pairCodePattern.hasMatch(typedCode)) throw const FormatException();
-    return PairMessage(
-      await _run('pair-approve', input: request, code: typedCode),
+  Future<void> finishAccountKey(DeviceReview review) async {
+    if (!review.finishKey) throw const FormatException();
+    await NetworkCommands(_peer, profile).run(
+      'finish-account-key',
+      environment: _recoveryService,
+      arguments: [review.tip],
     );
-  }
-
-  @override
-  Future<void> cancel() async {
-    await _run('pair-cancel');
-  }
-
-  @override
-  Future<void> join(PairMessage approval) async {
-    await _run('pair-join', input: approval);
   }
 
   @override
@@ -533,6 +521,14 @@ class NetworkCommands {
   const NetworkCommands(this._peer, this.profile);
   final String _peer, profile;
 
+  static Future<File> createPrivateFile(String path) async {
+    final file = await File(path).create(exclusive: true);
+    if (using((a) => _chmod(path.toNativeUtf8(allocator: a), 0x180)) != 0) {
+      throw const FileSystemException();
+    }
+    return file;
+  }
+
   Future<RecoveryCode> recoveryCode() async {
     final output = await run('recovery-code');
     final code = RecoveryCode.parse(output.trimRight());
@@ -557,13 +553,9 @@ class NetworkCommands {
         // mkdtemp creates a private directory. Restrict the file itself too
         // before writing anything, irrespective of the process umask.
         final dir = temp ??= _privateDirectory();
-        final file = await File('${dir.path}/$name').create(exclusive: true);
-        final path = file.path;
-        if (using((a) => _chmod(path.toNativeUtf8(allocator: a), 0x180)) != 0) {
-          throw const FileSystemException();
-        }
+        final file = await createPrivateFile('${dir.path}/$name');
         await file.writeAsString(json);
-        return path;
+        return file.path;
       }
 
       // Neither stream is a log. In particular, do not forward diagnostics
@@ -592,21 +584,15 @@ class NetworkCommands {
       await diagnostics;
       final bytes = (await output).takeBytes();
       try {
-        if (command == 'revoke-device' && status == 3 && bytes.isEmpty) {
-          throw const StaleDeviceReview();
-        }
-        if (status == 4 && bytes.isEmpty) throw const ProfileBusy();
-        if (status == 5 && bytes.isEmpty) throw const EarlierTrial();
+        if (bytes.isEmpty) checkProfileExit(status);
         if (status != 0) throw const CoreFailure('Network command failed.');
         if (command == 'check-recovery' ||
             command == 'unlock-history' ||
-            command == 'accept-recovery' ||
-            command == 'revoke-device') {
+            command == 'accept-recovery') {
           if (bytes.isNotEmpty) throw const FormatException();
           return '';
         }
-        if (command == 'pair-join' || command == 'pair-cancel') return '';
-        if (command == 'recovery-code' || command == 'pair-code') {
+        if (command == 'recovery-code') {
           // The code parsers reject non-ASCII without quoting the input.
           return String.fromCharCodes(bytes);
         }

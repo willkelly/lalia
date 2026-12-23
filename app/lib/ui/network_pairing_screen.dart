@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,12 +8,13 @@ import '../core/network_connection.dart';
 import '../core/network_pairing.dart';
 import '../core/network_signup.dart';
 import '../core/protocol.dart' show ReplacementAlert, ReplacementPhase;
-import '../core/setup.dart' show isEndpoint, routeScope;
+import '../core/setup.dart' show deviceManagementPage, isEndpoint, routeScope;
 import 'account_fingerprint.dart';
 import 'launch.dart';
 import 'network_connection_editor.dart';
 import 'network_setup_panel.dart';
 import 'network_signup_screen.dart';
+import 'recovery_code.dart';
 import 'theme.dart';
 
 /// The clipboard is the only UI for the JSON. In particular, large private
@@ -22,6 +25,7 @@ class NetworkPairingScreen extends StatefulWidget {
     required this.pairing,
     required this.onReady,
     this.onDemo,
+    this.onNewFolder,
     this.showAlerts = false,
     this.openFailed = false,
   });
@@ -29,6 +33,7 @@ class NetworkPairingScreen extends StatefulWidget {
   final NetworkPairing pairing;
   final ValueChanged<Core> onReady;
   final Future<void> Function()? onDemo;
+  final Future<void> Function()? onNewFolder;
   final bool showAlerts;
   final bool openFailed;
 
@@ -37,24 +42,17 @@ class NetworkPairingScreen extends StatefulWidget {
 }
 
 enum _Step {
-  offer,
-  pairedDevices,
-  confirmRevocation,
-  revoked,
-  review,
-  approved,
+  installed,
   start,
   signIn,
   signup,
   address,
-  resume,
-  request,
-  code,
-  join,
-  done,
+  earlierTrial,
   recovery,
   unlock,
   unlocked,
+  keyReview,
+  keyInstalled,
   writeCode,
   enterCode,
   recoveryDone,
@@ -85,22 +83,11 @@ enum _Step {
 enum _Section {
   setup(
     'Network setup',
-    'Keep your profile and recovery code private. Share pairing JSON only '
-        'between your devices. Never paste it into a shell. Clear clipboard '
-        'history afterwards.',
-  ),
-  pairing(
-    'Device pairing',
-    'Pairing JSON is private. Share it only between your devices. '
-        'Never paste it into a shell. Clear clipboard history afterwards.',
-  ),
-  devices(
-    'Devices',
-    'This profile only knows about changes made here or received during sync.',
+    'Keep your profile and recovery code private. Never enter the code in your browser.',
   ),
   connection(
     'This device',
-    'Each device chooses its own connection. Pairing and recovery never '
+    'Each device chooses its own connection. Sign-in and recovery never '
         'copy a relay setting.',
   ),
   check(
@@ -110,8 +97,8 @@ enum _Section {
   ),
   alerts(
     'Replacement alerts',
-    'Your recovery code is never copied or sent to the service. '
-        'Never type it in the browser. Clear clipboard history afterwards.',
+    'Lalia never sends your recovery code to the service. '
+        'Never enter it in the browser. Clear clipboard history afterwards.',
   ),
   recovery(
     'Account recovery',
@@ -125,24 +112,27 @@ enum _Section {
 
 class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   NetworkPairing get _peer => widget.pairing;
+  late final NetworkSignup? _signup = switch (_peer) {
+    SignupCapable peer => peer.signup,
+    _ => null,
+  };
+  bool get _canRegister => _signup?.canRegister == true;
   late bool _installed = _peer.initial == PairProfile.installed;
   late _Step _step = switch (_peer.initial) {
-    PairProfile.installed => _Step.offer,
+    PairProfile.installed => _Step.installed,
     PairProfile.empty => _Step.start,
     PairProfile.signingIn => _Step.signIn,
     PairProfile.enrolling || PairProfile.requested => _Step.signup,
-    PairProfile.pending => _Step.resume,
+    PairProfile.pending => _Step.earlierTrial,
   };
   final _address = TextEditingController();
   final _entry = TextEditingController();
   final _endpoint = TextEditingController();
   final _previous = TextEditingController();
-  PairMessage? _offer, _request, _reveal, _approval;
   RecoveryReply? _reply;
   ConnectionSettings? _connection;
-  DeviceReview? _deviceReview;
-  String? _revokeTarget;
   RecoveryReview? _review;
+  ({NetworkDevices owner, DeviceReview review})? _keyChange;
   List<RecoveryAccount> _members = const [];
   ReplacementAlert? _alert;
   bool _alertsLoaded = false;
@@ -152,7 +142,6 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   PairMessage? _verifiedStatus;
   ReplacementPackage? _package;
   final _survivors = <String>{};
-  String? _displayCode, _submittedCode;
   RecoveryCode? _newCode;
   bool _busy = false;
   SignInCapable? _signInBrowser;
@@ -163,7 +152,6 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   String? _error, _notice;
 
   bool get _replacing => !_installed && _review != null;
-  bool get _memberMenu => _peer is SignupCapable && _offer == null;
 
   @override
   void initState() {
@@ -198,19 +186,20 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         step != _Step.beginCode) {
       _newCode = null;
     }
-    if (step == _Step.alerts || step == _Step.offer) {
+    if (step == _Step.alerts || step == _Step.installed) {
       _plan = null;
       _package = null;
       _scope = null;
     }
     if (step != _Step.confirmDirectory) _directory = null;
     if (step != _Step.chooseMember) _members = const [];
-    if (step == _Step.offer) {
-      _deviceReview = null;
-      _revokeTarget = null;
+    if (step == _Step.installed) {
       _verifiedStatus = null;
+      _keyChange = null;
     }
-    if (step == _Step.start || step == _Step.offer || step == _Step.replace) {
+    if (step == _Step.start ||
+        step == _Step.installed ||
+        step == _Step.replace) {
       _review = null;
       _reply = null;
       _endpoint.clear();
@@ -241,6 +230,8 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           _error = switch (error) {
             SignInCancelled() => null,
             ProfileBusy(:final reason) ||
+            DiskFull(:final reason) ||
+            DiskIoFailure(:final reason) ||
             EarlierTrial(:final reason) ||
             MultipleNetworks(:final reason) => reason,
             _ => failure,
@@ -278,18 +269,6 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   Future<PairMessage> _readClipboard() async =>
       PairMessage(await _clipboardText());
 
-  void _resume() => _run(
-    _peer.pending,
-    _sendRequest,
-    'Could not read a pending request. Check the profile and try again.',
-  );
-
-  void _sendRequest(PairMessage request) {
-    _offer = null;
-    _request = request;
-    _go(_Step.request);
-  }
-
   void _submitAddress() {
     if (_busy || _step != _Step.address) return;
     final address = _address.text.trim();
@@ -300,118 +279,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       );
       return;
     }
-    if (_replacing) {
-      _generateCode();
-      return;
-    }
-    _run(
-      () => _peer.request(address, _offer!),
-      _sendRequest,
-      'Check the offer, address and empty profile. If the request was saved, '
-      'choose Resume request.',
-    );
-  }
-
-  void _pasteRequest() => _run(
-    () async {
-      final request = await _readClipboard();
-      return (request: request, reveal: await _peer.reveal(request));
-    },
-    (result) {
-      _request = result.request;
-      _reveal = result.reveal;
-      _go(_Step.review);
-    },
-    'Could not reveal the offer. Paste the same complete request again. '
-    'If the offer is locked to another request, cancel pairing on both devices.',
-  );
-
-  void _pasteReveal() => _run(
-    () async => _peer.code(await _readClipboard()),
-    (code) {
-      _displayCode = code;
-      _go(_Step.code);
-    },
-    'Could not verify the reveal. Copy it again from the approving device '
-    'for this request, or cancel pairing on both devices.',
-  );
-
-  void _approve() {
-    if (_busy || _step != _Step.review) return;
-    final code = _submittedCode ?? _entry.text;
-    if (!pairCodePattern.hasMatch(code)) return;
-    // Lost stdout and a rejected code can look alike. Only retry the exact
-    // submission: never offer another guess against the same commitment.
-    _submittedCode = code;
-    _run(
-      () => _peer.approve(_request!, code),
-      (approval) {
-        _request = _offer = _reveal = null;
-        _entry.clear();
-        _submittedCode = null;
-        _approval = approval;
-        _go(_Step.approved);
-      },
-      'No approval received. A wrong code invalidates the offer. '
-      'Cancel pairing on both devices to start fresh. If the output was '
-      'lost, retry the same approval here before closing this window.',
-    );
-  }
-
-  void _join() {
-    if (_step != _Step.join) return;
-    _run(
-      () => _peer.join(_approval!),
-      (_) {
-        _request = _approval = null;
-        _displayCode = null;
-        _go(_Step.done);
-      },
-      'Could not confirm pairing. Retry or go back and paste the approval again. '
-      'Reopen this profile to check whether it was saved.',
-    );
-  }
-
-  Future<void> _cancel() async {
-    final installed = _installed;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('Cancel pairing?'),
-        content: Text(
-          installed
-              ? 'Discard this offer and keep your account. This does not '
-                    'revoke any device already approved.'
-              : 'Discard the pending request and its device keys. '
-                    'You will need a fresh offer.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep pairing'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Discard pairing'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    _run(
-      _peer.cancel,
-      (_) {
-        _offer = _request = _reveal = _approval = null;
-        _displayCode = _submittedCode = null;
-        _entry.clear();
-        _go(installed ? _Step.offer : _Step.start);
-        _notice =
-            'Pairing cancelled here. Cancel on the other device too '
-            'before starting fresh.';
-      },
-      'Could not confirm cancellation. Reopen the profile to check its state.',
-    );
+    _generateCode();
   }
 
   static const _openError =
@@ -437,7 +305,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       },
       (_) {
         _installed = true;
-        _go(_Step.offer);
+        _go(_Step.installed);
       },
       'Could not add this device. Sign in again.',
     );
@@ -457,56 +325,12 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _ => null,
   };
 
-  void _loadDevices(NetworkDevices devices) {
-    if (_busy) return;
-    if (_step == _Step.offer) _go(_Step.pairedDevices);
-    _deviceReview = null;
-    _run(
-      devices.devices,
-      (review) {
-        _go(_Step.pairedDevices);
-        _deviceReview = review;
-        _revokeTarget = null;
-      },
-      'Could not read active devices. Close chat and check this profile.',
-    );
-  }
-
-  void _revoke(DeviceReview review, String endpoint) {
-    if (_busy ||
-        _step != _Step.confirmRevocation ||
-        !review.canRevoke ||
-        !review.revocable.contains(endpoint)) {
-      return;
-    }
-    if (_peer case NetworkDevices devices) {
-      // Lost output can mean the revocation was saved. Consume the review
-      // even on failure and require a fresh read before another decision.
-      _go(_Step.pairedDevices);
-      _deviceReview = null;
-      _run(
-        () async {
-          try {
-            await devices.revokeDevice(review, endpoint);
-            return true;
-          } on StaleDeviceReview {
-            return false;
-          }
-        },
-        (revoked) {
-          if (revoked) {
-            _go(_Step.revoked);
-          } else {
-            _revokeTarget = null;
-            _error =
-                'Device list changed. Nothing was revoked. '
-                'Refresh devices and review the list again.';
-          }
-        },
-        'Refresh devices to check before making another change. '
-        'Open chat to sync.',
-      );
-    }
+  void _manageDevices() {
+    final failure =
+        'Could not open your browser. Open $deviceManagementPage manually.';
+    _run(() => launchExternal(deviceManagementPage), (opened) {
+      if (!opened) _error = failure;
+    }, failure);
   }
 
   void _generateCode() => _run(
@@ -516,6 +340,28 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       _go(_Step.writeCode);
     },
     'Could not generate a code. Check that your peer supports recovery.',
+  );
+
+  void _reviewKey(NetworkDevices owner) => _run(
+    owner.devices,
+    (review) {
+      if (!review.replaceKey && !review.finishKey) {
+        _notice =
+            'No account key change is pending here. If you just removed a device, open chat to sync first.';
+        return;
+      }
+      _keyChange = (owner: owner, review: review);
+      _go(_Step.keyReview);
+    },
+    'Could not verify active devices. Close chat and check this profile.',
+  );
+
+  void _installKey(Future<void> Function() operation) => _run(
+    operation,
+    (_) => _go(_Step.keyInstalled),
+    'Account key change not confirmed. Keep both codes. Open chat to sync, '
+    'then choose “Replace account key” again. If another device finished '
+    'first, check the code saved on that device.',
   );
 
   void _chooseMember() => _run(
@@ -602,6 +448,12 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   void _pasteRecoveryOffer() => _run(
     () async => _peer.reviewRecovery(await _readClipboard()),
     (review) {
+      if (review.signInRequired) {
+        _go(_Step.start);
+        _notice =
+            'This account uses browser sign-in. Sign in, then choose “Replace account key” on the installed device.';
+        return;
+      }
       _review = review;
       _go(_Step.reviewRecovery);
     },
@@ -610,7 +462,11 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   );
 
   void _recover() {
-    if (_busy || _step != _Step.enterCode || !_replacing) return;
+    if (_busy ||
+        _step != _Step.enterCode ||
+        (!_replacing && _keyChange == null)) {
+      return;
+    }
     final previous = RecoveryCode.parse(_previous.text);
     final fresh = RecoveryCode.parse(_entry.text);
     _entry.clear();
@@ -628,6 +484,13 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       return;
     }
     _previous.clear();
+    if (_keyChange case (:final owner, :final review)) {
+      _installKey(() async {
+        await owner.replaceAccountKey(review, previous, fresh);
+        await clearRecoveryClipboard(previous, fresh);
+      });
+      return;
+    }
     _run(
       () async {
         final offer = _review!;
@@ -638,6 +501,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           previous: previous,
           fresh: fresh,
         );
+        await clearRecoveryClipboard(previous, fresh);
         final reply = await _peer.savedRecoveryReply();
         if (reply.message.json != message.json || !reply.matches(offer)) {
           throw const FormatException();
@@ -652,7 +516,13 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   }
 
   void _discardCode() => setState(
-    () => _go(_plan == null ? _Step.devices : _Step.replacementPlan),
+    () => _go(
+      _keyChange != null
+          ? _Step.installed
+          : _plan == null
+          ? _Step.devices
+          : _Step.replacementPlan,
+    ),
   );
 
   void _showAlerts({bool merged = false}) {
@@ -669,7 +539,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         if (merged) {
           _notice =
               'Directory verified and merged. Check the latest service status. '
-              'If retrying, prepare a fresh package with the same paper code.';
+              'If retrying, prepare a fresh package with the same saved code.';
         }
       },
       merged
@@ -782,11 +652,12 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           ? _peer.replacementPackage(_plan!.attempt, code)
           : _peer.approvalPackage(_alert!.attempt, _verifiedStatus!, code),
       (message) {
+        unawaited(clearRecoveryClipboard(code));
         _verifiedStatus = null;
         _package = message;
         _go(begin ? _Step.beginPackage : _Step.approvalPackage);
       },
-      'Could not prepare the signed package. Keep the same paper code and '
+      'Could not prepare the signed package. Keep the same saved code and '
       'retry on this device. Check the latest signed status and profile.',
     );
   }
@@ -798,6 +669,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _run(
       () => _peer.installReplacement(_verifiedStatus!, code),
       (_) {
+        unawaited(clearRecoveryClipboard(code));
         _verifiedStatus = null;
         _alert = null;
         _go(_Step.replacementInstalled);
@@ -825,6 +697,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _run(
       () => _peer.sendStopReplacement(_alert!, code),
       (alert) {
+        unawaited(clearRecoveryClipboard(code));
         _go(_Step.alerts);
         _alert = alert;
         _verifiedStatus = null;
@@ -832,7 +705,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
             'The service confirmed cancellation of attempt ${alert.attempt}.';
       },
       'Cancellation not confirmed. The service may have received the request. '
-      'Open chat to refresh the status or retype your code and try again.',
+      'Open chat to refresh the status or enter your code again.',
     );
   }
 
@@ -867,6 +740,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _run(
       () => unlock ? _peer.unlockHistory(code) : _peer.checkRecovery(code),
       (_) {
+        unawaited(clearRecoveryClipboard(code));
         _go(unlock ? _Step.unlocked : _Step.recoveryDone);
         _notice = unlock
             ? 'This device can read earlier messages as they become available.'
@@ -973,51 +847,18 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     ),
   );
 
-  Widget _code(String code) => Text(
-    '${code.substring(0, 4)} ${code.substring(4, 8)} ${code.substring(8)}',
-    textDirection: TextDirection.ltr,
-    style: Lalia.mono.copyWith(
-      fontSize: 24,
-      color: Lalia.accent,
-      fontWeight: FontWeight.bold,
-    ),
-  );
-
-  void _pasteOffer() => _run(_readClipboard, (offer) {
-    _offer = offer;
-    _go(_Step.address);
-  }, 'Copy the complete offer JSON and paste it again.');
-
-  void _pasteApproval() => _run(_readClipboard, (approval) {
-    _approval = approval;
-    _go(_Step.join);
-  }, 'Copy the complete approval JSON and paste it again.');
-
   Widget _secretField(
     TextEditingController controller,
     String label, {
     bool autofocus = true,
     VoidCallback? submit,
-  }) => TextField(
-    controller: controller,
-    readOnly: _busy,
+  }) => RecoveryCodeField(
+    controller,
+    label,
+    busy: _busy,
     autofocus: autofocus,
-    obscureText: true,
-    enableInteractiveSelection: false,
-    autofillHints: null,
-    autocorrect: false,
-    enableSuggestions: false,
-    enableIMEPersonalizedLearning: false,
-    textDirection: TextDirection.ltr,
-    style: Lalia.mono,
-    onChanged: (_) => setState(() => _error = null),
-    onSubmitted: submit == null ? null : (_) => submit(),
-    decoration: InputDecoration(
-      labelText: label,
-      counterText:
-          '${controller.text.replaceAll(RegExp('[ -]'), '').length}/56',
-      border: const OutlineInputBorder(),
-    ),
+    onChanged: () => setState(() => _error = null),
+    submit: submit,
   );
 
   List<Widget> _replyDetails(RecoveryReply reply) => [
@@ -1115,109 +956,6 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     textDirection: TextDirection.ltr,
   );
 
-  Widget _deviceIds(DeviceReview review, String endpoint) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (review.signup.contains(endpoint)) const Text('Signup device'),
-      for (final (label, id) in [
-        ('Endpoint', endpoint),
-        ('Device ID', review.devices[endpoint]!),
-      ]) ...[
-        Text(label, style: const TextStyle(color: Lalia.textDim)),
-        _id(id),
-      ],
-    ],
-  );
-
-  List<Widget> _pairedDevices() => [
-    if (_deviceReview case final review?) ...[
-      if (review.fingerprint case final fingerprint?)
-        AccountFingerprint(fingerprint, busy: _busy),
-      _title('This device'),
-      _deviceIds(review, review.local),
-      if (review.canRevoke)
-        const Text('This device holds the current account root key.')
-      else
-        const Text(
-          'Only the device with the account root key can revoke devices. '
-          'If you lost it, use your recovery code to recover the account.',
-        ),
-      const Text(
-        'Compare full endpoints with your other devices. Match device IDs '
-        'with replacement alerts.',
-      ),
-      if (review.devices.length == 1)
-        const Text('No other active devices.')
-      else
-        _title('Other active devices'),
-      for (final endpoint in review.devices.keys)
-        if (endpoint != review.local) ...[
-          const Divider(),
-          _deviceIds(review, endpoint),
-          if (review.canRevoke && review.revocable.contains(endpoint))
-            _actions([
-              _button(
-                'Revoke device',
-                () => setState(() {
-                  _revokeTarget = endpoint;
-                  _go(_Step.confirmRevocation);
-                }),
-              ),
-            ])
-          else if (review.signup.contains(endpoint) &&
-              !review.revocable.contains(endpoint))
-            const Text(
-              'The signup device can’t be revoked here. Use your recovery '
-              'code to recover the account and choose which devices to keep.',
-            )
-          else if (review.canRevoke)
-            const Text(
-              'This device can’t be revoked here. Use account recovery to '
-              'choose which devices to keep.',
-            ),
-        ],
-      const Divider(),
-    ] else if (_revokeTarget case final endpoint? when !_busy) ...[
-      // Keep the uncertain outcome visible even if a refresh fails.
-      _title('Revocation not confirmed'),
-      const Text('It may already be saved for this endpoint:'),
-      _id(endpoint),
-    ] else
-      _title('Active devices'),
-    _actions([
-      if (_peer case NetworkDevices devices)
-        _button('Refresh devices', () => _loadDevices(devices)),
-      _button('Back to pairing', () => setState(() => _go(_Step.offer))),
-    ]),
-  ];
-
-  List<Widget> _confirmRevocation(DeviceReview review, String endpoint) => [
-    _title('Revoke device?'),
-    _deviceIds(review, endpoint),
-    const Text(
-      'After peers sync, they stop sharing future history with this device. '
-      'It keeps existing copies. Unseen posts from it may be lost. '
-      'You can’t undo this. To use the device again, pair a new profile. '
-      'Open chat afterwards to sync the change.',
-    ),
-    _actions([
-      _button(
-        'Cancel',
-        () => setState(() {
-          _revokeTarget = null;
-          _go(_Step.pairedDevices);
-        }),
-      ),
-      FilledButton(
-        style: _style.copyWith(
-          backgroundColor: const WidgetStatePropertyAll(Lalia.danger),
-        ),
-        onPressed: () => _revoke(review, endpoint),
-        child: const Text('Confirm revocation'),
-      ),
-    ]),
-  ];
-
   bool get _copiedCancellation =>
       _step == _Step.requestCopied || _step == _Step.deviceCancellation;
 
@@ -1287,7 +1025,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       ] else if (alert.phase == ReplacementPhase.pending) ...[
         if (alert.thisDevice) ...[
           const Text(
-            'If you started this, keep the new paper code. After the wait, '
+            'If you started this, keep the new code. After the wait, '
             'approve on this device with the latest signed status. The code '
             'does not change automatically.',
           ),
@@ -1366,7 +1104,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         const Text(
           'Use the signed status saved on this device to continue. To check '
           'for changes first, review the saved request in the browser with '
-          'the same paper code.',
+          'the same saved code.',
         ),
         _actions([_button('Prepare request again', _planReplacement)]),
       ] else
@@ -1379,7 +1117,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         _button('Paste status', _pasteStatus),
         if (_peer.recoveryPage != null) _button('Catch up directory', _catchUp),
         if (!_alertsLoaded) _button('Check profile', _showAlerts),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
     ],
   ];
@@ -1432,7 +1170,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     ),
     if (plan.prepared)
       const Text(
-        'This device saved a request. Use the same new code you wrote down '
+        'This device saved a request. Use the same new code you saved '
         'for this attempt. If you already have a signed status, paste it '
         'instead of sending the request again.',
       )
@@ -1440,12 +1178,12 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       const Text(
         'If you already started on another device, check the latest signed '
         'status first. Otherwise generate a code in private and keep the '
-        'paper copy for every step.',
+        'saved copy for every step.',
       ),
     _actions([
       if (plan.prepared)
         _button(
-          'Use saved paper code',
+          'Use saved code',
           () => setState(() => _go(_Step.beginCode)),
           primary: true,
         )
@@ -1461,9 +1199,9 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     final install = _step == _Step.installCode;
     final attempt = begin ? _plan!.attempt : _alert!.attempt;
     return [
-      _title('Retype the replacement code'),
+      _title('Enter the replacement code'),
       Text(
-        'Attempt $attempt · Use the new 14-group code from your paper copy. '
+        'Attempt $attempt · Paste or type the new 14-group code. '
         'Keep it for every retry.',
       ),
       if (install)
@@ -1535,7 +1273,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       ]),
       const Text(
         'Paste the complete signed status back here. Keep it and the same '
-        'paper code until installation succeeds.',
+        'code until installation succeeds.',
       ),
       _actions([
         _button('Paste status', _pasteStatus),
@@ -1546,160 +1284,42 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
   }
 
   List<Widget> _content() => switch (_step) {
-    _Step.offer => [
-      if (_offer == null) ...[
-        _actions([
-          if (_memberMenu) ...[
-            _button('Open chat', _open, primary: true, focus: true),
-            _button('Invite a member', () => setState(() => _go(_Step.signup))),
-          ],
-          if (_peer case NetworkDevices devices when _installed)
-            _button('Devices', () => _loadDevices(devices)),
-          ?_connections(),
-        ]),
-        const Divider(),
-      ],
-      _group(Icons.devices, 'Add a device to this account'),
-      const Text(
-        'Start on the device where you created or last recovered your account. '
-        'An offer resumes a pending pairing. If you already approved a device, '
-        'recover any lost approval before creating a new offer.',
-      ),
+    _Step.installed => [
       _actions([
-        if (_offer case final offer?)
-          _button(
-            'Copy offer',
-            () => _copy(offer, 'Offer'),
-            primary: true,
-            focus: true,
-          )
-        else
-          _button(
-            'Create offer',
-            () => _run(
-              _peer.offer,
-              (value) => _offer = value,
-              'Check that this profile holds the current root, supports pairing '
-              'and the profile is not in use. Try again.',
-            ),
-            primary: !_memberMenu,
-            focus: !_memberMenu,
-          ),
-        _button('Paste request', _pasteRequest),
-        _button('Cancel pairing', _cancel),
-        if (!_memberMenu) _button('Open chat', _open),
-      ]),
-      const Text(
-        'Paste the request from your new device to lock the offer to it. '
-        'To resume, paste the same request again.',
-      ),
-      if (_offer == null) ...[
-        const Divider(),
-        _group(Icons.key, 'Account recovery'),
-        _actions([
-          _button('Replacement alerts', _showAlerts),
-          _button(
-            'Unlock earlier messages',
-            () => setState(() => _go(_Step.unlock)),
-          ),
-          _button(
-            'Check recovery code',
-            () => setState(() => _go(_Step.recovery)),
-          ),
-          _button(
-            'Help recover an account',
-            () => setState(() => _go(_Step.help)),
-          ),
-          _button('Resume recovery reply', _resumeReply),
-        ]),
-      ],
-    ],
-    _Step.pairedDevices => _pairedDevices(),
-    _Step.confirmRevocation => _confirmRevocation(
-      _deviceReview!,
-      _revokeTarget!,
-    ),
-    _Step.revoked => [
-      _title('Device revoked'),
-      _id(_revokeTarget!),
-      const Text(
-        'Open chat to sync the revocation with other peers. If you have a '
-        'recovery code, use “Check recovery code” to verify the new history '
-        'key backup.',
-      ),
-      _actions([
-        _button('Open chat', _open, primary: true),
-        if (_peer case NetworkDevices devices)
-          _button('Refresh devices', () => _loadDevices(devices)),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
-      ]),
-    ],
-    _Step.review => [
-      _title('Verify your new device'),
-      const Text(
-        'The offer is locked to this request. Paste the reveal on your new device.',
-      ),
-      _actions([
-        _button('Copy reveal', () => _copy(_reveal!, 'Reveal'), focus: true),
-      ]),
-      const Text(
-        'Read the code on your new device or over a separate trusted call. '
-        'Type it without spaces. A wrong code cancels the offer. '
-        'Approve only your own device: it can read and post as you.',
-      ),
-      TextField(
-        controller: _entry,
-        readOnly: _busy || _submittedCode != null,
-        enableInteractiveSelection: false,
-        autofillHints: null,
-        autocorrect: false,
-        enableSuggestions: false,
-        enableIMEPersonalizedLearning: false,
-        textDirection: TextDirection.ltr,
-        style: Lalia.mono,
-        inputFormatters: [
-          TextInputFormatter.withFunction((before, after) {
-            if (!RegExp(r'^[0-9a-fA-F]{0,12}$').hasMatch(after.text)) {
-              return before;
-            }
-            return after.copyWith(text: after.text.toLowerCase());
-          }),
-        ],
-        onChanged: (_) => setState(() {}),
-        decoration: const InputDecoration(
-          labelText: '12 characters (0–9, a–f)',
-          border: OutlineInputBorder(),
-        ),
-      ),
-      _actions([
-        _button(
-          _submittedCode == null ? 'Approve device' : 'Retry approval',
-          pairCodePattern.hasMatch(_entry.text) ? _approve : null,
-          primary: true,
-        ),
-        _button('Cancel pairing', _cancel),
-      ]),
-    ],
-    _Step.approved => [
-      _title('Device approved'),
-      const Text(
-        'Keep this window open until your new device joins. If the approval '
-        'is lost, copy it again here. Creating another offer after approval '
-        'starts a new pairing.',
-      ),
-      const Text(
-        'Once it joins, open chat on both devices. Stay connected so other '
-        'members can learn about your new device.',
-      ),
-      _actions([
-        _button(
-          'Copy approval',
-          () => _copy(_approval!, 'Approval'),
-          primary: true,
-          focus: true,
-        ),
-        _button('Open chat', _open),
+        _button('Open chat', _open, primary: true, focus: true),
+        if (_canRegister)
+          _button('Invite a member', () => setState(() => _go(_Step.signup))),
+        _button('Manage devices', _manageDevices),
         ?_connections(),
+      ]),
+      const Divider(),
+      _group(Icons.key, 'Account recovery'),
+      _actions([
+        if (_peer case NetworkDevices owner)
+          _button('Replace account key', () => _reviewKey(owner)),
+        _button('Replacement alerts', _showAlerts),
+        _button(
+          'Unlock earlier messages',
+          () => setState(() => _go(_Step.unlock)),
+        ),
+        _button(
+          'Check recovery code',
+          () => setState(() => _go(_Step.recovery)),
+        ),
+        _button(
+          'Help recover an account',
+          () => setState(() => _go(_Step.help)),
+        ),
+        _button('Resume recovery reply', _resumeReply),
+        if (widget.onNewFolder case final choose?)
+          _button(
+            'Choose an empty folder…',
+            () => _run(
+              choose,
+              (_) {},
+              'Choose an empty folder outside this profile.',
+            ),
+          ),
       ]),
     ],
     _Step.start => [
@@ -1712,21 +1332,18 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           () => _signIn(peer),
           focus: true,
         ),
-      if (_peer is SignupCapable)
+      if (_canRegister)
         _choice(
           Icons.group_add_outlined,
-          'Create or join a network',
-          'Start a new account or use a network pin from a member.',
+          'Register',
+          'Join with an invitation link or your Discord server role.',
           () => setState(() => _go(_Step.signup)),
           focus: !_canSignIn,
+        )
+      else if (_peer is SignupCapable)
+        const Text(
+          'Registration needs the configured auth.wilk.dev service and public key.',
         ),
-      _choice(
-        Icons.devices,
-        'Paste offer',
-        'Pair with your existing account. Copy a pairing offer from the device where you created or recovered it.',
-        _pasteOffer,
-        focus: !_canSignIn && _peer is! SignupCapable,
-      ),
       _choice(
         Icons.key,
         'Replace a lost device',
@@ -1762,15 +1379,13 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     ],
     _Step.signup => [
       _title('Membership request pending'),
-      const Text('Reopen this profile with a peer that supports signup.'),
+      const Text(
+        'Reopen this profile with the original auth.wilk.dev service and public key.',
+      ),
     ],
     _Step.address => [
-      _title(
-        _replacing
-            ? 'Set up the replacement device'
-            : 'Create a device request',
-      ),
-      if (_replacing) const Text('Your helper will receive this address.'),
+      _title('Set up the replacement device'),
+      const Text('Your helper will receive this address.'),
       DeviceAddressField(
         controller: _address,
         busy: _busy,
@@ -1785,95 +1400,21 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         },
       ),
       _actions([
-        _button(
-          _replacing ? 'Generate new code' : 'Create request',
-          _submitAddress,
-          primary: true,
-        ),
-        if (!_replacing && _error != null) _button('Resume request', _resume),
-        _button(
-          'Back',
-          () => setState(() {
-            _offer = null;
-            _go(_replacing ? _Step.devices : _Step.start);
-          }),
-        ),
+        _button('Generate new code', _submitAddress, primary: true),
+        _button('Back', () => setState(() => _go(_Step.devices))),
       ]),
     ],
-    _Step.resume => [
-      _title('Finish linking this device'),
+    _Step.earlierTrial => [
+      _title('Unfinished trial pairing'),
       const Text(
-        'Resume to copy your saved request and paste the reveal. If you '
-        'already typed the code on the approving device and got approval, '
-        'paste the approval here.',
+        'Keep this folder. To add this device, choose a new folder and sign in with Discord in your browser.',
       ),
-      _actions([
-        _button('Resume request', _resume, primary: true, focus: true),
-        _button('Paste approval', _pasteApproval),
-        _button('Cancel pairing', _cancel),
-      ]),
-    ],
-    _Step.request => [
-      _title('Send your request'),
-      const Text(
-        'Paste this request on the approving device. Copy the reveal from '
-        'there and paste it here to see the code.',
-      ),
-      _actions([
-        _button(
-          'Copy request',
-          () => _copy(_request!, 'Request'),
-          primary: true,
-          focus: true,
-        ),
-        _button('Paste reveal', _pasteReveal),
-        _button('Cancel pairing', _cancel),
-      ]),
-    ],
-    _Step.code => [
-      _title('Type this code on the approving device'),
-      _code(_displayCode!),
-      const Text(
-        'Read all 12 characters in person or over a separate trusted call. '
-        'Never send the code with the JSON. '
-        'Then copy the approval and paste it here.',
-      ),
-      _actions([
-        _button('Paste approval', _pasteApproval, primary: true, focus: true),
-        _button('Copy request again', () => _copy(_request!, 'Request')),
-        _button('Cancel pairing', _cancel),
-      ]),
-    ],
-    _Step.join => [
-      _title('Finish pairing'),
-      const Text('Join with the approval from the approving device.'),
-      _actions([
-        _button('Join network', _join, primary: true, focus: true),
-        _button(
-          'Back',
-          () => setState(() {
-            _approval = null;
-            _go(_displayCode == null ? _Step.resume : _Step.code);
-          }),
-        ),
-      ]),
-    ],
-    _Step.done => [
-      _title('Device paired'),
-      const Text(
-        'Open chat on both devices to sync your history. If you use a relay, '
-        'set it up here too. Connection settings belong to each device.',
-      ),
-      _actions([
-        _button('Open chat', _open, primary: true, focus: true),
-        ?_connections(),
-      ]),
     ],
     _Step.recovery || _Step.unlock => [
       if (_step == _Step.unlock) ...[
         _title('Unlock earlier messages'),
         const Text(
-          'Enter your offline recovery code to save the history keys on '
+          'Paste or type your recovery code to save the history keys on '
           'this device. Lalia won’t save or send your code. Your other '
           'devices stay signed in.',
         ),
@@ -1881,7 +1422,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         _title('Check your backup keys'),
         const Text(
           'Close chat first. Use any active device with up-to-date account '
-          'information. Type all 56 characters from your offline copy. '
+          'information. Paste or type all 56 characters from your saved copy. '
           'Spaces or hyphens between groups are optional.',
         ),
       ],
@@ -1892,35 +1433,70 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           _checkCode,
           primary: true,
         ),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
     ],
-    _Step.writeCode => [
-      _title('Write down all 14 groups'),
-      const Text(
-        'This new code is shown only once. Keep it private and offline, '
-        'separate from your profile and archives. It is not enrolled yet.',
-      ),
-      Text(
-        _newCode!.printed.replaceAll('-', ' '),
-        textDirection: TextDirection.ltr,
-        style: Lalia.mono.copyWith(fontSize: 20, color: Lalia.accent),
-      ),
-      _actions([
+    _Step.keyReview => [
+      _title('Check your active devices'),
+      if (_keyChange!.review.fingerprint case final fingerprint?)
+        Text(fingerprint, style: Lalia.mono),
+      for (final endpoint in _keyChange!.review.devices.keys)
+        Text(
+          '${endpoint == _keyChange!.review.local ? "This device" : "Other device"}:\n$endpoint',
+          style: Lalia.mono,
+        ),
+      if (_keyChange!.review.finishKey) ...[
+        const Text(
+          'The signed change is saved on this device. Finish the same change. '
+          'You may need to be online to confirm it.',
+        ),
         _button(
-          'Hide and retype',
-          () => setState(
-            () => _go(_plan == null ? _Step.enterCode : _Step.beginCode),
+          'Finish saving key',
+          () => _installKey(
+            () => _keyChange!.owner.finishAccountKey(_keyChange!.review),
           ),
           primary: true,
         ),
-        _button('Discard code', _discardCode),
+      ] else ...[
+        const Text(
+          'All listed devices will keep access to earlier and future messages. If you lost another device, remove it in Manage devices and sync chat first. '
+          'Go online to confirm the change. Both codes stay on this device.',
+        ),
+        _button('Generate replacement code', _generateCode, primary: true),
+      ],
+      _button('Back to setup', () => setState(() => _go(_Step.installed))),
+    ],
+    _Step.keyInstalled => [
+      _title('Account key saved'),
+      const Text(
+        'Check your new recovery code, then open chat to share the change. Removed devices stay removed.',
+      ),
+      _button('Back to setup', () => setState(() => _go(_Step.installed))),
+    ],
+    _Step.writeCode => [
+      _title('Save all 14 groups'),
+      const Text(
+        'This new code is shown only once. Keep it safe, separate from '
+        'this device and your archives. It is not enrolled yet.',
+      ),
+      GeneratedRecoveryCode(_newCode!, busy: _busy),
+      _actions([
+        _button('I saved the code', () {
+          unawaited(clearRecoveryClipboard(_newCode!));
+          setState(
+            () => _go(_plan == null ? _Step.enterCode : _Step.beginCode),
+          );
+        }, primary: true),
+        _button('Discard code', () {
+          unawaited(clearRecoveryClipboard(_newCode!));
+          _discardCode();
+        }),
       ]),
     ],
     _Step.enterCode => [
-      _title('Enter your old code and retype the new one'),
+      _title('Enter your old and new codes'),
       const Text(
-        'Type all 56 characters of each code. Spaces or hyphens '
+        'Paste or type all 56 characters of each code. Spaces or hyphens '
         'between groups are optional.',
       ),
       _secretField(_previous, 'Old code'),
@@ -1929,13 +1505,21 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         'This replaces the account root and recovery code. Retired devices '
         'lose future access but may keep earlier messages and keys.',
       ),
-      if (_survivors.isEmpty)
+      if (_keyChange != null)
+        const Text(
+          'All reviewed devices will keep access. No device will be added.',
+        )
+      else if (_survivors.isEmpty)
         const Text('All old devices will retire.')
       else
         for (final endpoint in _survivors)
           Text('Keep:\n$endpoint', style: Lalia.mono),
       _actions([
-        _button('Recover account', _recover, primary: true),
+        _button(
+          _keyChange == null ? 'Recover account' : 'Replace account key',
+          _recover,
+          primary: true,
+        ),
         _button('Cancel', _discardCode),
       ]),
     ],
@@ -1945,8 +1529,8 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       ),
       _actions([
         _button(
-          'Back to pairing',
-          () => setState(() => _go(_Step.offer)),
+          'Back to setup',
+          () => setState(() => _go(_Step.installed)),
           focus: true,
         ),
         _button('Open chat', _open),
@@ -1980,7 +1564,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _Step.replacementInstalled => [
       _title('Replacement installed on this device'),
       const Text(
-        'Open chat to sync. Keep the new paper code offline. Check it on '
+        'Open chat to sync. Keep the new code offline. Check it on '
         'another synced device before destroying any old copy.',
       ),
       _actions([
@@ -1989,7 +1573,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           'Check recovery code',
           () => setState(() => _go(_Step.recovery)),
         ),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
     ],
     _Step.stopWithCode => [
@@ -2055,7 +1639,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
       ),
       _actions([
         _button('Create recovery offer', _help),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
       const Text('Already sent an offer? Continue with the signed reply.'),
       _actions([_button('Paste recovery reply', _pasteReply)]),
@@ -2116,7 +1700,7 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
           primary: true,
         ),
         _button('Paste recovery reply', _pasteReply),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
     ],
     _Step.acceptRecovery => [
@@ -2219,31 +1803,29 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
         ),
         _button('Open chat', _open),
         ?_connections(),
-        _button('Back to pairing', () => setState(() => _go(_Step.offer))),
+        _button('Back to setup', () => setState(() => _go(_Step.installed))),
       ]),
     ],
   };
 
   @override
   Widget build(BuildContext context) {
-    if (_peer case SignupCapable peer when _step == _Step.signup) {
+    if (_signup case final signup?
+        when _step == _Step.signup && signup.canRegister) {
       return NetworkSignupScreen(
-        signup: peer.signup,
+        signup: signup,
+        onNewFolder: widget.onNewFolder,
         onBack: () => setState(() {
           _installed = false;
           _go(_Step.start);
         }),
         onReady: () => setState(() {
           _installed = true;
-          _go(_Step.offer);
+          _go(_Step.installed);
         }),
       );
     }
     final paste = switch (_step) {
-      _Step.offer => _pasteRequest,
-      _Step.start => _pasteOffer,
-      _Step.request => _pasteReveal,
-      _Step.code => _pasteApproval,
       _Step.catchUp => _pasteDirectory,
       _Step.alerts ||
       _Step.requestCopied ||
@@ -2297,10 +1879,11 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
 
   _Section get _currentSection => switch (_step) {
     _Step.start || _Step.signIn || _Step.signup => _Section.setup,
-    _Step.offer when _memberMenu => _Section.setup,
-    _Step.pairedDevices ||
-    _Step.confirmRevocation ||
-    _Step.revoked => _Section.devices,
+    _Step.installed || _Step.earlierTrial => _Section.setup,
+    _Step.writeCode ||
+    _Step.enterCode when _keyChange != null => _Section.check,
+    _Step.keyReview ||
+    _Step.keyInstalled ||
     _Step.recovery ||
     _Step.recoveryDone ||
     _Step.unlock ||
@@ -2319,6 +1902,11 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _Step.deviceCancellation ||
     _Step.stopWithCode ||
     _Step.requestCopied => _Section.alerts,
+    _Step.address ||
+    _Step.writeCode ||
+    _Step.enterCode ||
+    _Step.reviewRecovery ||
+    _Step.devices ||
     _Step.help ||
     _Step.chooseMember ||
     _Step.sendRecoveryOffer ||
@@ -2326,6 +1914,5 @@ class _NetworkPairingScreenState extends State<NetworkPairingScreen> {
     _Step.accepted ||
     _Step.replace ||
     _Step.sendReply => _Section.recovery,
-    _ => _replacing ? _Section.recovery : _Section.pairing,
   };
 }

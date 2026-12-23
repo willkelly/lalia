@@ -81,6 +81,21 @@ export async function verifyDirectoryRead(service, body, signer, now) {
   return ticket;
 }
 
+export async function verifyOwnerReport(service, body, signer, now) {
+  exact(body, ["network", "account", "device", "tip", "challenge", "heads", "signature"]);
+  const { network, account, device, tip, challenge, heads, signature } = body;
+  check([network, account, device, tip, signer].every(isId) && isSignature(signature));
+  check(Array.isArray(heads) && heads.length > 0 && heads.length <= 256
+    && heads.every(h => Number.isSafeInteger(h?.sequence)
+      && Array.isArray(h.event) && h.event.length === 32 && h.event.every(b => Number.isInteger(b) && b >= 0 && b <= 255)));
+  const ticket = await checkChallenge(service, challenge, now, true);
+  const message = transcript("owner-heads",
+    Uint8Array.fromHex(challenge.signature + network + account + device + tip),
+    ...heads.map(h => Uint8Array.from(h.event)));
+  check(await verifySignature(signer, signature, message));
+  return ticket;
+}
+
 // The caller must atomically consume the nonce and recheck the verified
 // directory before releasing the status. Never use this to authorize writes.
 export async function verifyStatusRead(service, body, certified, now, upload = false) {

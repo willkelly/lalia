@@ -78,7 +78,7 @@ void main() {
     tester.testTextInput.enterText('zzzz');
     await tester.pump();
     expect(store.state.conv('#general').draft, 'draft');
-    expect(find.text('No matching conversations.'), findsOneWidget);
+    expect(find.text('No matches'), findsOneWidget);
     // Enter with nothing to choose keeps the keyboard in the field.
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
@@ -94,6 +94,123 @@ void main() {
     // And the keyboard is back in a composer.
     final field = tester.widget<TextField>(composer('#woodworking'));
     expect(field.focusNode!.hasFocus, isTrue);
+  });
+
+  testWidgets(
+    'switcher arrows choose a message and search stays in that pane',
+    (tester) async {
+      final store = await pumpApp(tester);
+      await tester.enterText(composer('#general'), 'keep this');
+      say(store, '#dev', 'first', 'Trail map');
+      say(store, '#general', 'second', 'Trail loop');
+      await chord(tester, LogicalKeyboardKey.keyK, control: true);
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('trail');
+      await tester.pumpAndSettle();
+      await tester.tap(byId('filter:messages'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      say(store, '#general', 'third', 'Trail update');
+      await tester.pumpAndSettle();
+      await chord(tester, LogicalKeyboardKey.enter, shift: true);
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, '#dev');
+      expect(store.state.visible('#general'), isTrue);
+      expect(find.text('1 of 1'), findsOneWidget);
+      expect(store.state.conv('#general').draft, 'keep this');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(typingIn(tester), ['#dev']);
+      expect(store.state.rowsOf('#dev'), hasLength(1));
+    },
+  );
+
+  testWidgets('opening a note beside search keeps the search keyboard', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(1280, 800));
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('ridge');
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await click(tester, byId('doc:#dev:notes'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    checkScreen(tester, store.state, 'note beside search');
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    expect(store.state.activeSpace.columns, hasLength(2));
+    expect(store.state.finding?.query, 'ridge');
+    tester.testTextInput.enterText('trail');
+    await tester.pump();
+    expect(store.state.finding?.query, 'trail');
+    expect(store.state.conv('#general').draft, isEmpty);
+  });
+
+  testWidgets('closing Account opened from search restores browser focus', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(1280, 800));
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('hi');
+    await tester.pumpAndSettle();
+    await click(tester, byId('account'));
+    await tester.pumpAndSettle();
+    expect(store.state.dialog, isA<AccountDialog>());
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(pressedWithoutFocus(tester), isNot(contains('account')));
+    expect(typingIn(tester), ['#general']);
+    expect(store.state.conv('#general').draft, isEmpty);
+  });
+
+  testWidgets('Ctrl F navigates distant matches without altering a draft', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(370, 650));
+    await tester.enterText(composer('#general'), 'stay here');
+    for (var i = 0; i < 80; i++) {
+      say(store, '#general', 'line$i', i % 79 == 0 ? 'Ridge $i' : 'Line $i');
+    }
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('ridge');
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous match'));
+    await tester.pumpAndSettle();
+    expect(byId('msg:#general:line0').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Next match'));
+    await tester.pumpAndSettle();
+    expect(byId('msg:#general:line79').hitTestable(), findsOneWidget);
+    await chord(tester, LogicalKeyboardKey.enter, shift: true);
+    await tester.pumpAndSettle();
+    expect(find.text('2 of 2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2'), findsOneWidget);
+    tester.testTextInput.enterText('no such place');
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+    checkScreen(tester, store.state, 'in conversation');
+    await tester.tap(find.byTooltip('Search all conversations'));
+    await tester.pumpAndSettle();
+    expect(textIn('picker-query', 'no such place'), findsOneWidget);
+    expect(find.text('No matches'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(typingIn(tester), ['#general']);
+    expect(store.state.conv('#general').draft, 'stay here');
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    await tester.tap(composer('#general'));
+    await tester.pumpAndSettle();
+    expect(store.state.finding, isNull);
+    checkScreen(tester, store.state, 'back in composer');
   });
 
   testWidgets('Tab cannot reach what a dialog covers', (tester) async {

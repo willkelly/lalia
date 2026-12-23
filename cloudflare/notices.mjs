@@ -9,6 +9,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 export const stamp = ".cloudflare/worker-build.json";
 const output = ".cloudflare/output";
 const bundle = "v1/workers/default/bundle/";
+const assetsDir = "v1/workers/default/assets";
 const notices = ".cloudflare/notices";
 // The Cloudflare entry imports export-types even though production tree-shakes it.
 const generated = new Map([
@@ -113,6 +114,10 @@ export function verifierInputs(wasm) {
   if (index.wasmSHA256 !== hash("sha256", bytes) || WebAssembly.Module.imports(new WebAssembly.Module(bytes)).length) {
     throw new Error("Expected the exact import-free recovery verifier.");
   }
+  const rekey = readFileSync(join(dir, "lalia_rekey.wasm"));
+  if (index.rekeySHA256 !== hash("sha256", rekey) || WebAssembly.Module.imports(new WebAssembly.Module(rekey)).length) {
+    throw new Error("Expected the exact import-free browser rekey module.");
+  }
   const cargo = new Map();
   function add(name, sha) {
     const path = join(dir, name);
@@ -160,8 +165,12 @@ export function chunkModules(chunks) {
   return modules;
 }
 
-export function deployment(source, modules, verifier) {
-  return { source, sourceURL: sourceLink(source, verifier), lockSHA256: digest("package-lock.json"),
+export function deployment(source, modules, verifier, archive) {
+  const sourceURL = sourceLink(source, verifier);
+  const file = `${output}/${assetsDir}${sourceURL}`;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, archive);
+  return { source, sourceURL, lockSHA256: digest("package-lock.json"),
     outputSHA256: outputHashes(), modules, verifier };
 }
 
@@ -179,6 +188,15 @@ export function readBuild({ allowDevelopment = false, reportSize = false } = {})
   }
   const expected = new Set(["v1/config.json", "v1/workers/default/worker.config.json"]);
   const config = json(`${output}/v1/workers/default/worker.config.json`);
+  if (!isDeepStrictEqual(config.assets, { runWorkerFirst: true }) ||
+      !isDeepStrictEqual(config.env?.SOURCE, { type: "assets" })) {
+    throw new Error("Worker must handle requests before its source asset.");
+  }
+  const download = assetsDir + build.sourceURL;
+  expected.add(download);
+  if (files[download] && lstatSync(`${output}/${download}`).size > 25 * 1024 * 1024) {
+    throw new Error("Worker source exceeds the 25 MiB static asset limit.");
+  }
   if (!!config.exports?.Recovery !== !!build.verifier) throw new Error("Recovery export requires verifier provenance.");
   if (build.verifier) {
     const assets = config.manifest?.modules ?? {};
@@ -385,6 +403,7 @@ const publicSources = new Set([
   "cloudflare/migrations/0001_auth.sql",
   "cloudflare/migrations/0002_reset_mail.sql",
   "cloudflare/migrations/0003_discord_sign_in.sql",
+  "cloudflare/migrations/0007_discord_role.sql",
   "cloudflare/notice-supplements/@cloudflare/vite-plugin@2.0.3.txt",
   ...Array.from(moduleCredits, ([name, version]) => `cloudflare/notice-supplements/${name}@${version}.txt`),
   "cloudflare/notices.mjs",
@@ -405,6 +424,9 @@ const publicSources = new Set([
   "cloudflare/recovery-migrations/0004_recovery.sql",
   "cloudflare/recovery-migrations/0005_native_login.sql",
   "cloudflare/recovery-migrations/0006_native_directory.sql",
+  "cloudflare/recovery-migrations/0008_relay_directory.sql",
+  "cloudflare/recovery-migrations/0009_service_directory.sql",
+  "cloudflare/recovery-migrations/0010_relay_removals.sql",
   "cloudflare/recovery-object.mjs",
   "cloudflare/recovery-policy.mjs",
   "cloudflare/recovery-policy.test.mjs",
@@ -418,6 +440,7 @@ const publicSources = new Set([
   "cloudflare/registration.mjs",
   "cloudflare/registration.test.mjs",
   "cloudflare/registry-client.mjs",
+  "cloudflare/rekey.mjs",
   "cloudflare/tests/account-browser.mjs",
   "cloudflare/tests/migrations.mjs",
   "cloudflare/tests/notice-fixture.mjs",
@@ -486,8 +509,7 @@ export function sourceArchive(source, modules, verifier) {
 }
 
 export function archiveDeclaration(bytes) {
-  return `\nconst __LALIA_SOURCE_BASE64__ = "${bytes.toString("base64")}";\n` +
-    `const __LALIA_SOURCE_SHA256__ = "${hash("sha256", bytes)}";\n`;
+  return `\nconst __LALIA_SOURCE_SHA256__ = "${hash("sha256", bytes)}";\n`;
 }
 
 function collect(build) {
@@ -495,10 +517,11 @@ function collect(build) {
   const verifier = checkedVerifier(build.verifier);
   const bytes = archive(build.source, { text, archives }, verifier);
   const entry = readFileSync(`${output}/${bundle}index.js`, "utf8");
-  if (!details.missing.length && !entry.includes(archiveDeclaration(bytes))) {
-    throw new Error("Embedded Worker source or notices changed. Rebuild from the clean commit.");
-  }
   const archiveSHA256 = hash("sha256", bytes);
+  if (!details.missing.length && (!entry.includes(archiveDeclaration(bytes)) ||
+      build.outputSHA256[assetsDir + build.sourceURL] !== archiveSHA256)) {
+    throw new Error("Worker source asset or notices changed. Rebuild from the clean commit.");
+  }
   const manifest = { ...build, archiveSHA256, ...details };
   return {
     missing: details.missing,

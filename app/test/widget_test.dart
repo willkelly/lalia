@@ -349,7 +349,7 @@ void main() {
 
     await click(tester, byId('destination:#dev'));
     expect(store.state.dialog, isA<PickerDialog>());
-    await tester.ensureVisible(byId('picker:@mira'));
+    await tester.tap(byId('filter:people'));
     await tester.pump();
     await click(tester, byId('picker:@mira'));
     expect(store.state.activeChat, '@mira');

@@ -334,24 +334,23 @@ void main() {
     final handle = tester.ensureSemantics();
     await pumpApp(tester);
     Finder inSidebar(String text) => textIn('sidebar', text);
-    expect(inSidebar('Channels'), findsOneWidget);
+    expect(inSidebar('Channels'), findsNothing);
     expect(inSidebar('CHANNELS'), findsOneWidget);
     expect(inSidebar('DIRECT MESSAGES'), findsOneWidget);
-    for (final heading in ['Channels', 'CHANNELS', 'DIRECT MESSAGES']) {
+    for (final heading in ['CHANNELS', 'DIRECT MESSAGES']) {
       expect(
         tester.getSemantics(inSidebar(heading)),
         isSemantics(isHeader: true, label: heading),
       );
     }
-    // In reading order: the heading, the field, then each group.
+    // In reading order: the field, then each group.
     final tops = [
-      for (final t in ['Channels', 'Find channel or person…', 'CHANNELS'])
+      for (final t in ['Search', 'CHANNELS'])
         tester.getTopLeft(inSidebar(t)).dy,
       tester.getTopLeft(byId('chat:#general')).dy,
       tester.getTopLeft(byId('more')).dy,
       tester.getTopLeft(inSidebar('DIRECT MESSAGES')).dy,
       tester.getTopLeft(byId('chat:@mira')).dy,
-      tester.getTopLeft(inSidebar('All channels…')).dy,
     ];
     expect(tops, orderedEquals([...tops]..sort()));
     expect(tops.toSet().length, tops.length);
@@ -405,7 +404,7 @@ void main() {
     expect(store.state.items, hasLength(2));
     expect(selected(), ['#dev']);
     // The toggle and the picker entries are never the selection.
-    for (final id in ['more', 'find', 'all-channels']) {
+    for (final id in ['more', 'find']) {
       expect(
         tester.getSemantics(byId(id)).flagsCollection.isSelected,
         isNot(Tristate.isTrue),
@@ -415,47 +414,44 @@ void main() {
     handle.dispose();
   });
 
-  for (final (id, name) in const [
-    ('find', 'Find channel or person'),
-    ('all-channels', 'All channels'),
-  ]) {
-    for (final size in const [Size(1280, 800), Size(320, 640)]) {
-      testWidgets('"$name" opens the picker in a window ${size.width} wide', (
-        tester,
-      ) async {
-        final handle = tester.ensureSemantics();
-        final store = await pumpApp(tester, size: size);
-        await showSidebar(tester, store, size);
-        expect(store.state.dialog, isNull);
-        expect(byId('dialog'), findsNothing);
-        expect(
-          tester.getSemantics(byId(id)),
-          isSemantics(isButton: true, label: name, hasTapAction: true),
-        );
-        await tester.ensureVisible(byId(id));
-        await tester.tap(byId(id));
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        final dialog = store.state.dialog;
-        expect(dialog, isA<PickerDialog>());
-        if (dialog is PickerDialog) {
-          expect(dialog.beside, isFalse);
-          expect(dialog.query, '');
-        }
-        expect(byId('picker-query'), findsOneWidget);
-        // Nothing was selected by merely asking.
-        expect(store.state.activeChat, '#general');
-        // Choosing there opens the conversation and puts the drawer away.
-        await tester.tap(byId('picker:#music'));
-        await tester.pump();
-        await tester.pump();
-        expect(store.state.dialog, isNull);
-        expect(store.state.activeChat, '#music');
-        expect(store.state.drawerOpen, isFalse);
-        checkScreen(tester, store.state, 'picked from $id');
-        handle.dispose();
-      });
-    }
+  const id = 'find';
+  const name = 'Quick switcher';
+  for (final size in const [Size(1280, 800), Size(320, 640)]) {
+    testWidgets('"$name" opens the picker in a window ${size.width} wide', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      final store = await pumpApp(tester, size: size);
+      await showSidebar(tester, store, size);
+      expect(store.state.dialog, isNull);
+      expect(byId('dialog'), findsNothing);
+      expect(
+        tester.getSemantics(byId(id)),
+        isSemantics(isButton: true, label: name, hasTapAction: true),
+      );
+      await tester.ensureVisible(byId(id));
+      await tester.tap(byId(id));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final dialog = store.state.dialog;
+      expect(dialog, isA<PickerDialog>());
+      if (dialog is PickerDialog) {
+        expect(dialog.beside, isFalse);
+        expect(dialog.query, '');
+      }
+      expect(byId('picker-query'), findsOneWidget);
+      // Nothing was selected by merely asking.
+      expect(store.state.activeChat, '#general');
+      // Choosing there opens the conversation and puts the drawer away.
+      await tester.tap(byId('picker:#music'));
+      await tester.pump();
+      await tester.pump();
+      expect(store.state.dialog, isNull);
+      expect(store.state.activeChat, '#music');
+      expect(store.state.drawerOpen, isFalse);
+      checkScreen(tester, store.state, 'picked from $id');
+      handle.dispose();
+    });
   }
 
   testWidgets('More channels keeps its count and its label when restyled', (

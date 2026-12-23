@@ -1,28 +1,33 @@
 [package]
 name = "lalia-core"
-version = "0.1.0"
-edition = "2024"
+version = "0.2.0"
+edition.workspace = true
 license.workspace = true
-publish = false
+publish.workspace = true
 
 [features]
-default = ["chat"]
-chat = ["dep:automerge", "dep:unicode-segmentation"]
-recovery-worker = []
+default = []
+# Compile SQLite in, for systems without a suitable one.
+bundled-sqlite = ["rusqlite/bundled"]
+test-support = ["dep:tempfile", "rusqlite/trace"]
 
 [dependencies]
-# The initial object and noteRun seed heads are wire constants.
-automerge = { version = "=0.12.0", optional = true }
-curve25519-dalek = "5.1"
-data-encoding = "2"
-ed25519-dalek = "3"
-icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-icu_properties = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-unicode-segmentation = { version = "1", optional = true }
-zeroize = "1"
+anyhow = "1"
+blake3 = "1"
+lalia-contract = { path = "../contract" }
+lalia-proto = { path = "../proto" }
+minicbor = { version = "2.3", features = ["alloc"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["modern_sqlite", "hooks", "cache"] }
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
 
 [dev-dependencies]
-hegeltest = "0.54.5"
+hex = "0.4"
+lalia-test-fixtures = { path = "../test-fixtures" }
+lalia-core = { path = ".", features = ["test-support"] }
+lalia-features = { path = "../features" }
+tempfile = "3"
+
+[lints]
+workspace = true

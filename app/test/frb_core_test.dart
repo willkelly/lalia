@@ -1,0 +1,1612 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart';
+import 'package:lalia/core/core.dart' show CoreFailure;
+import 'package:lalia/core/frb/api.dart';
+import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/open_io.dart';
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/model.dart';
+
+import 'support/hegel.dart';
+import 'support/profiles.dart';
+
+String _findApiLibrary() {
+  final envPath = Platform.environment['LALIA_API_LIB'];
+  if (envPath != null && File(envPath).existsSync()) return envPath;
+  for (final p in const [
+    '../target/debug/liblalia_api.so',
+    '../target/release/liblalia_api.so',
+    'target/debug/liblalia_api.so',
+  ]) {
+    final f = File(p);
+    if (f.existsSync()) return f.absolute.path;
+  }
+  throw StateError('liblalia_api.so not found; run `cargo build -p lalia-api`.');
+}
+
+ItemRowDto _row({
+  required String device,
+  required String event,
+  required String author,
+  required String text,
+  required int posted,
+  required int place,
+  bool mine = false,
+  String? clientId,
+  String? replyTo,
+}) => ItemRowDto(
+  id: _rustUiId(device, event),
+  status: RowStatusDto.shown,
+  place: place,
+  changed: 1,
+  unread: 1,
+  author: author,
+  authorDeviceHex: device,
+  mine: mine,
+  clientId: clientId,
+  body: BodyDto(
+    chat: ChatBodyDto(
+      text: text,
+      postedMs: posted,
+      edited: false,
+      replyTo: replyTo,
+      reactions: const [],
+    ),
+  ),
+);
+
+ItemRowDto _changed(
+  ItemRowDto old, {
+  String? text,
+  bool deleted = false,
+  bool edited = false,
+  List<ReactionViewDto>? reactions,
+}) => ItemRowDto(
+  id: old.id,
+  status: deleted ? RowStatusDto.deleted : old.status,
+  place: old.place,
+  changed: old.changed + 1,
+  unread: old.unread,
+  author: old.author,
+  authorDeviceHex: old.authorDeviceHex,
+  mine: old.mine,
+  delivered: old.delivered,
+  clientId: old.clientId,
+  body: BodyDto(
+    chat: ChatBodyDto(
+      text: text ?? old.body.chat!.text,
+      postedMs: old.body.chat!.postedMs,
+      edited: edited || old.body.chat!.edited,
+      replyTo: old.body.chat!.replyTo,
+      reactions: reactions ?? old.body.chat!.reactions,
+    ),
+  ),
+);
+
+StatusDto _status(String? error) => StatusDto(
+  state: error == null ? StateDto.ready : StateDto.failed,
+  done: BigInt.zero,
+  total: BigInt.zero,
+  text: error,
+);
+
+WindowDto _window(
+  String chat,
+  int limit,
+  List<ItemRowDto> rows, {
+  bool hasMore = false,
+  String? error,
+  String? item,
+}) => WindowDto(
+  chatIdHex: chat,
+  feature: FeatureDto.chat,
+  item: item,
+  limit: limit,
+  status: _status(error),
+  rows: rows,
+  hasMore: hasMore,
+);
+
+String _rustUiId(String deviceHex, String eventIdHex) => deviceHex + eventIdHex;
+
+ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
+    ChannelsViewDto(
+      online: online,
+      localEndpoint: 'ep-local',
+      networkIdHex: '07' * 32,
+      defaultChatIdHex: defHex,
+      personalChatIdHex: '09' * 32,
+      channels: [
+        ChannelViewDto(
+          idHex: defHex,
+          name: 'General',
+          kind: 'channel',
+          archived: false,
+          unreadCount: 0,
+          status: _status(null),
+          muted: false,
+          dimmed: false,
+          unconfirmed: BigInt.zero,
+        ),
+      ],
+      pendingReaders: const [],
+      waiting: const [],
+      networkNames: const [],
+      routes: const [],
+    );
+
+void main() {
+  setUpAll(() async {
+    await ensureFrbInitialized(
+      externalLibrary: ExternalLibrary.open(_findApiLibrary()),
+    );
+  });
+
+  property(
+    'stepFrbAdapter preserves monotonic rev, whole-session replacement, stale showNumber drops, cached rows on failure, and closed silence',
+    (TestCase tc) {
+      const defHex =
+          '0101010101010101010101010101010101010101010101010101010101010101';
+      final devHex = 'aa' * 32;
+      var state = FrbAdapterState.initial(
+        defaultChatIdHex: defHex,
+        localEndpoint: 'ep-local',
+        networkIdHex: '07' * 32,
+      );
+      expect(state.toBackendChatId('#general'), equals(defHex));
+      expect(state.toUiChatId(defHex), equals('#general'));
+      expect(state.lastSnapshot.online, isFalse);
+
+      final steps = tc.draw(integers(min: 1, max: 20));
+      var lastRev = 0;
+      var closed = false;
+      var currentShow = BigInt.zero;
+      var expectedRowCount = 0;
+
+      for (var i = 0; i < steps; i++) {
+        final kind = tc.draw(integers(min: 0, max: 5));
+        final FrbAdapterEvent ev = switch (kind) {
+          0 => ShowRequested(currentShow + BigInt.one),
+          1 => () {
+            final rowCount = tc.draw(integers(min: 0, max: 5));
+            final rows = <ItemRowDto>[
+              for (var r = 0; r < rowCount; r++)
+                () {
+                  final evHex = (100 + r).toRadixString(16).padLeft(32, '0');
+                  return _row(
+                    device: devHex,
+                    event: evHex,
+                    author: 'alice',
+                    text: 'live-$i-$r',
+                    posted: 2000 + r,
+                    place: 2000 + r,
+                  );
+                }(),
+            ];
+            return SessionFrameReceived(
+              SessionFrameDto(
+                number: BigInt.one,
+                showNumber: currentShow,
+                stateRev: BigInt.from(i + 1),
+                channels: _channelsDto(
+                  defHex,
+                  i + 1,
+                  online: tc.draw(booleans()),
+                ),
+                windows: [
+                  _window(defHex, 20, rows, hasMore: tc.draw(booleans())),
+                  // Another window of the same chat replaces nothing.
+                  for (final row in rows.take(1))
+                    _window(defHex, 1, [row], item: row.id),
+                ],
+              ),
+            );
+          }(),
+          2 => () {
+            final staleShow = currentShow > BigInt.zero
+                ? currentShow - BigInt.one
+                : BigInt.zero;
+            final evHex = '99' * 16;
+            return SessionFrameReceived(
+              SessionFrameDto(
+                number: BigInt.one,
+                showNumber: staleShow,
+                stateRev: BigInt.from(i + 1),
+                channels: _channelsDto(defHex, i + 1),
+                windows: [
+                  _window(defHex, 1, [
+                    _row(
+                      device: devHex,
+                      event: evHex,
+                      author: 'bob',
+                      text: 'stale-$i',
+                      posted: 500,
+                      place: 500,
+                    ),
+                  ], hasMore: true),
+                ],
+              ),
+            );
+          }(),
+          3 => CommandAnswered(i + 1),
+          4 => CommandFailed(i + 1, 'denied-$i'),
+          _ => const AdapterClosed(),
+        };
+
+        final (next, snap) = stepFrbAdapter(state, ev);
+        state = next;
+        if (closed) {
+          expect(snap, isNull);
+          expect(state.phase, equals(FrbAdapterPhase.closed));
+          continue;
+        }
+        if (ev is AdapterClosed) {
+          closed = true;
+          expect(snap, isNull);
+          expect(state.phase, equals(FrbAdapterPhase.closed));
+          continue;
+        }
+        if (ev is ShowRequested) {
+          expect(snap, isNull);
+          if (ev.showNumber > currentShow) {
+            currentShow = ev.showNumber;
+          }
+          expect(state.showNumber, equals(currentShow));
+          continue;
+        }
+        if (ev is SessionFrameReceived && ev.frame.showNumber < currentShow) {
+          expect(snap, isNull);
+          expect(state.rev, equals(lastRev));
+          expect(state.lastSnapshot.rows.length, equals(expectedRowCount));
+          continue;
+        }
+        expect(snap, isNotNull);
+        expect(snap!.rev, greaterThan(lastRev));
+        lastRev = snap.rev;
+        if (ev is SessionFrameReceived) {
+          currentShow = ev.frame.showNumber;
+          expectedRowCount = ev.frame.windows.first.rows!.length;
+          expect(snap.online, equals(ev.frame.channels.online));
+          expect(snap.rows.length, equals(expectedRowCount));
+          expect(snap.seq, isNull);
+        } else if (ev is CommandAnswered) {
+          expect(snap.seq, equals(ev.seq));
+          expect(snap.error, isNull);
+          expect(snap.rows.length, equals(expectedRowCount));
+        } else if (ev is CommandFailed) {
+          expect(snap.seq, equals(ev.seq));
+          expect(snap.error, equals(ev.error));
+          expect(snap.rows.length, equals(expectedRowCount));
+        }
+      }
+    },
+  );
+
+  final pdTotalCoverage = <String, int>{
+    'cases': 0,
+    'post': 0,
+    'edit': 0,
+    'withdraw': 0,
+    'react': 0,
+    'resize_or_toggle': 0,
+    'stale_show': 0,
+    'window_error': 0,
+    'bad_chat': 0,
+    'same_ev_2dev': 0,
+  };
+
+  property(
+    'P-D (V1 + V2 + V3 + V9 + W2): Random multi-chat posts, replies, edits, withdrawals, reactions, shared eventIds across devices, show() resizes/hides, bad chat IDs, window errors, and stale frames always equal one unpaged query',
+    (TestCase tc) {
+      // Hostile small ID pools (props-gap.md Rule 4):
+      // 2 valid chats + 1 bad chat ID, 2 devices, 4 raw event IDs -> same eventIdHex on 2 devices produces distinct uiIdHex!
+      const chatA =
+          '0202020202020202020202020202020202020202020202020202020202020202';
+      const chatB =
+          '0303030303030303030303030303030303030303030303030303030303030303';
+      const badChat = '#old-channel';
+      final chats = [chatA, chatB];
+      final devs = ['aa' * 32, 'bb' * 32];
+      final evPool = [
+        '00000000000000000000000000000001',
+        '00000000000000000000000000000002',
+        '00000000000000000000000000000003',
+        '00000000000000000000000000000004',
+      ];
+      pdTotalCoverage['cases'] = pdTotalCoverage['cases']! + 1;
+
+      var state = FrbAdapterState.initial(
+        defaultChatIdHex: chatA,
+        localEndpoint: 'ep-local',
+        networkIdHex: '07' * 32,
+      );
+
+      final modelRows = <String, List<ItemRowDto>>{chatA: [], chatB: []};
+      final visibleLimits = <String, int>{chatA: 2};
+      final chatErrors = <String, String?>{
+        chatA: null,
+        chatB: null,
+        badChat: 'invalid chat_id: $badChat',
+      };
+      final staleFrames = <SessionFrameDto>[];
+      var showNum = BigInt.from(1);
+      var stateRev = BigInt.from(1);
+
+      SessionFrameDto buildFrame(BigInt sNum, BigInt sRev) {
+        final wins = <WindowDto>[];
+        for (final entry in visibleLimits.entries) {
+          final c = entry.key;
+          final lim = entry.value;
+          final err = chatErrors[c];
+          if (err != null) {
+            wins.add(_window(c, lim, const [], error: err));
+          } else {
+            final list = modelRows[c]!;
+            final start = list.length > lim ? list.length - lim : 0;
+            final slice = list.sublist(start);
+            final hasMore = start > 0;
+            wins.add(_window(c, lim, slice, hasMore: hasMore));
+          }
+        }
+        return SessionFrameDto(
+          number: BigInt.one,
+          showNumber: sNum,
+          stateRev: sRev,
+          channels: _channelsDto(chatA, sRev.toInt()),
+          windows: wins,
+        );
+      }
+
+      (state, _) = stepFrbAdapter(
+        state,
+        ShowRequested(showNum),
+      );
+      (state, _) = stepFrbAdapter(
+        state,
+        SessionFrameReceived(buildFrame(showNum, stateRev)),
+      );
+
+      var nextArrival = 1;
+      final steps = tc.draw(integers(min: 8, max: 30));
+      for (var i = 0; i < steps; i++) {
+        final c = chats[tc.draw(integers(min: 0, max: 1))];
+        final list = modelRows[c]!;
+        final action = tc.draw(integers(min: 0, max: 7));
+        switch (action) {
+          case 0: // Post (optionally replying & reusing eventIdHex across devices; postedMs != clampedMs for V9)
+            pdTotalCoverage['post'] = pdTotalCoverage['post']! + 1;
+            final dev = devs[tc.draw(integers(min: 0, max: 1))];
+            final evHex =
+                evPool[tc.draw(integers(min: 0, max: evPool.length - 1))];
+            if (list.any((r) => r.id == _rustUiId(dev, evHex))) {
+              break;
+            }
+            if (list.any(
+              (r) => r.authorDeviceHex != dev && r.id.endsWith(evHex),
+            )) {
+              pdTotalCoverage['same_ev_2dev'] =
+                  pdTotalCoverage['same_ev_2dev']! + 1;
+            }
+            ItemRowDto? parent;
+            if (list.isNotEmpty && tc.draw(booleans())) {
+              parent = list[tc.draw(integers(min: 0, max: list.length - 1))];
+            }
+            final clientId = tc.draw(booleans()) ? 'c-$nextArrival' : null;
+            list.add(
+              _row(
+                device: dev,
+                event: evHex,
+                author: dev == devs[0] ? 'alice' : 'bob',
+                text: 'post-$nextArrival',
+                posted: 1000 + nextArrival * 10 + 777,
+                place: 1000 + nextArrival * 10,
+                mine: dev == devs[0],
+                clientId: clientId,
+                replyTo: parent?.id,
+              ),
+            );
+            nextArrival++;
+            stateRev += BigInt.one;
+            (state, _) = stepFrbAdapter(
+              state,
+              SessionFrameReceived(buildFrame(showNum, stateRev)),
+            );
+          case 1: // Edit existing row
+            if (list.isNotEmpty) {
+              pdTotalCoverage['edit'] = pdTotalCoverage['edit']! + 1;
+              final idx = tc.draw(integers(min: 0, max: list.length - 1));
+              final old = list[idx];
+              if (old.status != RowStatusDto.deleted) {
+                list[idx] = _changed(old, text: 'edited-$i', edited: true);
+              }
+              stateRev += BigInt.one;
+              (state, _) = stepFrbAdapter(
+                state,
+                SessionFrameReceived(buildFrame(showNum, stateRev)),
+              );
+            }
+          case 2: // Withdraw existing row
+            if (list.isNotEmpty) {
+              pdTotalCoverage['withdraw'] = pdTotalCoverage['withdraw']! + 1;
+              final idx = tc.draw(integers(min: 0, max: list.length - 1));
+              final old = list[idx];
+              list[idx] = _changed(
+                old,
+                text: '',
+                deleted: true,
+                reactions: const [],
+              );
+              stateRev += BigInt.one;
+              (state, _) = stepFrbAdapter(
+                state,
+                SessionFrameReceived(buildFrame(showNum, stateRev)),
+              );
+            }
+          case 3: // React on existing row
+            if (list.isNotEmpty) {
+              pdTotalCoverage['react'] = pdTotalCoverage['react']! + 1;
+              final idx = tc.draw(integers(min: 0, max: list.length - 1));
+              final old = list[idx];
+              if (old.status != RowStatusDto.deleted) {
+                list[idx] = _changed(
+                  old,
+                  reactions: [
+                    ReactionViewDto(
+                      emoji: '🔥',
+                      authors: const ['bob'],
+                      memberEndpoints: [devs[1]],
+                    ),
+                  ],
+                );
+              }
+              stateRev += BigInt.one;
+              (state, _) = stepFrbAdapter(
+                state,
+                SessionFrameReceived(buildFrame(showNum, stateRev)),
+              );
+            }
+          case 4: // V1 show(): resize, open chatB, or hide chatB (with optional stale redelivery!)
+            pdTotalCoverage['resize_or_toggle'] =
+                pdTotalCoverage['resize_or_toggle']! + 1;
+            staleFrames.add(buildFrame(showNum, stateRev));
+            showNum += BigInt.one;
+            if (c == chatB && visibleLimits.containsKey(chatB) && tc.draw(booleans())) {
+              visibleLimits.remove(chatB);
+            } else {
+              visibleLimits[c] = tc.draw(integers(min: 1, max: 8));
+            }
+            (state, _) = stepFrbAdapter(
+              state,
+              ShowRequested(showNum),
+            );
+            if (staleFrames.isNotEmpty && tc.draw(booleans())) {
+              pdTotalCoverage['stale_show'] = pdTotalCoverage['stale_show']! + 1;
+              final stale = staleFrames[tc.draw(integers(min: 0, max: staleFrames.length - 1))];
+              final prevRev = state.rev;
+              final (afterStale, staleSnap) = stepFrbAdapter(
+                state,
+                SessionFrameReceived(stale),
+              );
+              expect(staleSnap, isNull);
+              expect(afterStale.rev, equals(prevRev));
+              state = afterStale;
+            }
+            (state, _) = stepFrbAdapter(
+              state,
+              SessionFrameReceived(buildFrame(showNum, stateRev)),
+            );
+          case 5: // Redeliver stale frame after settled -> MUST drop!
+            if (staleFrames.isNotEmpty) {
+              pdTotalCoverage['stale_show'] = pdTotalCoverage['stale_show']! + 1;
+              final stale = staleFrames[tc.draw(integers(min: 0, max: staleFrames.length - 1))];
+              final prevRev = state.rev;
+              final prevRows = state.lastSnapshot.rows;
+              final (afterStale, staleSnap) = stepFrbAdapter(
+                state,
+                SessionFrameReceived(stale),
+              );
+              expect(staleSnap, isNull);
+              expect(afterStale.rev, equals(prevRev));
+              expect(afterStale.lastSnapshot.rows, equals(prevRows));
+              state = afterStale;
+            }
+          case 6: // V1(d): Toggle visible read error on chat
+            pdTotalCoverage['window_error'] =
+                pdTotalCoverage['window_error']! + 1;
+            chatErrors[c] = chatErrors[c] == null ? 'sqlite io err $i' : null;
+            stateRev += BigInt.one;
+            (state, _) = stepFrbAdapter(
+              state,
+              SessionFrameReceived(buildFrame(showNum, stateRev)),
+            );
+          case 7: // W2: Toggle bad chat ID in/out of show() alongside valid chats
+            pdTotalCoverage['bad_chat'] = pdTotalCoverage['bad_chat']! + 1;
+            staleFrames.add(buildFrame(showNum, stateRev));
+            showNum += BigInt.one;
+            if (visibleLimits.containsKey(badChat)) {
+              visibleLimits.remove(badChat);
+            } else {
+              visibleLimits[badChat] = 20;
+            }
+            (state, _) = stepFrbAdapter(
+              state,
+              ShowRequested(showNum),
+            );
+            (state, _) = stepFrbAdapter(
+              state,
+              SessionFrameReceived(buildFrame(showNum, stateRev)),
+            );
+        }
+
+        // Rule 5: Compare FULL CONTENT of EVERY visible chat & verify hidden chats are gone!
+        final expectedFrame = buildFrame(showNum, stateRev);
+        expect(state.windows.keys.map((a) => a.chatIdHex).toSet(), equals(visibleLimits.keys.toSet()));
+        expect(state.lastStateRev, equals(stateRev));
+        expect(state.lastDeliveredShowNumber, equals(showNum));
+
+        for (final expWin in expectedFrame.windows) {
+          final actualWin = state.chatWindow(expWin.chatIdHex)!;
+          expect(actualWin.error, equals(expWin.status.text));
+          expect(actualWin.window.hasMore, equals(expWin.hasMore));
+          expect(actualWin.window.limit, equals(expWin.limit));
+
+          final uiChat = state.toUiChatId(expWin.chatIdHex);
+          final actualRows = [
+            for (final r in state.lastSnapshot.rows)
+              if (r.chat == uiChat) r,
+          ];
+          // Every visible Row.eventId satisfies frozen UI `isMessageId` and is unique!
+          final seenUiIds = <String>{};
+          for (final r in actualRows) {
+            expect(isMessageId(r.eventId!), isTrue);
+            expect(seenUiIds.add(r.eventId!), isTrue);
+          }
+          expect(
+            [
+              for (final r in actualRows)
+                (
+                  r.id,
+                  r.eventId,
+                  r.replyEvent,
+                  r.text,
+                  r.ts,
+                  r.reactions.keys.join(','),
+                ),
+            ],
+            equals([
+              for (final r in expWin.rows!)
+                (
+                  (r.clientId != null && r.clientId!.isNotEmpty)
+                      ? r.clientId!
+                      : r.id,
+                  r.id,
+                  r.body.chat!.replyTo,
+                  r.body.chat!.text,
+                  r.place.toInt(),
+                  [for (final rx in r.body.chat!.reactions) rx.emoji].join(','),
+                ),
+            ]),
+          );
+        }
+      }
+    },
+  );
+
+  tearDownAll(() {
+    // ignore: avoid_print
+    print('P-D total step coverage across suite: $pdTotalCoverage');
+  });
+
+  property(
+    'Any op outside supportedFrbOps fails loudly with unchanged chats and rows',
+    (TestCase tc) {
+      const defHex =
+          '0101010101010101010101010101010101010101010101010101010101010101';
+      final devHex = 'aa' * 32;
+      final evHex = '11' * 16;
+      final candidateOps = [
+        'edit',
+        'create_note',
+        'create_channel',
+        'calendar',
+        'watch_host',
+        'folder',
+        'file',
+        'history_search',
+        'set_dm_block',
+        tc.draw(text(minSize: 1, maxSize: 24)),
+      ];
+      final op = candidateOps[tc.draw(integers(min: 0, max: candidateOps.length - 1))];
+      tc.assume(!isSupportedFrbOp(op));
+
+      var state = FrbAdapterState.initial(
+        defaultChatIdHex: defHex,
+        localEndpoint: 'ep-local',
+        networkIdHex: '07' * 32,
+      );
+      final (afterFrame, _) = stepFrbAdapter(
+        state,
+        SessionFrameReceived(
+          SessionFrameDto(
+            number: BigInt.one,
+            showNumber: BigInt.one,
+            stateRev: BigInt.one,
+            channels: _channelsDto(defHex, 1),
+            windows: [
+              _window(defHex, 50, [
+                _row(
+                  device: devHex,
+                  event: evHex,
+                  author: 'alice',
+                  text: 'preserved',
+                  posted: 1000,
+                  place: 1000,
+                ),
+              ]),
+            ],
+          ),
+        ),
+      );
+      state = afterFrame;
+      final beforeChats = state.lastSnapshot.chats;
+      final beforeRows = state.lastSnapshot.rows;
+
+      final (afterErr, snap) = stepFrbAdapter(state, UnsupportedCommand(42, op));
+      expect(snap, isNotNull);
+      expect(snap!.seq, equals(42));
+      expect(snap.error, equals('not available yet: $op'));
+      expect(afterErr.lastSnapshot.chats, equals(beforeChats));
+      expect(afterErr.lastSnapshot.rows, equals(beforeRows));
+    },
+  );
+
+  test(
+    'Two live FrbCore peers see signed display names, post/edit/react/withdraw via ui_id, and reject unwired ops',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_frb_2peer_');
+      final aliceDir = '${tmp.path}/alice';
+      final bobDir = '${tmp.path}/bob';
+      FrbCore? aliceCore;
+      FrbCore? bobCore;
+      try {
+        aliceCore = await foundCore(aliceDir, memberName: 'alice');
+        bobCore = await joinCore(aliceCore, bobDir, memberName: 'bob');
+
+        // Unwired op fails loudly.
+        final unwiredFail = aliceCore.snapshots.firstWhere((s) => s.seq == 99);
+        aliceCore.send(
+          Command.edit(chat: generalChannel.id, id: 'n1', base: 0, text: 'draft'),
+          99,
+        );
+        final failSnap = await unwiredFail;
+        expect(failSnap.error, equals('not available yet: edit'));
+
+        // Unknown reply target fails loudly in Rust (`V3`).
+        final badReplyFail = aliceCore.snapshots.firstWhere((s) => s.seq == 98);
+        aliceCore.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: 'bad-reply-client-id',
+            text: 'should fail',
+            reply: 'nonexistent-parent-id',
+            ts: 1700000000000,
+          ),
+          98,
+        );
+        final badReplySnap = await badReplyFail;
+        expect(badReplySnap.error, contains('invalid message id'));
+
+        // Alice posts via Core.send; Bob sees Alice's endpoint + signed display name!
+        final bobSeesPost = bobCore.snapshots.firstWhere(
+          (s) =>
+              s.rows.any((r) => r.text == 'hello from frozen UI seam') &&
+              s.networkNames.containsKey(aliceCore!.opened.deviceIdHex) &&
+              s.routes.values.any((rt) => rt.status == 'online'),
+        );
+        final aliceAck = aliceCore.snapshots.firstWhere((s) => s.seq == 1);
+        aliceCore.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: 'msg-client-1',
+            text: 'hello from frozen UI seam',
+            ts: 1700000000000,
+          ),
+          1,
+        );
+        final aliceAckSnap = await aliceAck;
+        expect(aliceAckSnap.error, isNull);
+        final aliceRow = aliceAckSnap.rows.firstWhere(
+          (r) => r.id == 'msg-client-1',
+        );
+        expect(aliceRow.outgoing, isTrue);
+        expect(isMessageId(aliceRow.eventId!), isTrue);
+
+        final bobSnap = await bobSeesPost;
+        expect(bobSnap.online, isTrue);
+        expect(bobSnap.routes.values.any((rt) => rt.status == 'online'), isTrue);
+        final row = bobSnap.rows.firstWhere(
+          (r) => r.text == 'hello from frozen UI seam',
+        );
+        expect(row.chat, equals('#general'));
+        expect(row.author, equals(aliceCore.opened.deviceIdHex));
+        expect(row.eventId, equals(aliceRow.eventId));
+        // Other people's messages show no delivery state.
+        expect(row.peer, isFalse);
+        final bobUi = step(UiState(clientId: 'bob'), CoreSnapshot(bobSnap)).state;
+        expect(bobUi.memberName(row.author), contains('alice'));
+        expect(bobUi.memberName(row.author), isNot(equals('Unknown')));
+
+        // Alice edits her post via `aliceRow.eventId!` (`V3`); Bob sees edit!
+        final bobSeesEdit = bobCore.snapshots.firstWhere(
+          (s) => s.rows.any(
+            (r) => r.eventId == row.eventId && r.text == 'edited cleanly',
+          ),
+        );
+        final editAck = aliceCore.snapshots.firstWhere((s) => s.seq == 2);
+        aliceCore.send(
+          Command('edit_post', {
+            'chat': generalChannel.id,
+            'msg': aliceRow.eventId!,
+            'text': 'edited cleanly',
+            'opid': 'edit-op-1',
+            'ts': 1700000001000,
+          }),
+          2,
+        );
+        expect((await editAck).error, isNull);
+        await bobSeesEdit;
+
+        // Bob reacts 🔥 via `bobUi.messageId(row)!` (item key); Alice sees reaction!
+        final aliceSeesReaction = aliceCore.snapshots.firstWhere(
+          (s) => s.rows.any(
+            (r) =>
+                r.eventId == row.eventId &&
+                (r.reactions['🔥']?.members.contains(bobCore!.opened.deviceIdHex) ??
+                    false),
+          ),
+        );
+        final bobReactAck = bobCore.snapshots.firstWhere((s) => s.seq == 3);
+        bobCore.send(
+          Command.react(
+            chat: generalChannel.id,
+            msg: bobUi.messageId(row)!,
+            emoji: '🔥',
+            want: true,
+            opid: 'react-op-1',
+          ),
+          3,
+        );
+        expect((await bobReactAck).error, isNull);
+        final aliceReactSnap = await aliceSeesReaction;
+        final aliceUi = step(
+          UiState(clientId: 'alice'),
+          CoreSnapshot(aliceReactSnap),
+        ).state;
+        expect(aliceUi.memberName(bobCore.opened.deviceIdHex), contains('bob'));
+
+        // Alice withdraws her post via `aliceRow.eventId!`; Bob sees it cleared!
+        final bobSeesWithdraw = bobCore.snapshots.firstWhere(
+          (s) => s.rows.any((r) => r.eventId == row.eventId && r.text.isEmpty),
+        );
+        final withdrawAck = aliceCore.snapshots.firstWhere((s) => s.seq == 4);
+        aliceCore.send(
+          Command('withdraw_post', {
+            'chat': generalChannel.id,
+            'msg': aliceRow.eventId!,
+            'opid': 'withdraw-op-1',
+            'ts': 1700000002000,
+          }),
+          4,
+        );
+        expect((await withdrawAck).error, isNull);
+        await bobSeesWithdraw;
+
+        // Live 1:1 DM creation, dedup, join, and message exchange over iroh!
+        final dm1 = await doCreateDm(
+          sessionId: aliceCore.opened.sessionId,
+          memberIdsHex: [bobCore.opened.memberIdHex],
+        );
+        expect(dm1.reused, isFalse);
+        final dm1Dup = await doCreateDm(
+          sessionId: aliceCore.opened.sessionId,
+          memberIdsHex: [bobCore.opened.memberIdHex],
+        );
+        expect(dm1Dup.reused, isTrue);
+        expect(dm1Dup.dmIdHex, equals(dm1.dmIdHex));
+
+        await listed(bobCore, dm1.dmIdHex);
+        final bobSubAck = bobCore.snapshots.firstWhere((s) => s.seq == 5);
+        bobCore.send(Command('snapshot', {'chat': dm1.dmIdHex}), 5);
+        expect((await bobSubAck).error, isNull);
+
+        final bobSeesDm = bobCore.snapshots.firstWhere(
+          (s) => s.rows.any(
+            (r) => r.chat == dm1.dmIdHex && r.text == 'private dm hello',
+          ),
+        );
+        final aliceDmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 6);
+        aliceCore.send(
+          Command.submit(
+            chat: dm1.dmIdHex,
+            id: 'dm-msg-1',
+            text: 'private dm hello',
+            ts: 1700000003000,
+          ),
+          6,
+        );
+        expect((await aliceDmAck).error, isNull);
+        final dmSnap = await bobSeesDm;
+        expect(
+          dmSnap.chats.any((c) => c.id == dm1.dmIdHex && c.isDm),
+          isTrue,
+        );
+      } finally {
+        await bobCore?.close();
+        await aliceCore?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  for (final founderName in const ['will', 'alice']) {
+    test(
+      'Frozen UiState two-window demo (G1/G2/G3) with founder="$founderName": drafts clear, names resolve (no Unknown), sidebar routes online',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'lalia_ui_2win_${founderName}_',
+        );
+        final founderDir = '${tmp.path}/founder';
+        final peerDir = '${tmp.path}/peer';
+        FrbCore? founderCore;
+        FrbCore? peerCore;
+        try {
+          founderCore = await foundCore(founderDir, memberName: founderName);
+          peerCore = await joinCore(founderCore, peerDir, memberName: 'bob');
+
+          var founderUi = UiState(clientId: 'f-win');
+          var peerUi = UiState(clientId: 'p-win');
+          final founderReady = founderCore.snapshots.firstWhere(
+            (s) =>
+                s.online &&
+                s.routes.values.any((rt) => rt.status == 'online') &&
+                s.networkNames.containsKey(peerCore!.opened.deviceIdHex),
+          );
+          final peerReady = peerCore.snapshots.firstWhere(
+            (s) =>
+                s.online &&
+                s.routes.values.any((rt) => rt.status == 'online') &&
+                s.networkNames.containsKey(founderCore!.opened.deviceIdHex),
+          );
+          founderUi = step(founderUi, CoreSnapshot(await founderReady)).state;
+          founderUi = step(founderUi, const SelectChat('#general')).state;
+          peerUi = step(peerUi, CoreSnapshot(await peerReady)).state;
+          peerUi = step(peerUi, const SelectChat('#general')).state;
+
+          const draftText = 'hello via frozen composer';
+          founderUi = step(
+            founderUi,
+            const DraftChanged(
+              '#general',
+              draftText,
+              draftText.length,
+              draftText.length,
+            ),
+          ).state;
+          final sendStep = step(founderUi, const Submit('#general'));
+          founderUi = sendStep.state;
+          final sendCmd = sendStep.effects.whereType<SendCommand>().single;
+
+          final ackFuture = founderCore.snapshots.firstWhere(
+            (s) => s.seq == sendCmd.seq,
+          );
+          final peerSeesFuture = peerCore.snapshots.firstWhere(
+            (s) =>
+                s.rows.any((r) => r.text == 'hello via frozen composer') &&
+                s.routes.values.any((rt) => rt.status == 'online'),
+          );
+          founderCore.send(sendCmd.command, sendCmd.seq);
+
+          final ackSnap = await ackFuture;
+          founderUi = step(founderUi, CoreSnapshot(ackSnap)).state;
+          if (!founderUi.core.routes.values.any((rt) => rt.status == 'online')) {
+            final latest = founderCore.adapterState.lastSnapshot;
+            if (latest.rev > founderUi.core.rev &&
+                latest.routes.values.any((rt) => rt.status == 'online')) {
+              founderUi = step(founderUi, CoreSnapshot(latest)).state;
+            } else {
+              final nextOnline = await founderCore.snapshots.firstWhere(
+                (s) =>
+                    s.rev > founderUi.core.rev &&
+                    s.routes.values.any((rt) => rt.status == 'online'),
+              );
+              founderUi = step(founderUi, CoreSnapshot(nextOnline)).state;
+            }
+          }
+          expect(founderUi.conv('#general').draft, isEmpty);
+          expect(founderUi.pending, isEmpty);
+          final ownRow = founderUi.core.rows.firstWhere(
+            (r) => r.text == 'hello via frozen composer',
+          );
+          expect(founderUi.memberName(ownRow.author), equals('You'));
+
+          final peerSnap = await peerSeesFuture;
+          peerUi = step(peerUi, CoreSnapshot(peerSnap)).state;
+          final rxRow = peerUi.core.rows.firstWhere(
+            (r) => r.text == 'hello via frozen composer',
+          );
+          expect(peerUi.memberName(rxRow.author), contains(founderName));
+          expect(peerUi.memberName(rxRow.author), isNot(equals('Unknown')));
+          expect(
+            founderUi.core.routes.values.any((rt) => rt.status == 'online'),
+            isTrue,
+          );
+          expect(
+            peerUi.core.routes.values.any((rt) => rt.status == 'online'),
+            isTrue,
+          );
+        } finally {
+          await peerCore?.close();
+          await founderCore?.close();
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        }
+      },
+    );
+  }
+
+  test('a new start waits until the old process has closed', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_wait_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final profile = '${tmp.path}/alice';
+    await (await foundCore(profile, memberName: 'alice')).close();
+    // The lock is per process, so another one has to hold it.
+    final old = await Process.start('python3', [
+      '-c',
+      '''
+import fcntl, sys
+with open(sys.argv[1], 'a') as mark:
+    fcntl.lockf(mark, fcntl.LOCK_EX)
+    print('closing', flush=True)
+    sys.stdin.read()
+''',
+      '$profile/network.draining',
+    ]);
+    addTearDown(old.stdin.close);
+    await old.stdout.first;
+    final waiting = Completer<void>();
+    var open = false;
+    final opening = openCore(
+      environment: {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'},
+      onDraining: waiting.complete,
+    ).whenComplete(() => open = true);
+    await waiting.future;
+    expect(open, isFalse);
+    await old.stdin.close();
+    final core = await opening;
+    expect(core, isA<FrbCore>());
+    await core.close();
+  }, skip: !Platform.isLinux);
+
+  test('closing keeps what was just sent, or says that it could not', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_leave_');
+    final profile = '${tmp.path}/alice';
+    Command post(String id) =>
+        Command.submit(chat: '#general', id: id, text: 'text $id');
+    var core = await foundCore(profile, memberName: 'alice');
+    try {
+      await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+      // No answer is awaited here: closing has to do it.
+      for (var i = 1; i <= 5; i++) {
+        core.send(post('$i'), i);
+      }
+      await closeWindow(core, () async {});
+      core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
+      final kept = await core.snapshots.firstWhere((s) => s.rows.length == 5);
+      expect({for (final r in kept.rows) r.text}, {
+        for (var i = 1; i <= 5; i++) 'text $i',
+      });
+      // The node knows what became of an action: the same text again is the
+      // same message, another text is refused with that message.
+      Future<Snapshot> again(String text, int seq) {
+        final answer = core.snapshots.firstWhere((s) => s.seq == seq);
+        core.send(Command.submit(chat: '#general', id: '1', text: text), seq);
+        return answer;
+      }
+
+      expect((await again('text 1', 11)).error, isNull);
+      final refused = await again('text 7', 12);
+      expect(refused.error, isNotNull);
+      final first = refused.rows.singleWhere((r) => r.text == 'text 1');
+      expect(refused.alreadySent, first.eventId);
+      expect(refused.rows, hasLength(5));
+      final unknown = Command.editPost(
+        chat: '#general',
+        msg: 'e' * 96,
+        text: 'text 6',
+        opid: 'edit-6',
+      );
+      // Sent at the last moment, so its answer is still on its way.
+      await expectLater(
+        closeWindow(core, () async => core.send(unknown, 6)),
+        throwsA(
+          isA<CoreFailure>().having((e) => e.reason, 'reason', contains('text 6')),
+        ),
+      );
+    } finally {
+      await core.close();
+      await tmp.delete(recursive: true);
+    }
+  });
+
+  test('the start error says that a profile is not joined or in use', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_start_');
+    final profile = '${tmp.path}/alice';
+    final environment = {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'};
+    Future<void> refused(String reason) async => expectLater(
+      (await openCore(environment: environment)).snapshots,
+      emitsError('Could not start Lalia: $reason'),
+    );
+    FrbCore? core;
+    try {
+      await refused('this profile has not joined a network yet');
+      expect(await Directory(profile).list().length, 1);
+      core = await foundCore(profile, memberName: 'alice');
+      await refused('this profile is already open in another Lalia');
+    } finally {
+      await core?.close();
+      await tmp.delete(recursive: true);
+    }
+  });
+
+  test(
+    'V1/V2/V3: One-task show() resizes in quiet chat, out-of-window Rust ID edit works, bare 32-hex alias refused, UiState.messageId edits exact post, and older edits/withdrawals update live',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_frb_v1v3_');
+      FrbCore? core;
+      try {
+        core = await foundCore(
+          '${tmp.path}/alice',
+          memberName: 'alice',
+          limit: 2,
+        );
+        expect(core.windowLimitFor('#general'), equals(2));
+        expect(core.visibleChatCount, equals(1));
+
+        final uiIds = <int, String>{};
+        for (var i = 1; i <= 5; i++) {
+          final ack = core.snapshots.firstWhere((s) => s.seq == i);
+          core.send(
+            Command.submit(
+              chat: generalChannel.id,
+              id: 'p-$i',
+              text: 'msg-$i',
+              reply: i == 5 ? uiIds[4] : null,
+              ts: 1700000000000 + i * 1000,
+            ),
+            i,
+          );
+          final snap = await ack;
+          expect(snap.error, isNull);
+          uiIds[i] = snap.rows.firstWhere((r) => r.id == 'p-$i').eventId!;
+          expect(isMessageId(uiIds[i]!), isTrue);
+        }
+
+        // Closing takes a while, so the window goes first.
+        final old = core;
+        var hidden = false;
+        await closeWindow(old, () async {
+          hidden = old.adapterState.phase == FrbAdapterPhase.live;
+        });
+        expect(hidden, Platform.isLinux);
+        // Reopen with fresh FrbCore(limit: 2) -> only [msg-4, msg-5] start in RAM!
+        core = await FrbCore.openLocal(
+          dataDir: '${tmp.path}/alice',
+          localOnly: true,
+          limit: 2,
+        );
+        final initialSnap = await core.snapshots.firstWhere(
+          (s) => s.rows.any((r) => r.text == 'msg-5'),
+        );
+        expect(
+          [for (final r in initialSnap.rows) r.text],
+          equals(['msg-4', 'msg-5']),
+        );
+        expect(
+          initialSnap.rows.firstWhere((r) => r.id == 'p-5').replyEvent,
+          equals(uiIds[4]),
+        );
+
+        // V3: Editing an OLDER message OUTSIDE the current window works via Rust's ID!
+        final outOfWindowEditAck = core.snapshots.firstWhere((s) => s.seq == 9);
+        core.send(
+          Command('edit_post', {
+            'chat': generalChannel.id,
+            'msg': uiIds[1]!,
+            'text': 'msg-1-edited-out-of-window',
+            'opid': 'edit-out-of-window-1',
+            'ts': 1700000009000,
+          }),
+          9,
+        );
+        expect((await outOfWindowEditAck).error, isNull);
+
+        // V2: `through`/`after` MUST NOT mutate the window limit!
+        final throughAck = core.snapshots.firstWhere((s) => s.seq == 10);
+        core.send(
+          Command('snapshot', {
+            'chat': generalChannel.id,
+            'limit': 1,
+            'through': uiIds[5]!,
+          }),
+          10,
+        );
+        expect((await throughAck).error, isNull);
+        expect(core.windowLimitFor('#general'), equals(2));
+
+        // V2 addition: `snapshot(chat, limit: 4)` on an ALREADY-OPEN quiet chat updates limit to 4!
+        final resizeAck = core.snapshots.firstWhere((s) => s.seq == 11);
+        core.send(
+          Command('snapshot', {'chat': generalChannel.id, 'limit': 4}),
+          11,
+        );
+        final resizeSnap = await resizeAck;
+        expect(resizeSnap.error, isNull);
+        expect(core.windowLimitFor('#general'), equals(4));
+        expect(
+          [for (final r in resizeSnap.rows) r.text],
+          equals(['msg-2', 'msg-3', 'msg-4', 'msg-5']),
+        );
+
+        // Grow window via `Command.page` to 6 -> loads msg-1 (already edited out-of-window!)
+        final w1 = core.adapterState.chatWindow('#general')!;
+        expect(w1.window.hasMore, isTrue);
+        final pageAck = core.snapshots.firstWhere((s) => s.seq == 12);
+        core.send(
+          Command.page(
+            chat: generalChannel.id,
+            limit: 2,
+            before: w1.rows.first.eventId!,
+          ),
+          12,
+        );
+        final pageSnap = await pageAck;
+        expect(pageSnap.error, isNull);
+        expect(
+          [for (final r in pageSnap.rows) r.text],
+          equals([
+            'msg-1-edited-out-of-window',
+            'msg-2',
+            'msg-3',
+            'msg-4',
+            'msg-5',
+          ]),
+        );
+        expect(
+          core.adapterState.chatWindow('#general')!.window.hasMore,
+          isFalse,
+        );
+
+        // Live withdraw of OLDER loaded row `msg-2` updates immediately on screen!
+        final withdrawAck = core.snapshots.firstWhere((s) => s.seq == 13);
+        core.send(
+          Command('withdraw_post', {
+            'chat': generalChannel.id,
+            'msg': uiIds[2]!,
+            'opid': 'withdraw-old-2',
+            'ts': 1700000011000,
+          }),
+          13,
+        );
+        final withdrawSnap = await withdrawAck;
+        expect(withdrawSnap.error, isNull);
+        expect(
+          [for (final r in withdrawSnap.rows) r.text],
+          equals([
+            'msg-1-edited-out-of-window',
+            '',
+            'msg-3',
+            'msg-4',
+            'msg-5',
+          ]),
+        );
+
+        // V3 / R8:
+        // Submit Post 2 whose `clientId` equals Post 1's raw 32-hex `eventIdHex`!
+        final p1RawEventHex = uiIds[1]!.substring(64); // 32 lowercase hex chars
+        final post2Ack = core.snapshots.firstWhere((s) => s.seq == 14);
+        core.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: p1RawEventHex,
+            text: 'post-2-colliding-hex-alias',
+            ts: 1700000012000,
+          ),
+          14,
+        );
+        final post2Snap = await post2Ack;
+        expect(post2Snap.error, isNull);
+
+        // Bare 32-hex alias MUST be refused by edit_post AND displayed (`V3`)!
+        final bareEditAck = core.snapshots.firstWhere((s) => s.seq == 15);
+        core.send(
+          Command('edit_post', {
+            'chat': generalChannel.id,
+            'msg': p1RawEventHex,
+            'text': 'must-be-refused',
+            'opid': 'edit-bare-alias',
+            'ts': 1700000013000,
+          }),
+          15,
+        );
+        expect((await bareEditAck).error, isNotNull);
+
+        final bareDispAck = core.snapshots.firstWhere((s) => s.seq == 16);
+        core.send(Command.displayed(generalChannel.id, p1RawEventHex), 16);
+        expect((await bareDispAck).error, isNotNull);
+
+        // Edit Post 2 using frozen `UiState.messageId(post2Row)` (`uiIdHex`)!
+        var ui = UiState(clientId: 'alice-ui');
+        ui = step(ui, CoreSnapshot(core.adapterState.lastSnapshot)).state;
+        ui = step(ui, const SelectChat('#general')).state;
+        final post2Row = ui.core.rows.firstWhere(
+          (r) => r.id == p1RawEventHex,
+        );
+        final post2MsgId = ui.messageId(post2Row)!;
+        expect(isMessageId(post2MsgId), isTrue);
+        expect(ui.replyTarget('#general', post2MsgId), isNotNull);
+        expect(ui.canReact(post2Row), isTrue);
+
+        final edit2Ack = core.snapshots.firstWhere((s) => s.seq == 17);
+        core.send(
+          Command('edit_post', {
+            'chat': generalChannel.id,
+            'msg': post2MsgId,
+            'text': 'post-2-edited-via-ui-id',
+            'opid': 'edit-post-2-ui',
+            'ts': 1700000014000,
+          }),
+          17,
+        );
+        expect((await edit2Ack).error, isNull);
+
+        // Post 1 untouched, Post 2 edited!
+        final rows = core.adapterState.chatWindow('#general')!.rows;
+        String text(String id) => rows.singleWhere((r) => r.eventId == id).text;
+        expect(text(uiIds[1]!), equals('msg-1-edited-out-of-window'));
+        expect(text(post2MsgId), equals('post-2-edited-via-ui-id'));
+
+        // Reply & `displayed` via `UiState.messageId` round-trip cleanly!
+        final replyAck = core.snapshots.firstWhere((s) => s.seq == 18);
+        core.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: 'reply-via-ui-id',
+            text: 'replying via UiState.messageId',
+            reply: post2MsgId,
+            ts: 1700000015000,
+          ),
+          18,
+        );
+        final replySnap = await replyAck;
+        expect(replySnap.error, isNull);
+        expect(
+          replySnap.rows.firstWhere((r) => r.id == 'reply-via-ui-id').replyEvent,
+          equals(post2MsgId),
+        );
+
+        final dispAck = core.snapshots.firstWhere((s) => s.seq == 19);
+        core.send(Command.displayed(generalChannel.id, post2MsgId), 19);
+        expect((await dispAck).error, isNull);
+      } finally {
+        await core?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  test(
+    'Row 4 + V3: Exact same client action string in two different chats stays strictly scoped in Rust and FrbCore',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_frb_scoped_');
+      final aliceDir = '${tmp.path}/alice';
+      final bobDir = '${tmp.path}/bob';
+      FrbCore? aliceCore;
+      FrbCore? bobCore;
+      try {
+        aliceCore = await foundCore(aliceDir, memberName: 'alice');
+        bobCore = await joinCore(aliceCore, bobDir, memberName: 'bob');
+
+        final dm = await doCreateDm(
+          sessionId: aliceCore.opened.sessionId,
+          memberIdsHex: [bobCore.opened.memberIdHex],
+        );
+        final aliceSubAck = aliceCore.snapshots.firstWhere((s) => s.seq == 100);
+        aliceCore.send(Command('snapshot', {'chat': dm.dmIdHex}), 100);
+        expect((await aliceSubAck).error, isNull);
+
+        await listed(bobCore, dm.dmIdHex);
+        final bobSubAck = bobCore.snapshots.firstWhere((s) => s.seq == 1);
+        bobCore.send(Command('snapshot', {'chat': dm.dmIdHex}), 1);
+        expect((await bobSubAck).error, isNull);
+
+        // Submit the EXACT SAME client action ID `'shared-draft-1'` in BOTH `#general` and DM!
+        const sharedId = 'shared-draft-1';
+        final genAck = aliceCore.snapshots.firstWhere((s) => s.seq == 1);
+        aliceCore.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: sharedId,
+            text: 'general-v1',
+            ts: 1700000010000,
+          ),
+          1,
+        );
+        final genSnap = await genAck;
+        expect(genSnap.error, isNull);
+        final genUiId = genSnap.rows
+            .firstWhere((r) => r.chat == '#general' && r.id == sharedId)
+            .eventId!;
+
+        final dmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 2);
+        aliceCore.send(
+          Command.submit(
+            chat: dm.dmIdHex,
+            id: sharedId,
+            text: 'dm-v1',
+            ts: 1700000011000,
+          ),
+          2,
+        );
+        final dmSnap = await dmAck;
+        expect(dmSnap.error, isNull);
+        final dmUiId = dmSnap.rows
+            .firstWhere((r) => r.chat == dm.dmIdHex && r.id == sharedId)
+            .eventId!;
+
+        // Edit each chat independently via its chat + `uiIdHex`: Rust scopes by `chat`!
+        final bobSeesBothEdits = bobCore.snapshots.firstWhere(
+          (s) =>
+              s.rows.any(
+                (r) => r.chat == '#general' && r.text == 'general-edited',
+              ) &&
+              s.rows.any((r) => r.chat == dm.dmIdHex && r.text == 'dm-edited'),
+        );
+        final editGenAck = aliceCore.snapshots.firstWhere((s) => s.seq == 3);
+        aliceCore.send(
+          Command('edit_post', {
+            'chat': generalChannel.id,
+            'msg': genUiId,
+            'text': 'general-edited',
+            'opid': 'edit-shared-gen',
+            'ts': 1700000012000,
+          }),
+          3,
+        );
+        expect((await editGenAck).error, isNull);
+
+        final editDmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 4);
+        aliceCore.send(
+          Command('edit_post', {
+            'chat': dm.dmIdHex,
+            'msg': dmUiId,
+            'text': 'dm-edited',
+            'opid': 'edit-shared-dm',
+            'ts': 1700000013000,
+          }),
+          4,
+        );
+        expect((await editDmAck).error, isNull);
+
+        final bobSnap = await bobSeesBothEdits;
+        expect(
+          bobSnap.rows
+              .where((r) => r.chat == '#general')
+              .map((r) => r.text)
+              .toList(),
+          equals(['general-edited']),
+        );
+        expect(
+          bobSnap.rows
+              .where((r) => r.chat == dm.dmIdHex)
+              .map((r) => r.text)
+              .toList(),
+          equals(['dm-edited']),
+        );
+      } finally {
+        await bobCore?.close();
+        await aliceCore?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  test('V9: Row.ts displays clampedMs rather than raw postedMs', () {
+    const defHex =
+        '0101010101010101010101010101010101010101010101010101010101010101';
+    final devHex = 'aa' * 32;
+    final evHex = '11' * 16;
+    var state = FrbAdapterState.initial(
+      defaultChatIdHex: defHex,
+      localEndpoint: 'ep-local',
+      networkIdHex: '07' * 32,
+    );
+    final (_, snap) = stepFrbAdapter(
+      state,
+      SessionFrameReceived(
+        SessionFrameDto(
+          number: BigInt.one,
+          showNumber: BigInt.zero,
+          stateRev: BigInt.one,
+          channels: _channelsDto(defHex, 1),
+          windows: [
+            _window(defHex, 20, [
+              _row(
+                device: devHex,
+                event: evHex,
+                author: 'alice',
+                text: 'clamped time check',
+                posted: 1,
+                place: 0,
+                mine: true,
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+    expect(snap, isNotNull);
+    expect(snap!.rows.single.ts, equals(0));
+  });
+
+  test(
+    'W4: Reopen persistent FrbCore and resend identical post 5 times without hanging',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_w4_restart_');
+      final dir = '${tmp.path}/alice';
+      FrbCore? core;
+      try {
+        core = await foundCore(dir, memberName: 'alice');
+        final firstAck = core.snapshots.firstWhere((s) => s.seq == 1);
+        core.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: '11' * 16,
+            text: 'one',
+            ts: 1700000000000,
+          ),
+          1,
+        );
+        expect((await firstAck).error, isNull);
+        await core.close();
+        core = null;
+
+        for (var i = 0; i < 5; i++) {
+          core = await FrbCore.openLocal(dataDir: dir, localOnly: true);
+          final resendAck = core.snapshots.firstWhere((s) => s.seq == i + 2);
+          core.send(
+            Command.submit(
+              chat: generalChannel.id,
+              id: '11' * 16,
+              text: 'one',
+              ts: 1700000000000,
+            ),
+            i + 2,
+          );
+          final snap = await resendAck;
+          expect(snap.error, isNull);
+          expect(snap.rows.map((r) => r.text).toList(), equals(['one']));
+          await core.close();
+          core = null;
+        }
+      } finally {
+        await core?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  test(
+    'W2: Bad chat ID (#old-channel) fails only itself and never freezes #general',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_w2_badchat_');
+      FrbCore? core;
+      try {
+        core = await foundCore('${tmp.path}/alice', memberName: 'alice');
+        final a1 = core.snapshots.firstWhere((s) => s.seq == 1);
+        core.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: '11' * 16,
+            text: 'one',
+            ts: 1700000000000,
+          ),
+          1,
+        );
+        expect((await a1).error, isNull);
+
+        // Open a non-existent/invalid chat ID: fails ONLY this command!
+        final badAck = core.snapshots.firstWhere((s) => s.seq == 2);
+        core.send(const Command('snapshot', {'chat': '#old-channel'}), 2);
+        expect((await badAck).error, isNotNull);
+
+        // Submitting to `#general` and snapshotting `#general` still succeed cleanly!
+        final a3 = core.snapshots.firstWhere((s) => s.seq == 3);
+        core.send(
+          Command.submit(
+            chat: generalChannel.id,
+            id: '22' * 16,
+            text: 'two',
+            ts: 1700000001000,
+          ),
+          3,
+        );
+        expect((await a3).error, isNull);
+
+        final a4 = core.snapshots.firstWhere((s) => s.seq == 4);
+        core.send(Command('snapshot', {'chat': generalChannel.id}), 4);
+        final s4 = await a4;
+        expect(s4.error, isNull);
+        expect(s4.rows.map((r) => r.text).toList(), equals(['one', 'two']));
+      } finally {
+        await core?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  test(
+    'W5: Submitting to a hidden DM (not in visible windows) answers ok without hanging',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_w5_hidden_');
+      final aliceDir = '${tmp.path}/alice';
+      final bobDir = '${tmp.path}/bob';
+      FrbCore? aliceCore;
+      FrbCore? bobCore;
+      try {
+        aliceCore = await foundCore(aliceDir, memberName: 'alice');
+        bobCore = await joinCore(aliceCore, bobDir, memberName: 'bob');
+        final dm = await doCreateDm(
+          sessionId: aliceCore.opened.sessionId,
+          memberIdsHex: [bobCore.opened.memberIdHex],
+        );
+        // Do NOT open `dm.dmIdHex` in `aliceCore` (only `#general` is visible!).
+        expect(aliceCore.visibleChatCount, equals(1));
+        for (var i = 1; i <= 5; i++) {
+          final ack = aliceCore.snapshots.firstWhere((s) => s.seq == i);
+          aliceCore.send(
+            Command.submit(
+              chat: dm.dmIdHex,
+              id: 'hidden-$i',
+              text: 'hidden-post-$i',
+              ts: 1700000000000 + i * 1000,
+            ),
+            i,
+          );
+          expect((await ack).error, isNull);
+        }
+        expect(aliceCore.visibleChatCount, equals(1));
+      } finally {
+        await bobCore?.close();
+        await aliceCore?.close();
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      }
+    },
+  );
+}

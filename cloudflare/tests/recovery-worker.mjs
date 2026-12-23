@@ -32,16 +32,26 @@ export class TestRecovery {
     const { AUTH_DB: db, service, user } = this.env;
     const { authority, privateKey } = await this.ready;
     if (new URL(request.url).pathname === "/recovery/device") {
-      if ((await request.clone().json()).kind === "cancel_code") {
+      const kind = (await request.clone().json()).kind;
+      if (kind === "cancel_code") {
         this.cancellations = (this.cancellations ?? 0) + 1;
       }
-      return recoveryDevice(request, () => authority, () => start);
+      const response = await recoveryDevice(request, () => authority, () => start);
+      if (kind === "advance" && this.dropAdvance && await response.clone().json() === true) {
+        this.dropAdvance = false;
+        return new Response(null, { status: 503 });
+      }
+      if (kind === "owner_heads" && this.observed && await response.clone().json()) this.observed();
+      return response;
     }
     const { operation, proof } = await request.json();
     const sessionId = operation.kind === "challenge" ? "enroll"
       : operation.kind === "begin" && operation.request.attempt === 2 ? "begin2" : operation.kind;
     const login = { user, session: { id: sessionId, userId: user.id } };
     switch (operation.kind) {
+      case "lose_next_advance_reply":
+        this.dropAdvance = true;
+        return Response.json(true);
       case "confirm_view":
         return Response.json(await authority.advanceStep(operation, proof, {
           login: { user, session: { id: "advance", userId: user.id } }, membership: operation.network,
@@ -63,7 +73,24 @@ export class TestRecovery {
       case "catch_up":
         return Response.json(await authority.catchUp(operation, login));
       case "sign_in":
+      case "sign_in2":
         return Response.json(await authority.signInDevice(operation.request, login));
+      case "devices":
+        return Response.json(await authority.devices(operation, login));
+      case "revoke_device":
+        return Response.json(await authority.revokeDevice(operation.request, login));
+      case "both_heads":
+        return new Response(new ReadableStream({ start: controller => {
+          this.observed = () => {
+            const [{ n }] = this.storage.sql.exec("SELECT count(DISTINCT conversation) AS n FROM recovery_heads").toArray();
+            if (n === 2) {
+              this.observed = null;
+              controller.enqueue(new TextEncoder().encode("true"));
+              controller.close();
+            }
+          };
+          this.observed();
+        } }));
       case "status":
         return Response.json(await authority.status(operation, login));
       case "status_challenge":

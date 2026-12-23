@@ -24,13 +24,10 @@ Never fail(Object error, StackTrace? trace) {
 
 Future<void> until(Store store, bool Function(UiState) ready) {
   final done = Completer<void>();
-  final readOnly = Platform.environment['LALIA_STORAGE_TRIAL'] == 'browse'
-      ? 'Synthetic read-only trial'
-      : null;
   void check() {
     final state = store.state;
     if (state.coreStopped != null ||
-        (state.baseline && state.core.networkReadOnly != readOnly) ||
+        (state.baseline && state.core.networkReadOnly != null) ||
         state.core.error != null) {
       throw StateError('Failed to open the synthetic network');
     }
@@ -64,7 +61,13 @@ Future<void> main() async {
     player: ChannelPlayerDevice(),
   );
   runApp(LaliaApp(store: store));
-  await until(store, (s) => s.baseline && s.core.discordChannels != null);
+  await until(store, (s) => s.baseline);
+  await binding.endOfFrame;
+  stdout.writeln('storage: chat');
+  await until(
+    store,
+    (s) => s.baseline && s.core.discordChannels?[chat] != null,
+  );
   if (store.state.core.discordChannels![chat]?.count != expected) {
     throw StateError('Unexpected synthetic directory');
   }

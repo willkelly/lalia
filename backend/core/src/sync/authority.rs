@@ -1,0 +1,543 @@
+//! Stage with 3b, persist the winning slots, publish only after SQLite commits.
+use super::jobs::Cause;
+use super::*;
+use crate::meta;
+use lalia_proto::ids::MemberId;
+use lalia_proto::seal::{entry_envelope_hash, signed_content_len};
+use lalia_proto::trust::{Change, Control, DmBody, Event, SyncScope};
+
+impl State {
+    pub(crate) fn init(&mut self, tx: &Transaction<'_>) -> Result<()> {
+        tx.raw().execute_batch(include_str!("schema.sql"))?;
+        let book = crate::store::key_book(tx)?;
+        self.keys = KeyBase::of(&book);
+        self.policy = Arc::new(share::Policy::from(book));
+        meta::save(tx, "store_mode", &mode(self.config))?;
+        let mut trust = Trust::new(self.config.network, self.config.service, self.config.local);
+        if let Some(raw) = meta::read::<Vec<u8>>(tx, "latest_roster_env")? {
+            trust::step_mut(&mut trust, Event::Roster(SignedEnvelope::from_bytes(&raw)?))
+                .map_err(invalid)?;
+        }
+        let mut startup = Vec::new();
+        let mut after = Vec::new();
+        loop {
+            let next = tx
+                .query_row(
+                    "SELECT a,body FROM sync_bodies WHERE a>? ORDER BY a LIMIT 1",
+                    [&after],
+                    |r| {
+                        Ok((
+                            AudienceId::from_bytes(r.get(0)?),
+                            r.get::<_, Option<Vec<u8>>>(1)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((a, raw)) = next else {
+                break;
+            };
+            after = a.as_bytes().to_vec();
+            let Some(raw) = raw else {
+                continue;
+            };
+            let Some(body) = DmBody::from_bytes(&raw).ok().filter(|body| body.id() == a) else {
+                startup.push(Damaged {
+                    audience: a,
+                    target: Target::Body,
+                    raw_hash: *blake3::hash(&raw).as_bytes(),
+                });
+                continue;
+            };
+            restore(tx, &mut trust, a, body, |report| {
+                startup.push(report);
+                Ok(())
+            })?;
+        }
+        if startup.is_empty() {
+            self.trust = Arc::new(trust);
+            return Ok(());
+        }
+        // No damaged original enters the restored snapshot. Remove it under
+        // the usual guards, then derive jobs as on reacquiring a dormant DM.
+        let mut pending = Pending::default();
+        let mut effects = Effects::default();
+        let mut changes = Changes::new(crate::CURRENT_VIEW_VERSION);
+        let mut batch = Batch {
+            tx,
+            state: self.clone(),
+            pending: &mut pending,
+            effects: &mut effects,
+        };
+        for report in startup {
+            batch.damage(report, &mut changes)?;
+        }
+        batch.state.trust = Arc::new(trust);
+        for a in batch.effects.damaged.clone() {
+            batch.authority_jobs(a, &self.trust, Cause::StartupDamage)?;
+            if !batch.state.trust.rights(self.config.local, a).reads {
+                tx.execute("DELETE FROM chat_access WHERE chat=?", [a.as_bytes()])?;
+                crate::refold::abandon(tx, a)?;
+            }
+        }
+        batch.finish_sharing(self, None)?;
+        *self = batch.state;
+        Ok(())
+    }
+}
+
+// Read one slot at a time: no SQL statement depends on the size of a
+// register history. A mark keeps its signed person's identity indefinitely.
+fn restore(
+    db: &Connection,
+    trust: &mut Trust,
+    a: AudienceId,
+    body: DmBody,
+    mut report: impl FnMut(Damaged) -> Result<()>,
+) -> Result<()> {
+    let mut controls = Vec::new();
+    let mut marks = Vec::new();
+    for left in [false, true] {
+        let mut signer_cursor = Vec::new();
+        let mut person_cursor = Vec::new();
+        let sql = if left {
+            "SELECT signer,person,id FROM sync_lefts WHERE a=?1 AND (signer,person)>(?2,?3) ORDER BY signer,person LIMIT 1"
+        } else {
+            "SELECT signer,NULL,id FROM sync_attestations WHERE a=?1 AND signer>?2 AND ?3 IS NOT NULL ORDER BY signer LIMIT 1"
+        };
+        let mut stmt = db.prepare(sql)?;
+        loop {
+            let slot = stmt
+                .query_row(params![a.as_bytes(), signer_cursor, person_cursor], |r| {
+                    Ok((
+                        DeviceId::from_bytes(r.get(0)?),
+                        r.get::<_, Option<_>>(1)?.map(MemberId::from_bytes),
+                        r.get::<_, Option<_>>(2)?.map(EntryHash::from_bytes),
+                    ))
+                })
+                .optional()?;
+            let Some((signer, person, id)) = slot else {
+                break;
+            };
+            signer_cursor = signer.as_bytes().to_vec();
+            if let Some(p) = person {
+                person_cursor = p.as_bytes().to_vec();
+            }
+            let Some(id) = id else {
+                marks.push((signer, person.context("missing attestation id")?));
+                continue;
+            };
+            let row = Record::load(db, a, id)?.context("missing membership record")?;
+            ensure!(
+                row.signer == signer
+                    && row.kind == if left { Kind::Left } else { Kind::Attestation },
+                "damaged register key"
+            );
+            match row.checked(trust, a, id, Some(&body)) {
+                Ok((env, records::Facts::Control(c))) => {
+                    let signed = match c.body() {
+                        Control::Attestation => None,
+                        Control::Left(l) => Some(l.person),
+                        Control::Wrap(_) | Control::Seal(_) => {
+                            anyhow::bail!("invalid membership kind")
+                        }
+                    };
+                    ensure!(signed == person, "damaged register person");
+                    controls.push(env);
+                }
+                Ok((_, records::Facts::Entry(_))) => anyhow::bail!("entry in membership register"),
+                Err(error) => {
+                    report(error.downcast::<Damaged>()?)?;
+                    if let Some(p) = person {
+                        marks.push((signer, p));
+                    }
+                }
+            }
+        }
+    }
+    trust.restore_dm(a, body, controls, marks).map_err(invalid)
+}
+
+fn remove_slot(
+    tx: &Transaction<'_>,
+    a: AudienceId,
+    signer: DeviceId,
+    person: Option<MemberId>,
+    id: EntryHash,
+    raw: &[u8],
+) -> Result<()> {
+    let n = if let Some(p) = person {
+        tx.execute(
+            "UPDATE sync_lefts SET id=NULL WHERE a=? AND signer=? AND person=? AND id=?",
+            params![a.as_bytes(), signer.as_bytes(), p.as_bytes(), id.as_bytes()],
+        )?
+    } else {
+        tx.execute(
+            "DELETE FROM sync_attestations WHERE a=? AND signer=? AND id=?",
+            params![a.as_bytes(), signer.as_bytes(), id.as_bytes()],
+        )?
+    };
+    ensure!(
+        n == 1
+            && tx.execute(
+                "DELETE FROM sync_records WHERE a=? AND id=? AND raw=?",
+                params![a.as_bytes(), id.as_bytes(), raw]
+            )? == 1,
+        "membership damage guard"
+    );
+    Ok(())
+}
+
+impl Read<'_> {
+    pub fn stage(&self, event: Event) -> Result<Staged> {
+        ensure!(
+            !matches!(event, Event::Damage { .. }),
+            "damage requires a raw hash"
+        );
+        let mut after = self.trust().clone();
+        if let Event::Introduce { audience, body, .. } = &event
+            && after.body(*audience).is_none()
+            && body.id() == *audience
+            && self
+                .db
+                .prepare("SELECT 1 FROM sync_bodies WHERE a=? AND body IS NULL")?
+                .exists([audience.as_bytes()])?
+        {
+            restore(self.db, &mut after, *audience, body.clone(), |damage| {
+                Err(damage.into())
+            })?;
+        }
+        let change = trust::step_mut(&mut after, event.clone()).map_err(invalid)?;
+        Ok(Staged {
+            before: self.state.trust.clone(),
+            after: Arc::new(after),
+            event,
+            change,
+        })
+    }
+}
+
+impl Staged {
+    pub(super) fn leave_audience(&self) -> Result<AudienceId> {
+        let Event::DmControl { audience, envelope } = &self.event else {
+            anyhow::bail!("expected departure");
+        };
+        ensure!(envelope.domain == trust::DOMAIN_LEFT, "expected left");
+        Ok(*audience)
+    }
+}
+
+impl Batch<'_, '_> {
+    pub(super) fn authority(
+        &mut self,
+        staged: &Staged,
+        origin: Option<Session>,
+        received: i64,
+        leave: Option<&Leave>,
+    ) -> Result<()> {
+        if !Arc::ptr_eq(&self.state.trust, &staged.before) {
+            return Err(CommitError::Stale.into());
+        }
+        let before = &staged.before;
+        let after = &staged.after;
+        let local = self.state.config.local;
+        let (a, env) = match &staged.event {
+            Event::Roster(env) => {
+                ensure!(origin.is_none(), "roster on audience stream");
+                let Change::Roster { dropped, added, .. } = &staged.change else {
+                    anyhow::bail!("missing roster change");
+                };
+                if before.roster().body_hash() == after.roster().body_hash() {
+                    self.pending.skip = true;
+                    return Ok(());
+                }
+                meta::save(self.tx, "latest_roster_env", env.as_bytes())?;
+                for &signer in dropped.union(added) {
+                    if self
+                        .tx
+                        .prepare("SELECT 1 FROM sync_records WHERE signer=? LIMIT 1")?
+                        .exists([signer.as_bytes()])?
+                    {
+                        self.queue(JobKind::Enumerate, None, Some(signer))?;
+                    }
+                }
+                self.state.trust = after.clone();
+                self.revoke(dropped);
+                let audiences: BTreeSet<_> = before
+                    .roster()
+                    .audience_ids()
+                    .into_iter()
+                    .chain(after.roster().audience_ids())
+                    .chain(after.dm_ids())
+                    .collect();
+                for a in audiences {
+                    self.authority_jobs(a, before, Cause::Roster)?;
+                }
+                self.effects.authority = Some(staged.change.clone());
+                self.effects.authority_changed = true;
+                return Ok(());
+            }
+            Event::Introduce {
+                audience,
+                body,
+                attestation,
+                ..
+            } => {
+                ensure!(origin.is_none(), "Introduce on audience stream");
+                let bytes = body.to_bytes().map_err(invalid)?;
+                if self.tx.execute(
+                    "INSERT OR IGNORE INTO sync_bodies(a,body) VALUES(?,?)",
+                    params![audience.as_bytes(), bytes],
+                )? == 1
+                {
+                    self.seed(after, *audience);
+                } else {
+                    self.tx.execute(
+                        "UPDATE sync_bodies SET body=? WHERE a=? AND body IS NULL",
+                        params![bytes, audience.as_bytes()],
+                    )?;
+                }
+                (*audience, attestation)
+            }
+            Event::DmControl { audience, envelope } => {
+                if let Some(s) = origin {
+                    ensure!(
+                        s.audience == *audience
+                            && s.counter > 0
+                            && before.session(s.peer, *audience) != SyncScope::None,
+                        "membership permission"
+                    );
+                } else {
+                    ensure!(
+                        envelope.signer == local
+                            && (before.rights(local, *audience).syncs != SyncScope::None
+                                || (before.needs_attestation(*audience)
+                                    && envelope.domain == trust::DOMAIN_ATTESTATION)),
+                        "local membership permission"
+                    );
+                }
+                (*audience, envelope)
+            }
+            Event::Damage { .. } => anyhow::bail!("unguarded damage"),
+        };
+        let mut recheck = before.body(a).is_none();
+        self.state.trust = after.clone();
+        let saved = match staged.change {
+            Change::Unchanged => Some(entry_envelope_hash(env)),
+            Change::Superseded { winner } => Some(winner),
+            Change::Dm { .. } | Change::Roster { .. } => None,
+        };
+        if let Some(id) = saved {
+            self.read()
+                .verified(a, id)?
+                .context("missing membership winner")?;
+        }
+        if let Change::Dm {
+            record: Some(id),
+            replaced,
+            availability_changed,
+            departure_changed,
+            ..
+        } = &staged.change
+        {
+            let signer = env.signer;
+            if let Some(old) = replaced {
+                if self
+                    .tx
+                    .prepare("SELECT 1 FROM sync_records WHERE a=? AND id=? AND seq IS NOT NULL")?
+                    .exists(params![a.as_bytes(), old.as_bytes()])?
+                {
+                    self.inclusion(a, Set::Membership, Key::Id(*old), false, None)?;
+                }
+                self.tx.execute(
+                    "DELETE FROM sync_records WHERE a=? AND id=?",
+                    params![a.as_bytes(), old.as_bytes()],
+                )?;
+            }
+            let verified = after.control(a, env).map_err(invalid)?;
+            let kind = match verified.body() {
+                Control::Attestation => {
+                    self.tx.execute(
+                        "INSERT INTO sync_attestations(a,signer,id) VALUES(?,?,?)
+                        ON CONFLICT(a,signer) DO UPDATE SET id=excluded.id",
+                        params![a.as_bytes(), signer.as_bytes(), id.as_bytes()],
+                    )?;
+                    Kind::Attestation
+                }
+                Control::Left(left) => {
+                    self.tx.execute(
+                        "INSERT INTO sync_lefts(a,signer,person,id) VALUES(?,?,?,?)
+                        ON CONFLICT(a,signer,person) DO UPDATE SET id=excluded.id",
+                        params![
+                            a.as_bytes(),
+                            signer.as_bytes(),
+                            left.person.as_bytes(),
+                            id.as_bytes()
+                        ],
+                    )?;
+                    Kind::Left
+                }
+                Control::Seal(_) | Control::Wrap(_) => anyhow::bail!("invalid membership"),
+            };
+            self.tx.execute(
+                "INSERT INTO sync_records(a,id,signer,kind,received,status,size,charge,own,raw)
+                VALUES(?,?,?,?,?,0,?,0,0,?)",
+                params![
+                    a.as_bytes(),
+                    id.as_bytes(),
+                    signer.as_bytes(),
+                    kind as u8,
+                    received,
+                    i64::try_from(signed_content_len(env))?,
+                    env.as_bytes()
+                ],
+            )?;
+            self.inclusion(a, Set::Membership, Key::Id(*id), true, origin)?;
+            recheck |= *availability_changed || *departure_changed;
+        }
+        if let Some(request) = leave {
+            ensure!(
+                before.rights(local, a).writes
+                    && !after.rights(local, a).writes
+                    && env.signer == local,
+                "leave denied"
+            );
+            let receipt = Receipt {
+                id: entry_envelope_hash(env),
+                unconfirmed: self.read().unconfirmed(a)?,
+            };
+            self.tx.execute("INSERT INTO sync_leave(a,operation,action_id,fingerprint,id,unconfirmed) VALUES(?,?,?,?,?,?)",
+                params![a.as_bytes(),request.operation,request.action_id,request.fingerprint,receipt.id.as_bytes(),i64::try_from(receipt.unconfirmed)?])?;
+            self.effects.leave_receipt = Some(receipt);
+        }
+        if recheck {
+            self.authority_jobs(a, before, Cause::Membership)?;
+        }
+        self.effects
+            .outcomes
+            .push(if matches!(staged.change, Change::Superseded { .. }) {
+                Outcome::Superseded
+            } else {
+                Outcome::Stored
+            });
+        self.effects.authority = Some(staged.change.clone());
+        self.effects.authority_changed = before != after;
+        self.pending.skip = !self.effects.authority_changed;
+        Ok(())
+    }
+
+    pub(super) fn damage(&mut self, report: Damaged, changes: &mut Changes) -> Result<()> {
+        let Damaged {
+            audience: a,
+            target,
+            raw_hash: hash,
+        } = report;
+        let was_ready = self.read().ready(a)?;
+        let before = self.state.trust.clone();
+        match target {
+            Target::Body => {
+                let raw = self
+                    .tx
+                    .query_row(
+                        "SELECT body FROM sync_bodies WHERE a=?",
+                        [a.as_bytes()],
+                        |r| r.get::<_, Option<Vec<u8>>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if !raw.is_some_and(|b| blake3::hash(&b).as_bytes() == &hash) {
+                    self.pending.skip = true;
+                    return Ok(());
+                }
+                self.tx
+                    .execute("UPDATE sync_bodies SET body=NULL WHERE a=?", [a.as_bytes()])?;
+                Arc::make_mut(&mut self.state.trust).lose_body(a);
+                self.authority_jobs(a, &before, Cause::Membership)?;
+            }
+            Target::Record(id) => {
+                let Some(row) = self
+                    .read()
+                    .record(a, id)?
+                    .filter(|r| r.damage.is_none() && blake3::hash(&r.raw).as_bytes() == &hash)
+                else {
+                    self.pending.skip = true;
+                    return Ok(());
+                };
+                if row.sequence.is_some() {
+                    let (set, key) = row.kind.key(id, row.hour)?;
+                    self.inclusion(a, set, key, false, None)?;
+                }
+                match row.kind {
+                    Kind::Left | Kind::Attestation => {
+                        let person = if row.kind == Kind::Left {
+                            Some(self.tx.query_row(
+                                "SELECT person FROM sync_lefts WHERE a=? AND id=?",
+                                params![a.as_bytes(), id.as_bytes()],
+                                |r| Ok(MemberId::from_bytes(r.get(0)?)),
+                            )?)
+                        } else {
+                            None
+                        };
+                        remove_slot(self.tx, a, row.signer, person, id, &row.raw)?;
+                        if before.body(a).is_some() {
+                            let event = Event::Damage {
+                                audience: a,
+                                signer: row.signer,
+                                person,
+                                record: id,
+                            };
+                            self.effects.authority = Some(
+                                trust::step_mut(Arc::make_mut(&mut self.state.trust), event)
+                                    .map_err(invalid)?,
+                            );
+                            self.authority_jobs(a, &before, Cause::Membership)?;
+                        } else {
+                            self.state.trust = Arc::new((*before).clone());
+                        }
+                    }
+                    Kind::Entry | Kind::Wrap | Kind::Seal => {
+                        self.tx.execute(
+                            "UPDATE sync_records SET damage=? WHERE a=? AND id=?",
+                            params![hash, a.as_bytes(), id.as_bytes()],
+                        )?;
+                        if row.kind == Kind::Wrap {
+                            let sender = row.sender.context("missing wrap sender")?;
+                            let reader = row.recipient.context("missing wrap recipient")?;
+                            // A loss reaches nobody new. Queue the lost
+                            // coverage directly without comparing waiting sets.
+                            if before.wrap_roles(a, row.signer, sender, reader) {
+                                self.pending.channels_changed |= a.is_dm_or_personal();
+                                self.pending.share.insert(a);
+                            }
+                            self.queue(JobKind::Wraps, Some(a), Some(sender))?;
+                        }
+                        if row.kind == Kind::Seal {
+                            let target = self.tx.query_row(
+                                "SELECT target FROM sync_seals WHERE a=? AND seal_id=? LIMIT 1",
+                                params![a.as_bytes(), id.as_bytes()],
+                                |r| Ok(DeviceId::from_bytes(r.get(0)?)),
+                            )?;
+                            // A single signed seal may contain more than K targets.
+                            let mut remove = self.tx.prepare(
+                                "DELETE FROM sync_seals WHERE a=?1 AND seal_id=?2 AND (event,id) IN
+                                 (SELECT event,id FROM sync_seals WHERE a=?1 AND seal_id=?2 ORDER BY event,id LIMIT 500)")?;
+                            while remove.execute(params![a.as_bytes(), id.as_bytes()])? == 500 {}
+                            drop(remove);
+                            self.queue(JobKind::Recheck, Some(a), Some(target))?;
+                            self.queue(JobKind::Seals, Some(a), Some(target))?;
+                        }
+                        if row.kind == Kind::Entry && self.visible(a, id)? {
+                            changes.capture(self.tx, a)?;
+                            changes.removed_row(a);
+                        }
+                    }
+                }
+            }
+        }
+        self.effects.authority_changed = before != self.state.trust;
+        self.effects.damaged.insert(a);
+        if !was_ready && self.read().ready(a)? {
+            self.effects.ready.insert(a);
+        }
+        Ok(())
+    }
+}

@@ -188,7 +188,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
                 ? 'Simulate'
                 : 'Simulate. Outgoing messages: $count. Latest in ${s.labelName(destination)}.',
             excludeSemantics: true,
-            child: const Text(
+            child: Text(
               'SIMULATE',
               style: TextStyle(
                 fontFeatures: Lalia.privateFonts ? Lalia.capitals : null,

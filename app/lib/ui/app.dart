@@ -10,15 +10,25 @@ import 'package:flutter/rendering.dart' show RenderMetaData;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../core/core.dart' show CoreFailure, DiskIoFailure;
+import '../core/line_core.dart' show HistoryRecovery, RecoveryStatus;
 import '../core/links.dart' show noteAt;
 import '../core/network_pairing.dart' show FriendProfile;
 import '../core/open_web.dart'
     if (dart.library.io) '../core/open_io.dart'
     show closeWindow;
 import '../core/protocol.dart'
-    show PeerRoute, VoiceLink, generalChannel, safeChannel;
+    show
+        PaneLayout,
+        PeerRoute,
+        SavedPane,
+        VoiceLink,
+        generalChannel,
+        safeChannel;
 import 'desktop_files.dart';
 import 'dialogs.dart';
+import 'file_browser.dart';
+import 'file_card.dart' show byteSize;
 import 'friend_networks.dart';
 import 'ident.dart';
 import 'key_fence.dart';
@@ -47,10 +57,6 @@ const double drawerWidth = 720;
 /// [columnWidth] of window it has beyond two of them.
 const double columnWidth = 480;
 
-/// The share of the height the watch room takes where it stands above
-/// the chat.
-const double roomShare = 0.5;
-
 /// How far the pointer scrolls sideways to move the strip by a column.
 const double stripNotch = 100;
 
@@ -69,6 +75,7 @@ class LaliaApp extends StatelessWidget {
     this.passOn = kIsWeb,
     this.demo = false,
     this.onOpenSetup,
+    this.onRecoveryFolder,
     this.onReconnectVoice,
     this.networks,
   });
@@ -76,6 +83,7 @@ class LaliaApp extends StatelessWidget {
   final Store store;
   final bool demo;
   final void Function({required bool showAlerts})? onOpenSetup;
+  final Future<void> Function(String)? onRecoveryFolder;
   final VoidCallback? onReconnectVoice;
   final FriendNetworks? networks;
 
@@ -96,7 +104,8 @@ class LaliaApp extends StatelessWidget {
       passOn: passOn,
       demo: demo,
       onOpenSetup: onOpenSetup,
-      onReconnectVoice: onReconnectVoice,
+      onRecoveryFolder: onRecoveryFolder,
+      onReopenChat: onReconnectVoice,
       networks: networks,
     ),
   );
@@ -112,7 +121,8 @@ class Shell extends StatefulWidget {
     required this.passOn,
     this.demo = false,
     this.onOpenSetup,
-    this.onReconnectVoice,
+    this.onRecoveryFolder,
+    this.onReopenChat,
     this.networks,
   });
 
@@ -120,7 +130,8 @@ class Shell extends StatefulWidget {
   final bool passOn;
   final bool demo;
   final void Function({required bool showAlerts})? onOpenSetup;
-  final VoidCallback? onReconnectVoice;
+  final Future<void> Function(String)? onRecoveryFolder;
+  final VoidCallback? onReopenChat;
   final FriendNetworks? networks;
 
   @override
@@ -130,6 +141,7 @@ class Shell extends StatefulWidget {
 class ShellState extends State<Shell> {
   final Map<String, DraftController> _controllers = {};
   final Map<String, FocusNode> _focus = {};
+  final _searchFocus = FocusNode(debugLabel: 'message search');
   // Friends is a workspace, not a modal. Tab must reach the call bar.
   final _friendsFocus = FocusScopeNode(
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
@@ -139,7 +151,7 @@ class ShellState extends State<Shell> {
   Store get store => widget.store;
   UiState get state => store.state;
   bool _closingForSetup = false;
-  bool _closeFailed = false;
+  String? _closeError;
   bool _switching = false;
 
   Future<void> _switchNetwork(FriendProfile target, String recipient) async {
@@ -166,7 +178,12 @@ class ShellState extends State<Shell> {
       }
       await networks.switchTo(source, target, recipient, dialog.query);
     } on Exception {
-      if (mounted) setState(() => _closeFailed = true);
+      if (mounted) {
+        setState(
+          () => _closeError =
+              'Could not switch networks or reopen chat. Restart Lalia.',
+        );
+      }
     }
   }
 
@@ -177,21 +194,51 @@ class ShellState extends State<Shell> {
         (dialog.alerts || state.voiceLink != VoiceLink.unavailable)) {
       return;
     }
+    await _closeForSetup(
+      reconnectVoice
+          ? widget.onReopenChat!
+          : () => widget.onOpenSetup!(showAlerts: dialog.alerts),
+    );
+  }
+
+  Future<void> _closeForSetup(VoidCallback afterClose) async {
+    if (_closingForSetup) return;
     setState(() => _closingForSetup = true);
     try {
       final closed = await store.requestExit(forSetup: true);
       if (!mounted) return;
       if (closed) {
-        if (reconnectVoice) {
-          widget.onReconnectVoice!();
-        } else {
-          widget.onOpenSetup!(showAlerts: dialog.alerts);
-        }
+        afterClose();
       } else {
         setState(() => _closingForSetup = false);
       }
-    } on Exception {
-      if (mounted) setState(() => _closeFailed = true);
+    } on Exception catch (error) {
+      _failedClose(error);
+    }
+  }
+
+  void _failedClose(Exception error) {
+    if (!mounted) return;
+    setState(() {
+      _closingForSetup = true;
+      _closeError = switch (error) {
+        CoreFailure(:final reason) => reason,
+        _ when state.core.recoveryHold =>
+          'Lalia couldn’t confirm the recovery. Keep this folder and reopen it to check recovery.',
+        _ => 'Could not close chat cleanly. Restart Lalia in Network setup.',
+      };
+    });
+  }
+
+  Future<AppExitResponse> _requestExit() async {
+    if (_switching && _closeError == null) return AppExitResponse.cancel;
+    try {
+      return await store.requestExit(closeWindow: usesGtk ? _closeWindow : null)
+          ? AppExitResponse.exit
+          : AppExitResponse.cancel;
+    } on Exception catch (error) {
+      _failedClose(error);
+      return AppExitResponse.cancel;
     }
   }
 
@@ -205,13 +252,7 @@ class ShellState extends State<Shell> {
     FocusManager.instance.addEarlyKeyEventHandler(_onKey);
     FocusManager.instance.addListener(_onFocus);
     _lifecycle = AppLifecycleListener(
-      onExitRequested: () async =>
-          (!_switching || _closeFailed) &&
-              await store.requestExit(
-                closeWindow: usesGtk ? _closeWindow : null,
-              )
-          ? AppExitResponse.exit
-          : AppExitResponse.cancel,
+      onExitRequested: _requestExit,
       onStateChange: (s) =>
           store.dispatch(WindowFocusChanged(s == AppLifecycleState.resumed)),
     );
@@ -223,15 +264,25 @@ class ShellState extends State<Shell> {
     _onState();
   }
 
-  Future<void> _closeWindow() => closeWindow(store.core, () async {
+  Future<void> _window(String method) async {
     try {
       await const OptionalMethodChannel(
         'lalia/window',
-      ).invokeMethod<void>('drain');
+      ).invokeMethod<void>(method);
     } on PlatformException {
       // Keep the window visible until normal shutdown on an older runner.
     }
-  });
+  }
+
+  Future<void> _closeWindow() async {
+    try {
+      await closeWindow(store.core, () => _window('drain'));
+    } on Object {
+      // The reason must be seen, so the window comes back.
+      await _window('show');
+      rethrow;
+    }
+  }
 
   @override
   void deactivate() {
@@ -251,6 +302,7 @@ class ShellState extends State<Shell> {
   void dispose() {
     _lifecycle.dispose();
     _friendsFocus.dispose();
+    _searchFocus.dispose();
     FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
     FocusManager.instance.removeListener(_onFocus);
     store.removeListener(_onState);
@@ -491,15 +543,19 @@ class ShellState extends State<Shell> {
     // cover it.  One that loses it while covered goes on telling the
     // semantics tree that it cannot take focus after it is uncovered,
     // and a click on it in a browser then loses what is typed next.
-    final was = _focusTarget;
-    if (_covered && was != null && _onButton) focusNode(was).requestFocus();
+    if (_covered && _onButton) _inputTarget?.requestFocus();
     // Part of a notch turned in one space is not owed to the next.
     if (state.space != _space) _scrolled = 0;
     _space = state.space;
     final chat = state.activeChat;
-    final target = _covered || chat == null ? null : chat;
+    final target = _covered || state.finding != null ? null : chat;
     final moved = target != _focusTarget;
     _focusTarget = target;
+    _inputTarget = target != null
+        ? focusNode(target)
+        : state.finding != null
+        ? _searchFocus
+        : null;
     // Capture the IM's cursor before _show replaces the preview.
     if (moved) movingKeyboard();
     for (final e in _controllers.entries) {
@@ -555,6 +611,7 @@ class ShellState extends State<Shell> {
   /// The conversation whose composer should have the keyboard, if any,
   /// and whether the keyboard has been there since it became that one.
   String? _focusTarget;
+  FocusNode? _inputTarget;
   bool _arrived = false;
 
   /// The conversation whose composer the platform is still typing into
@@ -580,10 +637,11 @@ class ShellState extends State<Shell> {
   /// than in an input, a menu or nowhere.
   bool get _onButton {
     final now = FocusManager.instance.primaryFocus?.context;
-    return _focusTarget != null &&
+    return _inputTarget != null &&
         _onTop &&
         now != null &&
         now.widget is! FocusScope &&
+        MenuController.maybeOf(now)?.isOpen != true &&
         now.findAncestorWidgetOfExactType<EditableText>() == null;
   }
 
@@ -617,14 +675,12 @@ class ShellState extends State<Shell> {
     // not from where a key or a later click has put it since.
     SchedulerBinding.instance.addPostFrameCallback((_) {
       Timer.run(() {
-        final target = _focusTarget;
-        if (mounted &&
-            target != null &&
-            _clicked == now &&
+        if (!mounted) return;
+        if (_clicked == now &&
             FocusManager.instance.primaryFocus == now &&
             _onButton) {
           _clicked = null;
-          focusNode(target).requestFocus();
+          _inputTarget!.requestFocus();
         }
       });
     });
@@ -656,9 +712,21 @@ class ShellState extends State<Shell> {
 
   KeyEventResult _onKey(KeyEvent event) {
     if (_closingForSetup) return KeyEventResult.handled;
+    if (store.historyRecovery case final notice?
+        when notice.status != RecoveryStatus.restored) {
+      return KeyEventResult.ignored;
+    }
     if (event is KeyUpEvent || !_onTop) return KeyEventResult.ignored;
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
+      final focus = FocusManager.instance.primaryFocus?.context;
+      if (state.micHold == null && focus != null) {
+        final menu = MenuController.maybeOf(focus);
+        if (menu != null && menu.isOpen) {
+          menu.close();
+          return KeyEventResult.handled;
+        }
+      }
       resetPreedit();
     }
     final keys = HardwareKeyboard.instance;
@@ -685,7 +753,13 @@ class ShellState extends State<Shell> {
     }
     if (e == null) return KeyEventResult.ignored;
     // A held key acts once, and its repeats go no further either.
-    if (event is KeyDownEvent) store.dispatch(e);
+    if (event is KeyDownEvent) {
+      if (e is FindInChat && state.finding != null) {
+        _searchFocus.requestFocus();
+      } else {
+        store.dispatch(e);
+      }
+    }
     return KeyEventResult.handled;
   }
 
@@ -693,16 +767,16 @@ class ShellState extends State<Shell> {
   Widget build(BuildContext context) => Scaffold(
     body: LayoutBuilder(
       builder: (context, box) {
+        if (store.historyRecovery case final notice?
+            when notice.status != RecoveryStatus.restored) {
+          return _historyRecovery(notice);
+        }
         if (_closingForSetup) {
           return Center(
-            child: _closeFailed
-                ? Text(
-                    _switching
-                        ? 'Could not switch networks or reopen chat. Restart Lalia.'
-                        : 'Could not close chat cleanly. Restart Lalia in '
-                              'Network setup.',
-                  )
-                : const CircularProgressIndicator(),
+            child: switch (_closeError) {
+              final message? => Text(message),
+              null => const CircularProgressIndicator(),
+            },
           );
         }
         final fit = fitFor(box.maxWidth);
@@ -719,10 +793,7 @@ class ShellState extends State<Shell> {
             if (mounted) store.dispatch(const DrawerChanged(false));
           });
         }
-        final sidebar = Sidebar(
-          store: store,
-          canOpenSetup: widget.onOpenSetup != null,
-        );
+        final sidebar = Sidebar(store: store);
         final friends = state.inFriends;
         final chats = m.Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -788,7 +859,7 @@ class ShellState extends State<Shell> {
               DialogLayer(
                 store: store,
                 onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
-                onReconnectVoice: widget.onReconnectVoice == null
+                onReconnectVoice: widget.onReopenChat == null
                     ? null
                     : () => _openSetup(reconnectVoice: true),
               ),
@@ -799,16 +870,18 @@ class ShellState extends State<Shell> {
           children: [
             _NetworkNotices(
               store: store,
+              chooseFolder: widget.onRecoveryFolder == null || _choosingFolder
+                  ? null
+                  : _chooseRecoveryFolder,
+              folderError: _folderError,
+              reopen: widget.onReopenChat == null || _choosingFolder
+                  ? null
+                  : () => _closeForSetup(widget.onReopenChat!),
               demo: widget.demo,
-              reconnectVoice: widget.onReconnectVoice != null,
+              reconnectVoice: widget.onReopenChat != null,
               fit: fit,
               height: box.maxHeight,
             ),
-            if (state.voice != null || state.voiceError != null)
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: box.maxHeight * .33),
-                child: VoiceBar(store: store),
-              ),
             // A drawer or dialog hides only what its barrier covers.
             Expanded(
               child: Semantics(
@@ -817,6 +890,15 @@ class ShellState extends State<Shell> {
                 child: workspace,
               ),
             ),
+            if (state.downloads != null ||
+                state.folderBatch != null ||
+                state.completedDownload != null)
+              DownloadProgress(store: store),
+            if (state.voice != null || state.voiceError != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: box.maxHeight * .33),
+                child: VoiceBar(store: store),
+              ),
           ],
         );
       },
@@ -862,7 +944,9 @@ class ShellState extends State<Shell> {
           if (open && !beside) ...[
             SizedBox(
               key: const ValueKey('room'),
-              height: max(0, box.maxHeight - Lalia.gap) * roomShare,
+              height:
+                  max(0, box.maxHeight - Lalia.gap) *
+                  (lineScale(context) > 1.4 ? .5 : .58),
               child: ClipRRect(
                 borderRadius: Lalia.tileCorners,
                 child: RoomPanel(store: store),
@@ -872,13 +956,21 @@ class ShellState extends State<Shell> {
           ],
           Expanded(
             key: const ValueKey('strip'),
-            flex: open && beside ? fit - 1 : 1,
             child: _strip(open && beside ? fit - 1 : fit, drawer),
           ),
           if (open && beside) ...[
             const SizedBox(width: Lalia.gap),
-            Expanded(
+            SizedBox(
               key: const ValueKey('room'),
+              // Give the picture spare width, leaving a readable column
+              // for each chat. A short window needs less room for video.
+              width: max(
+                (box.maxWidth - Lalia.gap) / fit,
+                min(
+                  box.maxHeight * 4 / 3,
+                  box.maxWidth - Lalia.gap - 360 * (fit - 1),
+                ),
+              ),
               child: ClipRRect(
                 borderRadius: Lalia.tileCorners,
                 child: RoomPanel(store: store),
@@ -886,6 +978,133 @@ class ShellState extends State<Shell> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  bool _choosingFolder = false;
+  String? _folderError;
+
+  Future<void> _chooseRecoveryFolder() async {
+    if (_choosingFolder) return;
+    setState(() {
+      _choosingFolder = true;
+      _folderError = null;
+    });
+    try {
+      final path = await desktopPaths.invokeMethod<String>('folder');
+      if (mounted && path != null) await widget.onRecoveryFolder!(path);
+    } on Exception catch (error) {
+      if (store.closed) {
+        _failedClose(error);
+      } else {
+        _folderError = error is CoreFailure
+            ? error.reason
+            : 'Couldn’t open that folder. Choose another empty folder.';
+      }
+    } finally {
+      if (mounted) setState(() => _choosingFolder = false);
+    }
+  }
+
+  Widget _historyRecovery(HistoryRecovery notice) {
+    final choosing = notice.status == RecoveryStatus.locked;
+    final space = notice.requiredBytes;
+    final reason = switch (notice.check) {
+      'permissions' => 'The saved device permissions couldn’t be verified.',
+      'index' => 'The saved message index couldn’t be verified.',
+      _ => 'The saved history doesn’t match its verification record.',
+    };
+    final detail = switch (notice.status) {
+      RecoveryStatus.locked =>
+        '$reason\n\nContinue checks the original records and rebuilds the message index. '
+            'Lalia will keep the original in a private, dated backup inside this profile folder. '
+            'If a message body is damaged, Lalia will look for a verified copy on another device.\n\n'
+            'If some records are missing, you can read recovered messages and edit drafts while sending is paused. '
+            'If Lalia can’t verify this device, the profile will stay locked.',
+      RecoveryStatus.kept =>
+        'Your original history is untouched. Reopen this profile to review the choice again.',
+      RecoveryStatus.rebuilding =>
+        'Checking saved records and rebuilding history…',
+      RecoveryStatus.full =>
+        'There isn’t enough free space. Free space and reopen this profile.',
+      RecoveryStatus.io => DiskIoFailure.message,
+      RecoveryStatus.unverified =>
+        'Lalia couldn’t verify enough of the original history to use this device safely. '
+            'Keep this folder for recovery. Sign in to a new folder to sync available messages. '
+            'Local-only Safe messages, drafts, unsent work, settings and labels may be unavailable there.',
+      RecoveryStatus.failed => switch (notice.check) {
+        'unsupported' => 'This version of Lalia can’t rebuild this profile.',
+        'access' => 'Lalia needs permission to read and write this folder.',
+        'replacement' => 'Lalia couldn’t finish replacing the damaged history.',
+        _ =>
+          'Lalia lost contact with the peer. Keep the folder and reopen it to check recovery.',
+      },
+      RecoveryStatus.restored => '',
+    };
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                notice.status == RecoveryStatus.rebuilding
+                    ? 'Rebuilding history'
+                    : 'History locked',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 16),
+              Semantics(liveRegion: true, child: Text(detail)),
+              if (space != null &&
+                  (choosing || notice.status == RecoveryStatus.full)) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Free space needed: ${byteSize(space)}',
+                  style: const TextStyle(color: Lalia.soft),
+                ),
+              ],
+              if (choosing) ...[
+                const SizedBox(height: 24),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton(
+                      autofocus: true,
+                      onPressed: () => store.decideRecovery(rebuild: false),
+                      child: const Text('Keep locked'),
+                    ),
+                    FilledButton(
+                      onPressed: () => store.decideRecovery(rebuild: true),
+                      child: const Text('Continue'),
+                    ),
+                  ],
+                ),
+              ] else if (notice.status == RecoveryStatus.rebuilding) ...[
+                const SizedBox(height: 16),
+                const LinearProgressIndicator(),
+              ] else if ((notice.status == RecoveryStatus.unverified ||
+                      notice.status == RecoveryStatus.failed) &&
+                  widget.onRecoveryFolder != null) ...[
+                if (notice.status == RecoveryStatus.failed)
+                  const Text(
+                    'Keep this folder for recovery. You can sign in to a new folder to sync available messages. Local-only work may be unavailable there.',
+                  ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: _choosingFolder ? null : _chooseRecoveryFolder,
+                  child: const Text('Choose an empty folder…'),
+                ),
+                if (_folderError case final problem?)
+                  Semantics(liveRegion: true, child: Text(problem)),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -904,12 +1123,97 @@ class ShellState extends State<Shell> {
     return store.initialNetworkChat;
   }
 
-  Widget _emptyStrip() {
+  Widget _openingStrip(PaneLayout layout, int fit) {
+    final focus = layout.panes.singleWhere((pane) => pane.chat == layout.focus);
+    final first = max(0, focus.column - fit + 1);
+    Widget item(SavedPane pane) {
+      final page = store.openingPage(pane.chat);
+      final active = pane == focus;
+      return Expanded(
+        key: ValueKey(pane.chat),
+        flex: pane.weight,
+        child: ClipRRect(
+          borderRadius: Lalia.tileCorners,
+          child: ColoredBox(
+            color: active ? Lalia.bg : Lalia.inactivePane,
+            child: page == null
+                ? const Center(
+                    child: Text(
+                      'Loading…',
+                      style: TextStyle(color: Lalia.soft),
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Flexible(
+                        flex: 0,
+                        child: Padding(
+                          padding: const EdgeInsets.all(Lalia.gap),
+                          child: Text(
+                            page.state.core.chats.single.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: active ? Lalia.accent : Lalia.textDim,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Log(
+                          store: page,
+                          chat: pane.chat,
+                          openingAtBottom: pane.anchor == null,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      );
+    }
+
+    return ExcludeFocus(
+      child: IgnorePointer(
+        child: m.Row(
+          spacing: Lalia.gap,
+          children: [
+            for (
+              var i = first;
+              i < first + fit && i <= layout.panes.last.column;
+              i++
+            )
+              Expanded(
+                child: Column(
+                  spacing: Lalia.gap,
+                  children: [
+                    for (final pane in layout.panes)
+                      if (pane.column == i && (fit > 1 || pane.selected))
+                        item(pane),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyStrip(int fit) {
+    if (store.openingLayout case final layout?) {
+      return _openingStrip(layout, fit);
+    }
     // A partial directory may gain the saved chat on a later push.
     // Recheck after layout in case the person has started choosing.
     if (_chatToRestore case final chat?) {
       SchedulerBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _chatToRestore == chat) store.dispatch(SelectChat(chat));
+        if (mounted && _chatToRestore == chat) {
+          store.dispatch(
+            state.initialPane == chat ? const RestorePanes() : SelectChat(chat),
+          );
+        }
       });
     }
     if (state.coreStopped != null || state.chats.isEmpty) {
@@ -942,8 +1246,8 @@ class ShellState extends State<Shell> {
     );
   }
 
-  /// The active space: the columns of its strip that fit, side by side
-  /// and equally wide, from where the model has scrolled it to.
+  /// The active space: the columns of its strip that fit, starting
+  /// where the model has scrolled it to.
   Widget _strip(int fit, bool drawer) => LayoutBuilder(
     builder: (context, box) {
       // This frame's own measurement: after a resize the model hears of
@@ -971,8 +1275,33 @@ class ShellState extends State<Shell> {
           if (mounted) store.dispatch(ViewportChanged(fit: fit, lines: lines));
         });
       }
-      if (state.activeItem == null) return _emptyStrip();
+      if (state.activeItem == null) return _emptyStrip(fit);
       final columns = state.columnsFor(fit);
+      final space = state.activeSpace;
+      final first = space.columns.indexOf(columns.first);
+      final after = first + columns.length;
+      final peekWidth = 24 * iconScale(context);
+      final edge = peekWidth + Lalia.gap;
+      final edges = fit > 1 && box.maxWidth >= 300 * columns.length + 2 * edge;
+      final left = edges && first > 0;
+      final right = edges && after < space.columns.length;
+      final width = space.column!.width;
+      final solo = fit > 1 && space.columns.length == 1;
+      final inset = !solo
+          ? 0.0
+          : switch (width) {
+              ColumnWidth.automatic => max(
+                0.0,
+                (box.maxWidth - 1120 * max(1.0, scale)) / 2,
+              ),
+              ColumnWidth.half => box.maxWidth / 4,
+              ColumnWidth.wide => box.maxWidth / 6,
+              ColumnWidth.full => 0.0,
+            };
+      final padding = EdgeInsets.only(
+        left: left ? edge : inset,
+        right: right ? edge : inset,
+      );
       // Fold only on resize, never as a draft grows. Shrinking the
       // strip scales all the weighted shares by the same factor. Limit
       // that shrinkage by the smallest pane in any visible column.
@@ -1019,22 +1348,79 @@ class ShellState extends State<Shell> {
           children: [
             Expanded(
               child: LayoutBuilder(
-                builder: (context, extent) =>
-                    _panes(columns, extent, fit, drawer, scale, lines),
+                builder: (context, extent) {
+                  final panes = extent.deflate(padding);
+                  final glide = columns.length == 1
+                      ? 64.0
+                      : (panes.maxWidth + Lalia.gap) / columns.length;
+                  // Keep taking wheel events over the whole viewport even
+                  // while the next panes are gliding under the pointer.
+                  return Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerSignal: _onStripSignal,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Padding(
+                          padding: padding,
+                          child: ClipRect(
+                            child: TweenAnimationBuilder<double>(
+                              duration:
+                                  MediaQuery.disableAnimationsOf(context) ||
+                                      fit == 1
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 170),
+                              curve: Curves.easeOutCubic,
+                              tween: Tween(end: first.toDouble()),
+                              builder: (context, position, child) =>
+                                  Transform.translate(
+                                    offset: Offset(
+                                      (first - position).clamp(-1.0, 1.0) *
+                                          glide,
+                                      0,
+                                    ),
+                                    child: child,
+                                  ),
+                              child: _panes(
+                                columns,
+                                panes,
+                                fit,
+                                drawer,
+                                scale,
+                                lines,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (left)
+                          _peek(
+                            space.columns[first - 1],
+                            peekWidth,
+                            left: true,
+                          ),
+                        if (right)
+                          _peek(space.columns[after], peekWidth, left: false),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
             if (composing)
-              MetaData(
-                metaData: (fileChat: chat),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxInput),
-                  child: ComposerBar(
-                    key: ValueKey(chat),
-                    store: store,
-                    chat: chat,
-                    passOn: widget.passOn,
-                    controller: controller(chat),
-                    focusNode: focusNode(chat),
+              Padding(
+                padding: padding,
+                child: MetaData(
+                  metaData: (fileChat: chat),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxInput),
+                    child: ComposerBar(
+                      key: ValueKey(chat),
+                      store: store,
+                      chat: chat,
+                      passOn: widget.passOn,
+                      controller: controller(chat),
+                      focusNode: focusNode(chat),
+                    ),
                   ),
                 ),
               ),
@@ -1043,6 +1429,37 @@ class ShellState extends State<Shell> {
       );
     },
   );
+
+  /// Show a sliver of the neighbour's chrome, not a mounted transcript:
+  /// a peek must never read a message or connect another editor.
+  Widget _peek(Col column, double width, {required bool left}) {
+    final id = column.item.chat;
+    return Positioned(
+      left: left ? 0 : null,
+      right: left ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: width,
+      child: Material(
+        color: Lalia.inactivePane,
+        borderRadius: Lalia.tileCorners,
+        child: Pressable(
+          identifier: ident('peek', id),
+          label: state.labelName(id),
+          tooltip: true,
+          radius: Lalia.radius,
+          onTap: () => store.dispatch(FocusItem(id)),
+          child: Center(
+            child: Glyph(
+              left ? Icons.chevron_left : Icons.chevron_right,
+              size: 18,
+              color: Lalia.soft,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   // All panes stay siblings so moving one keeps its log and note editor.
   Widget _panes(
@@ -1053,39 +1470,43 @@ class ShellState extends State<Shell> {
     double scale,
     int lines,
   ) {
-    final width =
-        (box.maxWidth - (columns.length - 1) * Lalia.gap) / columns.length;
-    double left(int j) => j * (width + Lalia.gap);
+    final available = box.maxWidth - (columns.length - 1) * Lalia.gap;
+    final focused = state.activeSpace.column;
+    final wide = columns.length == 2 && focused?.width == ColumnWidth.wide;
+    final neighbour = min(available / 2, max(320.0, available / 3));
+    double width(int j) => !wide
+        ? available / columns.length
+        : columns[j] == focused
+        ? available - neighbour
+        : neighbour;
+    double left(int j) => j * (width(0) + Lalia.gap);
     final unit = box.maxHeight / (lines + itemChromeLines);
-    return Listener(
-      onPointerSignal: _onStripSignal,
-      child: Stack(
-        children: [
+    return Stack(
+      children: [
+        for (final (j, column) in columns.indexed)
+          ..._column(
+            column,
+            fit == 1 ? null : state.heights(column, lines),
+            Rect.fromLTWH(left(j), 0, width(j), box.maxHeight),
+            unit,
+            scale,
+            fit > 1,
+            drawer,
+          ),
+        // N02: a column dragged by a header and dropped on another's
+        // lower edge is stacked under it.  Until one is held over it
+        // the edge is empty, and what is under it takes the pointer.
+        if (fit > 1)
           for (final (j, column) in columns.indexed)
-            ..._column(
-              column,
-              fit == 1 ? null : state.heights(column, lines),
-              Rect.fromLTWH(left(j), 0, width, box.maxHeight),
-              unit,
-              scale,
-              fit > 1,
-              drawer,
+            Positioned(
+              key: ValueKey(ident('stack-under', column.items.last.chat)),
+              left: left(j),
+              width: width(j),
+              bottom: 0,
+              height: stackEdge,
+              child: _lowerEdge(column),
             ),
-          // N02: a column dragged by a header and dropped on another's
-          // lower edge is stacked under it.  Until one is held over it
-          // the edge is empty, and what is under it takes the pointer.
-          if (fit > 1)
-            for (final (j, column) in columns.indexed)
-              Positioned(
-                key: ValueKey(ident('stack-under', column.items.last.chat)),
-                left: left(j),
-                width: width,
-                bottom: 0,
-                height: stackEdge,
-                child: _lowerEdge(column),
-              ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -1162,6 +1583,7 @@ class ShellState extends State<Shell> {
               return true;
             },
             focusNode: focusNode(item.chat),
+            searchFocus: _searchFocus,
             showMenu: drawer,
             arrange: arrange,
             folded: heights == null && column.items.length > 1,

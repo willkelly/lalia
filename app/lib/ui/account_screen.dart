@@ -344,7 +344,7 @@ class _AccountScreenState extends State<AccountScreen> {
               spacing: Lalia.gap,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Text(
+                Text(
                   'SIMULATE',
                   style: TextStyle(
                     fontFeatures: Lalia.privateFonts ? Lalia.capitals : null,

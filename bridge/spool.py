@@ -1,8 +1,7 @@
 """Private, single-guild collector state. Only REST pages move the cursor.
 
-Send pending() as one backfill page. Pass its original rows to ack() only
-after the receiver accepts them. An uncertain delivery is replayed with
-the same source IDs; the receiver must also upsert by those IDs.
+Stage signed claims before sending. An uncertain delivery is replayed
+with the same manifest, salts and exact surviving parts.
 Acknowledging replaces the payload with timestamps and hashes, or a
 tombstone. A subsequent partial edit may need a fresh REST fetch.
 """
@@ -19,9 +18,9 @@ import sqlite3
 import stat
 
 if __package__:
-    from .channels import discord_id as _id, valid_title
+    from .channels import discord_id as _id, valid_title, webhook_echo
 else:
-    from channels import discord_id as _id, valid_title
+    from channels import discord_id as _id, valid_title, webhook_echo
 
 
 # Leave space for a backfill envelope and line terminator on stdin.
@@ -197,9 +196,10 @@ def _normalize(key, raw, previous, pending):
 class _Pending(dict):
     """Keep the local delivery token out of the JSON record."""
 
-    def __init__(self, sequence, payload):
+    def __init__(self, sequence, payload, backlog=False):
         super().__init__(json.loads(payload))
         self.sequence = sequence
+        self.backlog = backlog
 
 
 class _PendingTitle(_Pending):
@@ -268,6 +268,8 @@ class Spool:
         self._guild = _id(guild)
         self._title_channels = frozenset(_id(channel) for channel in title_channels)
         self._prefer_title = False
+        self._prefer_backlog = False
+        self._application = None
         path, directory_info, file_info = _private_database(directory)
         db = self._db = sqlite3.connect(path)
         try:
@@ -276,7 +278,9 @@ class Spool:
             if mode != "delete":
                 raise sqlite3.OperationalError("Cannot enable spool rollback journal")
             db.execute("PRAGMA synchronous = EXTRA")
-            db.execute("PRAGMA secure_delete = ON")
+            if (db.execute("PRAGMA synchronous").fetchone() != (3,)
+                    or db.execute("PRAGMA secure_delete = ON").fetchone() != (1,)):
+                raise sqlite3.OperationalError("Cannot enable durable spool erasure")
             db.create_function("compact", 1, _compact)
             with _transaction(db):
                 db.execute("CREATE TABLE IF NOT EXISTS binding (guild TEXT NOT NULL)")
@@ -300,6 +304,11 @@ class Spool:
                 db.execute("""
                     CREATE TABLE IF NOT EXISTS cursors (
                         channel TEXT PRIMARY KEY, last_id TEXT NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS backfill (
+                        channel TEXT PRIMARY KEY, before_id TEXT NOT NULL
                     )
                 """)
                 db.execute("""
@@ -327,6 +336,50 @@ class Spool:
                             payload = CASE WHEN pending THEN payload ELSE compact(payload) END
                     """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS claim (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL,
+                        title INTEGER NOT NULL, manifest BLOB NOT NULL,
+                        held INTEGER NOT NULL DEFAULT 0
+                    )
+                """)
+                db.execute("CREATE INDEX IF NOT EXISTS ingress ON claim(held, id)")
+                # Title and message sequences are separate positive spaces.
+                # Negative tokens name titles; only messages can be erased.
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS claim_slot (
+                        claim INTEGER NOT NULL, slot INTEGER NOT NULL, token INTEGER UNIQUE NOT NULL,
+                        message TEXT, part BLOB, PRIMARY KEY(claim, slot)
+                    )
+                """)
+                # 0 for foreground, 1 for backfill, NULL once held. Keep
+                # the entire retained export out of the ready-page scans.
+                if "queue" not in {col[1] for col in db.execute("PRAGMA table_info(messages)")}:
+                    db.execute("ALTER TABLE messages ADD COLUMN queue INTEGER DEFAULT 0")
+                    db.execute("""
+                        UPDATE messages SET queue = NULL WHERE pending = 1
+                        AND sequence IN (SELECT s.token FROM claim_slot AS s
+                                         JOIN claim AS c ON s.claim = c.id WHERE c.held = 1)
+                    """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS ready_channel ON messages(queue, sequence)
+                    WHERE pending = 1 AND queue IS NOT NULL
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS ready_page ON messages(queue, channel, sequence)
+                    WHERE pending = 1 AND queue IS NOT NULL
+                """)
+                # Wait only for local suppression during ingestion; during
+                # confirmation the delete must have its own stored receipt.
+                db.execute("""
+                    CREATE TEMP VIEW blocked AS
+                    SELECT s.claim FROM claim_slot AS s JOIN claim AS c ON c.id = s.claim
+                    JOIN messages AS m ON m.channel = c.channel AND m.message = s.message
+                    WHERE s.part IS NULL AND m.pending = 1 AND (c.held OR NOT EXISTS (
+                        SELECT 1 FROM claim_slot AS d JOIN claim AS t ON d.claim = t.id
+                        WHERE d.token = m.sequence AND t.held
+                    ))
+                """)
+                db.execute("""
                     CREATE INDEX IF NOT EXISTS outbox ON messages(sequence)
                     WHERE pending = 1
                 """)
@@ -342,6 +395,10 @@ class Spool:
             db.close()
             raise
 
+    def identify(self, application: str):
+        """Bind this collector's authenticated Gateway application."""
+        self._application = _id(application)
+
     def cursor(self, channel: str) -> str:
         row = self._db.execute(
             "SELECT last_id FROM cursors WHERE channel = ?", (_id(channel),)
@@ -351,6 +408,13 @@ class Spool:
     def watermark(self) -> int:
         """All subsequent inserts and revisions get strictly higher sequences."""
         return self._db.execute("SELECT coalesce(max(sequence), 0) FROM messages").fetchone()[0]
+
+    def before(self, channel: str) -> str | None:
+        """None starts at the newest page. Zero means the walk finished."""
+        row = self._db.execute(
+            "SELECT before_id FROM backfill WHERE channel = ?", (_id(channel),)
+        ).fetchone()
+        return _bound(row[0]) if row else None
 
     def sweep_high(self, channel: str) -> int:
         """Inclusive upper bound of the next descending reconciliation batch."""
@@ -380,12 +444,15 @@ class Spool:
                 break
         return rows
 
-    def _store(self, channel, message_id, raw, through=None):
+    def _store(self, channel, message_id, raw, through=None, *, backlog=False):
         key = {"guild_id": self._guild, "channel_id": channel, "message_id": message_id}
         if raw is not None:
             if (_id(raw.get("guild_id", self._guild)) != self._guild
                     or _id(raw.get("channel_id", channel)) != channel):
                 raise ValueError("Message belongs to another source")
+            if webhook_echo(raw, self._application):
+                # Skip the payload, not its position in the REST page.
+                return True
         payload, pending, sequence = self._db.execute(
             "SELECT payload, pending, sequence FROM messages WHERE channel = ? AND message = ?",
             (channel, message_id),
@@ -419,26 +486,51 @@ class Spool:
             if len(payload) + 2 > _PAGE_BYTES:
                 raise ValueError("Message exceeds delivery page size")
             # REPLACE allocates a fresh sequence even for an A -> B -> A edit.
+            if row["deleted"]:
+                self._db.execute("""
+                    UPDATE claim_slot SET part = NULL WHERE message = ?
+                    AND claim IN (SELECT id FROM claim WHERE channel = ?)
+                """, (message_id, channel))
             self._db.execute("""
-                INSERT OR REPLACE INTO messages(channel, message, payload, deleted)
-                VALUES (?, ?, ?, ?)
-            """, (channel, message_id, payload, row["deleted"]))
+                INSERT OR REPLACE INTO messages(channel, message, payload, deleted, queue)
+                VALUES (?, ?, ?, ?, ?)
+            """, (channel, message_id, payload, row["deleted"], backlog))
         return True
 
     def catch_up(self, channel: str, messages: list[dict], advance: bool = True,
                  through: int | None = None):
         """Commit a REST page. Only contiguous forward pages move the cursor."""
+        with _transaction(self._db):
+            self._page(channel, messages, through, advance)
+
+    def _page(self, channel, messages, through, advance, *, backlog=False):
         _id(channel)
         page = sorted(_array(messages), key=lambda m: int(_id(_object(m).get("id"))))
+        for msg in page:
+            if not self._store(channel, msg["id"], msg, through, backlog=backlog):
+                raise ValueError("Incomplete REST message")
+        if advance and page and int(page[-1]["id"]) > int(self.cursor(channel)):
+            self._db.execute(
+                "INSERT OR REPLACE INTO cursors VALUES (?, ?)",
+                (channel, page[-1]["id"]),
+            )
+        return page
+
+    def older(self, channel: str, before: str | None, messages: list[dict], through: int):
+        """A partial write must never skip rows on the next descending GET."""
         with _transaction(self._db):
-            for msg in page:
-                if not self._store(channel, msg["id"], msg, through):
-                    raise ValueError("Incomplete REST message")
-            if advance and page and int(page[-1]["id"]) > int(self.cursor(channel)):
-                self._db.execute(
-                    "INSERT OR REPLACE INTO cursors VALUES (?, ?)",
-                    (channel, page[-1]["id"]),
-                )
+            if self.before(channel) != before or before == "0":
+                raise ValueError("Stale Discord backfill")
+            page = self._page(channel, messages, through, before is None, backlog=True)
+            if before is None and not page:
+                return False
+            if before is not None and page and int(page[-1]["id"]) >= int(before):
+                raise ValueError("Invalid Discord backfill range")
+            self._db.execute(
+                "INSERT OR REPLACE INTO backfill VALUES (?, ?)",
+                (channel, page[0]["id"] if page else "0"),
+            )
+            return bool(page)
 
     def ingest(self, channel: str, message: dict, through: int | None = None) -> bool:
         """Return False if the caller must REST-fill this gateway message."""
@@ -508,72 +600,209 @@ class Spool:
             """, (channel, observed_ms, payload))
             return True
 
-    def _pending_title(self):
+    def _pending_title(self, unsigned):
         if self._title_channels:
             for seq, channel, payload in self._db.execute("""
                 SELECT sequence, channel, payload FROM channel_titles
-                WHERE pending = ? ORDER BY sequence
-            """, (_TitleState.QUEUED,)):
+                WHERE pending = ? AND (NOT ? OR NOT EXISTS
+                    (SELECT 1 FROM claim_slot WHERE token = -sequence))
+                ORDER BY sequence
+            """, (_TitleState.QUEUED, unsigned)):
                 # A restart can narrow the configured scope.
                 if channel in self._title_channels:
                     return [_PendingTitle(seq, payload)]
         return []
 
-    def pending(self) -> list[dict]:
+    def _messages(self, unsigned):
+        if unsigned:
+            for backlog in (self._prefer_backlog, not self._prefer_backlog):
+                page = self._db.execute("""
+                    SELECT sequence, payload, queue FROM messages
+                    WHERE pending = 1 AND queue = ?
+                    AND NOT EXISTS (SELECT 1 FROM claim_slot WHERE token = sequence)
+                    AND channel = (
+                        SELECT channel FROM messages WHERE pending = 1 AND queue = ?
+                        AND NOT EXISTS (SELECT 1 FROM claim_slot WHERE token = sequence)
+                        ORDER BY sequence LIMIT 1
+                    ) ORDER BY sequence LIMIT ?
+                """, (backlog, backlog, _PER_CHANNEL))
+                if first := page.fetchone():
+                    yield first
+                    yield from page
+                    return
+            return
+        yield from self._db.execute("""
+            SELECT sequence, payload, queue FROM messages
+            WHERE pending = 1 AND channel = (
+                SELECT channel FROM messages WHERE pending = 1 ORDER BY sequence LIMIT 1
+            ) ORDER BY length(message), message LIMIT ?
+        """, (_PER_CHANNEL,))
+
+    def pending(self, *, unsigned=False) -> list[dict]:
         """Alternate message pages and standalone titles while both are pending."""
-        if self._prefer_title and (title := self._pending_title()):
+        if self._prefer_title and (title := self._pending_title(unsigned)):
             return title
         rows = []
         remaining = _PAGE_BYTES
-        for seq, payload in self._db.execute("""
-            SELECT sequence, payload FROM messages
-            WHERE pending = 1 AND channel = (
-                SELECT channel FROM messages WHERE pending = 1 ORDER BY sequence LIMIT 1
-            )
-            ORDER BY length(message), message LIMIT ?
-        """, (_PER_CHANNEL,)):
+        for seq, payload, backlog in self._messages(unsigned):
             # json.dumps defaults to ASCII. Two bytes per record pay for the
             # array delimiters and comma-space separators, or a newline.
             remaining -= len(payload) + 2
             if remaining < 0:
                 break
-            rows.append(_Pending(seq, payload))
-        return rows if rows or self._prefer_title else self._pending_title()
+            rows.append(_Pending(seq, payload, backlog))
+        rows.sort(key=lambda row: int(row["message_id"]))
+        return rows if rows or self._prefer_title else self._pending_title(unsigned)
 
-    def _finish_title(self, row, state: _TitleState):
+    def _tokens(self, rows, title):
+        if not all(isinstance(row, _Pending) for row in _array(rows)):
+            raise ValueError("Expected original pending rows")
+        if title and len(rows) != 1:
+            raise ValueError("Expected a standalone title")
+        table = "channel_titles" if title else "messages"
+        for row in rows:
+            token = -row.sequence if title else row.sequence
+            if self._db.execute(f"""
+                SELECT 1 FROM {table} WHERE sequence = ? AND payload = ? AND pending = 1
+                AND NOT EXISTS (SELECT 1 FROM claim_slot WHERE token = ?)
+            """, (row.sequence, json.dumps(row), token)).fetchone():
+                yield token
+
+    def stage(self, rows, manifest, parts):
+        """Never save a stale signer result after a concurrent deletion."""
+        title = any(isinstance(row, _PendingTitle) for row in rows)
+        channel = rows[0]["channel_id"]
         with _transaction(self._db):
-            result = self._db.execute("""
-                UPDATE channel_titles SET pending = ?
-                WHERE sequence = ? AND payload = ? AND pending = ?
-            """, (state, row.sequence, json.dumps(row), _TitleState.QUEUED))
-        self._prefer_title = False
-        return result.rowcount
+            tokens = list(self._tokens(rows, title))
+            if len(tokens) != len(rows):
+                return None
+            claim = self._db.execute(
+                "INSERT INTO claim(channel, title, manifest) VALUES (?, ?, ?)",
+                (channel, title, bytes.fromhex(manifest)),
+            ).lastrowid
+            self._db.executemany("""
+                INSERT INTO claim_slot(claim, slot, token, message, part) VALUES (?, ?, ?, ?, ?)
+            """, ((claim, slot, tokens[slot],
+                   row.get("message_id") if part is not None else None,
+                   bytes.fromhex(part) if part is not None else None)
+                   for slot, (row, part) in enumerate(zip(rows, parts, strict=True))))
+        if not title:
+            self._prefer_backlog = not rows[0].backlog
+        self._prefer_title = not title and bool(self._title_channels)
+        return claim
+
+    def claims(self, limit, *, held=False):
+        """Redacted pages follow their deletes in each custody pass."""
+        result = []
+        for claim, channel, title in self._db.execute("""
+            SELECT id, channel, title FROM claim WHERE held = ?
+            AND NOT EXISTS (SELECT 1 FROM blocked WHERE blocked.claim = claim.id)
+            ORDER BY id
+        """, (held,)):
+            if not title or channel in self._title_channels:
+                result.append(claim)
+                if len(result) == limit:
+                    break
+        return result
+
+    def hold(self, claim):
+        """Only defer resubmission. Keep every byte and original token."""
+        with _transaction(self._db):
+            self._db.execute("UPDATE claim SET held = 1 WHERE id = ?", (claim,))
+            self._db.execute("""
+                UPDATE messages SET queue = NULL
+                WHERE sequence IN (SELECT token FROM claim_slot WHERE claim = ?)
+            """, (claim,))
+
+    def waiting(self):
+        return self._db.execute("SELECT count(*) FROM claim WHERE held = 1").fetchone()[0]
+
+    def signed(self, claim, *, prepare=False):
+        if not prepare and self._db.execute(
+                "SELECT 1 FROM blocked WHERE claim = ?", (claim,)).fetchone():
+            return None
+        manifest, = self._db.execute("SELECT manifest FROM claim WHERE id = ?", (claim,)).fetchone()
+        parts = []
+        for part, in self._db.execute("""
+            SELECT CASE WHEN NOT ? THEN part END FROM claim_slot
+            WHERE claim = ? ORDER BY slot
+        """, (prepare, claim)):
+            parts.append(part.hex() if part is not None else None)
+        return {"manifest": manifest.hex(), "parts": parts}
+
+    def is_title(self, claim):
+        return self._db.execute("SELECT title FROM claim WHERE id = ?", (claim,)).fetchone() == (1,)
+
+    def _remove(self, claim):
+        self._db.execute("DELETE FROM claim_slot WHERE claim = ?", (claim,))
+        self._db.execute("DELETE FROM claim WHERE id = ?", (claim,))
+
+    def unstage(self, claim):
+        """Only for pre-admission size refusal. Superseded rows stay superseded."""
+        with _transaction(self._db):
+            count, = self._db.execute("""
+                SELECT count(*) FROM claim_slot AS s JOIN claim AS c ON c.id = s.claim
+                WHERE s.claim = ? AND c.held = 0
+            """, (claim,)).fetchone()
+            if count < 2:
+                raise ValueError("Expected an unheld multi-record claim")
+            rows = [_Pending(seq, payload) for seq, payload in self._db.execute("""
+                SELECT sequence, payload FROM messages JOIN claim_slot ON sequence = token
+                WHERE claim = ? AND pending = 1 ORDER BY slot
+            """, (claim,))]
+            self._remove(claim)
+            return rows if len(rows) == count else []
+
+    def finish(self, claim, result):
+        """Match the immutable original tokens, even after replacement."""
+        with _transaction(self._db):
+            tokens = [token for token, in self._db.execute(
+                "SELECT token FROM claim_slot WHERE claim = ?", (claim,))]
+            self._settle(tokens, result)
+            self._remove(claim)
+
+    def _settle(self, tokens, result):
+        if not tokens or result not in (b"stored", b"future_title"):
+            raise ValueError("Invalid claim receipt")
+        if len(tokens) == 1 and tokens[0] < 0:
+            state = _TitleState.QUARANTINED if result == b"future_title" else _TitleState.STORED
+            updated = self._db.execute("""
+                UPDATE channel_titles SET pending = ? WHERE pending = 1 AND sequence = ?
+            """, (state, -tokens[0]))
+            if state == _TitleState.QUARANTINED and updated.rowcount:
+                _warn_title()
+        elif result == b"stored" and min(tokens) > 0:
+            self._db.executemany("""
+                UPDATE messages SET pending = 0, payload = compact(payload)
+                WHERE pending = 1 AND sequence = ?
+            """, ((token,) for token in tokens))
+        else:
+            raise ValueError("Expected one standalone title")
 
     def refuse_future_title(self, rows: list[dict]) -> bool:
         """Handle only a standalone title, even if superseded during delivery."""
         if len(rows) != 1 or not isinstance(rows[0], _PendingTitle):
             return False
-        if self._finish_title(rows[0], _TitleState.QUARANTINED):
-            logging.getLogger(__name__).warning(
-                "Quarantined a future Discord channel title; check collector and writer clocks. "
-                "Message sync continues.")
+        self._ack(rows, b"future_title")
         return True
 
     def ack(self, rows: list[dict]):
         """A retry or a stale acknowledgment cannot clear a later revision."""
-        if not all(isinstance(row, _Pending) for row in _array(rows)):
-            raise ValueError("Expected original pending rows")
-        if any(isinstance(row, _PendingTitle) for row in rows):
-            if len(rows) != 1:
-                raise ValueError("Expected a standalone title")
-            self._finish_title(rows[0], _TitleState.STORED)
-            return
+        self._ack(rows, b"stored")
+
+    def _ack(self, rows, result):
+        title = any(isinstance(row, _PendingTitle) for row in rows)
         with _transaction(self._db):
-            self._db.executemany("""
-                UPDATE messages SET pending = 0, payload = compact(payload)
-                WHERE sequence = ? AND payload = ? AND pending = 1
-            """, ((row.sequence, json.dumps(row)) for row in rows))
-        self._prefer_title = bool(self._title_channels)
+            tokens = list(self._tokens(rows, title))
+            if tokens:
+                self._settle(tokens, result)
+        self._prefer_title = not title and bool(self._title_channels)
 
     def close(self):
         self._db.close()
+
+
+def _warn_title():
+    logging.getLogger(__name__).warning(
+        "Quarantined a future Discord channel title; check collector and writer clocks. "
+        "Message sync continues.")

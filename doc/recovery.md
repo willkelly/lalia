@@ -7,9 +7,9 @@ errors.
 
 ## Sign up and check a network account
 
-Stop the peer and use a private terminal. Every new account requires a
-fresh code before `create` or `request`. Pairing an additional device
-does not create another account or change its code.
+Every new account requires a fresh code. Signing in on another device
+does not create another account or change its code. The desktop generates
+the code locally. To generate one separately, use a private terminal:
 
 ```sh
 lalia-peer DIR network recovery-code
@@ -27,31 +27,21 @@ before proceeding. A failure exits nonzero with a diagnostic on stderr.
 
 ### New account
 
-For example, in Bash, a founder can read the code with echo disabled:
+Follow [Register](first-network.md#start-a-network). The peer checks the
+signed service receipt and pins both recovery public keys and the
+encrypted initial history key in the first signed account revision.
+Before publishing, it opens the wrap and compares the exact history
+key bytes. A second login authorizes membership.
 
-```bash
-read -rs -p 'Recovery code: ' code; echo
-printf '%s\n' "$code" | lalia-peer DIR network create IP:PORT --name Alice > pin.json
-unset code
-```
-
-An invited member uses their own code and the founder's network pin:
-
-```bash
-read -rs -p 'Recovery code: ' code; echo
-printf '%s\n' "$code" | lalia-peer DIR network request IP:PORT pin.json --name Bob > request.json
-unset code
-```
-
-Both commands validate the code before creating profile files. They pin
-the recovery public keys and encrypted initial history key in the first
-signed account revision. Before publishing, the peer opens the wrap and
-compares the exact history key bytes. Exchange the public JSON files and
-complete `invite` and `join` [as usual](../README.md#start-a-network).
+**Copy recovery code** puts the secret on the system clipboard. Clear
+clipboard history separately. Saving, discarding or successfully using
+a code clears a matching current copy where possible. If you lost the
+code during registration, **Choose an empty folder…** starts separate
+setup and preserves the unfinished registration.
 
 Save the **account fingerprint** after creating or joining the network.
 This is public and safe to share. Never share your recovery code.
-You can find the fingerprint again under **Devices** or as
+You can find the fingerprint again as
 `account_fingerprint` in `network devices`. This public identifier stays
 the same across devices, root rotations and recoveries. It is `L-` plus
 six groups of four lowercase hexadecimal digits separated by hyphens:
@@ -83,8 +73,8 @@ root-only history backups cannot authorize replacement.
 
 ### Check the saved code
 
-Check after `create` or `join`, and **after every
-`revoke-device`**. Revocation wraps the new history key using the public
+Check after joining and **after every device removal**. Revocation
+wraps the new history key using the public
 recipient alone. Checking with the printed code confirms that you can
 open the new wrap as well as all previous ones.
 
@@ -97,11 +87,15 @@ unset code
 `check-recovery` uses the active device's account and the signed proofs
 in its local profile. It checks both recovery public keys and opens every
 certified generation without the account root or local history secrets.
-A paired device can run it once it has the updated directory.
+Any active device can run it once it has the updated directory.
 `check-recovery` is silent on success. The check
 does not install keys, restore messages or certify a replacement device.
 
 ### Unlock earlier messages
+
+An unreadable device key is different from missing earlier messages.
+Check file permissions and reopen the profile, or **Choose an empty
+folder…** in Network setup and sign in again.
 
 After signing in, if no sibling can supply the keys, close chat and
 choose **Unlock earlier messages** in profile setup. Enter the offline
@@ -113,7 +107,7 @@ unlock-history` with the code on stdin as above.
   local pins. Open every certified generation before saving any. A wrong
   code, missing wrap or incompatible update leaves the keys untouched.
 * **Checking → saving:** checkpoint the controls and use the same
-  per-generation files as pairing. Never replace an existing key.
+  per-generation files as sign-in. Never replace an existing key.
   After an interruption, re-enter the code. Verify existing keys and
   fill in missing ones; report success only after all are durable.
 * **Unlocked:** earlier encrypted copies can now be read when available.
@@ -122,24 +116,38 @@ unlock-history` with the code on stdin as above.
 
 ### Remove a lost paired device
 
-Sync the device holding the current account root first. Choose **Devices
-& recovery…** in the sidebar, close chat, then open **Devices** in
-profile setup. Compare the full endpoint IDs with
-**This device** on the installations you still have. The device ID also
-identifies the initiator in a replacement alert. Only remove a device
-you can identify. If you lost the device holding the current account
-root, use account recovery instead. You can revoke an old signup device
-that you chose to keep during a previous recovery. The **Signup device**
-label identifies the original installation, even after the root moves.
+Choose **Manage devices**, sign in at `auth.wilk.dev` and compare
+fingerprints with the devices you have. Only remove a device you can
+identify. If the missing device could hold your account signing key,
+also [replace your account key with your recovery code](#recover-after-device-loss).
 
 Confirm the selected device, then check the saved recovery code again
 and open chat to share the change. If the directory changed during review,
 review the list again. Informed peers stop sharing new keys and accepting
 new posts from the retired device. Its existing copies remain, and posts
 from it that this profile had not received may be lost. Revocation is
-permanent. To use that device again, pair a new profile.
+permanent. To use that device again, sign in from a new folder.
 
 ## Recover after device loss
+
+After removing a device in **Manage devices**, sign in on a new device
+if necessary. Open chat to sync the removal. If Lalia says **Replace
+your account key with your recovery code**, choose **Settings → Devices &
+recovery → Open account setup → Replace account key** on an active device.
+Check the fingerprint and
+every listed device. All will keep access, including to earlier messages.
+If another is missing, remove it first and sync again.
+
+Save the new code separately, then enter both codes in Lalia. Connect to
+the internet so the service can confirm the signed change. Neither code
+leaves this device. This replaces the account signing key and recovery
+code, opens earlier history keys and creates a fresh history key. It does
+not add a device. If interrupted, keep both codes and revisit **Replace
+account key**. Choose **Finish saving key** if offered. If another device
+made a change first, open chat to sync and use the code saved on the
+device that completed the change. Verify it with **Check recovery code**.
+
+### Older profiles without a service removal
 
 You need an account with a code issued at sign-up, its current code and a
 member with an up-to-date directory. Pick a helper who also has as much

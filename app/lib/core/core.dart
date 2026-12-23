@@ -20,6 +20,33 @@ class EarlierTrial extends CoreFailure {
   const EarlierTrial() : super(message);
 }
 
+class DiskFull extends CoreFailure {
+  static const message =
+      "Your disk is full. Lalia can't save new messages until space is freed.";
+  const DiskFull() : super(message);
+}
+
+class DiskIoFailure extends CoreFailure {
+  static const message =
+      "Lalia couldn't read or write part of your history on the disk. The disk may be failing. Copy this profile to another disk before trying again.";
+  const DiskIoFailure() : super(message);
+}
+
+// Display-only panes can precede a startup refusal. A lost reply after
+// a write must never be interpreted as safe to repeat.
+void checkProfileExit(int status) {
+  switch (status) {
+    case 4:
+      throw const ProfileBusy();
+    case 5:
+      throw const EarlierTrial();
+    case 6:
+      throw const DiskFull();
+    case 7:
+      throw const DiskIoFailure();
+  }
+}
+
 abstract interface class Core {
   /// Every snapshot the core emits, in order.
   Stream<Snapshot> get snapshots;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show SemanticsAction;
@@ -763,12 +764,12 @@ void main() {
       expect(store.state.hasFolders('@${'f' * 64}'), isFalse);
       store.dispatch(ShowFolders.header(_other, choose: true));
       expect(store.state.dialog, isNull);
-      await click(tester, await headerAction(tester, _studio, 'folders'));
+      await chooseAttachment(tester, _studio, 'Share folder…');
       await tester.pumpAndSettle();
       final scope = find.textContaining(
         'everyone in this network, not just this channel',
       );
-      expect(scope, findsOneWidget);
+      expect(scope, findsNothing);
       await tester.enterText(_path('folder-source-path'), '/local/Books');
       await tester.pumpAndSettle();
       await clickButton(tester, 'folder-source-save');
@@ -793,7 +794,7 @@ void main() {
       expect(core.actions, hasLength(1));
       expect(_dialog(store).panel, FolderPanel.home);
       await tester.pumpAndSettle();
-      expect(scope, findsOneWidget);
+      expect(scope, findsNothing);
     },
   );
 
@@ -809,7 +810,7 @@ void main() {
       core.push();
       await tester.pumpAndSettle();
       await tester.enterText(composer(_chat), 'draft');
-      await click(tester, await headerAction(tester, _chat, 'folders'));
+      await chooseAttachment(tester, _chat, 'Share folder…');
       await tester.pumpAndSettle();
       expect(_dialog(store).panel, FolderPanel.choose);
       expect(byId('folder-source-path'), findsOneWidget);
@@ -818,7 +819,7 @@ void main() {
       core.push(shares: [_mine]);
       await tester.pumpAndSettle();
       expect(store.state.conv(_chat).draft, 'draft');
-      await click(tester, await headerAction(tester, _chat, 'folders'));
+      await chooseAttachment(tester, _chat, 'Shared folders…');
       await tester.pumpAndSettle();
       expect(_dialog(store).panel, FolderPanel.home);
       expect(find.text('Stop sharing…'), findsOneWidget);
@@ -833,22 +834,19 @@ void main() {
       final store = await pumpApp(tester, core: core);
       core.push();
       await tester.pumpAndSettle();
-      await clickButton(tester, 'attach:$_chat');
-      expect(byId('library-open'), findsOneWidget);
-      await clickButton(tester, 'folders-attach');
+      String? choice;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('lalia/path'),
         (call) async {
           expect(call.method, 'folder');
-          return '/local/Selected';
+          return choice;
         },
       );
-      await _press(tester, 'Browse folders…');
-      expect(find.textContaining('/local/Selected'), findsWidgets);
-      await tester.enterText(_path('folder-source-path'), '/local/Photos');
-      await tester.pumpAndSettle();
+      await chooseAttachment(tester, _chat, 'Share folder…');
+      expect(store.state.dialog, isNull);
       expect(core.actions, isEmpty);
-      await clickButton(tester, 'folder-source-save');
+      choice = '/local/Photos';
+      await chooseAttachment(tester, _chat, 'Share folder…');
       expect(core.actions.single, {
         'op': 'choose',
         'chat': _chat,
@@ -865,7 +863,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('relay'), findsOneWidget);
-      expect(find.textContaining('3200 bytes'), findsOneWidget);
+      expect(find.textContaining('3.1 KB'), findsOneWidget);
       expect(find.text('\u2068Trip/0.png\u2069'), findsOneWidget);
       expect(_checked(tester, 'folder-review-auto-publish'), isFalse);
       expect(core.actions, hasLength(1));
@@ -935,7 +933,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('Finding files…'), findsOneWidget);
-      expect(find.text('3 files · 2 GiB found so far'), findsOneWidget);
+      expect(find.text('3 files · 2 GB found so far'), findsOneWidget);
       expect(find.text('\u2068Photos/Trip\u2069'), findsOneWidget);
       final measure = {
         ...scan,
@@ -952,7 +950,7 @@ void main() {
       update(measure);
       await tester.pumpAndSettle();
       expect(find.text('Preparing files · 25%'), findsOneWidget);
-      expect(find.text('1 of 5 files · 3 GiB of 12 GiB'), findsOneWidget);
+      expect(find.text('1 of 5 files · 3 GB of 12 GB'), findsOneWidget);
       expect(find.text('About 2 min left'), findsOneWidget);
       expect(find.text('\u2068Photos/Trip/תמונה.mov\u2069'), findsOneWidget);
       expect(store.state.folderNotice(_chat), 'Scanning shared folder');
@@ -966,7 +964,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('Preparing files · 50%'), findsOneWidget);
-      expect(find.text('1 of 5 files · 6 GiB of 12 GiB'), findsOneWidget);
+      expect(find.text('1 of 5 files · 6 GB of 12 GB'), findsOneWidget);
       expect(find.text('\u2068…$tail\u2069'), findsOneWidget);
       expect(find.bySemanticsLabel('Preparing files'), findsOneWidget);
       expect(find.text('Share reviewed changes'), findsNothing);
@@ -1020,8 +1018,8 @@ void main() {
     core.push(shares: [_share]);
     await click(tester, await headerAction(tester, _chat, 'files'));
     await clickButton(tester, 'folders-open');
-    expect(find.textContaining('Mira\u2069 · Device bbbbbbbb'), findsOneWidget);
-    await _press(tester, 'Browse');
+    expect(find.textContaining('\u2068Mira\u2069'), findsOneWidget);
+    await clickButton(tester, 'folder-browse:$_peer');
     expect(core.actions.single, {
       'op': 'browse',
       'chat': _chat,
@@ -1040,12 +1038,13 @@ void main() {
     expect(store.state.filesOf(_chat), isEmpty);
     expect(store.state.core.folders!.page!.entries.single.digest, _digest);
     expect(core.asked('file'), isEmpty);
-    await _press(tester, 'Keep in Lalia');
-    expect(core.asked('file').single.$1.args['action'], {
+    await clickButton(tester, 'folder-download:$_peer:été/תמונה.png');
+    expect(core.actions.last, {
       'op': 'download',
       'chat': _chat,
-      'sender': _peer,
-      'id': _file,
+      ..._address,
+      'prefix': 'été/תמונה.png',
+      'file': true,
     });
     final cached = {
       ..._card,
@@ -1054,7 +1053,7 @@ void main() {
       'controls': ['open', 'export'],
     };
     core.push(
-      seq: core.asked('file').single.$2,
+      seq: core.receipt,
       shares: [_share],
       files: [cached],
       folders: {'page': _page},
@@ -1062,8 +1061,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.state.core.generalMediaFiles, isEmpty);
     expect(find.text('Watch together'), findsNothing);
-    expect(find.text('Save a copy…'), findsOneWidget);
-    await _press(tester, 'Open a copy…');
+    final more = byId('shared-file-actions:$_chat:$_peer:$_file');
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await _press(tester, 'Save as…');
     expect(
       tester.widget<TextField>(_path('file-export-path')).controller!.text,
       isEmpty,
@@ -1071,14 +1074,18 @@ void main() {
     core.push(files: [cached], folders: {'page': _page});
     await tester.pumpAndSettle();
     expect(store.state.dialog, isNull);
-    expect(core.asked('file'), hasLength(1));
+    expect(core.asked('file'), isEmpty);
     expect(store.state.filesOf(_chat), isEmpty);
     // The driver may list a cached card independently of a selected page.
     core.push(shares: [_share], files: [cached]);
     store.dispatch(const ShowFolders());
     await tester.pumpAndSettle();
     expect(find.text('Individual downloads'), findsOneWidget);
-    await _press(tester, 'Save a copy…');
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await _press(tester, 'Save as…');
     store.dispatch(const ExportPath('/local/saved.png'));
     store.dispatch(const ConfirmExport());
     expect(core.asked('file').last.$1.args['action'], {
@@ -1132,7 +1139,7 @@ void main() {
     expect(find.text('Follow'), findsNothing);
     expect(find.text('Download'), findsOneWidget);
     expect(find.text('Save folder as…'), findsOneWidget);
-    await _press(tester, 'All shared folders');
+    await _press(tester, 'Shared folders');
     core.push(folders: {'review': _review()});
     await tester.pumpAndSettle();
     await _press(tester, 'Review changes');
@@ -1160,7 +1167,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(notice, findsOneWidget);
       expect(_checked(tester, 'folder-auto-publish'), isFalse);
-      expect(_checked(tester, 'folder-reshare'), isFalse);
+      expect(byId('folder-reshare'), findsNothing);
       await clickButton(tester, 'folder-browse:$_peer');
       core.push(
         seq: core.receipt,
@@ -1189,7 +1196,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(notice, findsNothing);
       expect(_dialog(store).prefix, 'été');
-      await _press(tester, 'Back');
+      await _press(tester, '\u2068Photos\u2069');
       expect(core.actions.last, {
         'op': 'browse',
         'chat': _chat,
@@ -1248,17 +1255,125 @@ void main() {
     });
   });
 
+  for (final origin in ['General', 'DM', 'Notes']) {
+    testWidgets('Settings changes downloads without leaving $origin', (
+      tester,
+    ) async {
+      final core = _Network();
+      final store = await pumpApp(tester, core: core);
+      final account = '2' * 64;
+      final extra = {
+        'direct_messages': true,
+        'network_members': {_me: '1' * 64, _peer: account},
+        'docs': [
+          const Doc(
+            chat: _chat,
+            id: 'notes',
+            title: 'Plans',
+            text: 'Draft',
+            revision: 1,
+            saved: true,
+            pending: false,
+            shared: 0,
+            retained: 0,
+            editable: true,
+            editTokens: true,
+            editors: [],
+            from: 1,
+          ).toJson(),
+        ],
+      };
+      core.push(extra: extra);
+      if (origin == 'Notes') store.dispatch(const OpenNote(_chat, 'notes'));
+      if (origin == 'DM') store.dispatch(SelectChat('@$account'));
+      await tester.pumpAndSettle();
+      final active = store.state.activeChat;
+      if (origin == 'Notes') expect(store.state.docAt(active!)?.id, 'notes');
+      if (origin == 'DM') expect(active, '@$account');
+      await tester.tap(byId('settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('~/Downloads/Lalia'), findsOneWidget);
+      await _press(tester, 'Downloads folder');
+      final field = _path('folder-downloads-path');
+      await tester.enterText(field, '/discarded');
+      await tester.pumpAndSettle();
+      final stale = _act(store, const FolderDestination('/discarded'));
+      await tester.tap(find.byTooltip('Back to Settings'));
+      await tester.pumpAndSettle();
+      await _press(tester, 'Downloads folder');
+      store.dispatch(stale);
+      expect(core.actions, isEmpty);
+      expect(_dialog(store).path, isEmpty);
+      await tester.enterText(field, '/new');
+      await tester.pumpAndSettle();
+      await clickButton(tester, 'folder-downloads-save');
+      expect(core.actions.single, {
+        'op': 'destination',
+        'chat': _chat,
+        'path': '/new',
+      });
+      core.push(seq: core.receipt, extra: {...extra, 'error': 'invalid_path'});
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Check the folder name'), findsOneWidget);
+      expect(_dialog(store).path, '/new');
+      await tester.enterText(field, '/accepted');
+      await tester.pumpAndSettle();
+      await clickButton(tester, 'folder-downloads-save');
+      core.push(
+        seq: core.receipt,
+        extra: extra,
+        folders: {'destination': '/accepted'},
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('/accepted'), findsOneWidget);
+      expect(store.state.activeChat, active);
+      expect(core.actions, hasLength(2));
+    });
+  }
+
+  testWidgets(
+    'a late directory choice cannot cross a closed dialog or profile',
+    (tester) async {
+      final core = _Network();
+      final store = await pumpApp(tester, core: core);
+      core.push();
+      final chosen = Completer<String?>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('lalia/path'),
+        (_) => chosen.future,
+      );
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenDownloads());
+      await tester.pumpAndSettle();
+      await _press(tester, 'Browse folders…');
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenDownloads());
+      chosen.complete('/old');
+      await tester.pumpAndSettle();
+      expect(_dialog(store).path, isEmpty);
+      store.dispatch(const FolderPath('/new'));
+      final save = _act(store, const FolderDestination('/new'));
+      core.push(extra: {'network_id': '3' * 64});
+      store.dispatch(save);
+      expect(store.state.coreStopped, isNotNull);
+      expect(core.actions, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
   testWidgets(
     'download preferences use a directory picker and the saved values',
     (tester) async {
       final core = _Network();
       final store = await pumpApp(tester, core: core);
       core.push(folders: {'destination': null, 'free_bytes': null});
-      await _openFolders(tester, store);
+      store.dispatch(const OpenSettings());
+      await tester.pumpAndSettle();
       expect(_checked(tester, 'folder-reshare'), isTrue);
       expect(find.textContaining('Watch Together blocks'), findsOneWidget);
       expect(find.textContaining('public channel downloads'), findsOneWidget);
-      expect(find.textContaining('Free space unknown'), findsOneWidget);
+      expect(find.text('~/Downloads/Lalia'), findsOneWidget);
       await _toggle(tester, 'folder-reshare');
       expect(core.actions.single, {
         'op': 'reshare',
@@ -1267,7 +1382,7 @@ void main() {
       });
       core.push(seq: core.receipt, folders: {'reshare': false});
       await tester.pumpAndSettle();
-      await _press(tester, 'Change downloads folder…');
+      await _press(tester, 'Downloads folder');
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('lalia/path'),
         (call) async {
@@ -1295,14 +1410,14 @@ void main() {
         },
       );
       await tester.pumpAndSettle();
-      expect(_dialog(store).panel, FolderPanel.home);
+      expect(store.state.dialog, isA<SettingsDialog>());
       store.dispatch(const Escape());
-      store.dispatch(const ShowFolders());
+      store.dispatch(const OpenSettings());
       await tester.pumpAndSettle();
       expect(find.textContaining('/disk/Shared downloads'), findsOneWidget);
-      expect(find.textContaining('1.5 TiB free'), findsOneWidget);
       expect(_checked(tester, 'folder-reshare'), isFalse);
-      await _press(tester, 'Change downloads folder…');
+      await _press(tester, 'Downloads folder');
+      expect(find.textContaining('1.5 TB free'), findsOneWidget);
       expect(
         tester
             .widget<TextField>(_path('folder-downloads-path'))
@@ -1313,6 +1428,172 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  for (final stop in [
+    'complete',
+    'cancel',
+    'early cancel',
+    'withdraw',
+    'replace',
+    'refuse',
+    'wrong source',
+    'unconfirmed',
+    'stale',
+  ]) {
+    testWidgets('folder selection waits for each saved file: $stop', (
+      tester,
+    ) async {
+      final core = _Network();
+      final store = await pumpApp(
+        tester,
+        core: core,
+        size: const Size(370, 720),
+      );
+      final share = {..._share, 'count': 4, 'bytes': 512};
+      final page = _tree('', [
+        _directory('Lake trip', count: 1, size: 128),
+        for (final (i, name) in ['Lake.png', 'Map.pdf', 'Lake.jpg'].indexed)
+          {'path': name, 'size': 128, 'id': '$i' * 64, 'digest': _digest},
+      ]);
+      core.push(shares: [share]);
+      await _openFolders(tester, store);
+      await clickButton(tester, 'folder-browse:$_peer');
+      core.push(
+        seq: core.receipt,
+        shares: [share],
+        folders: {
+          'page': page,
+          if (stop == 'stale') 'saved': '/downloads/Lake.png',
+        },
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(of: byId('dialog'), matching: find.byType(TextField)),
+        'lake',
+      );
+      await tester.pumpAndSettle();
+      expect(byId('select:Map.pdf'), findsNothing);
+      for (final name in ['Lake.png', 'Lake.jpg']) {
+        await tester.ensureVisible(byId('select:$name'));
+        await tester.pumpAndSettle();
+        await tester.tap(byId('select:$name'));
+        await tester.pumpAndSettle();
+      }
+      await _press(tester, 'Download 2 files');
+      expect(core.actions, hasLength(2));
+      expect(core.actions.last, containsPair('prefix', 'Lake.png'));
+      if (stop == 'early cancel') {
+        await tester.tap(find.byTooltip('Cancel download queue'));
+        expect(core.actions, hasLength(2));
+      }
+      core.push(
+        seq: core.receipt,
+        shares: [share],
+        folders: {
+          'page': page,
+          'save': {
+            ..._address,
+            if (stop == 'wrong source') 'sender': _me,
+            'name': 'Lake.png',
+            'done': 0,
+            'count': 1,
+          },
+        },
+      );
+      await tester.pumpAndSettle();
+      if (stop == 'wrong source') {
+        expect(store.state.folderBatch, isNull);
+        expect(core.actions, hasLength(2));
+        return;
+      }
+      if (stop == 'early cancel') {
+        expect(core.actions.last, containsPair('op', 'cancel_save'));
+        expect(store.state.folderBatch, isNull);
+        return;
+      }
+      expect(find.textContaining('1 of 2'), findsOneWidget);
+      expect(core.actions, hasLength(2));
+      if (stop == 'complete') {
+        await clickButton(tester, 'folder-browse:$_peer:Lake trip');
+        core.push(
+          seq: core.receipt,
+          shares: [share],
+          folders: {
+            'page': _tree('Lake trip', [
+              {
+                'path': 'Lake trip/Lake.jpg',
+                'size': 128,
+                'id': '4' * 64,
+                'digest': _digest,
+              },
+            ]),
+            'save': {..._address, 'name': 'Lake.png', 'done': 0, 'count': 1},
+          },
+        );
+        await tester.pumpAndSettle();
+        expect(_dialog(store).prefix, 'Lake trip');
+        await _press(tester, 'Shared folders');
+        expect(_dialog(store).panel, FolderPanel.home);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(store.state.dialog, isNull);
+        expect(find.textContaining('1 of 2'), findsOneWidget);
+      }
+      if (stop == 'cancel') {
+        await tester.tap(find.byTooltip('Cancel download queue'));
+        expect(core.actions.last, containsPair('op', 'cancel_save'));
+      }
+      core.push(
+        shares: [if (stop != 'withdraw') share],
+        folders: {
+          if (stop != 'complete') 'page': page,
+          if (stop == 'replace') 'destination': '/elsewhere',
+          if (stop == 'refuse')
+            'problem': 'Not enough space'
+          else if (stop != 'unconfirmed')
+            'saved': '/downloads/Lake.png',
+        },
+      );
+      if (stop == 'complete') {
+        expect(core.actions.last, containsPair('prefix', 'Lake.jpg'));
+        core.push(
+          seq: core.receipt,
+          shares: [share],
+          folders: {'page': page, 'saved': '/downloads/Lake.jpg'},
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(store.state.folderBatch, isNull);
+      if (stop == 'complete') {
+        expect(find.text('Saved 2 files'), findsOneWidget);
+        final receipt = store.state.completedDownload!;
+        final reveal = step(store.state, FinishDownload(receipt, reveal: true));
+        expect(reveal.effects.whereType<OpenFile>().single.path, '/downloads/');
+        expect(
+          step(reveal.state, FinishDownload(receipt, reveal: true)).effects,
+          isEmpty,
+        );
+        await _openFolders(tester, store);
+        await clickButton(tester, 'folder-browse:$_peer');
+        core.push(seq: core.receipt, shares: [share], folders: {'page': page});
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Open Lake.png'), findsOneWidget);
+        final entry = store.state.core.folders!.page!.entries.singleWhere(
+          (entry) => entry.path == 'Lake.png',
+        );
+        final open = OpenFolderCopy(_dialog(store), entry);
+        expect(
+          step(store.state, open).effects.whereType<OpenFile>().single.path,
+          '/downloads/Lake.png',
+        );
+        core.push();
+        expect(step(store.state, open).effects, isEmpty);
+        return;
+      }
+      expect(store.state.completedDownload, isNull);
+      expect(core.actions, hasLength(stop == 'cancel' ? 3 : 2));
+    });
+  }
 
   testWidgets('one click downloads the listed tree, directory or file', (
     tester,
@@ -1351,12 +1632,12 @@ void main() {
 
     push();
     await _openFolders(tester, store);
-    expect(find.textContaining('12 GiB'), findsOneWidget);
-    expect(find.textContaining('15 GiB free'), findsOneWidget);
+    expect(find.textContaining('12 GB'), findsOneWidget);
+    expect(find.textContaining('15 GB free'), findsNothing);
     await download('');
     push();
     await tester.pumpAndSettle();
-    await _press(tester, 'Browse');
+    await clickButton(tester, 'folder-browse:$_peer');
     push(root);
     await tester.pumpAndSettle();
     final stale = _act(
@@ -1376,8 +1657,8 @@ void main() {
     });
     push(child);
     await tester.pumpAndSettle();
-    expect(find.textContaining('12 GiB'), findsNWidgets(2));
-    expect(find.textContaining('15 GiB free'), findsOneWidget);
+    expect(find.textContaining('12 GB'), findsNWidgets(2));
+    expect(find.textContaining('15 GB free'), findsNothing);
     store.dispatch(stale);
     store.dispatch(
       _act(store, FolderDownload(_peer, _revision, 'été', file: true)),
@@ -1394,7 +1675,7 @@ void main() {
   });
 
   testWidgets(
-    'paging, Back and breadcrumbs preserve nested positions on a narrow screen',
+    'paging and breadcrumbs preserve nested positions on a narrow screen',
     (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -1434,7 +1715,7 @@ void main() {
 
       core.push(shares: [share]);
       await _openFolders(tester, store);
-      await _press(tester, 'Browse');
+      await clickButton(tester, 'folder-browse:$_peer');
       await answer(root);
       await clickButton(tester, 'folder-browse:$_peer:été');
       await answer(
@@ -1454,7 +1735,7 @@ void main() {
       ]);
       await clickButton(tester, 'folder-browse:$_peer:été/Trip');
       await answer(deep);
-      await _press(tester, 'Back');
+      await _press(tester, '\u2068été\u2069');
       await answer(second);
       await clickButton(tester, 'folder-browse:$_peer:été/Trip');
       await answer(deep);
@@ -2016,88 +2297,63 @@ void main() {
     }
   });
 
-  testWidgets(
-    'follow and uncheck a whole share; stop a subfolder even offline',
-    (tester) async {
-      final core = _Network();
-      final store = await pumpApp(tester, core: core);
-      final root = _tree('', [_directory('été')]);
-      core.push(shares: [_share]);
-      await _openFolders(tester, store);
-      await _toggle(tester, 'folder-follow:$_peer:');
-      expect(core.actions.single, {
-        'op': 'follow',
-        'chat': _chat,
-        ..._address,
-        'prefix': '',
-      });
-      core.push(
-        seq: core.receipt,
-        shares: [_share],
-        folders: {
-          'follows': [
-            {..._follow, 'prefix': '', 'status': 'current'},
-          ],
-        },
-      );
-      await tester.pumpAndSettle();
-      expect(_checked(tester, 'folder-follow:$_peer:'), isTrue);
-      expect(find.text('Up to date'), findsWidgets);
-      await _toggle(tester, 'folder-follow:$_peer:');
-      expect(core.actions.last, {
-        'op': 'unfollow',
-        'chat': _chat,
-        'sender': _peer,
-        'name': 'Photos',
-        'prefix': '',
-      });
-      core.push(seq: core.receipt, shares: [_share]);
-      await tester.pumpAndSettle();
-      await _press(tester, 'Browse');
-      core.push(seq: core.receipt, shares: [_share], folders: {'page': root});
-      await tester.pumpAndSettle();
-      await _toggle(tester, 'folder-follow:$_peer:été');
-      expect(core.actions.last, {
-        'op': 'follow',
-        'chat': _chat,
-        ..._address,
-        'prefix': 'été',
-      });
-      core.push(
-        seq: core.receipt,
-        shares: [_share],
-        folders: {
-          'page': root,
-          'follows': [
-            {..._follow, 'status': 'syncing'},
-          ],
-        },
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Syncing…'), findsOneWidget);
-      core.push(
-        folders: {
-          'follows': [_follow],
-        },
-        extra: {'online': false},
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Waiting for source'), findsOneWidget);
-      expect(find.textContaining('/downloads/été'), findsOneWidget);
-      expect(find.text('Browse'), findsNothing);
-      await clickButton(tester, 'folder-stop-follow:$_peer:Photos:été');
-      expect(core.actions.last, {
-        'op': 'unfollow',
-        'chat': _chat,
-        'sender': _peer,
-        'name': 'Photos',
-        'prefix': 'été',
-      });
-      core.push(seq: core.receipt, extra: {'online': false});
-      await tester.pumpAndSettle();
-      expect(find.text('Stop following'), findsNothing);
-    },
-  );
+  testWidgets('existing subscriptions can be stopped even offline', (
+    tester,
+  ) async {
+    final core = _Network();
+    final store = await pumpApp(tester, core: core);
+    core.push(
+      shares: [_share],
+      folders: {
+        'follows': [
+          {..._follow, 'prefix': '', 'status': 'current'},
+        ],
+      },
+    );
+    await _openFolders(tester, store);
+    expect(find.text('Follow'), findsNothing);
+    expect(find.text('Up to date'), findsWidgets);
+    await _press(tester, 'Stop following');
+    expect(core.actions.last, {
+      'op': 'unfollow',
+      'chat': _chat,
+      'sender': _peer,
+      'name': 'Photos',
+      'prefix': '',
+    });
+    core.push(
+      seq: core.receipt,
+      shares: [_share],
+      folders: {
+        'follows': [
+          {..._follow, 'status': 'syncing'},
+        ],
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Syncing…'), findsOneWidget);
+    core.push(
+      folders: {
+        'follows': [_follow],
+      },
+      extra: {'online': false},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for source'), findsOneWidget);
+    expect(find.textContaining('/downloads/été'), findsOneWidget);
+    expect(byId('folder-browse:$_peer'), findsNothing);
+    await clickButton(tester, 'folder-stop-follow:$_peer:Photos:été');
+    expect(core.actions.last, {
+      'op': 'unfollow',
+      'chat': _chat,
+      'sender': _peer,
+      'name': 'Photos',
+      'prefix': 'été',
+    });
+    core.push(seq: core.receipt, extra: {'online': false});
+    await tester.pumpAndSettle();
+    expect(find.text('Stop following'), findsNothing);
+  });
 
   test(
     'invalid destinations, tree addresses and subscriptions fail closed',
@@ -2187,13 +2443,15 @@ void main() {
       await tester.pumpAndSettle();
       store.dispatch(const ShowFolders());
       await tester.pumpAndSettle();
-      await _press(tester, 'Browse');
+      await clickButton(tester, 'folder-browse:$_peer');
       core.push(
         seq: core.receipt,
         shares: [_share],
         files: [_card],
         folders: {'page': _page},
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More folder actions'));
       await tester.pumpAndSettle();
       await _press(tester, 'Save folder as…');
       final field = _path('folder-destination-path');
@@ -2232,8 +2490,8 @@ void main() {
         },
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('0 of 1 file'), findsOneWidget);
-      await _press(tester, 'Cancel download');
+      expect(find.textContaining('0 of 1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cancel download queue'));
       expect(core.actions.last, {'op': 'cancel_save', 'chat': _chat});
       core.push(
         seq: core.receipt,
@@ -2241,7 +2499,7 @@ void main() {
         folders: {'saved': '/new directory'},
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Saved to'), findsOneWidget);
+      expect(find.textContaining('Saved to'), findsNothing);
       expect(core.asked('file'), isEmpty);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),

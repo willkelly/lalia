@@ -1,10 +1,19 @@
+import 'dart:async';
 import 'dart:io';
 
 // The peer locks the directory itself. This separate lock covers only
 // the interval when the old window is hidden but its peer still owns it.
 File _marker(String profile) => File('$profile/network.draining');
 
-Future<void> waitForDrain(String profile, void Function()? waiting) async {
+/// Wait until the process that closes [profile] has ended.
+///
+/// A thread of Dart that waits for the lock keeps this process from
+/// ending, so its window could not be closed: [wait] waits elsewhere.
+Future<void> waitForDrain(
+  String profile,
+  void Function()? waiting, {
+  Future<void> Function(String path)? wait,
+}) async {
   if (!Platform.isLinux) return;
   final marker = _marker(profile);
   final kind = await FileSystemEntity.type(marker.path, followLinks: false);
@@ -20,6 +29,7 @@ Future<void> waitForDrain(String profile, void Function()? waiting) async {
       // Linux F_SETLK reports a conflicting lock as EAGAIN or EACCES.
       if (!const {11, 13}.contains(error.osError?.errorCode)) rethrow;
       waiting?.call();
+      if (wait != null) return await wait(marker.path);
       await file.lock(FileLock.blockingShared);
     }
   } finally {
@@ -46,24 +56,28 @@ Future<RandomAccessFile?> _begin(String profile) async {
   }
 }
 
+/// Hide the window, then [close] while a new start of [profile] waits.
+/// [close] learns of a SIGTERM: a session manager can ask for the end
+/// while the window is already closing, but only what has been saved
+/// may be cut short.
 Future<void> drainProfile(
   String profile, {
   required Future<void> Function() hide,
-  required Future<void> Function() close,
+  required Future<void> Function(Future<void> terminated) close,
 }) async {
+  final terminated = Completer<void>();
+  final termination = ProcessSignal.sigterm.watch().listen((_) {
+    if (!terminated.isCompleted) terminated.complete();
+  });
   final lock = await _begin(profile);
-  if (lock == null) return close();
-  // A session manager can request termination while the window is
-  // already closing. Finish the same drain within its grace period.
-  final termination = ProcessSignal.sigterm.watch().listen((_) {});
   try {
     try {
-      await hide();
+      if (lock != null) await hide();
     } finally {
-      await close();
+      await close(terminated.future);
     }
   } finally {
-    await lock.close();
+    await lock?.close();
     await termination.cancel();
   }
 }

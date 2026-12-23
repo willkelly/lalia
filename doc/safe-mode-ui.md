@@ -126,7 +126,7 @@ The [checked Linux build](linux-playback.md#native-check) runs
 generation 2. It shares Cargo's dependency cache but writes its binary to
 `$CARGO_TARGET_DIR/upgrade/release/lalia-peer`, outside the shipping bundle.
 To repeat the paired tests, pass that path after the Flutter executable in
-[`app/tool/linux-test --paired`](../README.md#linux-desktop).
+[`app/tool/linux-test --paired`](first-network.md#linux-desktop).
 
 The test pairs temporary profiles, checks both update directions, then
 reopens the older profile with the newer binary and checks ordinary

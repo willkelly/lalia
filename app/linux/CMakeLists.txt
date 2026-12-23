@@ -54,6 +54,15 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
+# The player and voice need GStreamer, PulseAudio, Opus and WebRTC's audio
+# processing, and only the older core drives them. Without them the app
+# needs nothing but GTK 3, and does not offer what the core cannot do.
+if(DEFINED ENV{LALIA_MEDIA})
+  set(LALIA_MEDIA "$ENV{LALIA_MEDIA}")
+else()
+  set(LALIA_MEDIA ON)
+endif()
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
@@ -127,10 +136,9 @@ if(CMAKE_BUILD_TYPE MATCHES "Debug")
 else()
   set(LALIA_CARGO_PROFILE "release")
 endif()
-install(PROGRAMS
-  "${LALIA_CARGO_TARGET}/${LALIA_CARGO_PROFILE}/lalia-core"
-  "${LALIA_CARGO_TARGET}/${LALIA_CARGO_PROFILE}/lalia-peer"
-  DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
+install(FILES
+  "${LALIA_CARGO_TARGET}/${LALIA_CARGO_PROFILE}/liblalia_api.so"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)

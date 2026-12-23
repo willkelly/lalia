@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
-  AlreadyLinkedToDifferentDiscordError, applyDiscordOperation, challengeRecovery, enrollRecovery,
+  AlreadyLinkedToDifferentDiscordError, applyDiscordOperation, automaticLogin, challengeRecovery, deviceLogin, enrollRecovery,
   matchesEnrollment,
 } from "./recovery-enrollment.mjs";
 import { signNotice } from "./recovery-proof.mjs";
@@ -68,6 +68,51 @@ async function fixture(t) {
 function begin(vector = original) {
   return { kind: "begin", request: vector.request, signatures: vector.begin };
 }
+
+test("automatic admission spends one fresh, exact Discord role with its linked identity", async t => {
+  const { db, login, register } = await fixture(t);
+  const env = { DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222" };
+  const enrollment = await register(login());
+  const view = { enrollment, account: id(13), attempt: id(14), prior_links: [id(56)] };
+  const set = (who, role) => db.prepare("UPDATE session SET discordRole = ? WHERE id = ?").run(role, who.session.id);
+  const allow = who => set(who, `${who.user.discordId}:111:222`);
+  const issue = who => automaticLogin(db, who, view, env);
+  const other = login(bob);
+  allow(other);
+  assert.equal(await issue(other), null);
+  const owner = login();
+  owner.session.discordRole = `${alice.discordId}:111:222`;
+  assert.equal(await issue(owner), null);
+  assert.ok(await deviceLogin(db, owner, enrollment, view));
+  for (const role of [`${bob.discordId}:111:222`, `${alice.discordId}:222:111`, `${alice.discordId}:111:2222`]) {
+    set(owner, role);
+    assert.equal(await issue(owner), null);
+  }
+  allow(owner);
+  assert.equal(await automaticLogin(db, owner, { ...view, prior_links: [enrollment.link] }, env), null);
+  assert.equal(await automaticLogin(db, owner, { ...view, prior_links: [] }, env), null);
+  const permit = await issue(owner);
+  const spend = p => p.spend(view, id(15), p.deadline, id(16));
+  set(owner, null);
+  assert.equal(await spend(permit), false);
+  allow(owner);
+  db.prepare("UPDATE session SET createdAt = datetime('now', '-10 minutes') WHERE id = ?").run(owner.session.id);
+  assert.equal(await spend(permit), false);
+  assert.equal(await issue(owner), null);
+  const one = login(), two = login();
+  allow(one);
+  allow(two);
+  const permits = await Promise.all([issue(one), issue(two)]);
+  assert.deepEqual((await Promise.all(permits.map(spend))).sort(), [false, true]);
+  const [spent] = db.prepare("SELECT sessionId FROM recovery_logins WHERE kind = 'admit'").all();
+  const used = spent.sessionId === one.session.id ? one : two;
+  assert.equal(await issue(used), null);
+  assert.equal(await deviceLogin(db, used, enrollment, view), null);
+  const retry = await issue(used === one ? two : one);
+  assert.equal(await retry.spend(view, id(15), retry.deadline, id(17)), false);
+  assert.equal(await retry.spend(view, id(18), retry.deadline, id(16)), false);
+  assert.equal(await spend(retry), true);
+});
 
 test("exact root proof and independently pinned signer are required before storage", async t => {
   const { login } = await fixture(t);

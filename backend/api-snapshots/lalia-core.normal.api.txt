@@ -1,0 +1,736 @@
+  lalia_core::Clock::fn now_ms(self: &Self) -> i64
+  lalia_core::clock::Clock::fn now_ms(self: &Self) -> i64
+  pub field lalia_core::AcceptedEntryWrite.envelope: lalia_proto::wire::SignedEnvelope
+  pub field lalia_core::ChatRunState.cap: i64
+  pub field lalia_core::ChatRunState.done_rows: u64
+  pub field lalia_core::ChatRunState.next: Option<i64>
+  pub field lalia_core::ChatRunState.total_rows: u64
+  pub field lalia_core::ChatRunState.version: u32
+  pub field lalia_core::CommitPlanResult.applied: bool
+  pub field lalia_core::CommitPlanResult.assigned_nrs: Vec<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, lalia_proto::ids::EventId, i64)>
+  pub field lalia_core::CommitPlanResult.sync: crate::sync::Effects
+  pub field lalia_core::CommitPlanResult.visible_changed_chats: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::CoreConfig.chunk_size: usize
+  pub field lalia_core::CoreConfig.features: Vec<lalia_contract::FeatureOps>
+  pub field lalia_core::CoreConfig.path: Option<std::path::PathBuf>
+  pub field lalia_core::CoreConfig.view_version: u32
+  pub field lalia_core::IncompatibleSqlite.actual: String
+  pub field lalia_core::IncompatibleSqlite.expected: String
+  pub field lalia_core::IncompatibleSqlite.setting: &'static str
+  pub field lalia_core::SentCommandWrite.action_id: String
+  pub field lalia_core::SentCommandWrite.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::SentCommandWrite.device: lalia_proto::ids::DeviceId
+  pub field lalia_core::SentCommandWrite.event: lalia_proto::ids::EventId
+  pub field lalia_core::SentCommandWrite.fingerprint: Vec<u8>
+  pub field lalia_core::SentCommandWrite.nr: i64
+  pub field lalia_core::SentCommandWrite.operation: String
+  pub field lalia_core::StagedEnvelopeWrite.entry: AcceptedEntryWrite
+  pub field lalia_core::StagedEnvelopeWrite.extra: R
+  pub field lalia_core::StagedEnvelopeWrite.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
+  pub field lalia_core::StagedEnvelopeWrite.wraps: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
+  pub field lalia_core::StalledRun.due_ms: i64
+  pub field lalia_core::StalledRun.error: String
+  pub field lalia_core::StalledRun.run: u64
+  pub field lalia_core::StalledRun.version: u32
+  pub field lalia_core::StoreInUse.path: std::path::PathBuf
+  pub field lalia_core::Summary.dimmed: bool
+  pub field lalia_core::Summary.muted: bool
+  pub field lalia_core::Summary.unread: lalia_contract::UnreadCount
+  pub field lalia_core::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
+  pub field lalia_core::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
+  pub field lalia_core::TxPlan.clock_ok: bool
+  pub field lalia_core::TxPlan.key_base: Option<crate::sync::KeyBase>
+  pub field lalia_core::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
+  pub field lalia_core::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
+  pub field lalia_core::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
+  pub field lalia_core::TxPlan.read_arrival: Option<ReadArrival>
+  pub field lalia_core::TxPlan.sent_command: Option<SentCommandWrite>
+  pub field lalia_core::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
+  pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
+  pub field lalia_core::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
+  pub field lalia_core::rebuild::ChatRunState.cap: i64
+  pub field lalia_core::rebuild::ChatRunState.done_rows: u64
+  pub field lalia_core::rebuild::ChatRunState.next: Option<i64>
+  pub field lalia_core::rebuild::ChatRunState.total_rows: u64
+  pub field lalia_core::rebuild::ChatRunState.version: u32
+  pub field lalia_core::schema::CoreConfig.chunk_size: usize
+  pub field lalia_core::schema::CoreConfig.features: Vec<lalia_contract::FeatureOps>
+  pub field lalia_core::schema::CoreConfig.path: Option<std::path::PathBuf>
+  pub field lalia_core::schema::CoreConfig.view_version: u32
+  pub field lalia_core::sync::Charge.bytes: u64
+  pub field lalia_core::sync::Charge.records: u64
+  pub field lalia_core::sync::Chunk.count: u64
+  pub field lalia_core::sync::Chunk.lower: lalia_proto::sync::Key
+  pub field lalia_core::sync::Chunk.state: Vec<u8>
+  pub field lalia_core::sync::Config.limits: Limits
+  pub field lalia_core::sync::Config.local: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Config.network: lalia_proto::ids::NetworkId
+  pub field lalia_core::sync::Config.service: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Damaged.audience: lalia_proto::ids::AudienceId
+  pub field lalia_core::sync::Damaged.raw_hash: [u8; 32]
+  pub field lalia_core::sync::Damaged.target: Target
+  pub field lalia_core::sync::Effects.authority: Option<trust::Change>
+  pub field lalia_core::sync::Effects.authority_changed: bool
+  pub field lalia_core::sync::Effects.committed: Option<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Effects.confirmation: Option<Confirmation>
+  pub field lalia_core::sync::Effects.damaged: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Effects.included: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Effects.key_book_changed: bool
+  pub field lalia_core::sync::Effects.leave_receipt: Option<Receipt>
+  pub field lalia_core::sync::Effects.outcomes: Vec<lalia_proto::sync::Outcome>
+  pub field lalia_core::sync::Effects.ready: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Effects.restart: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Effects.work: bool
+  pub field lalia_core::sync::Inclusion.key: lalia_proto::sync::Key
+  pub field lalia_core::sync::Inclusion.origin: Option<lalia_proto::sync::Session>
+  pub field lalia_core::sync::Inclusion.sequence: i64
+  pub field lalia_core::sync::Inclusion.set: lalia_proto::sync::Set
+  pub field lalia_core::sync::Inclusion.signer: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Incoming.envelope: lalia_proto::wire::SignedEnvelope
+  pub field lalia_core::sync::Incoming.plaintext: Option<Plaintext>
+  pub field lalia_core::sync::Job.next: Option<Proof>
+  pub field lalia_core::sync::Job.partial: Charge
+  pub field lalia_core::sync::Job.position: Position
+  pub field lalia_core::sync::Job.proof: Option<Proof>
+  pub field lalia_core::sync::Leave.action_id: String
+  pub field lalia_core::sync::Leave.fingerprint: [u8; 32]
+  pub field lalia_core::sync::Leave.operation: String
+  pub field lalia_core::sync::Limits.bytes: u64
+  pub field lalia_core::sync::Limits.per_event: u64
+  pub field lalia_core::sync::Limits.records: u64
+  pub field lalia_core::sync::Opened.id: lalia_proto::ids::EntryHash
+  pub field lalia_core::sync::Opened.plaintext: Plaintext
+  pub field lalia_core::sync::Opened.raw_hash: [u8; 32]
+  pub field lalia_core::sync::Position.audience: Option<lalia_proto::ids::AudienceId>
+  pub field lalia_core::sync::Position.cursor: Vec<u8>
+  pub field lalia_core::sync::Position.generation: i64
+  pub field lalia_core::sync::Position.kind: JobKind
+  pub field lalia_core::sync::Position.signer: Option<lalia_proto::ids::DeviceId>
+  pub field lalia_core::sync::Proof.body_hash: [u8; 32]
+  pub field lalia_core::sync::Proof.cut: i64
+  pub field lalia_core::sync::Proof.session: lalia_proto::sync::Session
+  pub field lalia_core::sync::Proof.version: u64
+  pub field lalia_core::sync::Receipt.id: lalia_proto::ids::EntryHash
+  pub field lalia_core::sync::Receipt.unconfirmed: u64
+  pub field lalia_core::sync::Record.author_seq: Option<u64>
+  pub field lalia_core::sync::Record.charge: i64
+  pub field lalia_core::sync::Record.damage: Option<[u8; 32]>
+  pub field lalia_core::sync::Record.delivered: bool
+  pub field lalia_core::sync::Record.event: Option<lalia_proto::ids::EventId>
+  pub field lalia_core::sync::Record.hour: Option<lalia_proto::sync::Hour>
+  pub field lalia_core::sync::Record.key_id: Option<lalia_proto::ids::KeyId>
+  pub field lalia_core::sync::Record.kind: Kind
+  pub field lalia_core::sync::Record.origin: Option<lalia_proto::sync::Session>
+  pub field lalia_core::sync::Record.raw: Vec<u8>
+  pub field lalia_core::sync::Record.received_ms: i64
+  pub field lalia_core::sync::Record.recipient: Option<lalia_proto::ids::DeviceId>
+  pub field lalia_core::sync::Record.sender: Option<lalia_proto::ids::DeviceId>
+  pub field lalia_core::sync::Record.sequence: Option<i64>
+  pub field lalia_core::sync::Record.signer: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Record.status: Status
+  pub field lalia_core::sync::Record.unavailable: bool
+  pub field lalia_core::sync::RecoveryPage.audience: lalia_proto::ids::AudienceId
+  pub field lalia_core::sync::RecoveryPage.next: RecoveryCursor
+  pub field lalia_core::sync::RecoveryPage.readable: bool
+  pub field lalia_core::sync::RecoveryPage.wraps: Vec<lalia_proto::wire::SignedEnvelope>
+  pub field lalia_core::sync::SharePage.examined: usize
+  pub field lalia_core::sync::SharePage.missing: Vec<Need>
+  pub field lalia_core::sync::SharePage.partial: Option<(Need, lalia_proto::ids::DeviceId)>
+  pub field lalia_core::sync::Waiting.observed: i64
+  pub field lalia_core::sync::Waiting.peer: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Waiting.restart: Option<i64>
+  pub field lalia_core::sync::Waiting.signer: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Work.open: Vec<(lalia_proto::ids::EntryHash, lalia_proto::wire::SignedEnvelope)>
+  pub field lalia_core::sync::Work.seal: Vec<(lalia_proto::ids::EventId, lalia_proto::ids::EntryHash)>
+  pub field lalia_core::sync::Work.wraps: Vec<lalia_proto::wire::SignedEnvelope>
+  pub field lalia_core::tx::AcceptedEntryWrite.envelope: lalia_proto::wire::SignedEnvelope
+  pub field lalia_core::tx::CommitPlanResult.applied: bool
+  pub field lalia_core::tx::CommitPlanResult.assigned_nrs: Vec<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, lalia_proto::ids::EventId, i64)>
+  pub field lalia_core::tx::CommitPlanResult.sync: crate::sync::Effects
+  pub field lalia_core::tx::CommitPlanResult.visible_changed_chats: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::tx::SentCommandWrite.action_id: String
+  pub field lalia_core::tx::SentCommandWrite.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::tx::SentCommandWrite.device: lalia_proto::ids::DeviceId
+  pub field lalia_core::tx::SentCommandWrite.event: lalia_proto::ids::EventId
+  pub field lalia_core::tx::SentCommandWrite.fingerprint: Vec<u8>
+  pub field lalia_core::tx::SentCommandWrite.nr: i64
+  pub field lalia_core::tx::SentCommandWrite.operation: String
+  pub field lalia_core::tx::StagedEnvelopeWrite.entry: AcceptedEntryWrite
+  pub field lalia_core::tx::StagedEnvelopeWrite.extra: R
+  pub field lalia_core::tx::StagedEnvelopeWrite.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
+  pub field lalia_core::tx::StagedEnvelopeWrite.wraps: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
+  pub field lalia_core::tx::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
+  pub field lalia_core::tx::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
+  pub field lalia_core::tx::TxPlan.clock_ok: bool
+  pub field lalia_core::tx::TxPlan.key_base: Option<crate::sync::KeyBase>
+  pub field lalia_core::tx::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
+  pub field lalia_core::tx::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
+  pub field lalia_core::tx::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
+  pub field lalia_core::tx::TxPlan.read_arrival: Option<ReadArrival>
+  pub field lalia_core::tx::TxPlan.sent_command: Option<SentCommandWrite>
+  pub field lalia_core::tx::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
+  pub field lalia_core::tx::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::window::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
+  pub field lalia_core::window::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
+  pub field lalia_core::worker::StalledRun.due_ms: i64
+  pub field lalia_core::worker::StalledRun.error: String
+  pub field lalia_core::worker::StalledRun.run: u64
+  pub field lalia_core::worker::StalledRun.version: u32
+  variant lalia_core::CommitError::Conflict
+  variant lalia_core::CommitError::Damaged(crate::sync::Damaged)
+  variant lalia_core::CommitError::Record(lalia_proto::wire::WireError)
+  variant lalia_core::CommitError::Stale
+  variant lalia_core::CommitError::Storage(anyhow::Error)
+  variant lalia_core::MaintenanceProblem::Checkpoint(String)
+  variant lalia_core::StepWorkerOutcome::AlreadyDone { chat: lalia_proto::ids::AudienceId }
+  variant lalia_core::StepWorkerOutcome::Finished { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
+  variant lalia_core::StepWorkerOutcome::Idle
+  variant lalia_core::StepWorkerOutcome::Progressed { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
+  variant lalia_core::StepWorkerOutcome::Stalled { chat: lalia_proto::ids::AudienceId, error: String }
+  variant lalia_core::store::CommitError::Conflict
+  variant lalia_core::store::CommitError::Damaged(crate::sync::Damaged)
+  variant lalia_core::store::CommitError::Record(lalia_proto::wire::WireError)
+  variant lalia_core::store::CommitError::Stale
+  variant lalia_core::store::CommitError::Storage(anyhow::Error)
+  variant lalia_core::sync::Action::Complete { session: lalia_proto::sync::Session, clean_through: Option<i64>, full_cut: Option<i64> }
+  variant lalia_core::sync::Action::Confirm { audience: lalia_proto::ids::AudienceId, reader: lalia_proto::ids::DeviceId }
+  variant lalia_core::sync::Action::Credit { session: lalia_proto::sync::Session, ids: Vec<lalia_proto::ids::EntryHash> }
+  variant lalia_core::sync::Action::Damage(Damaged)
+  variant lalia_core::sync::Action::Leave { staged: Staged, request: Leave, received_ms: i64 }
+  variant lalia_core::sync::Action::Page { position: Position, opened: Vec<Opened>, seal: Option<(lalia_proto::wire::SignedEnvelope, i64)> }
+  variant lalia_core::sync::Action::Record { audience: lalia_proto::ids::AudienceId, records: Vec<Incoming>, origin: Option<lalia_proto::sync::Session>, received_ms: i64 }
+  variant lalia_core::sync::Action::Restarted { audience: lalia_proto::ids::AudienceId, peer: lalia_proto::ids::DeviceId, through: i64 }
+  variant lalia_core::sync::Action::Share { page: SharePage, wraps: Vec<lalia_proto::wire::SignedEnvelope>, received_ms: i64 }
+  variant lalia_core::sync::Action::Trust { staged: Staged, origin: Option<lalia_proto::sync::Session>, received_ms: i64 }
+  variant lalia_core::sync::Confirmation::AlreadyReached
+  variant lalia_core::sync::Confirmation::Refused
+  variant lalia_core::sync::Confirmation::Saved
+  variant lalia_core::sync::IncompatibleStore::MissingRecipient
+  variant lalia_core::sync::IncompatibleStore::ModeOrIdentity
+  variant lalia_core::sync::JobKind::Enumerate
+  variant lalia_core::sync::JobKind::Inclusion
+  variant lalia_core::sync::JobKind::Proof
+  variant lalia_core::sync::JobKind::Recheck
+  variant lalia_core::sync::JobKind::Recount
+  variant lalia_core::sync::JobKind::Seals
+  variant lalia_core::sync::JobKind::Share
+  variant lalia_core::sync::JobKind::Wraps
+  variant lalia_core::sync::Kind::Attestation
+  variant lalia_core::sync::Kind::Entry
+  variant lalia_core::sync::Kind::Left
+  variant lalia_core::sync::Kind::Seal
+  variant lalia_core::sync::Kind::Wrap
+  variant lalia_core::sync::Plaintext::KeyMissing
+  variant lalia_core::sync::Plaintext::Opened(Vec<u8>)
+  variant lalia_core::sync::Plaintext::Unavailable
+  variant lalia_core::sync::Status::Admitted
+  variant lalia_core::sync::Status::Blind
+  variant lalia_core::sync::Status::Control
+  variant lalia_core::sync::Status::HeldSeal
+  variant lalia_core::sync::Status::Key
+  variant lalia_core::sync::Target::Body
+  variant lalia_core::sync::Target::Record(lalia_proto::ids::EntryHash)
+  variant lalia_core::worker::StepWorkerOutcome::AlreadyDone { chat: lalia_proto::ids::AudienceId }
+  variant lalia_core::worker::StepWorkerOutcome::Finished { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
+  variant lalia_core::worker::StepWorkerOutcome::Idle
+  variant lalia_core::worker::StepWorkerOutcome::Progressed { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
+  variant lalia_core::worker::StepWorkerOutcome::Stalled { chat: lalia_proto::ids::AudienceId, error: String }
+impl Clock for lalia_core::SystemClock
+impl Clock for lalia_core::clock::SystemClock
+impl Clone for lalia_core::AcceptedEntryWrite
+impl Clone for lalia_core::ChatRunState
+impl Clone for lalia_core::CoreConfig
+impl Clone for lalia_core::FeatureRegistry
+impl Clone for lalia_core::MaintenanceProblem
+impl Clone for lalia_core::SentCommandWrite
+impl Clone for lalia_core::StalledRun
+impl Clone for lalia_core::StepWorkerOutcome
+impl Clone for lalia_core::SystemClock
+impl Clone for lalia_core::clock::SystemClock
+impl Clone for lalia_core::rebuild::ChatRunState
+impl Clone for lalia_core::registry::FeatureRegistry
+impl Clone for lalia_core::schema::CoreConfig
+impl Clone for lalia_core::sync::Charge
+impl Clone for lalia_core::sync::Chunk
+impl Clone for lalia_core::sync::Config
+impl Clone for lalia_core::sync::Confirmation
+impl Clone for lalia_core::sync::Damaged
+impl Clone for lalia_core::sync::Inclusion
+impl Clone for lalia_core::sync::IncompatibleStore
+impl Clone for lalia_core::sync::Job
+impl Clone for lalia_core::sync::JobKind
+impl Clone for lalia_core::sync::KeyBase
+impl Clone for lalia_core::sync::Kind
+impl Clone for lalia_core::sync::Leave
+impl Clone for lalia_core::sync::Limits
+impl Clone for lalia_core::sync::Plaintext
+impl Clone for lalia_core::sync::Position
+impl Clone for lalia_core::sync::Proof
+impl Clone for lalia_core::sync::Receipt
+impl Clone for lalia_core::sync::RecoveryCursor
+impl Clone for lalia_core::sync::Status
+impl Clone for lalia_core::sync::Target
+impl Clone for lalia_core::sync::Waiting
+impl Clone for lalia_core::tx::AcceptedEntryWrite
+impl Clone for lalia_core::tx::SentCommandWrite
+impl Clone for lalia_core::worker::StalledRun
+impl Clone for lalia_core::worker::StepWorkerOutcome
+impl Copy for lalia_core::ChatRunState
+impl Copy for lalia_core::SystemClock
+impl Copy for lalia_core::clock::SystemClock
+impl Copy for lalia_core::rebuild::ChatRunState
+impl Copy for lalia_core::sync::Charge
+impl Copy for lalia_core::sync::Config
+impl Copy for lalia_core::sync::Confirmation
+impl Copy for lalia_core::sync::Damaged
+impl Copy for lalia_core::sync::Inclusion
+impl Copy for lalia_core::sync::IncompatibleStore
+impl Copy for lalia_core::sync::JobKind
+impl Copy for lalia_core::sync::Kind
+impl Copy for lalia_core::sync::Limits
+impl Copy for lalia_core::sync::Proof
+impl Copy for lalia_core::sync::Receipt
+impl Copy for lalia_core::sync::RecoveryCursor
+impl Copy for lalia_core::sync::Status
+impl Copy for lalia_core::sync::Target
+impl Copy for lalia_core::sync::Waiting
+impl Debug for lalia_core::AcceptedEntryWrite
+impl Debug for lalia_core::ChatRunState
+impl Debug for lalia_core::CommitError
+impl Debug for lalia_core::CommitPlanResult
+impl Debug for lalia_core::IncompatibleSqlite
+impl Debug for lalia_core::MaintenanceProblem
+impl Debug for lalia_core::ReadArrival
+impl Debug for lalia_core::SentCommandWrite
+impl Debug for lalia_core::StagedEnvelopeWrite
+impl Debug for lalia_core::StalledRun
+impl Debug for lalia_core::StepWorkerOutcome
+impl Debug for lalia_core::StoreInUse
+impl Debug for lalia_core::Summary
+impl Debug for lalia_core::SystemClock
+impl Debug for lalia_core::TxPlan
+impl Debug for lalia_core::clock::SystemClock
+impl Debug for lalia_core::rebuild::ChatRunState
+impl Debug for lalia_core::store::CommitError
+impl Debug for lalia_core::sync::Action
+impl Debug for lalia_core::sync::Charge
+impl Debug for lalia_core::sync::Chunk
+impl Debug for lalia_core::sync::Config
+impl Debug for lalia_core::sync::Confirmation
+impl Debug for lalia_core::sync::Damaged
+impl Debug for lalia_core::sync::Effects
+impl Debug for lalia_core::sync::Inclusion
+impl Debug for lalia_core::sync::Incoming
+impl Debug for lalia_core::sync::IncompatibleStore
+impl Debug for lalia_core::sync::Job
+impl Debug for lalia_core::sync::JobKind
+impl Debug for lalia_core::sync::KeyBase
+impl Debug for lalia_core::sync::Kind
+impl Debug for lalia_core::sync::Leave
+impl Debug for lalia_core::sync::Limits
+impl Debug for lalia_core::sync::Opened
+impl Debug for lalia_core::sync::Plaintext
+impl Debug for lalia_core::sync::Position
+impl Debug for lalia_core::sync::Proof
+impl Debug for lalia_core::sync::Receipt
+impl Debug for lalia_core::sync::Record
+impl Debug for lalia_core::sync::SharePage
+impl Debug for lalia_core::sync::Staged
+impl Debug for lalia_core::sync::Status
+impl Debug for lalia_core::sync::Target
+impl Debug for lalia_core::sync::Waiting
+impl Debug for lalia_core::sync::Work
+impl Debug for lalia_core::tx::AcceptedEntryWrite
+impl Debug for lalia_core::tx::CommitPlanResult
+impl Debug for lalia_core::tx::ReadArrival
+impl Debug for lalia_core::tx::SentCommandWrite
+impl Debug for lalia_core::tx::StagedEnvelopeWrite
+impl Debug for lalia_core::tx::TxPlan
+impl Debug for lalia_core::worker::StalledRun
+impl Debug for lalia_core::worker::StepWorkerOutcome
+impl Decode<'bytes, Ctx> for lalia_core::sync::Proof
+impl Default for lalia_core::CommitPlanResult
+impl Default for lalia_core::CoreConfig
+impl Default for lalia_core::FeatureRegistry
+impl Default for lalia_core::RebuildWorker
+impl Default for lalia_core::SystemClock
+impl Default for lalia_core::TxPlan
+impl Default for lalia_core::clock::SystemClock
+impl Default for lalia_core::registry::FeatureRegistry
+impl Default for lalia_core::schema::CoreConfig
+impl Default for lalia_core::sync::Charge
+impl Default for lalia_core::sync::Effects
+impl Default for lalia_core::sync::Limits
+impl Default for lalia_core::sync::RecoveryCursor
+impl Default for lalia_core::sync::Work
+impl Default for lalia_core::tx::CommitPlanResult
+impl Default for lalia_core::tx::TxPlan
+impl Default for lalia_core::worker::RebuildWorker
+impl Display for lalia_core::CommitError
+impl Display for lalia_core::IncompatibleSqlite
+impl Display for lalia_core::MaintenanceProblem
+impl Display for lalia_core::StoreInUse
+impl Display for lalia_core::store::CommitError
+impl Display for lalia_core::sync::Damaged
+impl Display for lalia_core::sync::IncompatibleStore
+impl Encode<Ctx> for lalia_core::sync::Proof
+impl Eq for lalia_core::ChatRunState
+impl Eq for lalia_core::IncompatibleSqlite
+impl Eq for lalia_core::MaintenanceProblem
+impl Eq for lalia_core::StalledRun
+impl Eq for lalia_core::StepWorkerOutcome
+impl Eq for lalia_core::Summary
+impl Eq for lalia_core::rebuild::ChatRunState
+impl Eq for lalia_core::sync::Charge
+impl Eq for lalia_core::sync::Chunk
+impl Eq for lalia_core::sync::Confirmation
+impl Eq for lalia_core::sync::Damaged
+impl Eq for lalia_core::sync::Inclusion
+impl Eq for lalia_core::sync::IncompatibleStore
+impl Eq for lalia_core::sync::Job
+impl Eq for lalia_core::sync::JobKind
+impl Eq for lalia_core::sync::Kind
+impl Eq for lalia_core::sync::Leave
+impl Eq for lalia_core::sync::Plaintext
+impl Eq for lalia_core::sync::Position
+impl Eq for lalia_core::sync::Proof
+impl Eq for lalia_core::sync::Receipt
+impl Eq for lalia_core::sync::Status
+impl Eq for lalia_core::sync::Target
+impl Eq for lalia_core::sync::Waiting
+impl Eq for lalia_core::worker::StalledRun
+impl Eq for lalia_core::worker::StepWorkerOutcome
+impl Error for lalia_core::CommitError
+impl Error for lalia_core::IncompatibleSqlite
+impl Error for lalia_core::StoreInUse
+impl Error for lalia_core::store::CommitError
+impl Error for lalia_core::sync::Damaged
+impl Error for lalia_core::sync::IncompatibleStore
+impl FromSql for lalia_core::sync::JobKind
+impl FromSql for lalia_core::sync::Kind
+impl FromSql for lalia_core::sync::Status
+impl PartialEq for lalia_core::ChatRunState
+impl PartialEq for lalia_core::IncompatibleSqlite
+impl PartialEq for lalia_core::MaintenanceProblem
+impl PartialEq for lalia_core::StalledRun
+impl PartialEq for lalia_core::StepWorkerOutcome
+impl PartialEq for lalia_core::Summary
+impl PartialEq for lalia_core::rebuild::ChatRunState
+impl PartialEq for lalia_core::sync::Charge
+impl PartialEq for lalia_core::sync::Chunk
+impl PartialEq for lalia_core::sync::Confirmation
+impl PartialEq for lalia_core::sync::Damaged
+impl PartialEq for lalia_core::sync::Inclusion
+impl PartialEq for lalia_core::sync::IncompatibleStore
+impl PartialEq for lalia_core::sync::Job
+impl PartialEq for lalia_core::sync::JobKind
+impl PartialEq for lalia_core::sync::Kind
+impl PartialEq for lalia_core::sync::Leave
+impl PartialEq for lalia_core::sync::Plaintext
+impl PartialEq for lalia_core::sync::Position
+impl PartialEq for lalia_core::sync::Proof
+impl PartialEq for lalia_core::sync::Receipt
+impl PartialEq for lalia_core::sync::Status
+impl PartialEq for lalia_core::sync::Target
+impl PartialEq for lalia_core::sync::Waiting
+impl PartialEq for lalia_core::worker::StalledRun
+impl PartialEq for lalia_core::worker::StepWorkerOutcome
+impl StructuralPartialEq for lalia_core::ChatRunState
+impl StructuralPartialEq for lalia_core::IncompatibleSqlite
+impl StructuralPartialEq for lalia_core::MaintenanceProblem
+impl StructuralPartialEq for lalia_core::StalledRun
+impl StructuralPartialEq for lalia_core::StepWorkerOutcome
+impl StructuralPartialEq for lalia_core::Summary
+impl StructuralPartialEq for lalia_core::rebuild::ChatRunState
+impl StructuralPartialEq for lalia_core::sync::Charge
+impl StructuralPartialEq for lalia_core::sync::Chunk
+impl StructuralPartialEq for lalia_core::sync::Confirmation
+impl StructuralPartialEq for lalia_core::sync::Damaged
+impl StructuralPartialEq for lalia_core::sync::Inclusion
+impl StructuralPartialEq for lalia_core::sync::IncompatibleStore
+impl StructuralPartialEq for lalia_core::sync::Job
+impl StructuralPartialEq for lalia_core::sync::JobKind
+impl StructuralPartialEq for lalia_core::sync::Kind
+impl StructuralPartialEq for lalia_core::sync::Leave
+impl StructuralPartialEq for lalia_core::sync::Plaintext
+impl StructuralPartialEq for lalia_core::sync::Position
+impl StructuralPartialEq for lalia_core::sync::Proof
+impl StructuralPartialEq for lalia_core::sync::Receipt
+impl StructuralPartialEq for lalia_core::sync::Status
+impl StructuralPartialEq for lalia_core::sync::Target
+impl StructuralPartialEq for lalia_core::sync::Waiting
+impl StructuralPartialEq for lalia_core::worker::StalledRun
+impl StructuralPartialEq for lalia_core::worker::StepWorkerOutcome
+pub async fn lalia_core::timer::wait_until_due_or_notified(notify: &tokio::sync::Notify, clock: &dyn Clock, due_ms: Option<i64>)
+pub const lalia_core::CURRENT_VIEW_VERSION: u32
+pub const lalia_core::MAX_WINDOW_PAGE_SIZE: usize
+pub const lalia_core::REBUILD_BACKOFF_INITIAL_MS: i64
+pub const lalia_core::REBUILD_BACKOFF_MAX_MS: i64
+pub const lalia_core::REBUILD_CHUNK_SIZE: usize
+pub const lalia_core::schema::CURRENT_VIEW_VERSION: u32
+pub const lalia_core::schema::MAX_WINDOW_PAGE_SIZE: usize
+pub const lalia_core::schema::REBUILD_CHUNK_SIZE: usize
+pub const lalia_core::worker::REBUILD_BACKOFF_INITIAL_MS: i64
+pub const lalia_core::worker::REBUILD_BACKOFF_MAX_MS: i64
+pub enum lalia_core::CommitError
+pub enum lalia_core::MaintenanceProblem
+pub enum lalia_core::StepWorkerOutcome
+pub enum lalia_core::store::CommitError
+pub enum lalia_core::sync::Action
+pub enum lalia_core::sync::Confirmation
+pub enum lalia_core::sync::IncompatibleStore
+pub enum lalia_core::sync::JobKind
+pub enum lalia_core::sync::Kind
+pub enum lalia_core::sync::Plaintext
+pub enum lalia_core::sync::Status
+pub enum lalia_core::sync::Target
+pub enum lalia_core::worker::StepWorkerOutcome
+pub fn lalia_core::clock::unix_now_ms() -> i64
+pub fn lalia_core::unix_now_ms() -> i64
+pub lalia_core::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
+pub lalia_core::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
+pub lalia_core::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
+pub lalia_core::CoreStore::fn chunk_size(self: &Self) -> usize
+pub lalia_core::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
+pub lalia_core::CoreStore::fn drain_checkpoints(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
+pub lalia_core::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
+pub lalia_core::CoreStore::fn list_drafts(self: &Self, chat: AudienceId) -> Result<Vec<DraftRecord>>
+pub lalia_core::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
+pub lalia_core::CoreStore::fn load_draft(self: &Self, feature: FeatureLabel, chat: AudienceId, item: &[u8], action_id: &str) -> Result<Option<DraftRecord>>
+pub lalia_core::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
+pub lalia_core::CoreStore::fn load_latest_roster(self: &Self) -> Result<Option<Vec<u8>>>
+pub lalia_core::CoreStore::fn load_or_create_stream_id(self: &mut Self, generate: impl FnOnce() -> Result<[u8; 16]>) -> Result<[u8; 16]>
+pub lalia_core::CoreStore::fn local_author(self: &Self) -> Option<AuthorId>
+pub lalia_core::CoreStore::fn maintenance_problem(self: &Self) -> Option<MaintenanceProblem>
+pub lalia_core::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T) -> StateObservation<T>
+pub lalia_core::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
+pub lalia_core::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
+pub lalia_core::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
+pub lalia_core::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
+pub lalia_core::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn save_draft(self: &Self, draft: &DraftRecord) -> Result<()>
+pub lalia_core::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
+pub lalia_core::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
+pub lalia_core::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
+pub lalia_core::CoreStore::fn view_version(self: &Self) -> u32
+pub lalia_core::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
+pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
+pub lalia_core::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Option<Projection>
+pub lalia_core::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
+pub lalia_core::FeatureRegistry::fn new() -> Self
+pub lalia_core::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
+pub lalia_core::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
+pub lalia_core::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
+pub lalia_core::FeatureRegistry::fn verify_read_content(self: &Self, label: FeatureLabel, create_plaintext: &[u8], row: &ItemRowView) -> bool
+pub lalia_core::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
+pub lalia_core::RebuildWorker::fn chat_status(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<ChatStatus>
+pub lalia_core::RebuildWorker::fn chat_summary(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, crate::Summary)>
+pub lalia_core::RebuildWorker::fn from_store(store: &CoreStore) -> Result<Self>
+pub lalia_core::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64>
+pub lalia_core::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
+pub lalia_core::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
+pub lalia_core::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
+pub lalia_core::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
+pub lalia_core::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
+pub lalia_core::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, clock: &dyn Clock) -> (StepWorkerOutcome, Vec<AudienceId>)
+pub lalia_core::Writer::fn acquire(path: &Path) -> Result<Self>
+pub lalia_core::Writer::fn inspect_sync(self: &Self, config: Config) -> Result<bool>
+pub lalia_core::Writer::fn path(self: &Self) -> &Path
+pub lalia_core::registry::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
+pub lalia_core::registry::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Option<Projection>
+pub lalia_core::registry::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
+pub lalia_core::registry::FeatureRegistry::fn new() -> Self
+pub lalia_core::registry::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
+pub lalia_core::registry::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
+pub lalia_core::registry::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
+pub lalia_core::registry::FeatureRegistry::fn verify_read_content(self: &Self, label: FeatureLabel, create_plaintext: &[u8], row: &ItemRowView) -> bool
+pub lalia_core::registry::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
+pub lalia_core::schema::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::store::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
+pub lalia_core::store::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
+pub lalia_core::store::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
+pub lalia_core::store::CoreStore::fn chunk_size(self: &Self) -> usize
+pub lalia_core::store::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
+pub lalia_core::store::CoreStore::fn drain_checkpoints(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::store::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
+pub lalia_core::store::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::store::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
+pub lalia_core::store::CoreStore::fn list_drafts(self: &Self, chat: AudienceId) -> Result<Vec<DraftRecord>>
+pub lalia_core::store::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
+pub lalia_core::store::CoreStore::fn load_draft(self: &Self, feature: FeatureLabel, chat: AudienceId, item: &[u8], action_id: &str) -> Result<Option<DraftRecord>>
+pub lalia_core::store::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
+pub lalia_core::store::CoreStore::fn load_latest_roster(self: &Self) -> Result<Option<Vec<u8>>>
+pub lalia_core::store::CoreStore::fn load_or_create_stream_id(self: &mut Self, generate: impl FnOnce() -> Result<[u8; 16]>) -> Result<[u8; 16]>
+pub lalia_core::store::CoreStore::fn local_author(self: &Self) -> Option<AuthorId>
+pub lalia_core::store::CoreStore::fn maintenance_problem(self: &Self) -> Option<MaintenanceProblem>
+pub lalia_core::store::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T) -> StateObservation<T>
+pub lalia_core::store::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
+pub lalia_core::store::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::store::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
+pub lalia_core::store::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::store::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
+pub lalia_core::store::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
+pub lalia_core::store::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn save_draft(self: &Self, draft: &DraftRecord) -> Result<()>
+pub lalia_core::store::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
+pub lalia_core::store::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::store::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
+pub lalia_core::store::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
+pub lalia_core::store::CoreStore::fn view_version(self: &Self) -> u32
+pub lalia_core::store::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
+pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
+pub lalia_core::sync::Read::fn fingerprint(self: &Self, a: AudienceId, range: Range) -> Result<Fingerprint>
+pub lalia_core::sync::Read::fn generation(self: &Self) -> Result<i64>
+pub lalia_core::sync::Read::fn high_water(self: &Self, a: AudienceId) -> Result<i64>
+pub lalia_core::sync::Read::fn inclusions(self: &Self, a: AudienceId, after: i64, limit: usize) -> Result<Vec<Inclusion>>
+pub lalia_core::sync::Read::fn installed(self: &Self, a: AudienceId, sender: DeviceId, key: KeyId) -> Result<bool>
+pub lalia_core::sync::Read::fn installed_count(self: &Self, a: AudienceId) -> usize
+pub lalia_core::sync::Read::fn job(self: &Self, kind: JobKind, a: Option<AudienceId>, s: Option<DeviceId>) -> Result<Option<Job>>
+pub lalia_core::sync::Read::fn key_base(self: &Self) -> KeyBase
+pub lalia_core::sync::Read::fn keys(self: &Self, a: AudienceId, range: Range, before: Option<Key>, limit: usize) -> Result<Vec<Key>>
+pub lalia_core::sync::Read::fn next_job(self: &Self, after: i64) -> Result<Option<Job>>
+pub lalia_core::sync::Read::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
+pub lalia_core::sync::Read::fn ready(self: &Self, a: AudienceId) -> Result<bool>
+pub lalia_core::sync::Read::fn receipt(self: &Self, a: AudienceId, request: &Leave) -> Result<Option<Receipt>>
+pub lalia_core::sync::Read::fn record(self: &Self, a: AudienceId, id: EntryHash) -> Result<Option<Record>>
+pub lalia_core::sync::Read::fn recovery_page(self: &Self, reader: DeviceId, cursor: RecoveryCursor) -> Result<Option<RecoveryPage>>
+pub lalia_core::sync::Read::fn share(self: &Self, p: &Position) -> Result<SharePage>
+pub lalia_core::sync::Read::fn shared_trust(self: &Self) -> Arc<Trust>
+pub lalia_core::sync::Read::fn stage(self: &Self, event: Event) -> Result<Staged>
+pub lalia_core::sync::Read::fn trust(self: &Self) -> &Trust
+pub lalia_core::sync::Read::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
+pub lalia_core::sync::Read::fn verified(self: &Self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>>
+pub lalia_core::sync::Read::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_core::sync::Read::fn winner(self: &Self, a: AudienceId, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
+pub lalia_core::sync::Read::fn work(self: &Self, position: &Position) -> Result<Work>
+pub lalia_core::sync::Staged::fn change(self: &Self) -> &trust::Change
+pub lalia_core::sync::Staged::fn trust(self: &Self) -> &Trust
+pub lalia_core::worker::RebuildWorker::fn chat_status(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<ChatStatus>
+pub lalia_core::worker::RebuildWorker::fn chat_summary(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, crate::Summary)>
+pub lalia_core::worker::RebuildWorker::fn from_store(store: &CoreStore) -> Result<Self>
+pub lalia_core::worker::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64>
+pub lalia_core::worker::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
+pub lalia_core::worker::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
+pub lalia_core::worker::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
+pub lalia_core::worker::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
+pub lalia_core::worker::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
+pub lalia_core::worker::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, clock: &dyn Clock) -> (StepWorkerOutcome, Vec<AudienceId>)
+pub mod lalia_core
+pub mod lalia_core::clock
+pub mod lalia_core::fault
+pub mod lalia_core::rebuild
+pub mod lalia_core::registry
+pub mod lalia_core::schema
+pub mod lalia_core::store
+pub mod lalia_core::sync
+pub mod lalia_core::timer
+pub mod lalia_core::tx
+pub mod lalia_core::window
+pub mod lalia_core::worker
+pub struct lalia_core::AcceptedEntryWrite
+pub struct lalia_core::ChatRunState
+pub struct lalia_core::CommitPlanResult
+pub struct lalia_core::CoreConfig
+pub struct lalia_core::CoreStore
+pub struct lalia_core::FeatureRegistry
+pub struct lalia_core::IncompatibleSqlite
+pub struct lalia_core::ReadArrival
+pub struct lalia_core::RebuildWorker
+pub struct lalia_core::SentCommandWrite
+pub struct lalia_core::StagedEnvelopeWrite<R>
+pub struct lalia_core::StalledRun
+pub struct lalia_core::StateObservation<T>
+pub struct lalia_core::StoreInUse
+pub struct lalia_core::Summary
+pub struct lalia_core::SystemClock
+pub struct lalia_core::TxPlan
+pub struct lalia_core::WindowVerifyCtx<'a>
+pub struct lalia_core::Writer
+pub struct lalia_core::clock::SystemClock
+pub struct lalia_core::rebuild::ChatRunState
+pub struct lalia_core::registry::FeatureRegistry
+pub struct lalia_core::schema::CoreConfig
+pub struct lalia_core::store::CoreStore
+pub struct lalia_core::sync::Charge
+pub struct lalia_core::sync::Chunk
+pub struct lalia_core::sync::Config
+pub struct lalia_core::sync::Damaged
+pub struct lalia_core::sync::Effects
+pub struct lalia_core::sync::Inclusion
+pub struct lalia_core::sync::Incoming
+pub struct lalia_core::sync::Job
+pub struct lalia_core::sync::KeyBase
+pub struct lalia_core::sync::Leave
+pub struct lalia_core::sync::Limits
+pub struct lalia_core::sync::Opened
+pub struct lalia_core::sync::Position
+pub struct lalia_core::sync::Proof
+pub struct lalia_core::sync::Read<'a>
+pub struct lalia_core::sync::Receipt
+pub struct lalia_core::sync::Record
+pub struct lalia_core::sync::RecoveryCursor
+pub struct lalia_core::sync::RecoveryPage
+pub struct lalia_core::sync::SharePage
+pub struct lalia_core::sync::Staged
+pub struct lalia_core::sync::Waiting
+pub struct lalia_core::sync::Work
+pub struct lalia_core::tx::AcceptedEntryWrite
+pub struct lalia_core::tx::CommitPlanResult
+pub struct lalia_core::tx::ReadArrival
+pub struct lalia_core::tx::SentCommandWrite
+pub struct lalia_core::tx::StagedEnvelopeWrite<R>
+pub struct lalia_core::tx::TxPlan
+pub struct lalia_core::window::WindowVerifyCtx<'a>
+pub struct lalia_core::worker::RebuildWorker
+pub struct lalia_core::worker::StalledRun
+pub trait lalia_core::Clock
+pub trait lalia_core::clock::Clock
+pub type lalia_core::sync::Need = (lalia_proto::ids::DeviceId, lalia_proto::ids::DeviceId, lalia_proto::ids::KeyId)
+pub use lalia_core::AcceptedEntryWrite (= tx::AcceptedEntryWrite)
+pub use lalia_core::CURRENT_VIEW_VERSION (= schema::CURRENT_VIEW_VERSION)
+pub use lalia_core::ChatRunState (= rebuild::ChatRunState)
+pub use lalia_core::Clock (= clock::Clock)
+pub use lalia_core::CommitError (= store::CommitError)
+pub use lalia_core::CommitPlanResult (= tx::CommitPlanResult)
+pub use lalia_core::CoreConfig (= schema::CoreConfig)
+pub use lalia_core::CoreStore (= store::CoreStore)
+pub use lalia_core::FeatureRegistry (= registry::FeatureRegistry)
+pub use lalia_core::IncompatibleSqlite (= sqlite::IncompatibleSqlite)
+pub use lalia_core::MAX_WINDOW_PAGE_SIZE (= schema::MAX_WINDOW_PAGE_SIZE)
+pub use lalia_core::MaintenanceProblem (= checkpoint::MaintenanceProblem)
+pub use lalia_core::REBUILD_BACKOFF_INITIAL_MS (= worker::REBUILD_BACKOFF_INITIAL_MS)
+pub use lalia_core::REBUILD_BACKOFF_MAX_MS (= worker::REBUILD_BACKOFF_MAX_MS)
+pub use lalia_core::REBUILD_CHUNK_SIZE (= schema::REBUILD_CHUNK_SIZE)
+pub use lalia_core::ReadArrival (= tx::ReadArrival)
+pub use lalia_core::RebuildWorker (= worker::RebuildWorker)
+pub use lalia_core::SentCommandWrite (= tx::SentCommandWrite)
+pub use lalia_core::StagedEnvelopeWrite (= tx::StagedEnvelopeWrite)
+pub use lalia_core::StalledRun (= worker::StalledRun)
+pub use lalia_core::StateObservation (= changes::StateObservation)
+pub use lalia_core::StepWorkerOutcome (= worker::StepWorkerOutcome)
+pub use lalia_core::StoreInUse (= writer::StoreInUse)
+pub use lalia_core::Summary (= summary::Summary)
+pub use lalia_core::SystemClock (= clock::SystemClock)
+pub use lalia_core::TxPlan (= tx::TxPlan)
+pub use lalia_core::WindowVerifyCtx (= window::WindowVerifyCtx)
+pub use lalia_core::Writer (= writer::Writer)
+pub use lalia_core::sync::Chunk (= directory::Chunk)
+pub use lalia_core::sync::Confirmation (= share::Confirmation)
+pub use lalia_core::sync::Need (= share::Need)
+pub use lalia_core::sync::Record (= records::Record)
+pub use lalia_core::sync::RecoveryCursor (= recovery::RecoveryCursor)
+pub use lalia_core::sync::RecoveryPage (= recovery::RecoveryPage)
+pub use lalia_core::sync::SharePage (= share::SharePage)
+pub use lalia_core::sync::Work (= jobs::Work)
+pub use lalia_core::unix_now_ms (= clock::unix_now_ms)

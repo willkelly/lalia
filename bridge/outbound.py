@@ -9,6 +9,11 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+if __package__:
+    from .channels import discord_id
+else:
+    from channels import discord_id
+
 
 SUPPRESS_EMBEDS = 1 << 2
 _FIELDS = frozenset({"network_id", "chat", "scope", "origin", "kind", "new",
@@ -29,19 +34,21 @@ def _fits(value, limit):
         return False
 
 
-def _username(name):
-    # Apply both Lalia's 128-byte label bound and the webhook name limit.
-    if (not _fits(name, 80) or not name.isprintable() or name != name.strip()
-            or "  " in name or len(name.encode()) > 128):
+def _username(name, rejected):
+    # Validate the whole public label before shortening the webhook name.
+    if (not _fits(name, 128) or not name.isprintable() or name != name.strip()
+            or "  " in name or len(name.encode()) > 128 or "\u2800" in name):
         raise ValueError("Invalid public sender name")
-    # Check compatibility spellings too; never rewrite the sender's name.
+    # A reserved name can still be displayed in message text. Recognize
+    # compatibility spellings but preserve the signed public spelling.
     folded = unicodedata.normalize("NFKC", name).casefold()
-    if (any(part in folded for part in ("discord", "clyde", "@", "#", ":", "```"))
-            or folded in ("everyone", "here")
-            or not any(unicodedata.category(c)[0] in "LNPS" and c != "\u2800"
-                       for c in folded)):
-        raise ValueError("Unsupported webhook name")
-    return name
+    if not any(unicodedata.category(c)[0] in "LNPS" for c in folded):
+        raise ValueError("Invalid public sender name")
+    if (rejected or any(part in folded for part in ("discord", "clyde", "@", "#", ":", "```"))
+            or folded in ("everyone", "here")):
+        return "<lalia>", f"<{name}> "
+    nick = name.encode("utf-16-le")[:78 * 2].decode("utf-16-le", errors="ignore").rstrip()
+    return f"<{nick}>", ""
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
@@ -54,14 +61,13 @@ class Route:
     enabled: bool = False
 
     def __post_init__(self):
-        for value in (self.guild_id, self.channel_id):
-            if (not isinstance(value, str) or not re.fullmatch("[1-9][0-9]{0,19}", value)
-                    or int(value) >= 2**64):
-                raise ValueError("Invalid Discord ID")
+        discord_id(self.guild_id)
+        discord_id(self.channel_id)
         if not _digest(self.network_id) or type(self.enabled) is not bool:
             raise ValueError("Invalid outbound mapping")
 
-    def payload(self, post: dict, *, destination: tuple[str, str], delivery: str) -> dict | None:
+    def payload(self, post: dict, *, destination: tuple[str, str], delivery: str,
+                name_rejected=False) -> dict | None:
         """Return only the webhook body, or None for an ineligible event.
 
         Match the independently verified (guild_id, channel_id) of the target.
@@ -70,6 +76,7 @@ class Route:
         an attempt durably before dispatch. An interrupted attempt is uncertain:
         reconcile it rather than replaying it. This function records nothing.
 
+        Set name_rejected only after Discord explicitly refused the username.
         Invalid keys, names and text on eligible posts raise ValueError for
         review rather than silently losing data or substituting an identity.
         """
@@ -87,9 +94,12 @@ class Route:
         if (not _fits(content, 2000)
                 or any(unicodedata.category(c) == "Cc" and c not in "\t\n\r" for c in content)):
             raise ValueError("Invalid or oversized webhook content")
+        username, prefix = _username(post["public_sender_name"], name_rejected)
+        if prefix and not _fits(prefix + content, 2000):
+            raise ValueError("Oversized webhook content with sender name")
         return {
-            "username": _username(post["public_sender_name"]),
-            "content": content,
+            "username": username,
+            "content": prefix + content,
             "allowed_mentions": {"parse": []},
             "flags": SUPPRESS_EMBEDS,
         }

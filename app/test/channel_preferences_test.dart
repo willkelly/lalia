@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
@@ -21,6 +22,7 @@ import 'support/hegel.dart';
 import 'support/invariants.dart';
 import 'support/room.dart';
 import 'support/wire.dart';
+import 'support/fonts.dart';
 
 class _Peer implements LocalCore {
   _Peer(this.stateFile, this.local, this.remote);
@@ -66,6 +68,7 @@ void toggle(Store store, String id, ChannelOption option) =>
     store.dispatch(ToggleChannelOption(store.state.channelScope, id, option));
 
 void main() {
+  setUpAll(loadPackedFonts);
   test('closing without draft storage also closes the core', () async {
     final wire = Wire(ReferenceMachine());
     final store = Store(wire, clientId: 'local');
@@ -100,14 +103,11 @@ void main() {
 
     check(Lalia.chat(true));
     for (final variable in [false, true]) {
-      await tester.tap(byId('chat-font'));
+      await tester.tap(byId('settings'));
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.widgetWithText(
-          CheckedPopupMenuItem<SetChatFont>,
-          variable ? 'Variable-width chat' : 'Monospace chat',
-        ),
-      );
+      await tester.tap(find.text('Monospace chat'));
+      await tester.pumpAndSettle();
+      store.dispatch(const Escape());
       await tester.pumpAndSettle();
       check(Lalia.chat(variable));
     }
@@ -320,6 +320,7 @@ void main() {
 
       await open('one', a, b, (s, peer) {
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: false));
+        s.dispatch(SetExternalMedia(s.state.channelScope, false));
         toggle(s, '#dev', ChannelOption.mute);
         toggle(s, '#music', ChannelOption.dim);
       });
@@ -329,12 +330,14 @@ void main() {
         ('one', a, c),
       ]) {
         await open(profile, local, remote, (s, peer) {
+          expect(s.externalMedia, isTrue);
           expect(s.state.channelPrefs.variableWidth, isTrue);
           expect(s.state.muted('#dev'), isFalse);
           expect(s.state.dimmed('#music'), isFalse);
         });
       }
       await open('one', a, b, (s, peer) async {
+        expect(s.externalMedia, isFalse);
         expect(s.state.channelPrefs.variableWidth, isFalse);
         expect(s.state.muted('#dev'), isTrue);
         expect(s.state.dimmed('#dev'), isFalse);
@@ -348,7 +351,15 @@ void main() {
           s.state.channelScope,
           variableWidth: false,
         );
+        final staleMedia = SetExternalMedia(s.state.channelScope, false);
         peer.push(c, 2);
+        expect(
+          s.externalMedia,
+          isFalse,
+          reason: 'Wait for this profile’s choices',
+        );
+        s.dispatch(staleMedia);
+        expect(s.state.channelPrefs.externalMedia, isTrue);
         s.dispatch(staleFont);
         expect(s.state.channelPrefs.variableWidth, isTrue);
         s.dispatch(stale);
@@ -356,15 +367,19 @@ void main() {
         expect(s.state.muted('#dev'), isFalse);
         toggle(s, '#dev', ChannelOption.dim);
         peer.push(b, 3);
+        expect(s.externalMedia, isFalse);
         await s.flushChannelPreferences();
+        expect(s.externalMedia, isFalse);
         expect(s.state.channelPrefs.variableWidth, isFalse);
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: true));
+        s.dispatch(SetExternalMedia(s.state.channelScope, true));
         expect(s.state.muted('#dev'), isTrue);
         expect(s.state.dimmed('#dev'), isFalse);
         toggle(s, '#dev', ChannelOption.mute);
         toggle(s, '#music', ChannelOption.dim);
       });
       await open('one', a, b, (s, peer) {
+        expect(s.externalMedia, isTrue);
         expect(s.state.channelPrefs.variableWidth, isTrue);
         expect(s.state.muted('#dev'), isFalse);
         expect(s.state.dimmed('#music'), isFalse);
@@ -384,15 +399,11 @@ void main() {
       final store = await pumpApp(tester);
       await tester.enterText(composer('#general'), 'draft');
       say(store, '#dev', 'one', 'before');
-      await chord(tester, LogicalKeyboardKey.keyK, control: true);
-      await tester.pump();
-      tester.testTextInput.enterText('dev');
-      await tester.pumpAndSettle();
-      const menu = 'channel-options:#dev';
-      await tabTo(tester, menu);
+      const menu = 'chat:#dev';
       Future<void> choose(String label) async {
+        if (focusedId() != menu) await tabTo(tester, menu);
         expect(focusedId(), menu);
-        await pressKey(tester, LogicalKeyboardKey.enter);
+        await chord(tester, LogicalKeyboardKey.f10, shift: true);
         await tester.pumpAndSettle();
         final item = find.text(label);
         for (
@@ -406,25 +417,25 @@ void main() {
         await pressKey(tester, LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
         expect(store.state.activeChat, '#general');
-        expect(store.state.dialog, isA<PickerDialog>());
+        expect(store.state.dialog, isNull);
       }
 
       await choose('Mute notifications');
       say(store, '#dev', 'two', 'during');
       await choose('Dim in sidebar');
       expect(
-        tester.getSemantics(byId('picker:#dev')).label,
+        tester.getSemantics(byId(menu)).label,
         '#dev, dimmed in sidebar, notifications muted',
       );
       expect(store.state.conv('#dev').unread, 2);
-      expect(textIn('picker:#dev', '2'), findsNothing);
+      expect(textIn(menu, '2'), findsNothing);
       await choose('Unmute notifications');
-      expect(textIn('picker:#dev', '2'), findsOneWidget);
+      expect(textIn(menu, '2'), findsOneWidget);
       Color? nameColor() =>
           tester.widget<Text>(textIn('chat:#dev', '#dev')).style?.color;
       expect(nameColor(), Lalia.textFaint);
       await choose('Restore brightness in sidebar');
-      await pressKey(tester, LogicalKeyboardKey.escape);
+      await tester.tap(composer('#general'));
       await tester.pumpAndSettle();
       expect(nameColor(), Lalia.text);
       expect(typingIn(tester), ['#general']);
@@ -505,7 +516,7 @@ void main() {
   );
 
   testWidgets(
-    'channel options fit a narrow picker at large text and omit DMs',
+    'channel options fit a narrow drawer at large text and omit DMs',
     (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 3;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -524,16 +535,24 @@ void main() {
       tester.testTextInput.enterText('mira');
       await tester.pumpAndSettle();
       expect(byId('picker:@mira'), findsOneWidget);
-      expect(byId('channel-options:@mira'), findsNothing);
       tester.testTextInput.enterText('safe');
       await tester.pumpAndSettle();
-      expect(byId('channel-options:#safe-mode'), findsOneWidget);
-      tester.testTextInput.enterText('dev');
-      await tester.pumpAndSettle();
-      final button = byId('channel-options:#dev');
+      expect(byId('picker:#safe-mode'), findsOneWidget);
       checkFit(tester, 'channel picker');
-      expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
-      await click(tester, button);
+      await pressKey(tester, LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Conversations'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(byId('chat:@mira'));
+      await tester.tap(
+        byId('chat:@mira'),
+        buttons: 2,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mute notifications'), findsNothing);
+      await tester.ensureVisible(byId('chat:#dev'));
+      await tester.longPress(byId('chat:#dev'));
       await tester.pumpAndSettle();
       checkFit(tester, 'channel menu');
       final item = find.text('Mute notifications');
@@ -550,7 +569,7 @@ void main() {
       await tester.tap(item);
       await tester.pumpAndSettle();
       expect(store.state.muted('#dev'), isTrue);
-      checkFit(tester, 'muted picker row');
+      checkFit(tester, 'muted sidebar row');
       await pressKey(tester, LogicalKeyboardKey.escape);
       store.dispatch(
         CoreSnapshot(

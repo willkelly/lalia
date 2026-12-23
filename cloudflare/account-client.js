@@ -48,6 +48,7 @@ function registration(params) {
 }
 const { ticket, resume, expired, until } = registration(query);
 let back = `/account${resume ? `?resume=${resume}` : ""}`;
+if (!resume && location.hash === "#devices") back = "/account#devices";
 
 // A fragment navigation can reuse this document, even mid sign-in. Retire
 // its requests and controls before starting over with the new opaque handle.
@@ -88,7 +89,7 @@ function forgetRegistration() {
   } catch {
     // Blocked storage must not prevent signing out.
   }
-  back = "/account";
+  if (back !== "/account#devices") back = "/account";
   history.replaceState(null, "", back);
   byId("device").hidden = true;
 }
@@ -96,6 +97,7 @@ function forgetRegistration() {
 function requireSignIn() {
   byId("review-catch-up").reset();
   byId("changes").disabled = true;
+  byId("device-controls").disabled = true;
   if (ticket) byId("reauth").textContent =
     "Changes require a sign-in within the last 10 minutes. Sign out, sign in again, then reopen the device request from Lalia.";
   show("reauth");
@@ -256,6 +258,140 @@ function publicResult(id, value) {
   show(`${id}-result`);
   output.focus();
   output.select();
+}
+
+function setupDevices(info) {
+  show("devices");
+  if (!info.recoveryFresh) {
+    show("device-reauth");
+    return;
+  }
+  show("device-controls");
+  const list = byId("network-devices");
+  const more = byId("more-devices");
+  const failure = "Could not check devices. Sign in again with Discord and review the list.";
+  const uncertain = "Removal not confirmed. Sign in again with Discord and check the device list.";
+  let after = "";
+  function placement(section, scope, { tip, placement: { choices, conflict } }) {
+    if (!choices.length && !conflict) return;
+    const group = document.createElement("fieldset");
+    const title = document.createElement("legend");
+    title.textContent = "Always-on copies";
+    group.append(title, "Prefer these service installations for encrypted message copies. Each host controls its own storage.");
+    if (conflict) {
+      const warning = document.createElement("p");
+      warning.textContent = "Choices disagree. Only shared choices are selected. Save the list to resolve this.";
+      group.append(warning);
+    }
+    const inputs = choices.map(({ device, endpoint, selected }) => {
+      if (!isId(device) || !isId(endpoint) || typeof selected !== "boolean") throw new Error(failure);
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = selected;
+      const fingerprint = document.createElement("code");
+      fingerprint.textContent = endpoint;
+      label.append(checkbox, fingerprint);
+      group.append(label);
+      return { checkbox, device };
+    });
+    const save = document.createElement("button");
+    save.textContent = "Save always-on choices";
+    group.append(save);
+    section.append(group);
+    action(save, async () => {
+      const devices = inputs.filter(item => item.checkbox.checked).map(item => item.device).sort();
+      if (devices.length > 64) throw new Error("Choose at most 64 installations.");
+      byId("device-controls").disabled = true;
+      const message = "Choices not confirmed. Sign in again with Discord and check the list.";
+      const result = await request(recoveryPath, {
+        kind: "placement", ...scope, request: { ...scope, tip, devices },
+      }, message);
+      if (!isId(result.tip) || result.tip === tip || JSON.stringify(result.devices) !== JSON.stringify(devices)) {
+        throw new Error(message);
+      }
+      await review(section, scope);
+      status("Always-on choices saved. Sign in again with Discord before making another change.");
+    });
+  }
+  async function review(section, scope) {
+    const view = await request(recoveryPath, { kind: "devices", ...scope }, failure);
+    if (scope.network !== view.network || scope.account !== view.account || !isId(view.tip)) throw new Error(failure);
+    const rows = document.createElement("ul");
+    section.replaceChildren();
+    const label = document.createElement("p");
+    label.textContent = `Network ${scope.network} · ${view.capabilities ? "Service" : "Account"} ${scope.account}`;
+    section.append(label);
+    if (view.placement) placement(section, scope, view);
+    if (view.replace_account_key) {
+      const warning = document.createElement("strong");
+      warning.textContent = "Replace your account key with your recovery code. A removed device may still have a copy.";
+      section.append(warning);
+    }
+    if (!view.devices.length) {
+      section.append(document.createTextNode(" No active devices."));
+      return;
+    }
+    section.append(rows);
+    for (const { device, endpoint, issued_ms, signup, witnesses } of view.devices) {
+      const item = document.createElement("li");
+      const date = issued_ms == null ? "Addition date unavailable" : `Added ${new Date(issued_ms).toLocaleString()}`;
+      const fingerprint = document.createElement("code");
+      fingerprint.textContent = endpoint;
+      const remove = document.createElement("button");
+      remove.textContent = "Remove device";
+      item.append(`${signup ? "Original device" : "Device"} · ${date}`, fingerprint, remove);
+      rows.append(item);
+      const effect = [
+        `Remove device ${endpoint} from network ${scope.network}?`,
+        `Saved public message positions: ${witnesses}. Reports may be incomplete. Recent messages from this device may disappear.`,
+        "Offline peers learn about removal when they reconnect. This cannot erase copies already on the device.",
+        ...view.devices.length === 1 ? ["This is your last device. Keep your recovery code to recover history."] : [],
+      ].join("\n\n");
+      action(remove, async () => {
+        const controls = byId("device-controls");
+        controls.disabled = true;
+        let packet;
+        try {
+          const { sealRemoval } = await import("./rekey.js");
+          const module = await WebAssembly.compileStreaming(fetch("/account/rekey.wasm", { signal: controller.signal }));
+          packet = sealRemoval(module, view, device);
+        } catch {
+          controls.disabled = false;
+          throw new Error("Could not prepare the new history key. Try a current browser. Nothing was sent.");
+        }
+        controller.signal.throwIfAborted();
+        const result = await request(recoveryPath, { kind: "revoke_device", ...scope, request: packet }, uncertain);
+        if (result.device !== device) throw new Error(uncertain);
+        await review(section, scope);
+        status("Device removed. Sign in again with Discord before making another change.");
+      }, effect);
+    }
+  }
+  async function page() {
+    const result = await request(recoveryPath, { kind: "linked_accounts", after }, failure);
+    if (!after) list.replaceChildren();
+    if (!result.accounts.length && !after) list.textContent = "No linked networks found.";
+    for (const scope of result.accounts) {
+      const section = document.createElement("div");
+      list.append(section);
+      try {
+        await review(section, scope);
+      } catch {
+        section.textContent = `Unable to check network ${scope.network}. Reload to try again.`;
+      }
+    }
+    after = result.after;
+    more.hidden = !after;
+    byId("manage-devices").hidden = true;
+    status("");
+  }
+  action("manage-devices", page);
+  action(more, page);
+  if (location.hash === "#devices") {
+    byId("devices").scrollIntoView();
+    byId("manage-devices").click();
+  }
 }
 
 // Recovery operations share the same fresh Discord login.
@@ -753,6 +889,7 @@ function setupReplacement({ user }) {
 }
 
 function setupRecovery(info) {
+  setupDevices(info);
   show("recovery");
   if (info.recoveryFresh === true) {
     show("recovery-links");
@@ -781,16 +918,24 @@ async function nativeLogin() {
     const redirect_uri = params.get("redirect_uri");
     const code_challenge = params.get("code_challenge");
     const state = params.get("state");
+    const digest = params.get("invitation");
+    const selection = params.get("service_account");
     const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{3,4})\/lalia$/.exec(redirect_uri)?.[1];
-    if (params.size !== 6 || params.get("client_id") !== "lalia-linux" || params.get("response_type") !== "code"
+    if (params.size !== (digest === null && selection === null ? 6 : 7) || (digest !== null && !isId(digest))
+        || (selection !== null && selection !== "new" && !isId(selection))
+        || params.get("client_id") !== "lalia-linux" || params.get("response_type") !== "code"
         || params.get("code_challenge_method") !== "S256" || !port || +port < 1024 || +port > 65535
         || ![state, code_challenge].every(value => /^[a-zA-Z0-9_-]{43}$/.test(value))) throw new Error(failure);
+    if (selection) {
+      byId("native-heading").textContent = "Set up a Lalia service";
+      byId("native-effect").textContent = "Continue only if you started setup on a host you control. This signs in a service, not your personal account.";
+    }
     status("");
     show("native");
     action("native-discord", () => {
       const handle = crypto.randomUUID();
       sessionStorage.setItem(key, JSON.stringify({
-        handle, redirect_uri, state, code_challenge, expires: Date.now() + 600000,
+        handle, redirect_uri, state, code_challenge, digest, selection, expires: Date.now() + 600000,
       }));
       back = `/account/native?resume=${handle}`;
       return social("discord", false, "/account/native");
@@ -800,14 +945,44 @@ async function nativeLogin() {
   const pending = JSON.parse(saved);
   if (fragment || query.size !== 1 || !pending || pending.handle !== query.get("resume")
       || pending.expires <= Date.now()) throw new Error(failure);
-  const { redirect_uri, state, code_challenge } = pending;
-  const { code } = await request(recoveryPath, {
-    kind: "native_code", redirect_uri, code_challenge, code_challenge_method: "S256",
-  }, failure);
-  if (!/^[a-zA-Z0-9_-]{43}$/.test(code)) throw new Error(failure);
-  const callback = new URL(redirect_uri);
-  callback.search = new URLSearchParams({ code, state, iss: location.origin });
-  location.replace(callback);
+  const { redirect_uri, state, code_challenge, digest, selection } = pending;
+  async function finish(consent) {
+    if (pending.expires <= Date.now()) throw new Error(failure);
+    const { code } = await request(recoveryPath, {
+      kind: "native_code", redirect_uri, code_challenge, code_challenge_method: "S256", ...consent,
+    }, failure);
+    if (!/^[a-zA-Z0-9_-]{43}$/.test(code)) throw new Error(failure);
+    const callback = new URL(redirect_uri);
+    callback.search = new URLSearchParams({ code, state, iss: location.origin });
+    location.replace(callback);
+  }
+  if (digest == null && selection == null) return finish();
+  const { user, recoveryFresh, inviteNetwork: network } = await request("/account/info");
+  if (!recoveryFresh || !isId(network) || !user?.discordId) throw new Error(failure);
+  const owner = { network, discordId: user.discordId };
+  let consent;
+  if (selection != null) {
+    if (digest != null || (selection !== "new" && !isId(selection))) throw new Error(failure);
+    byId("invite-heading").textContent = selection === "new" ? "Register a service?" : "Add a service installation?";
+    byId("invite-effect").textContent = selection === "new"
+      ? "The host will create a new service account. You must approve its permissions separately with your founder key."
+      : `The host will be able to act as service ${selection}. Check this ID against the service you selected.`;
+    byId("invite-confirm").textContent = "Confirm service setup";
+    consent = { service: { ...owner, service_account: selection } };
+  } else {
+    if (!isId(digest)) throw new Error(failure);
+    consent = { invitation: { ...owner, digest } };
+  }
+  byId("invite-network").textContent = network;
+  byId("invite-name").textContent = user.name;
+  byId("invite-owner").textContent = user.discordId;
+  status("");
+  show("invite");
+  action("invite-confirm", () => finish(consent));
+  action("invite-cancel", () => {
+    byId("invite").hidden = true;
+    status(`${selection ? "Service setup" : "Invitation"} cancelled. You can close this tab and return to Lalia.`);
+  });
 }
 
 async function start() {
@@ -933,12 +1108,12 @@ async function start() {
   action("sign-out", async () => {
     forgetRegistration();
     await request("/api/auth/sign-out", {});
-    location.replace(back);
+    location.reload();
   });
   action("sign-out-all", async () => {
     forgetRegistration();
     await request("/api/auth/revoke-sessions", {}, "Could not sign out of all sessions. Reload and try again.");
-    location.replace(back);
+    location.reload();
   }, `Sign out of all sessions, including this browser? ${cancelCodes}`);
   loadSessions();
   try {

@@ -1,7 +1,9 @@
 #include "my_application.h"
 #include "path_chooser.h"
+#ifdef LALIA_MEDIA
 #include "player.h"
 #include "voice_channel.h"
+#endif
 
 #include <flutter_linux/flutter_linux.h>
 
@@ -30,9 +32,16 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto* method = fl_method_call_get_name(call);
   auto* window = gtk_widget_get_toplevel(GTK_WIDGET(data));
   if (g_str_equal(method, "drain") && GTK_IS_WINDOW(window)) {
+#ifdef LALIA_MEDIA
     cancel_voice(FL_VIEW(data));
     close_players(FL_VIEW(data));
+#endif
     gtk_widget_hide(window);
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  if (g_str_equal(method, "show") && GTK_IS_WINDOW(window)) {
+    gtk_window_present(GTK_WINDOW(window));
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
   }
@@ -332,7 +341,7 @@ static void fence(GtkWidget* view, KeyQueue* keys, const char* request) {
   fl_basic_message_channel_send(
       keys->channel, message, nullptr,
       [](GObject* channel, GAsyncResult* result, gpointer data) {
-        g_autoptr(FlValue) reply = fl_basic_message_channel_send_finish(
+        [[maybe_unused]] g_autoptr(FlValue) reply = fl_basic_message_channel_send_finish(
             FL_BASIC_MESSAGE_CHANNEL(channel), result, nullptr);
         g_idle_add_full(G_PRIORITY_HIGH_IDLE, advance, data, g_object_unref);
       },
@@ -518,7 +527,9 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   register_path_chooser(view, window);
+#ifdef LALIA_MEDIA
   register_voice(view, register_player(view));
+#endif
   // Flutter detaches the window before quitting GtkApplication. Stop its
   // engine while the implicit view still has a GL context, before Mesa's
   // process exit handlers race the raster thread. Flutter 3.41.4 has no
@@ -527,10 +538,12 @@ static void my_application_activate(GApplication* application) {
   // recheck that lifetime and repeated disposal on an SDK upgrade.
   g_signal_connect_object(application, "shutdown",
                           G_CALLBACK(+[](GApplication*, FlView* view) {
+#ifdef LALIA_MEDIA
                             close_players(view);
+#endif
                             g_object_run_dispose(G_OBJECT(fl_view_get_engine(view)));
                           }),
-                          view, G_CONNECT_DEFAULT);
+                          view, GConnectFlags(0));
   g_autoptr(FlStandardMethodCodec) launch_codec = fl_standard_method_codec_new();
   g_autoptr(FlMethodChannel) launch = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),

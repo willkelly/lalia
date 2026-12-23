@@ -10,6 +10,7 @@ import 'package:http/io_client.dart';
 
 import 'core.dart';
 import 'network_pairing.dart';
+import 'network_signup.dart';
 import 'setup.dart';
 import 'trust_roots_io.dart';
 
@@ -38,7 +39,121 @@ class NetworkSignIn {
     Future<Fields?> Function(String directory) prepare,
     Future<bool> Function(Uri) launch, {
     http.Client? client,
+    String? serviceAccount,
+  }) => _authorize(launch, client, (send) async {
+    if (serviceAccount != null && !isEndpoint(serviceAccount)) throw _failure;
+    final packet = await prepare(await send('directory', {}));
+    if (packet == null) return null;
+    if (serviceAccount != null && packet['account'] != serviceAccount) {
+      throw _failure;
+    }
+    return _receipt(await send('device', {'request': _publicRequest(packet)}));
+  }, serviceAccount: serviceAccount);
+
+  Future<InvitationLink> invite(
+    Future<Fields> Function(String digest) sign,
+    Future<bool> Function(Uri) launch, {
+    http.Client? client,
+    String? serviceGuest,
   }) async {
+    final link = InvitationLink('${InvitationLink.prefix}${_random()}');
+    final packet = await sign(link.digest);
+    if (packet
+        case {
+          'network': String network,
+          'account': String account,
+          'invitation': Fields scope,
+          'delegation': String wire,
+        }
+        when packet.length == 4 &&
+            isEndpoint(network) &&
+            isEndpoint(account) &&
+            wire.length <= 8192 &&
+            RegExp(r'^(?:[0-9a-f]{2})+$').hasMatch(wire)) {
+      final expires = scope['expires'];
+      if (expires is! int ||
+          expires <= DateTime.now().millisecondsSinceEpoch ||
+          scope.length != 3 ||
+          !_matchesInvitation(scope, link.digest, serviceGuest)) {
+        throw _failure;
+      }
+      return _authorize(launch, client, (send) async {
+        final result = jsonDecode(await send('invite', {'request': packet}));
+        if (result is! Fields ||
+            result['digest'] != link.digest ||
+            result['expires'] != expires ||
+            expires <= DateTime.now().millisecondsSinceEpoch) {
+          throw _failure;
+        }
+        return link;
+      });
+    }
+    throw _failure;
+  }
+
+  Future<String> enroll(
+    EnrollmentService service,
+    Future<String> Function(SignupPin, String) prepare,
+    Future<bool> Function(Uri) launch, {
+    http.Client? client,
+    InvitationLink? invitation,
+    bool serviceSignup = false,
+  }) => _authorize(
+    launch,
+    client,
+    (send) async {
+      final reply = jsonDecode(await send('directory', {'signup': true}));
+      if (reply case {
+        'admission': {'network_pin': final pin},
+        'challenge': final challenge,
+      }) {
+        final request = service.request(
+          await prepare(
+            SignupPin(jsonEncode(pin)),
+            service.challenge(jsonEncode(challenge)),
+          ),
+        );
+        final result = await send('enroll', {'request': jsonDecode(request)});
+        return service.receipt(result, request: request);
+      }
+      throw _failure;
+    },
+    invitation: invitation,
+    serviceAccount: serviceSignup ? 'new' : null,
+  );
+
+  Future<String> admit(
+    Fields? pending,
+    Future<Fields> Function(String) prepare,
+    Future<bool> Function(Uri) launch, {
+    http.Client? client,
+    bool refresh = false,
+    InvitationLink? invitation,
+  }) => _authorize(launch, client, (send) async {
+    // A committed attempt may have lost its reply before the guest was
+    // indexed. Redeem the saved packet itself, even after role loss.
+    final packet = pending != null && !refresh
+        ? pending
+        : await prepare(
+            await send('directory', {
+              if (pending != null) 'refresh': _publicAdmission(pending),
+            }),
+          );
+    return send('admit', {'request': _publicAdmission(packet)});
+  }, invitation: invitation);
+
+  Future<T> _authorize<T>(
+    Future<bool> Function(Uri) launch,
+    http.Client? client,
+    Future<T> Function(Future<String> Function(String, Fields) send) action, {
+    InvitationLink? invitation,
+    String? serviceAccount,
+  }) async {
+    if (serviceAccount != null &&
+        (invitation != null ||
+            (serviceAccount != 'new' && !isEndpoint(serviceAccount)))) {
+      throw _failure;
+    }
     if (_started || _stop.isCompleted) throw _cancelled;
     _started = true;
     HttpServer? listener;
@@ -54,6 +169,8 @@ class NetworkSignIn {
           'response_type': 'code',
           'redirect_uri': redirect.toString(),
           'state': state,
+          if (invitation != null) 'invitation': invitation.digest,
+          'service_account': ?serviceAccount,
           'code_challenge_method': 'S256',
           'code_challenge': _encode(
             sha256.convert(ascii.encode(verifier)).bytes,
@@ -82,23 +199,33 @@ class NetworkSignIn {
         'code': code,
         'redirect_uri': redirect.toString(),
         'code_verifier': verifier,
+        if (invitation != null) 'invite': invitation.token,
+        'service_account': ?serviceAccount,
       };
-      final directory = await Future.any([
-        _exchange(client, 'directory', proof),
-        _stop.future.then<String>((_) => throw _cancelled),
-      ]).timeout(const Duration(minutes: 1));
-      if (_stop.isCompleted) throw _cancelled;
-      final packet = await prepare(directory);
-      if (packet == null) return null;
-      if (_stop.isCompleted) throw _cancelled;
-      final result = await _exchange(client, 'device', {
-        ...proof,
-        'request': _publicRequest(packet),
-      }).timeout(const Duration(minutes: 1));
-      return _receipt(result);
+      final transport = client;
+      return await action((operation, data) async {
+        if (_stop.isCompleted) throw _cancelled;
+        final response = _exchange(transport, operation, {...proof, ...data});
+        // Finish a submitted write even when the browser is dismissed.
+        final result = operation == 'directory'
+            ? Future.any([
+                response,
+                _stop.future.then<String>((_) => throw _cancelled),
+              ])
+            : response;
+        final text = await result.timeout(const Duration(minutes: 1));
+        if (operation == 'directory' && _stop.isCompleted) throw _cancelled;
+        return text;
+      });
     } on MultipleNetworks {
       rethrow;
     } on ProfileBusy {
+      rethrow;
+    } on EarlierTrial {
+      rethrow;
+    } on DiskFull {
+      rethrow;
+    } on DiskIoFailure {
       rethrow;
     } on Exception {
       // Network and parser exceptions can quote the browser reply.
@@ -138,6 +265,72 @@ Fields _publicRequest(Fields packet) {
     copy[name] = List<int>.from(bytes);
   }
   return {...packet, 'device': copy};
+}
+
+bool _matchesInvitation(Fields scope, String digest, String? serviceGuest) {
+  String? word(Object? bytes) {
+    if (bytes is! List || bytes.length != 32) return null;
+    final text = StringBuffer();
+    for (final b in bytes) {
+      if (b is! int || b < 0 || b > 255) return null;
+      text.write(b.toRadixString(16).padLeft(2, '0'));
+    }
+    return text.toString();
+  }
+
+  if (word(scope['digest']) != digest) return false;
+  final kind = scope['scope'];
+  if (kind is! Fields || kind.length != 1) return false;
+  if (serviceGuest != null) {
+    final fields = kind['Service'];
+    return fields is Fields &&
+        fields.length == 1 &&
+        word(fields['guest']) == serviceGuest;
+  }
+  final keys = switch (kind.keys.single) {
+    'Device' => const ['device', 'path'],
+    'Readmit' => const ['predecessor', 'removals', 'guest'],
+    _ => null,
+  };
+  final fields = kind.values.single;
+  return keys != null &&
+      fields is Fields &&
+      keys.length == fields.length &&
+      keys.every((key) => word(fields[key]) != null);
+}
+
+Fields _publicAdmission(Fields packet) {
+  void check(Fields fields, List<String> names, String wire) {
+    if (fields.length != names.length + 1) throw _failure;
+    for (final name in [...names, wire]) {
+      final bytes = fields[name];
+      if (bytes is! List ||
+          (name == wire
+              ? bytes.isEmpty || bytes.length > 8192
+              : bytes.length != 32) ||
+          bytes.any((b) => b is! int || b < 0 || b > 255)) {
+        throw _failure;
+      }
+    }
+  }
+
+  for (final name in ['network', 'account', 'tip']) {
+    final id = packet[name];
+    if (id is! String || !isEndpoint(id)) throw _failure;
+  }
+  if (packet case {
+    'guest': Fields guest,
+  } when packet.length == 4 && guest.length == 4) {
+    if (guest['proof'] case Fields proof when proof.length == 3) {
+      if (proof['devices'] case [Fields device]) {
+        check({...guest}..remove('proof'), ['predicate', 'attempt'], 'wire');
+        check({...proof}..remove('devices'), ['root'], 'record');
+        check(device, ['incarnation', 'endpoint', 'signing_key'], 'wire');
+        return packet;
+      }
+    }
+  }
+  throw _failure;
 }
 
 Future<String> _callback(HttpServer server, Uri redirect, String state) async {
@@ -188,7 +381,7 @@ Future<String> _exchange(
           'application/json') {
     throw _failure;
   }
-  final limit = operation == 'directory' && !conflict
+  final limit = (operation == 'directory' || operation == 'admit') && !conflict
       ? 11 * 1024 * 1024
       : 16384;
   final bytes = BytesBuilder(copy: false);

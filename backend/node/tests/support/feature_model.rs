@@ -1,0 +1,206 @@
+//! Small, whole-set oracle. No database, production extractor, incremental
+//! reducer, or graph walk. Only the wire types are shared with the fold.
+use std::collections::{BTreeMap, BTreeSet};
+
+use lalia_proto::chat::{AuthorId, ChatPayload, MessageRef, ReactionState};
+use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::wire::decode;
+
+use super::saved::{Aim, Class, PayloadKind, RowShape, Who, ordered};
+use lalia_proto::ids::AudienceId;
+
+pub type ScopedKey = (AudienceId, MessageRef);
+pub type Facts = BTreeMap<ScopedKey, Input>;
+
+#[derive(Clone)]
+pub struct Input {
+    pub feature: FeatureLabel,
+    pub author: AuthorId,
+    pub received_ms: i64,
+    pub stamp_ms: i64,
+    pub payload_cbor: Vec<u8>,
+    pub arrival: u64,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Message {
+    pub author: AuthorId,
+    pub stamp: i64,
+    pub max_stamp: i64,
+    pub order: i64,
+    pub arrival: u64,
+    pub text: String,
+    pub parent: Option<MessageRef>,
+    pub withdrawn: bool,
+    pub edited: bool,
+    pub reactions: BTreeSet<(AuthorId, String)>,
+}
+
+impl From<&Message> for super::sql::Visible {
+    fn from(m: &Message) -> Self {
+        Self {
+            author: m.author,
+            stamp: m.stamp,
+            place: m.order,
+            text: m.text.clone(),
+            edited: m.edited,
+            deleted: m.withdrawn,
+            parent: m.parent.map(item),
+            reactions: m.reactions.clone(),
+        }
+    }
+}
+
+// No entry = no visible post. An entry with no message = damaged.
+pub type View = BTreeMap<ScopedKey, Option<Message>>;
+
+pub fn item(key: MessageRef) -> Vec<u8> {
+    [key.device.as_bytes().as_slice(), key.event_id.as_bytes()].concat()
+}
+
+pub fn metadata(label: FeatureLabel, key: MessageRef, bytes: &[u8]) -> (Vec<u8>, i64, PayloadKind) {
+    let known = PayloadKind::Known;
+    match label {
+        FeatureLabel::Chat => match decode::<ChatPayload>(bytes) {
+            Ok(ChatPayload::Post { posted_time_ms, .. }) => (item(key), posted_time_ms, known),
+            Ok(
+                ChatPayload::Edit {
+                    target,
+                    posted_time_ms,
+                    ..
+                }
+                | ChatPayload::Withdraw {
+                    target,
+                    posted_time_ms,
+                }
+                | ChatPayload::Reaction {
+                    target,
+                    posted_time_ms,
+                    ..
+                },
+            ) => (item(target), posted_time_ms, known),
+            Ok(ChatPayload::Unknown(_)) => (vec![], 0, PayloadKind::Unknown),
+            Err(_) => (vec![], 0, PayloadKind::Malformed),
+        },
+        FeatureLabel::Personal => unreachable!("Personal uses its own Slot model"),
+        FeatureLabel::Calendar
+        | FeatureLabel::Notes
+        | FeatureLabel::Folders
+        | FeatureLabel::Bridge
+        | FeatureLabel::Unknown(_) => (vec![], 0, PayloadKind::Unknown),
+    }
+}
+
+pub fn view(facts: &Facts) -> View {
+    let mut rows = View::new();
+    let mut inputs = BTreeMap::new();
+    for (&(chat, key), f) in facts
+        .iter()
+        .filter(|(_, f)| f.feature == FeatureLabel::Chat)
+    {
+        let payload = decode::<ChatPayload>(&f.payload_cbor);
+        let shape = RowShape {
+            chat: chat.as_bytes().len(),
+            device: key.device.as_bytes().len(),
+            event: key.event_id.as_bytes().len(),
+            nr: i64::try_from(f.arrival).unwrap(),
+            mark: 0,
+            author: true,
+            received: f.received_ms,
+            signed: payload.is_ok().then_some(f.stamp_ms),
+            payload: match &payload {
+                Ok(ChatPayload::Unknown(_)) => PayloadKind::Unknown,
+                Err(_) => PayloadKind::Malformed,
+                Ok(_) => PayloadKind::Known,
+            },
+        };
+        match shape.classify() {
+            Class::Damage { .. } => {
+                rows.insert((chat, key), None);
+                continue;
+            }
+            Class::Unassigned => continue,
+            Class::Assigned => {}
+            Class::Departure | Class::Global => unreachable!("typed live fact"),
+        }
+        let payload = payload.unwrap();
+        let aim = match payload {
+            ChatPayload::Unknown(_) => continue,
+            ChatPayload::Post { .. } => Aim::Create((chat, key)),
+            ChatPayload::Edit { target, .. } | ChatPayload::Withdraw { target, .. } => {
+                Aim::On((chat, target), Who::Creator)
+            }
+            ChatPayload::Reaction { target, .. } => Aim::On((chat, target), Who::Anyone),
+        };
+        inputs.insert(
+            (f.stamp_ms, (chat, key)),
+            (aim, f.author, (chat, key, f, payload)),
+        );
+    }
+
+    // A reply link is display data. Even a self-link or cycle leaves
+    // placement entirely determined by the Create's own two timestamps.
+    for (chat, key, f, payload) in ordered(inputs) {
+        match payload {
+            ChatPayload::Post {
+                posted_time_ms: stamp,
+                text,
+                reply_to: parent,
+                ..
+            } => {
+                rows.insert(
+                    (chat, key),
+                    Some(Message {
+                        author: f.author,
+                        stamp,
+                        max_stamp: stamp,
+                        order: stamp.min(f.received_ms),
+                        arrival: f.arrival,
+                        text,
+                        parent,
+                        withdrawn: false,
+                        edited: false,
+                        reactions: BTreeSet::new(),
+                    }),
+                );
+            }
+            ChatPayload::Edit { target, text, .. } => {
+                let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
+                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                if !m.withdrawn {
+                    m.text = text;
+                    m.edited = true;
+                }
+            }
+            ChatPayload::Withdraw { target, .. } => {
+                let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
+                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                m.withdrawn = true;
+            }
+            ChatPayload::Reaction {
+                target,
+                emoji,
+                desired,
+                ..
+            } => {
+                let author = f.author;
+                let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
+                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                match desired {
+                    ReactionState::Present => {
+                        m.reactions.insert((author, emoji));
+                    }
+                    ReactionState::Absent => {
+                        m.reactions.remove(&(author, emoji));
+                    }
+                }
+            }
+            ChatPayload::Unknown(_) => unreachable!(),
+        }
+    }
+    for m in rows.values_mut().flatten().filter(|m| m.withdrawn) {
+        m.text.clear();
+        m.reactions.clear();
+    }
+    rows
+}

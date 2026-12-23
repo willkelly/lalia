@@ -90,29 +90,8 @@ class NetworkDraftStorage implements DraftWriter {
     for (final entry in _take<List<Object?>>(fields, 'chats')) {
       final data = _require<_Fields>(entry);
       final chat = _text(data.remove('chat'));
-      final drafts = _take<List<Object?>>(data, 'drafts');
-      if (chat.isEmpty || chats.containsKey(chat) || drafts.isEmpty) {
-        throw const FormatException();
-      }
-      final ids = <String>{};
-      final ambiguous = <String>{};
-      final copies = [
-        for (final draft in drafts) _readCopy(chat, draft, ids, ambiguous),
-      ];
-      // One post cannot acknowledge two independent copies, even when
-      // their text is identical. Keep both as ordinary drafts.
-      for (final (i, copy) in copies.indexed) {
-        if (ambiguous.contains(copy.postId)) {
-          copies[i] = (
-            draft: copy.draft,
-            legacyQuote: copy.legacyQuote,
-            postId: null,
-            tail: copy.tail,
-            rename: null,
-          );
-        }
-      }
-      chats[chat] = _ChatDrafts(data, copies, readIds: ids);
+      if (chats.containsKey(chat)) throw const FormatException();
+      chats[chat] = _readChat(chat, data);
     }
     // Older windows preserve these optional fields when saving posts.
     // A replaced marker cannot prove continuity of an edit's base.
@@ -126,7 +105,35 @@ class NetworkDraftStorage implements DraftWriter {
     return (DraftBook._(notes, chats), fields);
   }
 
-  DraftCopy _readCopy(
+  static _ChatDrafts _readChat(
+    String chat,
+    _Fields data, {
+    bool linked = false,
+  }) {
+    final drafts = _take<List<Object?>>(data, 'drafts');
+    if (chat.isEmpty || drafts.isEmpty) throw const FormatException();
+    final ids = <String>{};
+    final ambiguous = <String>{};
+    final copies = [
+      for (final draft in drafts) _readCopy(chat, draft, ids, ambiguous),
+    ];
+    // One post cannot acknowledge two independent copies, even when
+    // their text is identical. Keep both as ordinary drafts.
+    for (final (i, copy) in copies.indexed) {
+      if (linked || ambiguous.contains(copy.postId)) {
+        copies[i] = (
+          draft: copy.draft,
+          legacyQuote: copy.legacyQuote,
+          postId: null,
+          tail: copy.tail,
+          rename: null,
+        );
+      }
+    }
+    return _ChatDrafts(data, copies, readIds: ids);
+  }
+
+  static DraftCopy _readCopy(
     String chat,
     Object? value,
     Set<String> ids,
@@ -150,7 +157,7 @@ class NetworkDraftStorage implements DraftWriter {
       final extra = <Object?>[];
       for (final field in tail) {
         if (field case [_replyEvent, final String id]) {
-          if (chat == generalChannel.id && id == quote && isEndpointId(id)) {
+          if (chat == generalChannel.id && id == quote && isMessageId(id)) {
             legacyQuote = false;
           }
         } else if (field case [_post, final String id, final String digest]) {
@@ -233,6 +240,11 @@ class NetworkDrafts extends SessionDrafts {
 
   @override
   bool get network => true;
+
+  @override
+  bool _hasDraft(_Target target) => target.$2.isEmpty
+      ? _chats.containsKey(target.$1)
+      : super._hasDraft(target);
 
   @override
   void _install(DraftBook book) {

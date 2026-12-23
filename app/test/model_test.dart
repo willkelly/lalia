@@ -8,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/links.dart';
 import 'package:lalia/core/protocol.dart';
-import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/notes_sync.dart';
 
@@ -303,14 +302,9 @@ Snapshot drawPush(TestCase tc, SharedPeer peer) {
 CalendarAction? expectedSave(UiState state) {
   final form = state.agenda!;
   final original = form.original;
-  final from = form.fields[CalendarField.start]!;
-  final to = form.fields[CalendarField.end]!;
+  final start = form.instant(CalendarEdge.start);
+  final last = form.instant(CalendarEdge.end);
   final description = form.fields[CalendarField.description]!;
-  int? parse(String value) => form.allDay
-      ? parseEventDate(value)
-      : parseEventTime(value, offset: form.time.offset);
-  final start = parse(from);
-  final last = parse(form.allDay && to.trim().isEmpty ? from : to);
   if (start == null || last == null) return null;
   final details = (
     title: form.fields[CalendarField.title]!,
@@ -386,17 +380,13 @@ UiEvent drawShared(TestCase tc, Sim sim) {
           ),
           CalendarTyped(d, CalendarField.description, drawTitle(tc)),
           CalendarDecide(d, CalendarChoice.toggleAllDay),
-          CalendarTyped(
+          CalendarPicked(
             d,
-            pick(tc, [CalendarField.start, CalendarField.end]),
-            pick(tc, [
-              '',
-              '2030-02-29',
-              if (agenda.allDay)
-                eventDate(drawDate(tc))
-              else
-                '${eventDate(drawDate(tc))} 12:00${pick(tc, ['', 'Z', '+05:45'])}',
-            ]),
+            agenda.draft!,
+            pick(tc, CalendarEdge.values),
+            drawDate(
+              tc,
+            ).add(Duration(hours: tc.draw(integers(min: 0, max: 23)))),
           ),
           CalendarSave(d, agenda.draft!),
           CalendarSave(d, agenda.draft!),
@@ -2118,8 +2108,9 @@ void main() {
       sim.fire(CalendarTyped(view, CalendarField.title, title));
       if (allDay) {
         sim.fire(CalendarDecide(view, CalendarChoice.toggleAllDay));
-        sim.fire(CalendarTyped(view, CalendarField.start, eventDate(date)));
-        sim.fire(CalendarTyped(view, CalendarField.end, ''));
+        for (final edge in CalendarEdge.values) {
+          sim.fire(CalendarPicked(view, sim.s.agenda!.draft!, edge, date));
+        }
       }
     } else if (op == 'cancel') {
       final action = CalendarAction.cancel(local);
@@ -2504,6 +2495,47 @@ void main() {
       expect(rows.single.outgoing, isTrue, reason: why);
     }
   }, testCases: 500);
+
+  property(
+    'width, scrolling and Overview preserve the focused pane and drafts',
+    (tc) {
+      final sim = Sim()..type('#general', 'unfinished');
+      for (final chat in ['#dev', '#design', '#music', '@mira']) {
+        sim.run(SelectChat(chat, beside: true));
+      }
+      for (var i = 0; i < 24; i++) {
+        final before = sim.s;
+        final active = before.activeChat!;
+        final delta = tc.draw(booleans()) ? 1 : -1;
+        final target = pick(tc, before.items).chat;
+        final event = pick<UiEvent>(tc, [
+          CycleWidth(active),
+          CycleWidth(active),
+          CycleWidth(target),
+          ViewportChanged(fit: tc.draw(integers(min: 1, max: 4)), lines: 30),
+          FocusColumn(delta),
+          ScrollStrip(delta),
+          ReorderColumn(active, target),
+        ]);
+        if (event is ReorderColumn) sim.run(const OpenOverview());
+        sim.run(event);
+        if (event is ReorderColumn) {
+          expect(sim.s.place(active)!.column, before.place(target)!.column);
+          sim.run(const Escape());
+        }
+        if (event is! FocusColumn && event is! ScrollStrip) {
+          expect(sim.s.activeChat, active);
+        }
+        if (event is CycleWidth && (before.narrow || event.chat != active)) {
+          expect(sim.s.activeSpace.toJson(), before.activeSpace.toJson());
+        }
+        expect(sim.s.conv('#general').draft, 'unfinished');
+        expect(onScreen(sim.s), contains(sim.s.activeChat));
+        checkInvariants(sim.s, '$i: ${event.runtimeType}');
+      }
+    },
+    testCases: 100,
+  );
 
   property('back then forward returns to the same conversation', (tc) {
     final sim = Sim();

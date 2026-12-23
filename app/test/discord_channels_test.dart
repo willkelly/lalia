@@ -58,6 +58,72 @@ Map<String, Object?> _wire({
 };
 
 void main() {
+  test(
+    'missing Discord revisions cannot display stale details or a deletion',
+    () {
+      final gap = {
+        ..._post(10),
+        'discord_gap': true,
+        'author': 'discord:unknown',
+        'origin': {'source': 'discord', 'guild': _guild, 'channel': _channel},
+        'text': 'Discord message unavailable',
+      };
+      final snapshot = Snapshot.fromJson(_wire(rows: [gap]));
+      final copy = Snapshot.decode(jsonEncode(snapshot.unprompted));
+      final imported = copy.rows.single.discord!;
+      expect(imported.unavailable, isTrue);
+      expect(imported.deleted, isFalse);
+      expect(imported.authorId, isNull);
+      final damaged = {
+        ...gap,
+        'discord_gap': false,
+        'discord_damaged': true,
+        'text': 'This message is damaged on this device',
+      };
+      final damagedView = Snapshot.fromJson(_wire(rows: [damaged, _post(11)]));
+      final rows = Snapshot.decode(jsonEncode(damagedView.unprompted)).rows;
+      expect(rows.first.discord!.damaged, isTrue);
+      expect(rows.first.discord!.unavailable, isFalse);
+      expect(rows.first.text, 'This message is damaged on this device');
+      expect(rows.last.text, 'Post 11');
+      expect(
+        () => Snapshot.fromJson(
+          _wire(
+            rows: [
+              {...damaged, 'discord_gap': true},
+            ],
+          ),
+        ),
+        throwsFormatException,
+      );
+      for (final change in [
+        {'text': 'older body'},
+        {'deleted': true, 'text': 'deleted on Discord'},
+        {'edited': true},
+        {'disputed': true},
+        {'author': 'discord:9', 'origin': _post(10)['origin']},
+        {
+          'attachments': [
+            {'id': '3', 'filename': 'stale', 'size': 4},
+          ],
+        },
+      ]) {
+        for (final row in [gap, damaged]) {
+          expect(
+            () => Snapshot.fromJson(
+              _wire(
+                rows: [
+                  {...row, ...change},
+                ],
+              ),
+            ),
+            throwsFormatException,
+          );
+        }
+      }
+    },
+  );
+
   test('opt in with zero to 32 visible chats and page one source', () {
     final visible = [for (var i = 1; i <= 32; i++) '#discord-1-$i'];
     for (final ids in [<String>[], visible]) {

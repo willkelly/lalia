@@ -123,7 +123,12 @@ class Desk {
     of: byId('note:$_name'),
     matching: find.byType(TextField),
   );
-  Finder status(String label) => textIn('note-status:$_name', label);
+  Finder status(String label) => find.descendant(
+    of: byId('note-status:$_name'),
+    matching: label.startsWith('Sav')
+        ? find.byTooltip(label)
+        : find.text(label),
+  );
 }
 
 Future<Desk> pumpNotes(WidgetTester tester, {Desk? desk}) async {
@@ -160,7 +165,7 @@ void main() {
     tester,
   ) async {
     final d = await pumpNotes(tester);
-    expect(find.text('Shared with #dev · Editors:'), findsOneWidget);
+    expect(find.byTooltip('Editors · #dev'), findsOneWidget);
     expect(textIn('note-editor:#dev:notes:will', 'will'), findsOneWidget);
     expect(textIn('note-editor:#dev:notes:mira', 'mira'), findsOneWidget);
     expect(d.events.whereType<Typed>(), isEmpty);
@@ -319,6 +324,14 @@ void main() {
     );
     d.answer();
     await tester.pump();
+    await tester.tap(find.text('Write'));
+    await tester.pump();
+    expect(
+      controllerOf(tester, d).value.composing,
+      const TextRange(start: 8, end: 10),
+    );
+    await tester.tap(find.text('Split'));
+    await tester.pump();
     final c = controllerOf(tester, d);
     d.mira(const Splice(0, 0, 'Mira: '));
     await tester.pump();
@@ -462,16 +475,28 @@ void main() {
 
   testWidgets('the status says what the core has said', (tester) async {
     final d = await pumpNotes(tester);
+    final initial = tester.getRect(d.field);
     expect(d.status('Saved on this device'), findsOne);
+    expect(find.byIcon(Icons.cloud_outlined), findsOne);
     await tester.enterText(d.field, 'a');
     await tester.pump();
     expect(d.status('Saving…'), findsOne);
+    expect(find.byIcon(Icons.cloud_outlined), findsOne);
     d.answer();
     await tester.pump();
     expect(d.status('Saved on this device · Waiting to sync'), findsOne);
+    expect(
+      tester.getSemantics(byId('note-status:#dev:notes')).label,
+      'Saved on this device · Waiting to sync',
+    );
+    expect(tester.getRect(d.field), initial);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_upload_outlined), findsOne);
     d.shared = 1;
     d.tell();
-    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_outlined), findsOne);
+    expect(tester.getRect(d.field), initial);
     expect(d.status('Saved on this device · Shared with a peer'), findsOne);
     d.retained = 1;
     d.tell();

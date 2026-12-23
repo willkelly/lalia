@@ -1,0 +1,16 @@
+# Mutants that change nothing a user or a peer could notice.
+# One per line: the name from `mutate_sync.py --list`, " -- ", the reason.
+# A fault that the history merely does not reach yet does not belong here.
+sync::launch delete `state.cached_keys = state.keys()?;` -- Only a cache: State::keys loads the saved key book when it is empty.
+sync::reload_keys empty arm `self.cached_keys = keys` -- Only a cache: State::keys loads the saved key book when it is empty.
+commit::commit delete `listed.sort_unstable();` -- The list then looks changed and the same set is saved again; nobody is told.
+network::network delete `wake.borrow_and_update();` -- changed() also marks the value as seen, so this costs one more turn of the loop.
+network::network delete `presence.borrow_and_update();` -- changed() also marks the value as seen, so this costs one more turn of the loop.
+network::network delete `result.map_err(|_| Failure::Protocol)?;` -- The request was picked under the same lock, so started_request cannot refuse it.
+pairs::pair_event empty arm `return Err(Reason::Local)` -- Needs a counter that ran through all u64 values.
+pairs::refresh_pairs negate `!roster` -- A new head empties the agreed set, so both sets are equal only while nothing is agreed or nothing changed. The next agreement triggers every pair.
+stream::queue delete `self.offset = 0;` -- A finished frame resets the whole buffer, so the offset is already 0.
+work::step negate `c != class` -- Only other tests select a class; the product passes None.
+work::next_job boundary `after < end` -- One more lookup, which finds a job after the end and stops.
+work::advance boundary `count > 0` -- Saves the unchanged key book once more.
+work::advance empty arm `{ bail!("unexpected wrap effect") }` -- open_sync_wrap returns none of these effects.

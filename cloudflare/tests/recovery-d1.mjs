@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import {
-  AlreadyLinkedToDifferentDiscordError, applyDiscordOperation, authorizeNative, challengeRecovery, deviceLogin,
-  enrollRecovery, indexDirectory, locateNative, matchesEnrollment, redeemNative,
+  AlreadyLinkedToDifferentDiscordError, applyDiscordOperation, authorizeNative, automaticLogin, challengeRecovery, deviceLogin,
+  enrollRecovery, indexDirectory, invitedLogin, locateNative, matchesEnrollment, redeemNative, relayRoute, reserveRelay,
 } from "../recovery-enrollment.mjs";
 import { signNotice } from "../recovery-proof.mjs";
 import { RecoveryStore } from "../recovery-store.mjs";
@@ -85,18 +85,113 @@ test("D1 serializes device grants by both login and account attempt", async t =>
   const { db, login, bob, challenge, enroll } = await fixture(t);
   const owner = await login();
   const enrollment = await enroll(owner, await signup(await challenge(owner)));
-  const view = { enrollment, account: id(35) };
-  assert.equal(await deviceLogin(db, owner, enrollment), null);
-  assert.equal(await deviceLogin(db, await login(bob), enrollment), null);
+  const view = { enrollment, account: id(35), attempt: id(1) };
+  const permit = who => deviceLogin(db, who, enrollment, view);
+  assert.equal(await permit(owner), null);
+  assert.equal(await permit(await login(bob)), null);
   const [one, two] = await Promise.all([login(), login()]);
-  const permits = await Promise.all([one, two].map(who => deviceLogin(db, who, enrollment)));
-  const spend = (permit, n) => permit.spend(view, id(n), id(10 + n), permit.deadline);
-  const wins = await Promise.all(permits.map(permit => spend(permit, 1)));
+  const permits = await Promise.all([one, two].map(permit));
+  const spend = (p, device = 11, parent = 12) => p.spend(view, id(device), p.deadline, id(parent));
+  const wins = await Promise.all(permits.map(p => spend(p)));
   assert.deepEqual(wins.toSorted(), [false, true]);
-  assert.equal(await spend(permits[wins.indexOf(true)], 2), false);
-  const other = permits[wins.indexOf(false)];
+  assert.equal(await spend(permits[wins.indexOf(true)]), false);
+  const other = await permit([one, two][wins.indexOf(false)]);
+  assert.equal(await spend(other, 13), false);
+  assert.equal(await spend(other, 11, 14), false);
+  assert.equal(await spend(other), true);
+  const expired = await permit(await login());
   await db.prepare("UPDATE session SET expiresAt = datetime('now','+1 minute')").run();
-  assert.equal(await spend(other, 2), false);
+  assert.equal(await spend(expired), false);
+});
+
+test("D1 rechecks the role at admission and serializes against the ordinary device login", async t => {
+  const { db, login, challenge, enroll } = await fixture(t);
+  const owner = await login();
+  const enrollment = await enroll(owner, await signup(await challenge(owner)));
+  const env = { DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222" };
+  const fresh = await login();
+  const role = `${fresh.user.discordId}:111:222`;
+  const update = value => db.prepare("UPDATE session SET discordRole = ? WHERE id = ?")
+    .bind(value, fresh.session.id).run();
+  const guest = { enrollment, account: id(33), attempt: id(23), prior_links: [id(56)] };
+  const issue = () => automaticLogin(db, fresh, guest, env);
+  assert.equal(await issue(), null);
+  await update(role);
+  assert.equal(await automaticLogin(db, fresh, { ...guest, prior_links: [enrollment.link] }, env), null);
+  const permit = await issue();
+  const spend = p => p.spend(guest, id(24), p.deadline, id(25));
+  await update(null);
+  assert.equal(await spend(permit), false);
+  await update(role);
+  const grants = await Promise.all([issue(), deviceLogin(db, fresh, enrollment, guest)]);
+  assert.deepEqual((await Promise.all(grants.map(spend))).toSorted(), [false, true]);
+  assert.equal(await issue(), null);
+  const winner = await db.prepare("SELECT kind FROM recovery_logins WHERE sessionId = ?").bind(fresh.session.id).first();
+  const retry = await login();
+  await db.prepare("UPDATE session SET discordRole = ? WHERE id = ?").bind(role, retry.session.id).run();
+  const opposite = winner.kind === "admit" ? await deviceLogin(db, retry, enrollment, guest)
+    : await automaticLogin(db, retry, guest, env);
+  assert.equal(await spend(opposite), false);
+});
+
+test("D1 rechecks both service and founder ownership when spending each approval", async t => {
+  const { db, login, challenge, enroll, bob } = await fixture(t);
+  const owner = await login();
+  const enrollment = await enroll(owner, await signup(await challenge(owner)));
+  const founder = id(51);
+  const other = await login();
+  const { nonce } = await challenge(other);
+  await db.prepare(`INSERT INTO recovery_enrollments(network,root,revision,service,proof,nonce,link,signature,discordId,sessionId)
+    VALUES (?,?,?,?,'unused',?,?,'unused',?,?)`).bind(
+    id(31), id(52), id(53), service, nonce, founder, owner.user.discordId, other.session.id).run();
+  const update = user => db.prepare("UPDATE recovery_enrollments SET discordId = ? WHERE link = ?")
+    .bind(user.discordId, founder).run();
+  const guest = { enrollment, service_owner: founder, account: id(33), attempt: id(23) };
+  for (const request of [
+    who => invitedLogin(db, who, guest),
+    who => deviceLogin(db, who, enrollment, guest, founder),
+  ]) {
+    const fresh = await login();
+    const permit = await request(fresh);
+    await update(bob);
+    assert.equal(await request(fresh), null);
+    assert.equal(await permit.spend(guest, id(24), permit.deadline, id(25)), false);
+    await update(owner.user);
+    assert.equal(await permit.spend(guest, id(24), permit.deadline, id(25)), true);
+    guest.attempt = id(26);
+  }
+});
+
+test("D1 routes linked endpoints without falling back on a cut, disabled or ambiguous owner", async t => {
+  const { db, login, challenge, enroll } = await fixture(t);
+  const owner = await login();
+  const enrollment = await enroll(owner, await signup(await challenge(owner)));
+  const { link, revision } = enrollment;
+  const network = id(21), account = id(35), endpoint = id(44);
+  const view = { network, account, enrollment, relay: { [endpoint]: true, [id(45)]: false } };
+  const route = () => relayRoute(db, service, endpoint);
+  assert.equal(await route(), null);
+  await reserveRelay(db, view);
+  await reserveRelay(db, view);
+  await reserveRelay(db, { ...view, relay: {} });
+  assert.equal((await relayRoute(db, service, id(45))).account, account);
+  assert.deepEqual(await route(), { network, account, link, revision, endpoint });
+  assert.equal(await relayRoute(db, id(50), endpoint), false);
+  assert.equal(await relayRoute(db, service, id(46)), null);
+  await db.prepare("UPDATE user SET suspended = 1 WHERE id = ?").bind(owner.user.id).run();
+  assert.equal(await route(), false);
+  await db.prepare("UPDATE user SET suspended = 0 WHERE id = ?").bind(owner.user.id).run();
+  assert.equal((await route()).account, account);
+  const observer = id(49), paired = id(47);
+  const removal = { network, account: observer, enrollment,
+    relay_cuts: { [account]: { link, endpoints: [paired] } } };
+  await reserveRelay(db, removal);
+  await reserveRelay(db, removal);
+  assert.deepEqual((await route()).observers, [observer]);
+  assert.deepEqual(await relayRoute(db, service, paired),
+    { network, account, link, revision, endpoint: paired, observers: [observer] });
+  await reserveRelay(db, { ...view, network: id(51) });
+  assert.equal(await route(), false);
 });
 
 test("D1 spends the native code once, bound to S256, redirect, session and service", async t => {

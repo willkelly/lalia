@@ -268,6 +268,18 @@ export class Registry {
     `, account).toArray().map(row => row.endpoint);
   }
 
+  // A removal or new registration can cross the account read. Bind
+  // permission to the same registered owner and attempt, not just the
+  // endpoint. The one-time confirmation is gone at registration.
+  async relayAllowed(endpoint, active) {
+    const current = () => this.get(`SELECT account_id, attempt FROM attempts
+      WHERE endpoint = ? AND phase = 'registered'`, endpoint);
+    const prior = current();
+    if (!prior?.account_id || !await active(prior.account_id)) return false;
+    const next = current();
+    return next?.account_id === prior.account_id && next.attempt === prior.attempt;
+  }
+
   remove(account, endpoint) {
     return !!this.get(`
       DELETE FROM attempts WHERE account_id = ? AND endpoint = ? AND phase = 'registered'

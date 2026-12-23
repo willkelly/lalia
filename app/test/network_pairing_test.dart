@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/network_connection.dart';
 import 'package:lalia/core/network_pairing.dart';
+import 'package:lalia/core/network_pairing_io.dart' show PeerPairing;
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/setup.dart';
@@ -32,6 +33,50 @@ Future<Snapshot> _open(NetworkPairing pairing) async {
 }
 
 void main() {
+  test(
+    'history recovery only offers setup outside the original profile',
+    () async {
+      final root = await Directory.systemTemp.createTemp('lalia-recovery-');
+      addTearDown(() => root.delete(recursive: true));
+      final source = await Directory('${root.path}/original').create();
+      final backup = await Directory('${source.path}/backup').create();
+      final alias = await Link('${root.path}/alias').create(backup.path);
+      final fresh = await Directory('${root.path}/fresh').create();
+      final saved = await File(
+        '${source.path}/profile.db',
+      ).writeAsString('original');
+      for (final path in [source.path, backup.path, alias.path, root.path]) {
+        await expectLater(
+          recoveryFolder(source.path, path, held: false),
+          throwsA(isA<CoreFailure>()),
+        );
+      }
+      final unverified = await recoveryFolder(
+        source.path,
+        fresh.path,
+        held: false,
+      );
+      expect(unverified.initial, PairProfile.empty);
+      expect(
+        unverified,
+        isA<PeerPairing>().having((p) => p.recoverySource, 'source', isNull),
+      );
+      final pairing = await recoveryFolder(source.path, fresh.path, held: true);
+      expect(pairing.initial, PairProfile.signingIn);
+      expect(
+        pairing,
+        isA<PeerPairing>().having(
+          (p) => p.recoverySource,
+          'source',
+          await source.resolveSymbolicLinks(),
+        ),
+      );
+      expect(pairing.profile, await fresh.resolveSymbolicLinks());
+      expect(await fresh.list().isEmpty, isTrue);
+      expect(await saved.readAsString(), 'original');
+    },
+  );
+
   test('legacy relay settings default on but respect an explicit off', () {
     for (final mode in ['automatic', 'relay-only']) {
       ConnectionSettings read(bool? members) => ConnectionSettings.fromJson({
@@ -52,32 +97,30 @@ void main() {
   });
 
   test(
-    'an earlier SQLite trial gives registration guidance on startup',
+    'startup distinguishes earlier trials, full disks and disk read errors',
     () async {
       final root = await Directory.systemTemp.createTemp('lalia-earlier-');
       addTearDown(() => root.delete(recursive: true));
       final peer = File('${root.path}/runner');
-      await peer.writeAsString('#!/bin/sh\nread -r request\nexit 5\n');
-      expect((await Process.run('chmod', ['700', peer.path])).exitCode, 0);
       await File('${root.path}/network.json').create();
-      await expectLater(
-        _open(await _start(peer.path, root.path)),
-        throwsA(isA<EarlierTrial>()),
-      );
+      for (final (status, failure) in [
+        (5, isA<EarlierTrial>()),
+        (6, isA<DiskFull>()),
+        (7, isA<DiskIoFailure>()),
+      ]) {
+        await peer.writeAsString('#!/bin/sh\nread -r request\nexit $status\n');
+        expect((await Process.run('chmod', ['700', peer.path])).exitCode, 0);
+        await expectLater(
+          _open(await _start(peer.path, root.path)),
+          throwsA(failure),
+        );
+      }
     },
   );
 
   test('device review requires a unique local endpoint and device IDs', () {
-    final here = {
-      'endpoint': '11' * 32,
-      'device': '22' * 32,
-      'revocable': false,
-    };
-    final other = {
-      'endpoint': '33' * 32,
-      'device': '44' * 32,
-      'revocable': true,
-    };
+    final here = {'endpoint': '11' * 32, 'device': '22' * 32};
+    final other = {'endpoint': '33' * 32, 'device': '44' * 32};
     for (final rows in [
       [other],
       [
@@ -92,20 +135,11 @@ void main() {
         here,
         {...other, 'device': '1122'},
       ],
-      [
-        here,
-        {...other, 'signup': 'false'},
-      ],
-      [
-        {...here, 'revocable': true},
-        other,
-      ],
     ]) {
       expect(
         () => DeviceReview.fromJson({
           'tip': '55' * 32,
           'local': here['endpoint'],
-          'can_revoke': true,
           'devices': rows,
         }),
         throwsFormatException,
@@ -240,7 +274,7 @@ void main() {
   );
 
   test(
-    'only the peer touches profiles; JSON inputs are private and ephemeral even on failure',
+    'only installed profiles open chat; trial requests stay untouched and codes stay private',
     () async {
       final temp = await Directory.systemTemp.createTemp('pair test ');
       addTearDown(() => temp.delete(recursive: true));
@@ -251,12 +285,6 @@ void main() {
       await peer.writeAsString(r'''#!/bin/sh
 set -eu
 base=$(dirname "$0")
-check_input() {
-  test -f "$1"
-  stat -c %a "$1" "$(dirname "$1")" >> "$base/modes"
-  test "$(cat "$1")" = "$2"
-  dirname "$1" >> "$base/temps"
-}
 if test "$#" = 1; then
   test -f "$1/network.json"
   read -r line
@@ -264,18 +292,7 @@ if test "$#" = 1; then
   exit 0
 fi
 test "$2" = network
-request='{"request":true,"extra":9007199254740995}'
 case "$3" in
-  revoke-device)
-    test "$#" = 5
-    test "$1" = "$base/original"
-    test "$4" = "$(cat "$base/target")"
-    test "$5" = "$(cat "$base/tip")"
-    if test -f "$base/stale"; then
-      echo 'private diagnostics' >&2
-      if test -f "$base/output"; then cat "$base/output"; fi
-      exit "$(cat "$base/stale")"
-    fi ;;
   recovery-code|check-recovery|unlock-history)
     test "$#" = 3
     test "$1" = "$base/original"
@@ -293,58 +310,6 @@ case "$3" in
         exit 1
       fi
     fi ;;
-  pair-offer)
-    test "$#" = 3
-    test "$1" = "$base/original"
-    echo '{"offer":true}' ;;
-  pair-request)
-    test "$#" = 5
-    test "$4" = '127.0.0.1:4242'
-    check_input "$5" '{"offer":true}'
-    mkdir -p "$1"
-    touch "$1/network.pair-request"
-    echo 'truncated' ;;
-  pair-pending)
-    test "$#" = 3
-    test -f "$1/network.pair-request"
-    echo "$request" ;;
-  pair-reveal)
-    test "$#" = 4
-    test "$1" = "$base/original"
-    check_input "$4" "$request"
-    echo '{"reveal":true}' ;;
-  pair-code)
-    test "$#" = 4
-    test -f "$1/network.pair-request"
-    check_input "$4" '{"reveal":true}'
-    cat "$base/output" ;;
-  pair-approve)
-    test "$#" = 4
-    test "$1" = "$base/original"
-    check_input "$4" "$request"
-    read -r code
-    if test "$code" != '0123abcd4567'; then
-      echo "private diagnostics: $code" >&2
-      exit 1
-    fi
-    echo '{"approval":true}' ;;
-  pair-cancel)
-    test "$#" = 3
-    if test -f "$1/network.json"; then
-      touch "$1/cancelled"
-    else
-      rm "$1/network.pair-request"
-    fi ;;
-  pair-join)
-    test "$#" = 4
-    test -f "$1/network.pair-request"
-    if test -f "$base/decline"; then
-      check_input "$4" '{"wrong":true}'
-      echo 'private diagnostics' >&2
-      exit 1
-    fi
-    check_input "$4" '{"approval":true}'
-    touch "$1/network.json" ;;
   *) exit 2 ;;
 esac
 ''');
@@ -354,48 +319,10 @@ esac
       expect(original.initial, PairProfile.installed);
       expect(device.initial, PairProfile.empty);
       expect(await fresh.exists(), isFalse);
-      final review = DeviceReview.fromJson({
-        'local': keptEndpoint,
-        'tip': reviewedTip,
-        'can_revoke': true,
-        'devices': [
-          {'endpoint': keptEndpoint, 'device': '11' * 32, 'revocable': false},
-          {'endpoint': lostEndpoint, 'device': '22' * 32, 'revocable': true},
-        ],
-      });
-      await File('${temp.path}/target').writeAsString(lostEndpoint);
-      await File('${temp.path}/tip').writeAsString(reviewedTip);
-      if (original case NetworkDevices manager) {
-        await manager.revokeDevice(review, lostEndpoint);
-        final status = await File('${temp.path}/stale').writeAsString('3');
-        await expectLater(
-          manager.revokeDevice(review, lostEndpoint),
-          throwsA(isA<StaleDeviceReview>()),
-        );
-        await status.writeAsString('4');
-        await expectLater(
-          manager.revokeDevice(review, lostEndpoint),
-          throwsA(isA<ProfileBusy>()),
-        );
-        await status.writeAsString('1');
-        await expectLater(
-          manager.revokeDevice(review, lostEndpoint),
-          throwsA(isA<CoreFailure>()),
-        );
-        await status.writeAsString('3');
-        await File('${temp.path}/output').writeAsString('unexpected reply');
-        await expectLater(
-          manager.revokeDevice(review, lostEndpoint),
-          throwsA(isA<CoreFailure>()),
-        );
-        await status.writeAsString('4');
-        await expectLater(
-          manager.revokeDevice(review, lostEndpoint),
-          throwsA(allOf(isA<CoreFailure>(), isNot(isA<ProfileBusy>()))),
-        );
-      } else {
-        fail('Peer must support device review.');
-      }
+      final env = {'LALIA_PROFILE': fresh.path, 'LALIA_PEER': peer.path};
+      expect(await openCore(environment: env), isA<FailedCore>());
+      expect(await fresh.exists(), isFalse);
+      expect((await _open(original)).seq, 1);
       final recovery = await original.recoveryCode();
       await original.checkRecovery(recovery);
       await original.unlockHistory(recovery);
@@ -412,95 +339,26 @@ esac
         ),
       );
       await extra.delete();
-      final offer = await original.offer();
-      await expectLater(
-        device.request('127.0.0.1:4242', offer),
-        throwsFormatException,
-      );
+      await fresh.create();
+      final pending = await File(
+        '${fresh.path}/network.pair-request',
+      ).writeAsString('saved');
       final restarted = await _start(peer.path, fresh.path);
       expect(restarted.initial, PairProfile.pending);
       await expectLater(restarted.openChat(), throwsA(isA<CoreFailure>()));
-      final normal = await openCore(
-        environment: {'LALIA_PROFILE': fresh.path, 'LALIA_PEER': peer.path},
-      );
+      final normal = await openCore(environment: env);
       expect(
         normal,
         isA<FailedCore>().having(
           (c) => c.reason,
           'reason',
-          contains('LALIA_PAIR_PROFILE'),
+          contains('new folder'),
         ),
       );
-      final request = await restarted.pending();
-      final reveal = await original.reveal(request);
-      final output = File('${temp.path}/output');
-      const malformed = [
-        '0123abcd4567',
-        '\uFEFF0123abcd4567\n',
-        '0123ABCD4567\n',
-        '0123abcd456g\n',
-        '0123abcd4567\n\n',
-        '{"code":"0123abcd4567"}\n',
-      ];
-      for (final value in malformed) {
-        await output.writeAsString(value);
-        await expectLater(restarted.code(reveal), throwsFormatException);
-      }
-      await output.writeAsString('0123abcd4567\n');
-      final code = await restarted.code(reveal);
-      expect(code, '0123abcd4567');
-      await expectLater(
-        original.approve(request, '111111111111'),
-        throwsA(
-          isA<CoreFailure>().having(
-            (e) => e.reason,
-            'error',
-            isNot(contains('111111111111')),
-          ),
-        ),
-      );
-      await original.cancel();
-      await restarted.cancel();
-      expect(await File('${root.path}/cancelled').exists(), isTrue);
-      expect(
-        (await _start(peer.path, root.path)).initial,
-        PairProfile.installed,
-      );
-      expect((await _start(peer.path, fresh.path)).initial, PairProfile.empty);
-      await expectLater(restarted.openChat(), throwsA(isA<CoreFailure>()));
-      await expectLater(
-        restarted.request('127.0.0.1:4242', await original.offer()),
-        throwsFormatException,
-      );
-      final next = await restarted.pending();
-      final typed = await restarted.code(await original.reveal(next));
-      final approval = await original.approve(next, typed);
-      final decline = await File('${temp.path}/decline').create();
-      await expectLater(
-        restarted.join(PairMessage('{"wrong":true}')),
-        throwsA(
-          isA<CoreFailure>().having(
-            (e) => e.reason,
-            'error',
-            isNot(contains('private')),
-          ),
-        ),
-      );
-      await decline.delete();
-      await restarted.join(approval);
-      expect(
-        (await _start(peer.path, fresh.path)).initial,
-        PairProfile.installed,
-      );
-      expect((await _open(restarted)).seq, 1);
-      final paths = await File('${temp.path}/temps').readAsLines();
-      expect(await File('${temp.path}/modes').readAsLines(), [
-        for (final _ in paths) ...['600', '700'],
+      expect(await pending.readAsString(), 'saved');
+      expect(await fresh.list().map((entry) => entry.path).toList(), [
+        pending.path,
       ]);
-      expect(paths, hasLength(10 + malformed.length));
-      for (final dir in paths) {
-        expect(await Directory(dir).exists(), isFalse);
-      }
     },
     skip: !Platform.isLinux,
   );
@@ -829,7 +687,7 @@ esac
 
   final peer = Platform.environment['LALIA_PEER'];
   test(
-    'real peer: create, cancel, resume, reapprove, join, reopen and replace the root',
+    'real peer: recover twice, reopen the profile and preserve local connection choices',
     () async {
       final temp = await Directory.systemTemp.createTemp('lalia-pair-test-');
       addTearDown(() => temp.delete(recursive: true));
@@ -854,7 +712,8 @@ esac
         _ => fail('Missing connection settings'),
       };
       const relay = 'https://relay.example.org';
-      final recovery = await (await _start(peer!, root)).recoveryCode();
+      final initialCode = await (await _start(peer!, root)).recoveryCode();
+      final recovery = await (await _start(peer, root)).recoveryCode();
       final replacementAddress = await address();
       try {
         final create = await Process.start(peer, [
@@ -865,7 +724,7 @@ esac
         ]);
         final out = create.stdout.drain<void>();
         final err = create.stderr.drain<void>();
-        create.stdin.writeln(recovery.printed);
+        create.stdin.writeln(initialCode.printed);
         await create.stdin.close();
         expect(await create.exitCode, 0);
         await out;
@@ -889,27 +748,10 @@ esac
           fail('Missing desktop port picker');
         }
         final bind = await address();
-        final abandoned = await device.request(bind, await original.offer());
-        final firstCode = await device.code(await original.reveal(abandoned));
-        final wrong =
-            (firstCode.startsWith('0') ? '1' : '0') + firstCode.substring(1);
-        await expectLater(
-          original.approve(abandoned, wrong),
-          throwsA(isA<CoreFailure>()),
-        );
-        await expectLater(
-          original.approve(abandoned, firstCode),
-          throwsA(isA<CoreFailure>()),
-        );
-        await original.cancel();
-        await device.cancel();
-        expect((await _start(peer, root)).initial, PairProfile.installed);
-        expect((await _start(peer, fresh)).initial, PairProfile.empty);
-
         final other = await original.recoveryCode();
         final rejected = throwsA(isA<CoreFailure>());
         await expectLater(original.checkRecovery(other), rejected);
-        await original.checkRecovery(recovery);
+        await original.checkRecovery(initialCode);
 
         final manager = settings(original);
         final initial = await manager.connection();
@@ -932,26 +774,28 @@ esac
           ),
           rejected,
         );
-        final offer = await original.offer();
-        expect(offer.json.contains('relay.example.org'), isFalse);
-        final request = await device.request(bind, offer);
-        final reveal = await original.reveal(request);
-        final resumed = await restart();
-        expect((await Directory(fresh).stat()).mode & 0x3f, 0);
-        expect(resumed.initial, PairProfile.pending);
-        expect((await resumed.pending()).json == request.json, isTrue);
-        final owner = await _start(peer, root);
-        expect((await owner.offer()).json == offer.json, isTrue);
-        expect((await owner.reveal(request)).json == reveal.json, isTrue);
-        final code = await resumed.code(reveal);
-        await owner.approve(request, code);
-        final approval = await owner.approve(request, code);
-        expect(approval.json.contains('relay.example.org'), isFalse);
-        await resumed.join(approval);
+        final endpoint = switch (original) {
+          NetworkDevices owner => (await owner.devices()).local,
+          _ => fail('Missing device review'),
+        };
+        final offer = await original.recoveryOffer(endpoint);
+        final review = await device.reviewRecovery(offer);
+        final reply = await device.recover(
+          review: review,
+          address: bind,
+          survivors: {endpoint},
+          previous: initialCode,
+          fresh: recovery,
+        );
+        await original.acceptRecovery(
+          await original.reviewRecoveryReply(reply),
+        );
+        await expectLater(original.checkRecovery(initialCode), rejected);
+        await original.checkRecovery(recovery);
         final paired = await restart();
         expect(paired.initial, PairProfile.installed);
         final freshConnection = await settings(paired).connection();
-        final ownerConnection = await settings(owner).connection();
+        final ownerConnection = await settings(original).connection();
         expect(freshConnection.mode, ConnectionMode.lalia);
         expect(freshConnection.members, isTrue);
         final contacts = await settings(paired).setConnection(
@@ -1108,25 +952,8 @@ esac
         active.devices.keys,
         unorderedEquals([active.local, paired.local]),
       );
-      expect(active.canRevoke, isTrue);
-      expect(active.signup, isEmpty);
-      expect(paired.canRevoke, isFalse);
-      expect(active.revocable, {paired.local});
-      await expectLater(
-        owner.revokeDevice(active, active.local),
-        throwsFormatException,
-      );
-      await owner.revokeDevice(active, paired.local);
-      await expectLater(
-        owner.revokeDevice(active, paired.local),
-        throwsA(isA<StaleDeviceReview>()),
-      );
-      expect((await owner.devices()).devices.keys.single, active.local);
-      await expectLater(
-        reopened.savedRecoveryReply(),
-        throwsA(isA<CoreFailure>()),
-      );
-      await replacement.checkRecovery(next);
+      expect(active.tip, paired.tip);
+      expect(active.fingerprint, paired.fingerprint);
     },
     skip: peer == null ? 'LALIA_PEER is not set' : null,
   );

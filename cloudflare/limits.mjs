@@ -82,7 +82,8 @@ async function burst(request, env, { pathname, origin }) {
   let group;
   if (pathname.startsWith("/api/auth/")) group = "auth";
   else if (action === "POST /recovery/device" || action === "POST /native/device"
-    || action === "POST /native/directory") group = "recovery";
+    || action === "POST /native/directory" || action === "POST /native/admit"
+    || action === "POST /native/enroll" || action === "POST /native/invite") group = "recovery";
   else if (accountLookups.has(action)) group = "account";
   else if (action === "POST /register/confirm") group = "confirm";
   else return;

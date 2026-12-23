@@ -101,6 +101,7 @@ class MediaControls extends StatelessWidget {
                   );
                 }
                 return Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     Semantics(
                       identifier: 'watch-mute',
@@ -116,26 +117,31 @@ class MediaControls extends StatelessWidget {
                         onPressed: () => player.volume(level, muted: !muted),
                       ),
                     ),
-                    Expanded(
-                      child: MergeSemantics(
-                        child: Semantics(
-                          identifier: 'watch-volume',
-                          child: Slider(
-                            value: muted ? 0 : level.toDouble(),
-                            max: 100,
-                            label: 'Volume on this device',
-                            semanticFormatterCallback: (v) => '${v.round()}%',
-                            onChanged: (v) {
-                              final next = v.round();
-                              player.volume(
-                                next == 0 ? level : next,
-                                muted: next == 0,
-                              );
-                            },
+                    if (enter == null ||
+                        MediaQuery.sizeOf(context).width >= 480)
+                      Expanded(
+                        child: MergeSemantics(
+                          child: Semantics(
+                            identifier: 'watch-volume',
+                            child: Slider(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              value: muted ? 0 : level.toDouble(),
+                              max: 100,
+                              label: 'Volume on this device',
+                              semanticFormatterCallback: (v) => '${v.round()}%',
+                              onChanged: (v) {
+                                final next = v.round();
+                                player.volume(
+                                  next == 0 ? level : next,
+                                  muted: next == 0,
+                                );
+                              },
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 );
               },

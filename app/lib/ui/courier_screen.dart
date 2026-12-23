@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'file_card.dart' show byteSize;
 import 'model.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -9,11 +10,7 @@ class CourierScreen extends StatelessWidget {
   final Store store;
   final CourierDialog dialog;
 
-  static String _size(int bytes) => bytes == 0
-      ? '0 bytes'
-      : bytes % (1 << 20) == 0
-      ? '${bytes >> 20} MiB'
-      : '$bytes bytes';
+  static String _size(int bytes) => byteSize(bytes, binaryLabel: true);
 
   @override
   Widget build(BuildContext context) {
@@ -180,7 +177,7 @@ class _HistorySharing extends StatelessWidget {
   static String _size(int bytes) => bytes == 0
       ? '0 MB'
       : bytes < 1000000
-      ? '$bytes bytes'
+      ? byteSize(bytes)
       : '${(bytes / 1000000).toStringAsFixed(bytes % 1000000 == 0 ? 0 : 1)} MB';
 
   @override
@@ -253,6 +250,45 @@ class _HistorySharing extends StatelessWidget {
                 : null,
             child: Text('Free ${_size(used!)} of stored copies'),
           ),
+        ],
+        if (core.alwaysOn case final copies?) ...[
+          const Divider(),
+          const Text(
+            'Always-on copies',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          if (copies.conflict)
+            const Text(
+              'Conflicting selections. Ask the founder to confirm the always-on devices.',
+            ),
+          Text(switch (copies.state) {
+            'unconfigured' => 'No always-on store is selected.',
+            'waiting' => 'Waiting for an always-on copy',
+            'covered' =>
+              'An always-on copy is confirmed for each eligible DM on this device.',
+            'idle' => 'No DMs to copy from this device.',
+            _ => 'Always-on coverage is unavailable.',
+          }),
+          for (final (i, host) in copies.stores.indexed)
+            Builder(
+              builder: (context) {
+                final status = switch (host.status) {
+                  'checking' => 'Checking…',
+                  'online' => 'Online',
+                  'offline' => 'Offline',
+                  'off' => 'Storage off',
+                  'full' => 'Full',
+                  'almost_full' => 'Almost full',
+                  _ => 'Unavailable',
+                };
+                final usage = switch ((host.used, host.limit)) {
+                  (final used?, final limit?) =>
+                    ' · At least ${_size(used)} of ${_size(limit)} used',
+                  _ => '',
+                };
+                return Text('Device ${i + 1} · $status$usage');
+              },
+            ),
         ],
       ],
     );

@@ -152,6 +152,7 @@ class _DraftQueue {
   bool get _releaseEdits =>
       _waiting.isNotEmpty &&
       failure == null &&
+      !store.state.core.recoveryHold &&
       !store.state.core.textOnly &&
       !store.state.core.notesPaused;
 
@@ -229,7 +230,7 @@ class _DraftQueue {
             continue;
           }
           _waiting.remove(key);
-          if (!note.editable) {
+          if (!note.editable || storage.protected(note.chat, note.id)) {
             store.dispatch(EditWithheld(key, edit.effect.seq));
           } else {
             store.core.send(edit.effect.command, edit.effect.seq);

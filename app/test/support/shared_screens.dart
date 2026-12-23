@@ -102,7 +102,11 @@ enum SharedScreen {
             find.descendant(of: dinner, matching: find.text(text));
         if (this == reply) {
           // An earlier visit in the same story may have saved Going.
-          final answer = invitation('You: Going').evaluate().isEmpty
+          Finder selected(String label) => find.descendant(
+            of: dinner,
+            matching: find.widgetWithText(FilledButton, label),
+          );
+          final answer = selected('Going').evaluate().isEmpty
               ? 'Going'
               : 'Maybe';
           await press(invitation(answer));
@@ -111,7 +115,7 @@ enum SharedScreen {
               find.text('Your reply was saved here.'),
               enabled: false,
             );
-            expect(invitation('You: $answer'), findsOneWidget);
+            expect(selected(answer), findsOneWidget);
             return;
           }
           await reach(find.textContaining('Check disk space'), enabled: false);
@@ -183,7 +187,8 @@ enum SharedScreen {
           ),
           findsOneWidget,
         );
-        expect(find.textContaining(SharedPeer.remote), findsOneWidget);
+        expect(find.textContaining('Recipient: '), findsOneWidget);
+        expect(find.textContaining(SharedPeer.remote), findsNothing);
         expect(find.text('c3' * 32), findsOneWidget);
         await reach(byId('library-confirm'));
     }

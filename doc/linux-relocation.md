@@ -2,7 +2,7 @@
 
 Run this on the builder, from the repository root. The [release
 command](linux-distribution.md) runs it on both the original [Guix
-pack](../README.md#relocatable-linux-archive) and the final binary archive.
+pack](first-network.md#relocatable-linux-archive) and the final binary archive.
 Use a machine of the target architecture with unprivileged user namespaces
 and enough space in `TMPDIR` for an unpacked copy. Run both launcher
 engines. The outer test harness itself needs user namespaces, so even

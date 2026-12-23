@@ -1,0 +1,780 @@
+//! A real Link driver at either end. The test owns only the transport
+//! and deadline clock. Every connection gets fresh network and audience
+//! streams; disconnect wakes pending reads on both ends.
+use super::stream::{Read, Write};
+use super::{
+    AudienceId, BTreeMap, DeviceId, EntryHash, EventId, Node, Session, entry_envelope_hash, id,
+    network,
+};
+use lalia_node::LinkClock;
+use lalia_node::link_io::{
+    AudienceStream, IoFuture, RecvHalf, SendHalf, Socket, Streams, Transport,
+};
+use lalia_proto::link::{Frame, Handle, State};
+use lalia_proto::sync::pair::Reason;
+use lalia_proto::sync::{Ack, Message, Open};
+use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
+use std::future::pending;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker, ready};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf, duplex};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+type Lost = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+struct Reader<R> {
+    input: R,
+    lost: Lost,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Reader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.lost.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+        }
+        Pin::new(&mut self.input).poll_read(cx, out)
+    }
+}
+
+type Transfer = Poll<Result<usize, Option<Reason>>>;
+type Signal = Arc<Mutex<Option<Reason>>>;
+#[derive(Clone, Debug)]
+pub struct Prefix {
+    pub hash: EntryHash,
+    pub batch: Vec<EntryHash>,
+    pub len: usize,
+    pub frame: usize,
+    pub later: bool,
+    pub push: bool,
+}
+type Packet = (Vec<u8>, Option<Prefix>, Option<usize>);
+
+// Keep handoff and final-byte receipt separate: a Link can die in between.
+pub struct Answer {
+    pub session: Session,
+    pub push: bool,
+    pub acks: Vec<Ack>,
+    pub written: bool,
+    pub read: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Post(EventId),
+    Wrap(EntryHash),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Done,
+    PushAck,
+}
+
+// A slow network. The reader gets a proper prefix of one frame. The rest
+// waits for its release, or is lost with the Link.
+struct Late {
+    reader: DeviceId,
+    audience: AudienceId,
+    reply: Reply,
+    position: usize,
+    delay: Delay,
+}
+#[derive(Clone, Default)]
+pub struct Delay {
+    /// The reader has used the whole prefix.
+    pub arrived: CancellationToken,
+    pub release: CancellationToken,
+}
+
+#[derive(Default)]
+pub struct Traffic {
+    late: Vec<Late>,
+    pub(super) network: Option<super::network_writer::Gate>,
+    pub(super) introduction: Option<super::helper::Cut>,
+    pub(super) audience: Option<super::stream::Gate>,
+    pub answers: Vec<Answer>,
+    // The receiver's saved origin identifies which transmission actually
+    // committed. Omit abandoned, duplicate and incomplete transmissions.
+    sent: BTreeMap<(Session, EntryHash), bool>,
+    // Keyed by the local endpoint, not by the process-local handle.
+    pub resets: BTreeMap<Session, Reason>,
+    pub stops: BTreeMap<Session, Reason>,
+    interrupt: Option<(Target, usize)>,
+    pub prefix: Option<Prefix>,
+    pub reads: watch::Sender<()>,
+    hold: Option<Hold>,
+    // Opens that reached this endpoint stay in flight until the token.
+    pub accepts: Option<(DeviceId, CancellationToken)>,
+}
+
+// Backpressure one direction only. A Pending write must present the
+// identical bytes when woken, including after another local commit.
+struct Hold {
+    session: Session,
+    notify: mpsc::UnboundedSender<Vec<Ack>>,
+    pending: Option<(Vec<u8>, Waker)>,
+    release: bool,
+}
+impl Traffic {
+    pub fn hold_acks(&mut self, session: Session) -> mpsc::UnboundedReceiver<Vec<Ack>> {
+        let (notify, rx) = mpsc::unbounded_channel();
+        assert!(self.hold.is_none());
+        self.hold = Some(Hold {
+            session,
+            notify,
+            pending: None,
+            release: false,
+        });
+        rx
+    }
+    pub fn release_ack(&mut self, last: bool) {
+        let hold = self.hold.as_mut().unwrap();
+        let (_, wake) = hold.pending.as_ref().unwrap();
+        wake.wake_by_ref();
+        if last {
+            self.hold = None;
+        } else {
+            hold.release = true;
+        }
+    }
+    /// Delay the next such frame on its way to this reader.
+    pub fn delay(
+        &mut self,
+        reader: DeviceId,
+        audience: AudienceId,
+        reply: Reply,
+        position: usize,
+    ) -> Delay {
+        let delay = Delay::default();
+        self.late.push(Late {
+            reader,
+            audience,
+            reply,
+            position,
+            delay: delay.clone(),
+        });
+        delay
+    }
+    pub fn armed(&self) -> bool {
+        self.interrupt.is_some()
+    }
+    pub fn arm(&mut self, target: Target, position: usize) {
+        assert!(self.interrupt.replace((target, position)).is_none());
+        self.prefix = None;
+    }
+    pub fn pushed(&self, origin: Session, hash: EntryHash) -> bool {
+        self.sent[&(origin, hash)]
+    }
+    pub fn sent(&self, origin: Session, hash: EntryHash) -> bool {
+        self.sent.contains_key(&(origin, hash))
+    }
+}
+#[derive(Default)]
+struct Stream {
+    open: Option<Open>,
+    done: usize,
+    // The one stream which the audience gate holds.
+    gated: bool,
+}
+struct Log {
+    stream: Arc<Mutex<Stream>>,
+    sender: DeviceId,
+    traffic: Arc<Mutex<Traffic>>,
+}
+impl Log {
+    // The gate sees every frame before it is logged, even an unsent Open.
+    fn gate(&self, cx: &Context<'_>, bytes: &[u8]) -> Write {
+        let mut stream = self.stream.lock().unwrap();
+        let mut traffic = self.traffic.lock().unwrap();
+        let Some(gate) = &mut traffic.audience else {
+            return Write::Whole;
+        };
+        if !stream.gated {
+            let open = stream.open.or_else(|| match Message::decode(bytes) {
+                Ok(Message::Open(open)) => Some(open),
+                _ => None,
+            });
+            stream.gated = open.is_some_and(|open| gate.bind(open));
+        }
+        if stream.gated && gate.sender == self.sender {
+            gate.write(cx, stream.done == 2, bytes)
+        } else {
+            Write::Whole
+        }
+    }
+    fn blocked(&self, cx: &Context<'_>, bytes: &[u8]) -> bool {
+        let stream = self.stream.lock().unwrap();
+        let mut traffic = self.traffic.lock().unwrap();
+        let Some(hold) = &mut traffic.hold else {
+            return false;
+        };
+        let Some(open) = stream.open else {
+            return false;
+        };
+        let session = Session {
+            peer: self.sender,
+            audience: open.audience,
+            start: open.start,
+            counter: open.counter,
+        };
+        if hold.session != session {
+            return false;
+        }
+        assert_eq!(stream.done, 2);
+        let Message::Ack(acks) = Message::decode(bytes).unwrap() else {
+            panic!("reverse Records overtook a held Ack");
+        };
+        if let Some((prior, _)) = hold.pending.take() {
+            assert_eq!(prior, bytes);
+            if std::mem::take(&mut hold.release) {
+                return false;
+            }
+        } else {
+            hold.notify.send(acks).unwrap();
+        }
+        hold.pending = Some((bytes.to_vec(), cx.waker().clone()));
+        true
+    }
+    // The in-memory transport always accepts one whole frame per write.
+    // A loss can deliver only its first n bytes to the receiving driver.
+    fn packet(&self, bytes: &[u8]) -> Packet {
+        let mut stream = self.stream.lock().unwrap();
+        match Message::decode(bytes).unwrap() {
+            Message::Open(open) => assert!(stream.open.replace(open).is_none()),
+            Message::Done { .. } => stream.done += 1,
+            Message::Ack(acks) => {
+                let open = stream.open.unwrap();
+                let mut traffic = self.traffic.lock().unwrap();
+                let index = traffic.answers.len();
+                traffic.answers.push(Answer {
+                    session: Session {
+                        peer: self.sender,
+                        audience: open.audience,
+                        start: open.start,
+                        counter: open.counter,
+                    },
+                    push: stream.done == 2,
+                    acks,
+                    written: false,
+                    read: false,
+                });
+                return (bytes.to_vec(), None, Some(index));
+            }
+            Message::Records(batch) => {
+                let open = stream.open.unwrap();
+                let origin = Session {
+                    peer: self.sender,
+                    audience: open.audience,
+                    start: open.start,
+                    counter: open.counter,
+                };
+                let push = match stream.done {
+                    0 => false,
+                    2 => true,
+                    _ => panic!("records between Done frames"),
+                };
+                let mut traffic = self.traffic.lock().unwrap();
+                if let Some((target, position)) = traffic.interrupt {
+                    for env in batch.records() {
+                        let selected = match target {
+                            Target::Wrap(hash) => entry_envelope_hash(env) == hash,
+                            Target::Post(event) => {
+                                env.domain == DOMAIN_ENTRY
+                                    && lalia_proto::wire::decode::<EncryptedEntryBody>(&env.payload)
+                                        .unwrap()
+                                        .event_id
+                                        == event
+                            }
+                        };
+                        if selected {
+                            let frame = bytes.len();
+                            let len = prefix_len(position, frame);
+                            let later = batch.records().get(1).is_some_and(|second| {
+                                let raw = second.as_bytes();
+                                // The original signed bytes are a CBOR byte string.
+                                // Compare complete bytes, independent of length headers.
+                                let start = bytes
+                                    .windows(raw.len())
+                                    .position(|part| part == raw)
+                                    .unwrap();
+                                len > start
+                            });
+                            let prefix = Prefix {
+                                hash: entry_envelope_hash(env),
+                                batch: batch.records().iter().map(entry_envelope_hash).collect(),
+                                len,
+                                frame,
+                                later,
+                                push,
+                            };
+                            return (bytes[..len].to_vec(), Some(prefix), None);
+                        }
+                    }
+                }
+                for env in batch.records() {
+                    let key = (origin, entry_envelope_hash(env));
+                    traffic.sent.entry(key).or_insert(push);
+                }
+            }
+            _ => {}
+        }
+        (bytes.to_vec(), None, None)
+    }
+}
+
+// The actual packet size is known only on the driver task. Scale a
+// shrinkable draw monotonically onto every proper nonempty prefix.
+pub fn prefix_len(position: usize, frame: usize) -> usize {
+    let max = lalia_proto::link::MAX_SENT_FRAME_BYTES;
+    assert!((2..=max).contains(&frame) && position <= max);
+    1 + usize::try_from(
+        u64::try_from(position).unwrap() * u64::try_from(frame - 2).unwrap()
+            / u64::try_from(max).unwrap(),
+    )
+    .unwrap()
+}
+struct SendEnd {
+    output: Option<mpsc::UnboundedSender<Packet>>,
+    log: Log,
+    reason: Signal,
+    cut: CancellationToken,
+}
+struct ReceiveEnd {
+    input: mpsc::UnboundedReceiver<Packet>,
+    next: Option<Option<Packet>>,
+    reason: Signal,
+    lost: Lost,
+    bytes: std::vec::IntoIter<u8>,
+    cut: CancellationToken,
+    last: Option<Prefix>,
+    answer: Option<usize>,
+    rest: Option<(Vec<u8>, Delay, Lost)>,
+    traffic: Arc<Mutex<Traffic>>,
+    stream: Arc<Mutex<Stream>>,
+    local: DeviceId,
+}
+
+fn endpoint(stream: &Mutex<Stream>, local: DeviceId) -> Option<Session> {
+    let open = stream.lock().unwrap().open?;
+    Some(Session {
+        peer: local,
+        audience: open.audience,
+        start: open.start,
+        counter: open.counter,
+    })
+}
+
+fn gate<'a>(
+    stream: &Mutex<Stream>,
+    traffic: &'a Mutex<Traffic>,
+) -> Option<std::sync::MutexGuard<'a, Traffic>> {
+    // Dropping a stream after a failed assertion must not fail once more.
+    let gated = stream.lock().ok()?.gated;
+    let traffic = traffic.lock().ok()?;
+    (gated && traffic.audience.is_some()).then_some(traffic)
+}
+
+impl SendHalf for SendEnd {
+    fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Transfer {
+        if self.cut.is_cancelled() {
+            return Poll::Ready(Err(None));
+        }
+        let Some(output) = &self.output else {
+            return Poll::Ready(Err(None));
+        };
+        if self.log.blocked(cx, bytes) {
+            return Poll::Pending;
+        }
+        let mut accepted = bytes.len();
+        let packet = match self.log.gate(cx, bytes) {
+            Write::Whole => self.log.packet(bytes),
+            Write::Pending => return Poll::Pending,
+            Write::Part(n) => {
+                accepted = n;
+                (bytes[..n].to_vec(), None, None)
+            }
+            Write::Last(frame) => {
+                // Log the frame once, but deliver only what is still missing.
+                let mut packet = self.log.packet(&frame);
+                packet.0.drain(..frame.len() - bytes.len());
+                packet
+            }
+            Write::Failed(reason) => return Poll::Ready(Err(reason)),
+        };
+        // The reader must not see an answer before it counts as written.
+        let mut traffic = self.log.traffic.lock().unwrap();
+        let answer = packet.2;
+        let result = output.send(packet);
+        if result.is_ok()
+            && let Some(index) = answer
+        {
+            traffic.answers[index].written = true;
+        }
+        drop(traffic);
+        Poll::Ready(
+            result
+                .map(|_| accepted)
+                .map_err(|_| *self.reason.lock().unwrap()),
+        )
+    }
+    fn reset(&mut self, reason: Reason) {
+        if let Some(id) = endpoint(&self.log.stream, self.log.sender) {
+            self.log.traffic.lock().unwrap().resets.insert(id, reason);
+        }
+        if let Some(mut traffic) = gate(&self.log.stream, &self.log.traffic) {
+            traffic
+                .audience
+                .as_mut()
+                .unwrap()
+                .reset(self.log.sender, reason);
+        }
+        self.reason.lock().unwrap().get_or_insert(reason);
+        self.output.take();
+    }
+}
+impl Drop for SendEnd {
+    fn drop(&mut self) {
+        // An end without a reason. It keeps an earlier reason.
+        if let Some(mut traffic) = gate(&self.log.stream, &self.log.traffic) {
+            let gate = traffic.audience.as_mut().unwrap();
+            gate.reset(self.log.sender, Reason::Local);
+        }
+        self.reason.lock().unwrap().get_or_insert(Reason::Local);
+        self.output.take();
+    }
+}
+impl ReceiveEnd {
+    fn late(&self, bytes: &[u8]) -> Option<(usize, Delay)> {
+        let audience = self.stream.lock().unwrap().open?.audience;
+        let mut traffic = self.traffic.lock().unwrap();
+        if traffic.late.is_empty() {
+            return None;
+        }
+        let reply = match Message::decode(bytes) {
+            Ok(Message::Done { .. }) => Reply::Done,
+            Ok(Message::Ack(_)) if traffic.answers[self.answer?].push => Reply::PushAck,
+            _ => return None,
+        };
+        let index = traffic
+            .late
+            .iter()
+            .position(|l| (l.reader, l.audience, l.reply) == (self.local, audience, reply))?;
+        let late = traffic.late.swap_remove(index);
+        Some((prefix_len(late.position, bytes.len()), late.delay))
+    }
+}
+impl RecvHalf for ReceiveEnd {
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Transfer {
+        // An all-skipped page or a wraps-only Ack need not commit. The
+        // observer takes the writer lock after this turn to check retirement.
+        let _ = self.traffic.lock().unwrap().reads.send(());
+        if self.lost.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(None));
+        }
+        if self.bytes.len() == 0
+            && let Some((bytes, delay, release)) = &mut self.rest
+        {
+            delay.arrived.cancel();
+            ready!(release.as_mut().poll(cx));
+            self.bytes = std::mem::take(bytes).into_iter();
+            self.rest = None;
+        }
+        if self.bytes.len() == 0 {
+            if self.next.is_none() {
+                self.next = Some(ready!(self.input.poll_recv(cx)));
+            }
+            // The gate can keep an arrived Ack or reset from the driver.
+            let live = self.stream.lock().unwrap().done == 2;
+            let answered = (self.next.as_ref().unwrap().as_ref()).map(|p| live && p.2.is_some());
+            if let Some(mut traffic) = gate(&self.stream, &self.traffic) {
+                let gate = traffic.audience.as_mut().unwrap();
+                match gate.read(cx, self.local, answered) {
+                    Read::Ready => {}
+                    Read::Pending => return Poll::Pending,
+                    Read::Reset => return Poll::Ready(Err(*self.reason.lock().unwrap())),
+                    Read::Failed => return Poll::Ready(Err(None)),
+                }
+            }
+            let Some((mut bytes, last, answer)) = self.next.take().unwrap() else {
+                return Poll::Ready(Err(*self.reason.lock().unwrap()));
+            };
+            self.last = last;
+            self.answer = answer;
+            if let Some((len, delay)) = self.late(&bytes) {
+                let release = Box::pin(delay.release.clone().cancelled_owned());
+                self.rest = Some((bytes.split_off(len), delay, release));
+            }
+            self.bytes = bytes.into_iter();
+        }
+        let n = buf.len().min(self.bytes.len());
+        buf[..n].copy_from_slice(&self.bytes.as_slice()[..n]);
+        self.bytes.by_ref().take(n).for_each(drop);
+        if self.bytes.len() == 0
+            && self.rest.is_none()
+            && let Some(index) = self.answer.take()
+        {
+            self.traffic.lock().unwrap().answers[index].read = true;
+        }
+        if self.bytes.len() == 0
+            && let Some(prefix) = self.last.take()
+        {
+            let mut traffic = self.traffic.lock().unwrap();
+            assert!(traffic.interrupt.take().is_some());
+            traffic.prefix = Some(prefix);
+            drop(traffic);
+            self.cut.cancel();
+        }
+        Poll::Ready(Ok(n))
+    }
+    fn stop(&mut self, reason: Reason) {
+        if let Some(id) = endpoint(&self.stream, self.local) {
+            self.traffic.lock().unwrap().stops.insert(id, reason);
+        }
+        self.reason.lock().unwrap().get_or_insert(reason);
+        self.input.close();
+        if let Some(mut traffic) = gate(&self.stream, &self.traffic) {
+            traffic.audience.as_mut().unwrap().stop(self.local, reason);
+        }
+    }
+}
+impl Drop for ReceiveEnd {
+    fn drop(&mut self) {
+        self.reason.lock().unwrap().get_or_insert(Reason::Local);
+        self.input.close();
+        if let Some(mut traffic) = gate(&self.stream, &self.traffic) {
+            let gate = traffic.audience.as_mut().unwrap();
+            gate.stop(self.local, Reason::Local);
+        }
+    }
+}
+fn pipe(cut: &CancellationToken, log: Log, local: DeviceId) -> (Box<SendEnd>, Box<ReceiveEnd>) {
+    let (output, input) = mpsc::unbounded_channel();
+    let reason = Signal::default();
+    let traffic = log.traffic.clone();
+    let stream = log.stream.clone();
+    (
+        Box::new(SendEnd {
+            log,
+            output: Some(output),
+            reason: reason.clone(),
+            cut: cut.clone(),
+        }),
+        Box::new(ReceiveEnd {
+            stream,
+            local,
+            input,
+            next: None,
+            reason,
+            lost: Box::pin(cut.clone().cancelled_owned()),
+            bytes: Default::default(),
+            cut: cut.clone(),
+            last: None,
+            answer: None,
+            rest: None,
+            traffic,
+        }),
+    )
+}
+
+struct Wire {
+    local: DeviceId,
+    peer: DeviceId,
+    traffic: Arc<Mutex<Traffic>>,
+    release: CancellationToken,
+    network: Mutex<Option<Streams>>,
+    outgoing: mpsc::UnboundedSender<AudienceStream>,
+    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<AudienceStream>>,
+    cut: CancellationToken,
+}
+impl Socket for Wire {
+    fn remote(&self) -> DeviceId {
+        self.peer
+    }
+    fn network_stream(&self, _: bool) -> IoFuture<'_, Streams> {
+        Box::pin(async { Ok(self.network.lock().unwrap().take().unwrap()) })
+    }
+    fn audience_stream(&self, outgoing: bool) -> IoFuture<'_, AudienceStream> {
+        Box::pin(async move {
+            if outgoing {
+                self.release.cancelled().await;
+                let opens = self
+                    .traffic
+                    .lock()
+                    .unwrap()
+                    .audience
+                    .as_ref()
+                    .map(|g| g.opens.clone());
+                if let Some(opens) = opens {
+                    opens.cancelled().await;
+                }
+                let stream = Arc::new(Mutex::new(Stream::default()));
+                let log = |sender| Log {
+                    sender,
+                    stream: stream.clone(),
+                    traffic: self.traffic.clone(),
+                };
+                let (send, other_recv) = pipe(&self.cut, log(self.local), self.peer);
+                let (other_send, recv) = pipe(&self.cut, log(self.peer), self.local);
+                self.outgoing
+                    .send(AudienceStream {
+                        send: other_send,
+                        recv: other_recv,
+                    })
+                    .map_err(|_| anyhow::anyhow!("closed Link"))?;
+                Ok(AudienceStream { send, recv })
+            } else {
+                let crossing = self.traffic.lock().unwrap().accepts.clone();
+                if let Some((local, token)) = crossing
+                    && local == self.local
+                {
+                    token.cancelled().await;
+                }
+                let mut accepted = self.incoming.lock().await;
+                tokio::select! {
+                    _ = self.cut.cancelled() => anyhow::bail!("lost Link"),
+                    result = accepted.recv() => result.ok_or_else(||anyhow::anyhow!("closed Link")),
+                }
+            }
+        })
+    }
+    fn close(&self) {
+        self.cut.cancel();
+    }
+}
+
+pub struct Route {
+    peer: DeviceId,
+    now: watch::Sender<u64>,
+    offer: mpsc::UnboundedSender<Arc<dyn Socket>>,
+    dials: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<dyn Socket>>>,
+    dialled: watch::Sender<bool>,
+}
+impl Transport for Route {
+    fn dial(&self, h: Handle, _: Vec<iroh::TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
+        Box::pin(async move {
+            if h.peer != self.peer {
+                return pending().await;
+            }
+            self.dialled.send_replace(true);
+            Ok(self.dials.lock().await.recv().await.unwrap())
+        })
+    }
+}
+impl LinkClock for Route {
+    fn now(&self) -> u64 {
+        *self.now.borrow()
+    }
+    fn jitter(&self) -> u8 {
+        0
+    }
+    fn until(&self, due: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let mut ticks = self.now.subscribe();
+        Box::pin(async move {
+            ticks.wait_for(|&t| t >= due).await.unwrap();
+        })
+    }
+}
+impl Route {
+    pub fn new(peer: u8) -> Arc<Self> {
+        let (offer, dials) = mpsc::unbounded_channel();
+        Arc::new(Self {
+            peer: id(peer),
+            now: watch::Sender::default(),
+            offer,
+            dials: dials.into(),
+            dialled: watch::Sender::default(),
+        })
+    }
+
+    // The node has dialled its peer at least once in this process.
+    pub async fn dialled(&self) {
+        let mut dialled = self.dialled.subscribe();
+        dialled.wait_for(|&d| d).await.unwrap();
+    }
+
+    pub fn connect(
+        &self,
+        from: &Node,
+        to: &Arc<Node>,
+        traffic: Arc<Mutex<Traffic>>,
+        release: CancellationToken,
+    ) -> CancellationToken {
+        assert_eq!(self.peer, to.device_id());
+        if let State::Waiting { due_ms } = from.contact(self.peer) {
+            self.now.send_replace(due_ms);
+        }
+        let (outgoing, incoming, cut) =
+            Self::sockets(from.device_id(), self.peer, traffic, release);
+        to.accept_link(incoming);
+        assert!(self.offer.send(outgoing).is_ok());
+        cut
+    }
+
+    /// A device that the receiver does not list says Hello. Without a newer
+    /// roster to offer it gets no answer and is closed.
+    pub async fn rejected(from: &Node, to: &Arc<Node>) {
+        let (outgoing, incoming, cut) = Self::sockets(
+            from.device_id(),
+            to.device_id(),
+            Default::default(),
+            CancellationToken::new(),
+        );
+        let trust = from.trust().unwrap();
+        let hello = Frame::Hello {
+            network: network(),
+            start: [9; 16],
+            clock_ms: from.now_ms(),
+            version: trust.roster().version(),
+            body_hash: trust.roster().body_hash().unwrap(),
+        };
+        to.accept_link(incoming);
+        let (mut send, mut recv) = outgoing.network_stream(true).await.unwrap();
+        send.write_all(&hello.encode().unwrap()).await.unwrap();
+        assert!(
+            recv.read_u8().await.is_err(),
+            "an unlisted device got an answer"
+        );
+        cut.cancelled().await;
+    }
+
+    fn sockets(
+        from: DeviceId,
+        to: DeviceId,
+        traffic: Arc<Mutex<Traffic>>,
+        release: CancellationToken,
+    ) -> (Arc<dyn Socket>, Arc<dyn Socket>, CancellationToken) {
+        let cut = CancellationToken::new();
+        let (a, b) = duplex(65536);
+        let (ab, at_b) = mpsc::unbounded_channel();
+        let (ba, at_a) = mpsc::unbounded_channel();
+        let wire =
+            |local, peer, stream: tokio::io::DuplexStream, outgoing, incoming| -> Arc<dyn Socket> {
+                let (input, output) = tokio::io::split(stream);
+                let output = super::network_writer::wrap(local, &traffic, Box::new(output));
+                let read = Reader {
+                    input: super::helper::Tap::new(input, traffic.clone(), cut.clone()),
+                    lost: Box::pin(cut.clone().cancelled_owned()),
+                };
+                Arc::new(Wire {
+                    local,
+                    peer,
+                    traffic: traffic.clone(),
+                    release: release.clone(),
+                    network: Mutex::new(Some((output, Box::new(read)))),
+                    outgoing,
+                    incoming: tokio::sync::Mutex::new(incoming),
+                    cut: cut.clone(),
+                })
+            };
+        (
+            wire(from, to, a, ab, at_a),
+            wire(to, from, b, ba, at_b),
+            cut,
+        )
+    }
+}

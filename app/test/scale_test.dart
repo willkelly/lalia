@@ -442,7 +442,7 @@ void main() {
         await tester.pumpAndSettle();
         checkFit(tester, 'phone menu');
         for (final (name, id) in [
-          ('Find a conversation', null),
+          ('Search in conversation', null),
           ('Open beside', null),
           ('Overview', null),
           ('Calendar', 'calendar:#dev'),
@@ -490,6 +490,23 @@ void main() {
       }),
     );
   }
+
+  testWidgets('edge and Overview controls scale with the reading text', (
+    tester,
+  ) async {
+    final store = await scaled(tester, 3, const Size(1280, 680));
+    store.dispatch(const SelectChat('#dev', beside: true));
+    store.dispatch(const SelectChat('#music', beside: true));
+    await tester.pumpAndSettle();
+    expect(byId('peek:#dev'), findsOneWidget);
+    checkFit(tester, 'scaled edge');
+    await tester.tap(byId('overview'));
+    await tester.pumpAndSettle();
+    checkFit(tester, 'scaled Overview');
+    tester.view.physicalSize = const Size(320, 480);
+    await tester.pumpAndSettle();
+    checkFit(tester, 'scaled narrow Overview');
+  });
 
   testWidgets('both arrangement commands and the title fit the narrowest '
       'split at 3x text', (tester) async {
@@ -727,7 +744,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(byId('watch-surface'), findsOneWidget);
-    expect(byId('watch-chip'), findsOneWidget);
+    expect(byId('watch-chip'), findsNothing);
     expect(wrongIcons(tester), isEmpty);
     expect(cutText(tester), isEmpty);
     checkReach(tester, 'watch', 'hosting');
@@ -776,7 +793,7 @@ void main() {
     await tabTo(tester, 'watch-action:join');
     await pressKey(tester, LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(byId('watch-chip'), findsOneWidget);
+    expect(byId('watch-chip'), findsNothing);
     expect(byId('watch-surface'), findsOneWidget);
     expect(wrongIcons(tester), isEmpty);
     expect(tester.getSize(byId('watch-action:close')), const Size.square(48));

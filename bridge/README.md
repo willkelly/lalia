@@ -5,44 +5,111 @@ member account nor a General decryption key. Keep the scope, pages, grants,
 outbox and driver snapshots private. Never put message bodies, Discord IDs
 or credentials in command arguments or diagnostics.
 
+**Keep the private signing key only on the collector host.** Never put
+it on a personal device or in a profile that can be copied to one. The
+signer refuses to create or read keys inside recognized chat profiles.
+Give the founder only the public key.
+
 `lalia-discord KEYFILE init` creates the key; `public` reads its public
 half. Review the guild and channel list with the founder and use
 `network authorize-discord EXPECTED_TIP` (see `doc/contract.md`) once per
-collector. A narrower grant does not invalidate a wider grant. A founder
-root change requires new grants and reprojection of the old signed pages.
+collector. A narrower grant does not invalidate a wider grant. For live
+imports, a founder root change requires new grants and reprojection of
+the old signed pages.
 If a key is compromised, stop that collector and pipe its reviewed public
 key to `network revoke-discord EXPECTED_TIP` on the founder device.
-Revocation is permanent and invalidates even historical pages from that
-key. Readers without level-2 founder controls switch to receive-only
+Revocation is permanent and stops display even of historical imports
+from that key. Readers without level-2 founder controls switch to receive-only
 until updated. Reimport affected rows from an independently trusted source. The
 public control identifies the signing key, not its guild or channels.
 
-`lalia-discord KEYFILE sign` takes one private JSON line `{genesis,rows}`
+`lalia-discord KEYFILE sign-detached` takes one private JSON line `{genesis,rows}`
 at a time. Use the granted network genesis in hex and 1–64 normalized
 spool rows from a single channel in ascending numeric message ID order.
-On success it returns `{signed}` in hex. Split batches on a `limit` error;
+Split batches on a `limit` error;
 an `invalid` input needs review. Never acknowledge a failed batch.
+
+For the [detached storage trial](../doc/storage-sqlite.md#state-transitions),
+the signer returns
+`{manifest,parts}`. The manifest and live parts are hex. Every signed
+slot has one matching array entry; only explicit deletes use `null`.
+Each new live observation uses independent OS randomness. A `random`
+error means the OS randomness source failed. Keep the request pending;
+retry signing when randomness is available. After success retry delivery
+with the exact signed result. Spool parts separately as removable custody,
+never in permanent logs or backups. Erase them on confirmed delivery or
+as soon as the collector observes deletion, whichever comes first.
+
+| Detached outbox | Action |
+| --- | --- |
+| Sign | Select unclaimed pending revisions. After signing recheck their original sequence tokens under the SQLite write lock. Store one manifest and separate ordered parts before any send. |
+| Prepare | For a run of pages send the manifests first with all slots omitted (`prepare ` prefix). A matching `prepared` reply never clears a token. Share one background verification across the run. |
+| Submit | Send each exact saved JSON line, serially. `held` with its SHA-256 records local custody only. Keep the signed bytes and tokens across restart; continue submitting new pages, even without a second device. |
+| Confirm | Once local work drains, resubmit one held page with `confirm N ` before its saved JSON, where N counts all locally held pages. Only `stored` with the SHA-256 of the exact request line (including any prefix, excluding newline) releases custody. |
+| New work | Send `interrupt` during confirmation. Drain the outstanding `interrupted` or racing `stored` receipt before sending new pages. The interrupt has no separate reply. No collector holds the writer lock while waiting for a peer. |
+| Edit or delete | A new edit has a new token. A delete also clears every staged part for that source key immediately. Resume the redacted page with a null slot after its tombstone is held locally; confirm the tombstone before confirming the redacted page. Keep unrelated siblings. |
+| Refusal | Split only for a signer limit or an exact `split` reply before admission. A matching `future_title` may quarantine only a standalone title. Disconnect, crash or ambiguous replies retain the claim. |
+
+On a linked network `authorize-discord` records a commitment in the
+founder's directory. Sync this change before importing. Only appointments
+witnessed before an exposing device cut or made by a fresh root after a
+reset observing the cut apply. An exposed root cannot appoint a collector
+or widen an existing grant, even for deletes.
+
+**Upgrading the trial:** register in a fresh folder for `bridgeGrants`
+and `bridgeManifests`. On linked networks rerun `authorize-discord` for
+each reviewed collector and sync the resulting directory. An old detached
+grant alone is insufficient.
+
+An authorized grant permanently authorizes explicit deletes for its exact
+network, collector, guild and channels. Founder rotation and collector
+revocation do not change this, regardless of arrival order. Live imports
+require current authority. Revocation alone never deletes messages.
+
+**Accepted risk:** a leaked collector key, even after revocation, can
+suppress messages in its granted channels, including other collectors'
+imports. Re-import cannot restore a suppressed message ID
+in that source. The original remains on Discord. Removing one collector's
+copies without a source delete allows re-import.
+On a linked network an attacker's appointment already in the signed past
+of the cut retains that same permanent deletion authority. Neither a code
+reset nor revocation can undo it. On an unlinked network there is no
+appointment fence: a leaked retired founder key can authorize a new
+collector to delete in any scope.
+
+Resending a delete is safe. If a missing General predecessor leaves a
+message pending, send the signed delete again through a writer with a
+complete history. A new complete carrier can settle the same message;
+retrying the incomplete carrier alone does not supply the missing proof.
 
 One designated active General writer submits both streams, serially,
 as JSON lines to its local driver:
-`{"op":"discord","seq":1,"chat":"#general","authorization":"…","signed":"…"}`.
+`{"op":"discord","seq":1,"chat":"#general","authorization":"…","manifest":"…","parts":["…",null]}`.
 Check the matching `seq`, null `error`, writable state and explicit
-`discord_pending: false` before returning a storage receipt. While any
-visible local Discord carrier lacks a General peer acknowledgment,
-the writer waits for a pushed update and rechecks the signed page before
-acknowledging it. Offline collectors retain pending rows on disk. A peer
-receipt does not promise permanent archival storage. Before appending,
-the writer checks both signatures and compares each revision with its
-verified local projection. Already covered pages succeed without an
-append. Split and sign smaller batches on partial overlap or if the
-packed carrier exceeds 20 KiB (`error_kind:"discord_split"`). The local
+`discord_preparing: false` before returning `held` for `discord_pending:
+true` or `stored` for `discord_pending: false`. During confirmation the
+writer waits for a pushed update and rechecks the
+signed page. A General carrier acknowledgment alone cannot release a
+spool entry. A matching proof from another authorized device confirms
+current custody, not permanent archival storage. Even on a single-device
+network, retain the export until a second authorized device confirms it.
+The importer must show “Waiting for another device to hold a copy
+(N pages)” using the number of outstanding claims. Continue processing
+new observations and deletions while waiting. A source deletion always
+redacts the staged bytes immediately.
+
+The writer checks both
+signatures and verifies each part. An exact retry reuses the same carrier.
+Overlapping observations from independent collectors keep their own
+parts. Split and sign smaller batches if the packed carrier exceeds
+20 KiB (`error_kind:"discord_split"`). The local
 runtime directory lock refuses a second writer even with another profile.
 Do not run a writer on a second machine: disconnected writers cannot
 guarantee one durable copy.
 
 The `discordMirror` required extension holds a packed history frame
 (raw or zstd level 3) containing a two-byte big-endian grant length,
-the detached grant, then the signed page. Ordinary General encryption,
+the detached grant, then the signed body-free `discordManifest`. Ordinary General encryption,
 replay and removal checks apply. Readers independently verify the grant,
 network, source scope and bridge signature. A member signature alone
 cannot create an import.
@@ -52,10 +119,9 @@ General rows. The desktop requests [separate channel windows](../doc/contract.md
 instead. `discord:<guild>:<channel>:<message>` IDs and `origin.source = "discord"`
 distinguish them from members. The latest edit wins; a deletion replaces
 the text and clears attachment metadata even if an older page arrives
-later. This is a display change; old signed evidence remains sealed.
-Attachment metadata contains no download URLs. **Pilot only:** erasure of
-the earlier content before giving new members history is a prerequisite
-for importing the full archive.
+later. Verified suppression removes all saved revisions including their
+attachment metadata. An unavailable part displays as a gap, never as a
+deletion. Attachment metadata contains no download URLs.
 
 `discord_history` contains nullable `older` and `newer` cursors. Pass the
 matching opaque cursor in `{"op":"discord-history","chat":"#general",
@@ -93,6 +159,18 @@ embeds. A webhook would be the Discord author. An exporter must persist an
 attempt before sending, reconcile uncertain results, and suppress its echoes
 on every collector before enabling writes.
 
+### Outbound delivery (Wave 2)
+
+| Event | Sender and collector behavior |
+| --- | --- |
+| Channel enabled | Discover incoming webhooks for that channel. Reuse only a `Lalia` webhook whose `application_id` matches our bot application, or create one. Never edit a user's or another application's webhook. |
+| Before sending | Persist the mapping and attempt. Store webhook tokens only in the sender's private SQLCipher state. Re-fetch a lost token using the bot. Keep tokens and webhook URLs out of logs, public history and spool exports. |
+| Author label | Use `<nick>` (IRC style), reserving two of 80 UTF-16 units for the brackets. For a reserved name or explicit username rejection, use `<lalia>` and prefix the body with the full `<nick> `. Never retry an ambiguous delivery as a name rejection. Keep mentions and embeds disabled and refuse an oversized result without truncating text. |
+| Gateway or history echo | Bind the application ID from the authenticated Gateway READY before ingesting this session. Discard any message with a webhook ID and that application ID, including retired webhooks, on live, forward, backward and reconciliation reads. Count its ID for pagination. Neither the author's display name, an application alone nor another app's webhook is an echo. The home sender also retains its retired IDs for reconciliation. |
+| Edit with incomplete origin | Fetch the exact message via REST before accepting the edit. Only a confirmed Unknown Message or a Gateway delete supplies a tombstone. An intervening newer live event wins. |
+| Webhook deleted | Rediscover or recreate it automatically. Refresh echo suppression before resuming queued sends. Reconcile an uncertain send before retrying. |
+| Permission revoked | Show `Not sent to Discord: bot lacks Manage Webhooks in #channel` for the affected channel. |
+
 ## Running the pilot
 
 Use Python 3.11 or later and the pinned `requirements.txt` on collectors.
@@ -114,12 +192,30 @@ head. Live updates take precedence over stale REST responses. Changing
 only the author's display name does not republish past messages.
 Attachment metadata is collected without fetching attachment bytes.
 
+### Full history on one collector
+
+Use `collector.py --full-history` only on the collector that keeps the full history.
+It can be combined with `--channel-titles`. The configured channel IDs
+remain the exact allowlist; their starting IDs no longer exclude any
+messages. Leave the forward-only collectors on their existing command.
+
+| Event | Full-history transition |
+| --- | --- |
+| First verified channel GET | Read the newest page. Commit its rows, forward high-water mark and oldest ID together in the private spool. An empty channel starts again at the newest page on the next fresh session. |
+| Older history pending | Request one `before=<oldest>` page per channel turn alongside forward catch-up and reconciliation. Commit its rows and smaller oldest ID together. Only an empty older page finishes the walk. A short page is not proof of completion. |
+| Live event races a page | Stop before a queued live event. Never overwrite a later committed revision or tombstone. Accept live edits and deletes at every ID, including history not yet visited. |
+| Both live and historical rows await signing | Alternate foreground and backfill pages. A new live revision or deletion moves a row to the foreground. Within each queue take the oldest arrivals for one channel, then sort that batch by message ID for signing. Held claims stay out of both queues. |
+| Restart or fresh session | Resume from both committed boundaries. Reconcile known live rows down to the first ID, including edits and individually confirmed deletions during downtime. Never infer deletes from a missing history page. |
+| Export waiting for another device | Keep ingesting older pages, live traffic and deletes. A local receipt alone does not release the export. |
+
 `collector.py` runs the Gateway and REST client, a transactional spool and
 a local Unix socket in its private runtime directory. `collector.py connect`
 forwards this socket over stdio. Neither command needs a listening TCP port.
-The outbox sends only newline-terminated signed hex pages; the reply is
-`stored`, `split` or `future_title` (standalone titles only), a space,
-and lowercase SHA-256 of the exact hex line excluding its newline.
+The outbox sends compact newline-terminated `{manifest,parts}` JSON.
+Prepare up to 128 pages at a time with the `prepare ` prefix and null
+slots. The reply is `prepared`, `stored`, `split` or `future_title`
+(standalone titles only), a space, and lowercase SHA-256 of the exact
+line including any prefix and excluding its newline.
 SSH provides transport authentication. An interrupted
 exchange or wrong digest retains pending rows. Acknowledgments compact only
 the exact revisions offered, preserving edits received during delivery.

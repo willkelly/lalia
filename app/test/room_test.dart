@@ -205,15 +205,18 @@ void main() {
     await action(tester, 'join');
     expect(byId('watch'), findsOneWidget);
     expect(byId('watch-invite:#dev'), findsNothing);
-    expect(byId('watch-chip'), findsOneWidget);
+    expect(byId('watch-chip'), findsNothing);
     expect(says('watch-status', 'In sync · 2 watching'), findsOneWidget);
-    expect(says('watch-status', 'Mira is hosting'), findsOneWidget);
+    expect(find.text('Mira controls playback'), findsOneWidget);
     expect(shownTime(tester), '12:48 / 28:10');
+    expect(byId('watch-member:mira'), findsNothing);
+    await press(tester, 'watch-viewers');
     expect(
-      says('watch-member:mira', 'Mira · host · controls playback'),
+      says('watch-member:mira', 'Mira · controls playback'),
       findsOneWidget,
     );
     expect(says('watch-member:will', 'You · in sync'), findsOneWidget);
+    await press(tester, 'watch-viewers');
     // The simulator's clock moves only when told to: time passing on
     // this device moves nothing, and the simulator's ten seconds do.
     now += 5000;
@@ -231,10 +234,7 @@ void main() {
     // In sync -> Pause for me -> Paused here: only the local view.
     await action(tester, 'pause_for_me');
     expect(says('watch-status', 'Paused here'), findsOneWidget);
-    expect(
-      says('watch-banner', 'Paused here. The group continues.'),
-      findsOneWidget,
-    );
+    expect(byId('watch-group'), findsOneWidget);
     expect(shownTime(tester), '12:58 / 28:10');
     now += 60000;
     await tester.pump();
@@ -268,6 +268,7 @@ void main() {
     // Rejoin, back to In sync with the group ...
     await action(tester, 'rejoin');
     expect(says('watch-status', 'In sync'), findsOneWidget);
+    expect(byId('watch-group'), findsNothing);
     expect(byId('watch-banner'), findsNothing);
 
     // ... then leave: no strip, the chat and the draft as they were.
@@ -362,7 +363,6 @@ void main() {
     expect(room.title, 'Forest at dusk');
     expect(room.chat, '#general');
     expect(says('watch-status', 'In sync · 1 watching'), findsOneWidget);
-    expect(says('watch-status', 'You are hosting'), findsOneWidget);
     expect(shownTime(tester), '00:00 / 28:10');
     expect(find.text('You control playback'), findsOneWidget);
     // The host's leaving is everyone's.
@@ -403,19 +403,40 @@ void main() {
     await action(tester, 'join');
     await action(tester, 'request');
     expect(says('watch-action:cancel', 'Cancel request'), findsOneWidget);
+    await press(tester, 'watch-viewers');
     expect(says('watch-member:will', 'asks for control'), findsOneWidget);
     await action(tester, 'cancel');
     await action(tester, 'request');
     await simulate(tester, 'watch-grant');
     expect(find.text('You control playback'), findsOneWidget);
-    expect(says('watch-action:pause', 'Pause for everyone'), findsOneWidget);
-    expect(says('watch-action:pause_for_me', 'Pause for me'), findsOneWidget);
+    expect(find.byTooltip('Pause for everyone'), findsOneWidget);
+    expect(byId('watch-action:play'), findsNothing);
+    expect(find.byTooltip('Pause for me'), findsOneWidget);
+    await action(tester, 'pause_for_me');
+    expect(store.state.core.watch!.status, 'paused_here');
+    expect(store.state.core.watch!.playing, isTrue);
+    expect(byId('watch-group'), findsOneWidget);
+    expect(find.byTooltip('Pause for everyone'), findsOneWidget);
+    expect(byId('watch-action:pause_for_me'), findsNothing);
+    await simulate(tester, 'watch-advance');
+    await action(tester, 'rejoin');
+    expect(store.state.core.watch!.status, 'in_sync');
+    expect(shownTime(tester), '12:58 / 28:10');
     await action(tester, 'pause');
     expect(store.state.core.watch!.playing, isFalse);
-    expect(says('watch-action:play', 'Play for everyone'), findsOneWidget);
+    expect(find.byTooltip('Play for everyone'), findsOneWidget);
+    expect(byId('watch-action:pause'), findsNothing);
+    expect(byId('watch-action:pause_for_me'), findsNothing);
+    await action(tester, 'play');
+    expect(store.state.core.watch!.playing, isTrue);
+    expect(find.byTooltip('Pause for me'), findsOneWidget);
     await action(tester, 'set_rate');
+    await tester.pumpAndSettle();
+    expect(store.state.core.watch!.rateMilli, 1000);
+    await tester.tap(find.text('1.5×'));
+    await tester.pumpAndSettle();
     expect(store.state.core.watch!.rateMilli, 1500);
-    expect(says('watch-action:set_rate', 'Speed 1.5×'), findsOneWidget);
+    expect(says('watch-action:set_rate', '1.5×'), findsOneWidget);
     // Dragging the bar sends one seek, when it is let go.
     final before = store.state.nextSeq;
     await tester.ensureVisible(find.byType(Slider));
@@ -1019,7 +1040,7 @@ void main() {
     await tester.pump();
     expect(find.text('Waiting for Mira…'), findsOneWidget);
     // What is this device's alone does not wait.
-    expect(enabled(tester, 'pause_for_me'), isTrue);
+    expect(find.byTooltip('Pause for me').hitTestable(), findsOneWidget);
     expect(byId('watch-action:leave'), findsNothing);
     expect(says('watch-action:escape', 'Stop watching here'), findsOneWidget);
     expect(enabled(tester, 'escape'), isTrue);
@@ -1209,7 +1230,7 @@ void main() {
     expect({
       ...round,
       'watch-action:close',
-    }, containsAll([...offered, 'watch-surface', 'watch-seek', 'watch-chip']));
+    }, containsAll([...offered, 'watch-surface', 'watch-seek']));
     // In the order they are read: the way back first, then the
     // surface, the bar and the buttons under them.
     final inRoom = [
@@ -1382,8 +1403,10 @@ void main() {
       store.dispatch(const Inject(Command.watchEvent('watch_join')));
       store.dispatch(const Inject(Command.watchEvent('watch_request')));
       await check('hosting, asked for control');
+      store.watching(const ActionPressed('play', nowMs: 0));
       store.watching(const ActionPressed('grant', nowMs: 0));
       store.watching(const ActionPressed('pause_for_me', nowMs: 0));
+      expect(store.watch.room!.status, 'paused_here');
       await check('paused here, Mira in control');
       store.dispatch(const Inject(Command.watchEvent('watch_negotiate')));
       await check('interrupted, connecting');

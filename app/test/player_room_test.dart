@@ -176,10 +176,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(
-      textIn('watch-status', 'Syncing · 2 watching · Mira is hosting'),
-      findsOneWidget,
-    );
+    expect(textIn('watch-status', 'Syncing · 2 watching'), findsOneWidget);
     // Asked for, it is tried once more; and the way out is still there.
     await tester.tap(byId('watch-player-retry'));
     await type('tried again');
@@ -189,22 +186,15 @@ void main() {
     expect(typed.length, 11);
   });
 
-  testWidgets('"Try again" is in no frame of a seek that lands; "Reload this '
-      'video" is always there, and nothing moves when the first comes', (
-    tester,
-  ) async {
+  testWidgets('local recovery only appears while waiting for alignment or '
+      'after a failure, without moving the picture', (tester) async {
     final (_, core, device, clock) = await pumpRoom(tester);
-    Finder button(String text) => find.widgetWithText(OutlinedButton, text);
     final seen = <String>[];
-    // "Try again" is neither seen, nor said, nor to be pressed.
+    // No failure is inferred from the passage of time alone.
     void quiet(String why) {
       seen.add(why);
       expect(tester.takeException(), isNull, reason: why);
       expect(byId('watch-player-retry'), findsNothing, reason: why);
-      expect(button('Try again').hitTestable(), findsNothing, reason: why);
-      for (final b in tester.widgetList<OutlinedButton>(button('Try again'))) {
-        expect(b.enabled, isFalse, reason: why);
-      }
     }
 
     Future<void> seekTo(int ms, int n) async {
@@ -232,18 +222,12 @@ void main() {
     quiet('aimed');
     // The room counts this device as in sync; until its player says it
     // is in place, it does not say so of itself.
-    expect(
-      textIn('watch-status', 'Syncing · 2 watching · Mira is hosting'),
-      findsOneWidget,
-    );
+    expect(textIn('watch-status', 'Syncing · 2 watching'), findsOneWidget);
     device.say(device.pipe.align());
     await tester.pump();
     quiet('in place');
-    expect(
-      textIn('watch-status', 'In sync · 2 watching · Mira is hosting'),
-      findsOneWidget,
-    );
-    var reload = tester.getRect(byId('watch-player-reload'));
+    expect(textIn('watch-status', 'In sync · 2 watching'), findsOneWidget);
+    expect(byId('watch-player-reload'), findsNothing);
     device.say(device.pipe.position());
     await tester.pump();
     quiet('playing');
@@ -254,36 +238,33 @@ void main() {
     device.say(device.pipe.align());
     await tester.pump();
     quiet('landed');
-    expect(tester.getRect(byId('watch-player-reload')), reload);
+    expect(byId('watch-player-reload'), findsNothing);
 
     // A target that is never answered: nothing to say of it but
-    // "Reload this video", which is there to press, as is the way out.
+    // Rejoin, which is there to press, as is the way out.
     await seekTo(40000, 3);
     // (Not so long that the film is over, which is said above it.)
     clock[0] += 5000;
     await tester.pump(const Duration(minutes: 10));
     quiet('never answered');
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(
-      tester.widget<OutlinedButton>(button('Reload this video')).enabled,
-      isTrue,
-    );
+    final play = find.byIcon(Icons.play_arrow);
+    expect(play.hitTestable(), findsOneWidget);
+    expect(byId('watch-action:pause_for_me'), findsNothing);
+    expect(find.text('Rejoin'), findsNothing);
+    final rejoin = tester.getRect(play);
     expect(byId('watch-action:leave'), findsOneWidget);
     expect(typingIn(tester), ['#general']);
-    expect(
-      textIn('watch-status', 'Syncing · 2 watching · Mira is hosting'),
-      findsOneWidget,
-    );
-    reload = tester.getRect(byId('watch-player-reload'));
+    expect(textIn('watch-status', 'Syncing · 2 watching'), findsOneWidget);
     final surface = tester.getRect(byId('watch-surface'));
 
     // It says something else of that target than that it reached it:
-    // now there is "Try again", where room was kept for it.
+    // Rejoin should stay in the same place.
     device.say(device.pipe.position());
     await tester.pump();
     expect(byId('watch-player-retry'), findsOneWidget);
-    expect(button('Try again').hitTestable(), findsOneWidget);
-    expect(tester.getRect(byId('watch-player-reload')), reload);
+    expect(tester.getRect(play), rejoin);
+    expect(byId('watch-player-reload'), findsNothing);
     expect(tester.getRect(byId('watch-surface')), surface);
     expect(typingIn(tester), ['#general']);
     await tester.tap(byId('watch-player-retry'));
@@ -306,7 +287,7 @@ void main() {
     tester,
   ) async {
     final (store, core, device, _) = await pumpRoom(tester, watch: roomJson());
-    expect(textIn('watch-banner', 'Syncing to the group…'), findsOneWidget);
+    expect(textIn('watch-status', 'Syncing · 2 watching'), findsOneWidget);
     core.show(seq: core.asked('file').last.$2, path: secretPath);
     device.refuse('unsupported');
     await tester.pump();

@@ -1,0 +1,15 @@
+Lalia for Linux (x86-64)
+
+Unpack the archive and start ./lalia in the new folder. It needs glibc 2.35 or
+newer and GTK 3, which every common desktop has (Ubuntu 22.04, Debian 12,
+Fedora 36 and later). Without a desktop install libgtk-3-0, libegl1, libgles2 and
+libgl1-mesa-dri, or what your system calls them.
+
+Your messages and keys are in ~/.local/share/lalia/profile. Never send that
+folder to anyone. If something does not work, send this file instead:
+~/.local/share/lalia/profile-log.txt
+It holds times, numbers and places in the program, but no messages, names,
+keys or addresses.
+
+Lalia is free software under the GNU AGPL, version 3 or later, without any
+warranty. See LICENSE.txt.

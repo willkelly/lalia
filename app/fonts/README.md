@@ -26,8 +26,8 @@ A character none of them has, such as Chinese, draws as a box on web:
 ## Optional private desktop build
 
 The licensed MB Type originals are separate from the open sources. Ordinary
-builds, web builds and Guix packs use only the public fonts above. A private
-native build keeps those fonts as fallbacks, with colour emoji first.
+builds, web builds and Guix packs use only the public fonts above. With the
+private faces those fonts stay as fallbacks, with colour emoji first.
 
 | Role | OT family and grades | Shaping |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ native build keeps those fonts as fallbacks, with colour emoji first.
 | Notes and Markdown prose | Heliotrope 4 and 6, including italics | Oldstyle figures (`onum`), tabular figures (`tnum`) in tables |
 | UI | Concourse 4, 6 and 7 | Tailed lowercase l (`ss15`), tabular counts (`tnum`), raised colon in times (`calt`), small-cap section labels (`c2sc`) |
 
-By owner choice, chat clocks use Triplicate's raised colon between
+Chat clocks use Triplicate's raised colon between
 fixed-width digits. This is shaping only: copying still gives `10:30`
 with an ordinary ASCII colon. Concourse uses the same contextual form in
 calendar times, courier expiry and Watch Together times. Prose keeps
@@ -56,75 +56,62 @@ every weight and slant in the family unless qualified.
 | All | `c2sc` | Concourse sidebar sections only; keep ordinary capitals in chat and notes |
 | All | `calt` | Explicitly enabled in Triplicate chat clocks and Concourse times; off in other tabular UI and code; otherwise the font default |
 | All | `locl` | Leave localization to the shaping engine |
-| All | `onum` | Owner choice: old-style figures in Heliotrope prose, including the note editor |
+| All | `onum` | Old-style figures in Heliotrope prose, including the note editor |
 | All | `frac`, `sups`, `subs` | Heliotrope only: any standalone `digits/digits` pair (`1/2`, `12/15`), numeric superscripts (`x^2^`) and subscripts (`H~2~O`). Both views retain the script markers. `frac` changes glyphs only; the text is identical across builds. Write `12\/15` for a plain slash in Markdown. |
 | All | `dnom`, `numr`, `sinf`, `ordn` | No separate denominator, numerator, scientific inferior or ordinal style |
 | All | `lnum`, `hist` | Default lining figures outside prose; no historical spelling variants |
 | Concourse, upright Triplicate and upright Heliotrope | `smcp` | No conversion of lowercase to small caps |
 | Concourse and Heliotrope | `kern`, `liga` | Default kerning and ligatures |
-| Concourse and Heliotrope | `tnum`, `pnum` | Tabular UI counts and numeric columns, and Heliotrope tables by owner choice. No forced proportional figures. |
+| Concourse and Heliotrope | `tnum`, `pnum` | Tabular UI counts and numeric columns, and Heliotrope tables as well. No forced proportional figures. |
 | Concourse | `ss15` | Tailed lowercase l in every weight |
-| Concourse | `ss01`–`ss14`, `ss16`–`ss19` | Unused aesthetic alternatives, subject to owner preference |
+| Concourse | `ss01`–`ss14`, `ss16`–`ss19` | Unused aesthetic alternatives, open to taste |
 | Triplicate | `ss01`, `ss02` | Poly and Code respectively, never combined. Code disables `liga` defensively for fallback fonts; Triplicate has no `liga` or `tnum` tag. |
 | Triplicate italic | `ss03`–`ss05`, `swsh` | Unused alternative forms and swashes |
 | Upright Heliotrope | `ss01` | Unused aesthetic alternative |
 | Heliotrope | `ss02` | Alternative ampersand, unused by preference |
 | Triplicate and Heliotrope | `ss08`–`ss10` | Unused aesthetic alternatives |
 
-### Staging and verification
+### One packed file
 
-Only a trusted release job should have read access to the private GitHub
-font repository. Use a pinned revision and the `+ OT family` directory of
-the OTF distribution as `OT`. Never expose it to PRs, forks or unreviewed
-code. Keep the checkout, temporary files and all build products on a
-private, disposable volume outside Git, shared caches and the Guix store.
-Use an approved clean Lalia commit: `stage` exports **HEAD**, omits the web
-target and adds the complete, unmodified files listed in
-[`private-fonts.sha256`](../../tool/private-fonts.sha256). The pins, not
-the names alone, select the faces. `inspect` reports the weights, styles,
-OpenType tags, the `ss15` lowercase l substitution and SHA-256 of candidate
-files for review. Staging and verification require `l.lalt` in every
-pinned Concourse weight and check the required features of each face.
+The same compiled app serves both builds. At start, before anything draws,
+`lib/ui/private_fonts.dart` looks for `flutter_assets/typefaces.pack`,
+checks its SHA-256 and registers the faces in memory. Without a pack, or
+with a damaged one, the app uses the public fonts. The pack holds all faces
+in one file, XORed with a fixed key, as Word does with fonts inside a
+document: this is not secret, but no font file lies in the app folder and
+none is ever written out. `tool/private-fonts.py` describes the layout.
 
-For a Linux test build, use the normal desktop build environment with
-Flutter 3.41.4 and matching release drivers in `$CARGO_TARGET_DIR/release`.
-The helper uses Python with tar extraction filters, fontTools 4.59.2 and
-PyYAML 6.0.3. The stage includes `LICENSE`, `app` without `web`, and the
-frozen Cargo workspace (`Cargo.toml`, `Cargo.lock` and all of `backend`,
-including sibling crates and tests) because the runner compiles
-`backend/voice`. In the same desktop shell,
-`python3 -B tool/private-fonts.py check-linux` configures a disposable
-stage and builds the native voice targets using only public assets.
-From the repository root, with absolute paths:
+**The pack is as private as the fonts.** Never put it, or an app that
+contains it, into Git, GitHub, a public artifact, a shared cache or the Guix
+store. The tool refuses to write inside a checkout. GitHub builds only the
+public app; the private one is made from it on a trusted computer:
 
 ```sh
-set -eu
 umask 077
-work=$(mktemp -d "$PRIVATE_VOLUME/lalia.XXXXXXXX")
-export TMPDIR="$work"
-export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
-export LDFLAGS="$(pkg-config --libs gtk+-3.0 epoxy fontconfig)"
-python3 -B tool/private-fonts.py stage "$OT" "$work/stage"
-(
-  cd "$work/stage/app"
-  export PATH="$PWD/tool/toolchain:$PATH"
-  flutter pub get --offline --enforce-lockfile
-  flutter test --no-pub --concurrency=1 --dart-define=LALIA_PRIVATE_FONTS=true \
-    test/private_fonts_test.dart test/licenses_test.dart test/channel_preferences_test.dart
-  flutter build linux --release --no-pub --no-tree-shake-icons \
-    --dart-define=LALIA_PRIVATE_FONTS=true
-)
-python3 -B tool/private-fonts.py verify "$OT" \
-  "$work/stage/app/build/linux/x64/release/bundle/data/flutter_assets"
+fonts() { guix time-machine -C channels.scm -- shell python python-fonttools -- \
+    python3 -B tool/private-fonts.py "$@"; }
+fonts add "$OT" "$APP"     # APP: the unpacked Linux, Windows or macOS app
+fonts verify "$OT" "$APP"  # also refuses loose private fonts
 ```
 
-Verification checks Flutter's weight and style assignments and compares
-every font byte. **Licenses and source** lists the font notices. The
-assets are extractable; the resulting bundle is private. This test build
-isn't a checked release. Distribution requires separate approval and
-authenticated access through `auth.wilk.dev`. Never include the staged tree
-in the source archive, a public artifact or a cache. Dispose of the volume
-after use.
+`OT` is the `+ OT family` directory of the OTF distribution. The pins in
+`private-fonts.sha256` select the faces,
+not their names alone, and the tool checks the features the app uses.
+`inspect` reports the weight, style, OpenType tags, the `ss15` lowercase l
+substitution and the SHA-256 of candidate files. Changing a file inside a
+macOS app breaks its signature: `add` prints the command that signs it again
+on a Mac.
+
+To test with the real faces, write a pack outside the checkout and name it:
+
+```sh
+fonts pack "$OT" "$PRIVATE/typefaces.pack"
+LALIA_FONT_PACK="$PRIVATE/typefaces.pack" flutter test --no-pub \
+    test/private_fonts_test.dart test/licenses_test.dart \
+    test/markdown_view_test.dart test/channel_preferences_test.dart
+```
+
+**Licenses and source** lists the font notices.
 
 ## Material Icons
 

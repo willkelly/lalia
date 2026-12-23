@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../core/core.dart' show EarlierTrial, ProfileBusy;
+import '../core/core.dart'
+    show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
 import '../core/network_pairing.dart' show FriendProfile, sameFolder;
 import 'desktop_files.dart' show desktopPaths;
 import 'friend_networks.dart';
@@ -34,9 +35,8 @@ class _Entry {
   _Entry(this.account, this.devices, UiState state) {
     final hints = state.core.networkNames;
     final representative = state.memberEndpoint(devices);
-    label = state.networkName(representative);
+    name = state.memberName(representative);
     key = hints[representative]?.collisionKey ?? '';
-    code = state.networkCode(representative);
     own = devices.contains(state.core.localEndpoint);
     link = Presence.of(state, devices);
   }
@@ -44,9 +44,7 @@ class _Entry {
   final String? account;
   final List<String> devices;
   String get identity => account ?? devices.single;
-  late final String? label;
   late final String key;
-  late final String? code;
   late final String name;
   late final bool own;
   late final Presence link;
@@ -82,34 +80,6 @@ List<_Entry> _directory(UiState state) {
     for (final group in groups.entries)
       _Entry(group.key.$1, group.value, state),
   ];
-  // The log knows which names need a code, but its index may lack an
-  // account or the whole hint. Disambiguate the roster's IDs, not devices.
-  final names = <String, List<_Entry>>{};
-  for (final entry in entries) {
-    (names[entry.key] ??= []).add(entry);
-  }
-  for (final same in names.values) {
-    final ids = same.map((entry) => entry.identity).toSet();
-    var width = 8;
-    for (final entry in same) {
-      // Keep longer codes used by the log for historical namesakes.
-      final length = entry.code?.length ?? 0;
-      if (length > width) width = length;
-    }
-    while (ids.map((id) => id.substring(0, width)).toSet().length <
-        ids.length) {
-      width++;
-    }
-    for (final entry in same) {
-      final code = entry.identity.substring(0, width);
-      entry.name = switch (entry.label) {
-        null => code,
-        final label when same.length > 1 || entry.code != null =>
-          '\u2068$label\u2069 · $code',
-        final label => '\u2068$label\u2069',
-      };
-    }
-  }
   return entries..sort((a, b) {
     if (a.own != b.own) return a.own ? -1 : 1;
     final order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -245,6 +215,10 @@ class _MemberListState extends State<MemberList> {
       _problem = 'This profile is already open.';
     } on EarlierTrial {
       _problem = EarlierTrial.message;
+    } on DiskFull {
+      _problem = DiskFull.message;
+    } on DiskIoFailure {
+      _problem = DiskIoFailure.message;
     } on Exception {
       _problem =
           'Could not verify this folder. Choose an installed Lalia network profile.';
@@ -413,7 +387,7 @@ class _MemberListState extends State<MemberList> {
                                 ),
                               if (_saved.isNotEmpty)
                                 Text(
-                                  'Current network · ${_networkCode(state.core.networkId!)} · '
+                                  'Current network · '
                                   '${_entries.first.name}',
                                   style: _detail,
                                 ),
@@ -452,7 +426,8 @@ class _MemberListState extends State<MemberList> {
   }
 
   Iterable<Widget> _sources() sync* {
-    for (final source in widget.state.core.blockSources.entries) {
+    final sources = widget.state.core.blockSources;
+    for (final (i, source) in sources.entries.indexed) {
       final label = switch (source.value) {
         'checking' => 'Checking block settings…',
         'unavailable' => 'Unavailable',
@@ -461,7 +436,7 @@ class _MemberListState extends State<MemberList> {
         _ => 'Block sync status unknown',
       };
       yield Text(
-        'Device ${source.key.substring(0, 8)} · $label',
+        '${sources.length == 1 ? 'Other device' : 'Device ${i + 1}'} · $label',
         style: _detail,
       );
       if (widget.state.core.blockWait(source.key) case final wait?
@@ -543,7 +518,6 @@ class _MemberListState extends State<MemberList> {
     final saving = state.savingBlocks;
     final offer = core.blockReturn;
     final checking = action is ReviewRecovery && action.view == null;
-    final network = core.networkId!;
     final title = switch (action) {
       SetDmBlock(:final account, :final blocked) =>
         '${blocked ? 'Block' : 'Unblock'} ${state.networkAccountName(account)}?',
@@ -577,10 +551,6 @@ class _MemberListState extends State<MemberList> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
-            Text(
-              'Network ${network.length > 8 ? network.substring(0, 8) : network}',
-              style: _detail,
-            ),
             if (action is SetDmBlock) ...[
               _identifier('Account ID', action.account),
               Text(
@@ -612,9 +582,7 @@ class _MemberListState extends State<MemberList> {
           itemCount: accounts.length,
           itemBuilder: (_, i) {
             final id = accounts[i];
-            return Text(
-              '${state.networkAccountName(id)} · ${id.substring(0, 8)}',
-            );
+            return Text(state.networkAccountName(id));
           },
         ),
       ],
@@ -691,34 +659,20 @@ class _MemberListState extends State<MemberList> {
     ),
   );
 
-  String _networkCode(String network) {
-    final ids = {
-      widget.state.core.networkId!,
-      for (final profile in widget.networks!.listed) profile.network,
-    };
-    var width = 8;
-    while (ids.any(
-      (id) => id != network && id.startsWith(network.substring(0, width)),
-    )) {
-      width++;
-    }
-    return network.substring(0, width);
-  }
-
   Widget _section(FriendProfile profile) {
     final saved = _saved[profile];
+    final number = widget.networks!.listed.toList().indexOf(profile) + 1;
     return Row(
       children: [
         Expanded(
           child: Text(
             [
-              'Network ${_networkCode(profile.network)}',
+              'Network $number',
               if (saved == null)
                 'Unavailable'
               else ...[
                 'Saved roster',
                 saved.entries.first.name,
-                'Device ${profile.endpoint.substring(0, 8)}',
                 if (!saved.state.core.directMessages) 'Messages unavailable',
               ],
             ].join(' · '),

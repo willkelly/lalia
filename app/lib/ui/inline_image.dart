@@ -14,12 +14,14 @@ class InlineImage extends StatefulWidget {
     required this.identifier,
     required this.name,
     required this.height,
+    this.onReady,
   });
 
   final String hex;
   final String identifier;
   final String name;
   final double height;
+  final VoidCallback? onReady;
 
   @override
   State<InlineImage> createState() => _InlineImageState();
@@ -40,6 +42,7 @@ class _InlineImageState extends State<InlineImage> {
       final image = await decodeInlineImage(widget.hex, () => mounted);
       if (mounted) {
         setState(() => _image = image);
+        if (image != null) widget.onReady?.call();
       } else {
         image?.dispose();
       }
@@ -67,12 +70,15 @@ class _InlineImageState extends State<InlineImage> {
       identifier: widget.identifier,
       image: true,
       label: widget.name,
-      child: RawImage(
-        image: _image,
-        width: double.infinity,
-        height: widget.height,
-        fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: widget.height),
+        child: AspectRatio(
+          aspectRatio: _image!.width / _image!.height,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: RawImage(image: _image, fit: BoxFit.contain),
+          ),
+        ),
       ),
     );
   }
@@ -80,7 +86,11 @@ class _InlineImageState extends State<InlineImage> {
 
 /// Read the dimensions before requesting any pixels. The caller owns the
 /// first frame, if still wanted, and must dispose it even after withdrawal.
-Future<ui.Image?> decodeInlineImage(String hex, bool Function() wanted) async {
+Future<ui.Image?> decodeInlineImage(
+  String hex,
+  bool Function() wanted, {
+  bool original = false,
+}) async {
   final bytes = _bytes(hex);
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   ui.ImageDescriptor? descriptor;
@@ -98,7 +108,7 @@ Future<ui.Image?> decodeInlineImage(String hex, bool Function() wanted) async {
       throw const FormatException();
     }
     // Fit a 480 × 240 card at double density, without upscaling.
-    final scale = min(1.0, min(960 / w, 480 / h));
+    final scale = original ? 1.0 : min(1.0, min(960 / w, 480 / h));
     codec = await descriptor.instantiateCodec(
       targetWidth: max(1, (w * scale).round()),
       targetHeight: max(1, (h * scale).round()),

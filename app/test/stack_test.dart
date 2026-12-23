@@ -759,6 +759,65 @@ void main() {
     return store;
   }
 
+  testWidgets('peeks reveal a neighbour without mounting a hidden log', (
+    tester,
+  ) async {
+    final store = await strip(tester);
+    final peek = byId('peek:#music');
+    expect(tester.getSize(peek).width, inInclusiveRange(24, 40));
+    expect(pane('#music'), findsNothing);
+    await tester.enterText(composer('#dev'), 'unfinished');
+    await tester.tap(peek);
+    await tester.pump();
+    final start = rect(tester, '#design').left;
+    await tester.pump(const Duration(milliseconds: 60));
+    final midway = rect(tester, '#design').left;
+    await tester.pumpAndSettle();
+    expect(midway, lessThan(start));
+    expect(midway, greaterThan(rect(tester, '#design').left));
+    expect(typingIn(tester), ['#music']);
+    expect(pane('#dev'), findsNothing);
+    await tester.tap(byId('peek:#dev'));
+    await tester.pumpAndSettle();
+    expect(typingIn(tester), ['#dev']);
+    expect(store.state.conv('#dev').draft, 'unfinished');
+    checkScreen(tester, store.state, 'back from peek');
+  }, variant: desktop);
+
+  testWidgets(
+    'width presets follow focus, yield to narrow windows and Open beside',
+    (tester) async {
+      final store = await strip(tester);
+      await alt(tester, LogicalKeyboardKey.keyW);
+      expect(
+        rect(tester, '#dev').width,
+        closeTo(2 * rect(tester, '#design').width, 1),
+      );
+      await tester.tap(byId('pane-actions:#dev'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cycle column width'));
+      await tester.pumpAndSettle();
+      expect(shown(tester), ['#dev']);
+      expect(byId('peek:#design'), findsOneWidget);
+      tester.view.physicalSize = const Size(370, 720);
+      await tester.pumpAndSettle();
+      expect(byId('peek:#design'), findsNothing);
+      expect(rect(tester, '#dev').width, greaterThan(340));
+      await alt(tester, LogicalKeyboardKey.keyW);
+      tester.view.physicalSize = const Size(1280, 680);
+      await tester.pumpAndSettle();
+      expect(shown(tester), ['#dev']);
+      await tester.tap(byId('chat:#general'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open beside'));
+      await tester.pumpAndSettle();
+      expect(shown(tester), ['#dev', '#general']);
+      expect(rect(tester, '#dev').width, rect(tester, '#general').width);
+      checkScreen(tester, store.state, 'beside a full column');
+    },
+    variant: desktop,
+  );
+
   testWidgets('Alt+Left and Alt+Right move the keyboard to the neighbouring '
       'column, and the strip scrolls only to show it', (tester) async {
     final store = await strip(tester);
@@ -777,6 +836,7 @@ void main() {
     await alt(tester, LogicalKeyboardKey.arrowLeft);
     expect(typingIn(tester), ['#music']);
     expect(shown(tester), ['#music', '@mira']);
+    await tester.pumpAndSettle();
     checkScreen(tester, store.state, 'along the strip');
   });
 
@@ -1308,6 +1368,7 @@ void main() {
     await tester.pump();
     expect(shown(tester), ['@mira', '#music']);
     expect(typingIn(tester), ['@mira']);
+    await tester.pumpAndSettle();
     checkScreen(tester, store.state, 'opened beside the last column');
   });
 
@@ -1404,6 +1465,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(shown(tester), isNot(below));
+    await tester.pumpAndSettle();
     checkScreen(tester, store.state, 'scrolled in the second space');
   });
 
@@ -1526,7 +1588,7 @@ void main() {
             composer(store.state.activeChat!),
             'a draft that is being written here',
           );
-          await tester.pump();
+          await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: key.keyLabel);
           checkScreen(tester, store.state, key.keyLabel);
         }

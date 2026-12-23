@@ -88,15 +88,13 @@ def configuration(directory):
     return config, token
 
 
-def channel_titles_enabled(args):
-    if args == []:
-        return False
-    if args == ["--channel-titles"]:
-        return True
-    raise ValueError("Invalid collector arguments")
+def options(args):
+    if len(set(args)) != len(args) or set(args) - {"--channel-titles", "--full-history"}:
+        raise ValueError("Invalid collector arguments")
+    return {"channel_titles": "--channel-titles" in args, "full_history": "--full-history" in args}
 
 
-async def run(*, channel_titles=False):
+async def run(*, channel_titles=False, full_history=False):
     if __package__:
         from . import delivery, gateway, spool
     else:
@@ -113,7 +111,8 @@ async def run(*, channel_titles=False):
         server = await listen(outbox.serve, SOCKET, grp.getgrnam("lalia-outbox").gr_gid)
         async with server:
             await gateway.collect(token, config["guild"], config["baselines"],
-                                  db, outbox.changed.set, channel_titles=channel_titles)
+                                   db, outbox.changed.set, channel_titles=channel_titles,
+                                   full_history=full_history)
     finally:
         db.close()
 
@@ -124,6 +123,6 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["connect"]:
             connect()
         else:
-            asyncio.run(run(channel_titles=channel_titles_enabled(sys.argv[1:])))
+            asyncio.run(run(**options(sys.argv[1:])))
     except Exception:
         sys.exit("Discord collector stopped. Check configuration, service access and storage.")

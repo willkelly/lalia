@@ -104,7 +104,7 @@ storage advertisement invalidates the count immediately.
 
 ## Sealed objects
 
-Use the [canonical record vocabulary](history.md#signed-records). All IDs
+Use the canonical record vocabulary. All IDs
 are 32 bytes. `H` is the signed-record domain-separated SHA-256 hash.
 Each courier gets a separate random 32-byte handle and fresh content key. Seal
 the **original** signed `directText`, prefixed by its big-endian u16

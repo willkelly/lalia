@@ -58,9 +58,7 @@ class _EmptyGeneral extends StatelessWidget {
                       ? () => store.dispatch(const OpenNetworkSetup())
                       : null,
                   child: Text(
-                    invite
-                        ? 'Invite someone or pair a device'
-                        : 'View connections',
+                    invite ? 'Invite a member' : 'View connections',
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -81,18 +79,19 @@ class Log extends StatefulWidget {
     required this.store,
     required this.chat,
     this.canOpenSetup = false,
+    this.openingAtBottom = false,
   });
 
   final Store store;
   final String chat;
   final bool canOpenSetup;
+  // An immutable opening page ending at the bookmark or live edge.
+  // Lay out from that row, without painting a provisional scroll offset.
+  final bool openingAtBottom;
 
   @override
   State<Log> createState() => _LogState();
 }
-
-// An opaque client ID may have exactly the same spelling as an event ID.
-typedef _LogPosition = ({bool event, String id});
 
 class _LogEntry {
   final key = GlobalKey();
@@ -184,6 +183,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
 
   @override
   void dispose() {
+    widget.store.paneAnchors.remove(widget.chat);
     _scroll.dispose();
     _selectedName = null;
     for (final entry in _entries.values) {
@@ -194,22 +194,41 @@ class _LogState extends State<Log> with _TranscriptSelection {
 
   /// Keeps the bottom in view once this frame's layout is known.
   void _follow() {
+    if (widget.openingAtBottom) return;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
+      if (_seeking != null) return;
+      final anchor = _conv.restoreAnchor;
+      if (anchor?.id ?? _conv.catchUp case final id?) {
+        final rows = widget.store.state.rowsOf(widget.chat);
+        final target = rows.where((r) => _anchorId(r) == id).firstOrNull;
+        widget.store.dispatch(
+          Scrolled(widget.chat, atEnd: target == null, offset: 0),
+        );
+        if (target != null) {
+          final top = anchor?.top.toDouble();
+          _reveal(
+            target,
+            keep: top == null ? null : Rect.fromLTRB(0, top, 0, max(1, top)),
+            bottom: top == null,
+          );
+          return;
+        }
+      }
       final end = _scroll.position.maxScrollExtent;
       if (_conv.atEnd && _scroll.position.pixels < end) {
         _scroll.jumpTo(end);
         // Rows built by the jump may have moved the end again.
         _follow();
         SchedulerBinding.instance.scheduleFrame();
-      } else if (_seeking == null) {
+      } else {
         _reportDisplay();
       }
     });
   }
 
   @override
-  final Map<_LogPosition, _LogEntry> _entries = {};
+  final Map<LogPosition, _LogEntry> _entries = {};
   _LogEntry? _edge;
   _LogEntry? _selectedName;
 
@@ -222,20 +241,30 @@ class _LogState extends State<Log> with _TranscriptSelection {
     next?.opacity.value = 1;
   }
 
+  int _rowIndex(int index) =>
+      widget.openingAtBottom ? _rows.length - 1 - index : index;
+
   void _updateEdge(List<Row> rows, int first) {
+    first = _rowIndex(first);
     final context = _entries[_position(rows[first])]?.key.currentContext;
     final list = context?.findAncestorRenderObjectOfType<RenderSliverList>();
     if (list == null) return;
     _sliver = list;
     // Skip the leading cache and any clipped row. Only the two prefixes
     // changing places need to repaint; no message rebuilds on scroll.
-    var child = list.firstChild;
-    while (child != null && list.childMainAxisPosition(child) < 0) {
-      child = list.childAfter(child);
+    final reverse = widget.openingAtBottom;
+    var child = reverse ? list.lastChild : list.firstChild;
+    while (child != null) {
+      final offset = list.childMainAxisPosition(child);
+      final top = reverse
+          ? list.constraints.viewportMainAxisExtent - offset - child.size.height
+          : offset;
+      if (top >= 0) break;
+      child = reverse ? list.childBefore(child) : list.childAfter(child);
     }
     final next = child == null
         ? null
-        : _entries[_position(rows[list.indexOf(child)])];
+        : _entries[_position(rows[_rowIndex(list.indexOf(child))])];
     if (_edge == next) return;
     if (_edge != _selectedName) _edge?.opacity.value = 0;
     _edge = next;
@@ -245,17 +274,27 @@ class _LogState extends State<Log> with _TranscriptSelection {
   int? _revision;
 
   @override
-  _LogPosition _position(Row row) {
-    final event = widget.store.state.core.networkId == null
-        ? null
-        : row.eventId;
-    return (event: event != null, id: event ?? row.id);
-  }
+  LogPosition _position(Row row) => widget.store.state.positionOf(row);
+
+  String? _anchorId(Row row) => row.discord == null ? row.eventId : row.id;
 
   /// Built rows extend beyond both edges of a lazy list. Only report the
   /// last event in log order whose painted box intersects the viewport.
   void _reportDisplay() {
     final s = widget.store.state;
+    if (!_conv.atEnd && _revision == s.core.rev && s.core.networkId != null) {
+      for (final row in s.rowsOf(widget.chat)) {
+        final id = _anchorId(row);
+        if (id == null) continue;
+        final bounds = _visibleBounds(row);
+        if (bounds == null) continue;
+        widget.store.paneAnchors[widget.chat] = (
+          id: id,
+          top: bounds.top.round(),
+        );
+        break;
+      }
+    }
     if (!s.canReportDisplay(widget.chat) ||
         _revision != s.core.rev ||
         ModalRoute.of(context)?.isCurrent == false) {
@@ -305,41 +344,69 @@ class _LogState extends State<Log> with _TranscriptSelection {
   /// Scrolls [row] into view.  A row far away is not built and
   /// rows differ in height, so go to about where it is and then walk a
   /// screenful at a time towards it until it has been built.
-  void _reveal(Row row) {
+  void _reveal(Row row, {Rect? keep, bool bottom = false}) {
     final rows = widget.store.state.rowsOf(widget.chat);
     final position = _position(row);
     final target = rows.indexWhere((r) => _position(r) == position);
     if (target < 0 || !_scroll.hasClients) return;
+    _seeking = position;
+    // A seek suppresses the scroll listener until the target is visible.
+    // Leave follow mode first so only a subsequent JumpToLatest cancels it.
+    if (_conv.atEnd) {
+      widget.store.dispatch(
+        Scrolled(widget.chat, atEnd: false, offset: _scroll.offset),
+      );
+    }
     if (_entries[position]?.key.currentContext == null) {
       _scroll.jumpTo(_scroll.position.maxScrollExtent * target / rows.length);
     }
-    _seeking = position;
-    _seek(position, imported: row.discord != null);
+    _seek(position, imported: row.discord != null, keep: keep, bottom: bottom);
   }
 
   /// The row being walked to, if any.  Asking for another row, or for
   /// the latest line, ends the walk.
-  _LogPosition? _seeking;
+  LogPosition? _seeking;
+  LogPosition? _found;
+  double _leadingSpace = 0;
 
-  void _seek(_LogPosition position, {Rect? keep, bool imported = false}) {
+  void _seek(
+    LogPosition position, {
+    Rect? keep,
+    bool imported = false,
+    bool bottom = false,
+  }) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients || _seeking != position) return;
-      if (_conv.atEnd &&
-          (keep != null || _scroll.position.extentAfter > endSlack)) {
+      if (_conv.atEnd) {
         // The model has since been told to follow the latest line.
         _seeking = null;
         return;
       }
       final built = _entries[position]?.key.currentContext;
       if (built != null) {
-        _seeking = null;
+        final p = _scroll.position;
+        if (built.findRenderObject() case final RenderBox box when bottom) {
+          // Even a short history must leave the first unread row below
+          // the viewport. Allow exactly the missing space above the log.
+          final missing =
+              p.viewportDimension - (p.pixels + _top(box) + box.size.height);
+          if (missing > 0 && _leadingSpace == 0) {
+            setState(() => _leadingSpace = missing);
+            _seek(position, bottom: true);
+            return;
+          }
+        }
         if (keep == null) {
           // Start at the attribution even if the import fills many screens.
-          Scrollable.ensureVisible(built, alignment: imported ? 0 : 0.3);
-          // A short page may have fitted without moving the scrollbar.
-          if (imported) _onScroll();
+          Scrollable.ensureVisible(
+            built,
+            alignment: bottom
+                ? 1
+                : imported
+                ? 0
+                : 0.3,
+          );
         } else if (built.findRenderObject() case final RenderBox box) {
-          final p = _scroll.position;
           // A paragraph may now be shorter than the part clipped off
           // the top. Keep its last visible lines instead of skipping it.
           final top = keep.top + box.size.height > 0
@@ -349,12 +416,17 @@ class _LogState extends State<Log> with _TranscriptSelection {
             0.0,
             p.maxScrollExtent,
           );
-          if (next != p.pixels) {
-            _scroll.jumpTo(next);
-          } else {
-            _reportDisplay();
-          }
+          if (next != p.pixels) _scroll.jumpTo(next);
         }
+        // Other callbacks on this frame still see the intermediate
+        // layout. Never report that viewport as read.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scroll.hasClients || _seeking != position) return;
+          _seeking = null;
+          _onScroll();
+          _reportDisplay();
+        });
+        SchedulerBinding.instance.scheduleFrame();
         return;
       }
       final rows = widget.store.state.rowsOf(widget.chat);
@@ -375,7 +447,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
         return;
       }
       _scroll.jumpTo(next);
-      _seek(position, keep: keep, imported: imported);
+      _seek(position, keep: keep, imported: imported, bottom: bottom);
     });
     SchedulerBinding.instance.scheduleFrame();
   }
@@ -384,6 +456,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
   /// changed, the reader has not left the end: either the end came to
   /// them, or the log has yet to catch up with it.
   void _onScroll({bool layout = false}) {
+    if (widget.openingAtBottom || _seeking != null) return;
     final p = _scroll.position;
     final atEnd = p.maxScrollExtent - p.pixels < endSlack;
     final conv = _conv;
@@ -406,6 +479,18 @@ class _LogState extends State<Log> with _TranscriptSelection {
     final s = widget.store.state;
     final rows = s.rowsOf(widget.chat);
     _updateTranscript(s, rows);
+    final search = s.finding;
+    final match = search?.chat == widget.chat ? search?.target : null;
+    if (match != _found) {
+      _found = match;
+      if (match != null) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _found != match) return;
+          final row = rows.where((r) => _position(r) == match).firstOrNull;
+          if (row != null) _reveal(row);
+        });
+      }
+    }
     if (s.revealDiscord[widget.chat] case final id?) {
       final target = s.row(widget.chat, id);
       if (target != null) _showDiscord(target);
@@ -507,17 +592,23 @@ class _LogState extends State<Log> with _TranscriptSelection {
       },
       child: ListView.custom(
         controller: _scroll,
-        padding: EdgeInsets.symmetric(
-          horizontal:
-              MediaQuery.sizeOf(context).width < 360 &&
-                  MediaQuery.sizeOf(context).width >=
-                      6 * lineHeight * lineScale(context)
-              ? Lalia.gap
-              : Lalia.pad,
-          vertical: logPadding / 2 * lineScale(context),
-        ),
+        reverse: widget.openingAtBottom,
+        padding:
+            EdgeInsets.symmetric(
+              horizontal:
+                  MediaQuery.sizeOf(context).width < 360 &&
+                      MediaQuery.sizeOf(context).width >=
+                          6 * lineHeight * lineScale(context)
+                  ? Lalia.gap
+                  : Lalia.pad,
+              vertical: logPadding / 2 * lineScale(context),
+            ).copyWith(
+              top: logPadding / 2 * lineScale(context) + _leadingSpace,
+              bottom: widget.openingAtBottom ? 0 : null,
+            ),
         childrenDelegate: _LogRows(
-          (context, i) {
+          (context, index) {
+            final i = _rowIndex(index);
             final row = rows[i];
             final position = _position(row);
             final entry = _entries.putIfAbsent(position, _LogEntry.new);
@@ -537,6 +628,8 @@ class _LogState extends State<Log> with _TranscriptSelection {
                     'pending' => 'Position not yet verified',
                     'author' => 'Author unknown',
                     'unsupported' => 'Unsupported message. Update Lalia.',
+                    'damaged' => 'Damaged message',
+                    'deleted' => 'Message deleted',
                     _ => 'History unavailable',
                   },
                   strutStyle: logStrut,
@@ -582,7 +675,12 @@ class _LogState extends State<Log> with _TranscriptSelection {
                     ),
                   ),
                 if (day != null) _dateDivider(day),
-                message,
+                ColoredBox(
+                  color: position == match
+                      ? Lalia.accentTint
+                      : Colors.transparent,
+                  child: message,
+                ),
               ],
             );
           },

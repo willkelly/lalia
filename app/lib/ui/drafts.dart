@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
+import '../core/core.dart' show DiskIoFailure;
 import '../core/links.dart';
 import '../core/notes.dart';
 import '../core/protocol.dart';
@@ -13,6 +14,7 @@ import 'notes_sync.dart';
 
 part 'draft_codec.dart';
 part 'network_drafts.dart';
+part 'peer_drafts.dart';
 
 typedef DraftProfile = HistoryIdentity;
 
@@ -34,7 +36,14 @@ class DraftCheckpoint {
 }
 
 class DraftBook {
-  DraftBook._(this._notes, [this._chats = const {}]);
+  DraftBook._(
+    this._notes, [
+    this._chats = const {},
+    this._damaged = const {},
+    this._protected = const {},
+  ]);
+  final Set<_Target> _damaged;
+  final Set<_Target> _protected;
   final Map<String, _Draft> _notes;
   final Map<String, _ChatDrafts> _chats;
 }
@@ -54,6 +63,7 @@ enum DraftFailure implements Exception {
   ),
   stale('The note drafts changed on disk. Reopen this window.'),
   full('No room for note drafts. Free disk space.'),
+  io(DiskIoFailure.message),
   permissions('Check permissions on the private note drafts folder.'),
   storage('Could not access note drafts. Check the disk.'),
   identity('Cannot identify the note history. Check the profile.'),
@@ -187,10 +197,21 @@ abstract class SessionDrafts {
   final _saved = <String, _Draft>{};
   final _pending = <String>{};
   DraftProfile? _opened;
+  final _damaged = <_Target>{};
+  Set<_Target> _protected = const {};
+  bool get damaged => _damaged.isNotEmpty;
+  bool get newer => _protected.isNotEmpty;
+  bool protected(String chat, String document) =>
+      _protected.contains((chat, document));
+  bool _hasDraft(_Target target) =>
+      _saved.containsKey(noteLink(target.$1, target.$2));
+  Iterable<(String, String)> get unsaved => _protected.where(_hasDraft);
 
   Iterable<NotesSync> get pending => _pending.map((key) => _saved[key]!.note);
 
   void _install(DraftBook book) {
+    _damaged.addAll(book._damaged);
+    _protected = book._protected;
     _saved.addAll(book._notes);
     _pending.addAll(_saved.keys);
   }
@@ -264,9 +285,14 @@ abstract class SessionDrafts {
     if (_opened == null || network != (_opened!.networkId != null)) {
       throw DraftFailure.identity;
     }
-    return writer.replace(
+    final replacing = _damaged.where(_hasDraft).toList();
+    final result = writer.replace(
       DraftCheckpoint(notes: _entries(_saved, guard), chats: _chatDrafts),
     );
+    if (result is Future<void>) {
+      return result.then((_) => _damaged.removeAll(replacing));
+    }
+    _damaged.removeAll(replacing);
   }
 
   void capture(UiState state) {

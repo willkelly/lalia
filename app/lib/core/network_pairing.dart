@@ -44,7 +44,7 @@ abstract interface class SignInCapable {
 class MultipleNetworks extends CoreFailure {
   const MultipleNetworks()
     : super(
-        'Sign-in currently needs a single linked network. Use a pairing offer for the network you want.',
+        'Sign-in currently needs a single linked network. More than one account matches this Discord login.',
       );
 }
 
@@ -63,53 +63,38 @@ String? _fingerprint(Fields fields) {
   throw const FormatException();
 }
 
-/// A stopped profile's active devices. The tip binds the endpoints, their
-/// signing identities and the set of survivors of a proposed revocation.
+/// A stopped profile's active devices, used to verify the local fingerprint.
 class DeviceReview {
   DeviceReview._(
     this.tip,
     this.local,
     this.fingerprint,
-    this.canRevoke,
     this.devices,
-    this.revocable,
-    this.signup,
+    this.replaceKey,
+    this.finishKey,
   );
 
   final String tip, local;
   final String? fingerprint;
-  final bool canRevoke;
   final Map<String, String> devices;
-  final Set<String> revocable, signup;
+  final bool replaceKey, finishKey;
 
   factory DeviceReview.fromJson(Object? fields) {
     if (fields is! Fields) throw const FormatException();
     if (fields case {
       'tip': String tip,
       'local': String local,
-      'can_revoke': bool canRevoke,
       'devices': List<Object?> rows,
     } when isEndpoint(tip) && isEndpoint(local)) {
       final devices = <String, String>{};
-      final ids = <String>{}, revocable = <String>{}, signup = <String>{};
+      final ids = <String>{};
       for (final row in rows) {
-        if (row
-            case {
-              'endpoint': String endpoint,
-              'device': String device,
-              'revocable': bool eligible,
-            }
+        if (row case {'endpoint': String endpoint, 'device': String device}
             when isEndpoint(endpoint) &&
                 isEndpoint(device) &&
                 !devices.containsKey(endpoint) &&
-                ids.add(device) &&
-                !(eligible && endpoint == local)) {
+                ids.add(device)) {
           devices[endpoint] = device;
-          if (eligible) revocable.add(endpoint);
-          if (row.containsKey('signup') && row['signup'] is! bool) {
-            throw const FormatException();
-          }
-          if (row['signup'] == true) signup.add(endpoint);
         } else {
           throw const FormatException();
         }
@@ -119,10 +104,9 @@ class DeviceReview {
           tip,
           local,
           _fingerprint(fields),
-          canRevoke,
           Map.unmodifiable(devices),
-          Set.unmodifiable(revocable),
-          Set.unmodifiable(signup),
+          fields['replace_account_key'] == true,
+          fields['finish_account_key'] == true,
         );
       }
     }
@@ -130,14 +114,14 @@ class DeviceReview {
   }
 }
 
-/// The peer refused to sign because the reviewed directory changed.
-class StaleDeviceReview implements Exception {
-  const StaleDeviceReview();
-}
-
 abstract interface class NetworkDevices {
   Future<DeviceReview> devices();
-  Future<void> revokeDevice(DeviceReview review, String endpoint);
+  Future<void> replaceAccountKey(
+    DeviceReview review,
+    RecoveryCode previous,
+    RecoveryCode fresh,
+  );
+  Future<void> finishAccountKey(DeviceReview review);
 }
 
 /// The peer chooses the next attempt and whether it already has a paper code.
@@ -251,8 +235,6 @@ class ReplacementPackage extends PairMessage {
     throw const FormatException();
   }
 }
-
-final pairCodePattern = RegExp(r'^[0-9a-f]{12}$');
 
 /// Normalize transcription for comparison. The peer checks the checksum
 /// and the binding to the account. Keep the secret out of toString().
@@ -380,6 +362,7 @@ class RecoveryReview {
     required this.comparison,
     required this.eligible,
     required this.ineligible,
+    required this.signInRequired,
   });
 
   final PairMessage offer;
@@ -387,6 +370,7 @@ class RecoveryReview {
   final String account, helper, address, tip;
   final String? fingerprint;
   final Set<String> eligible, ineligible;
+  final bool signInRequired;
 
   /// First 96 bits of the structured digest verified by the peer.
   final String comparison;
@@ -444,6 +428,7 @@ class RecoveryReview {
         comparison: comparison,
         eligible: Set.unmodifiable(eligible),
         ineligible: Set.unmodifiable(ineligible),
+        signInRequired: fields['sign_in_required'] == true,
       );
     }
     throw const FormatException();
@@ -454,14 +439,6 @@ class RecoveryReview {
 abstract interface class NetworkPairing {
   String get profile;
   PairProfile get initial;
-  Future<PairMessage> offer();
-  Future<PairMessage> request(String address, PairMessage offer);
-  Future<PairMessage> pending();
-  Future<PairMessage> reveal(PairMessage request);
-  Future<String> code(PairMessage reveal);
-  Future<PairMessage> approve(PairMessage request, String typedCode);
-  Future<void> cancel();
-  Future<void> join(PairMessage approval);
   Future<RecoveryCode> recoveryCode();
   Future<void> checkRecovery(RecoveryCode code);
   Future<void> unlockHistory(RecoveryCode code);

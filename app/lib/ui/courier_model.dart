@@ -5,7 +5,15 @@ class OpenCouriers extends UiEvent {
 }
 
 class CourierDialog extends Dialog {
-  CourierDialog(this.scope, {this.post, this.retry, this.offer});
+  CourierDialog(
+    this.scope, {
+    this.post,
+    this.retry,
+    this.offer,
+    this.fromSettings = false,
+  });
+  @override
+  final bool fromSettings;
   final MemberScope scope;
   final FileOfferDialog? offer;
   final RetrySend? retry;

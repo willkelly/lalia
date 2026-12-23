@@ -20,7 +20,7 @@ CLI or per-device review. Keeping bytes does not grant access to them.
 | v1 | Caught up | Read verified ranges locally offline. Keep gaps and partial search coverage visible. Process later announcements through the same reducers. | **Done** |
 | Later | Passkey | Use the enrolled PRF envelope instead of the code. | **Use passkey** |
 
-**Owner decision: sending is part of sign-in.** Central authentication
+**Decided: sending is part of sign-in.** Central authentication
 alone authorizes one additional device with the same message access as
 its siblings. The recovery code unlocks stored encrypted copies when
 no sibling is reachable; it is never a condition of sending. There
@@ -107,7 +107,7 @@ wrap and index overhead for short DMs. Count bytes on disk, not text size.
 
 ### Always-on DM placement
 
-**Design for review.** The [trial](#sending-and-recovering-a-private-range-on-a-full-link)
+The [trial](#sending-and-recovering-a-private-range-on-a-full-link)
 draws twice from connected peers. Even a large offer can lose both draws.
 The retired `holderKey` controls reserve keys **outside** membership;
 they cannot designate an ordinary peer. Keep them historical. Reuse
@@ -116,10 +116,11 @@ inventory and capacity notifications. No separate operator protocol.
 
 | State / event | Placement rule | What people see |
 | --- | --- | --- |
-| Designate | The founder selects exact registered installations in the network directory. Use the [signed preference](history.md#service-managed-devices); intersect it with current eligible peers. Storage stays opt-in and local. | **Always-on copies** lists active, offline and unavailable destinations. A designation grants no reading or writing rights. |
+| Designate | The founder selects exact registered installations in the network directory. Use the signed preference; intersect it with current eligible peers. Storage stays opt-in and local. | **Always-on copies** lists active, offline and unavailable destinations. A designation grants no reading or writing rights. |
 | New original or missing copy | Reserve the first slot for one eligible designated endpoint with room. Use the existing deterministic credit draw within that set. Draw the second from all remaining eligible endpoints without replacement. Count pending offers as reservations, never confirmations. | Sending and receiving never wait for replication. Count coverage only for the exact stored address, not an advertised budget or later head. |
 | Slow, offline, full or refusing | Try the next eligible designated peer. Allow ordinary copies immediately if needed; two ordinary confirmations **do not** settle the always-on slot. | Show **Waiting for an always-on copy** until covered. Distinguish no designation, unavailable, and full. No manual retry. |
 | Reconnect, eligibility change, credit increase or loss | Wake the ordinary inventory scan. Check every saved address, including holes between heads. Repair the missing designated slot even after two earlier ordinary successes. Reuse exact signed ciphertext; never delete an extra copy to meet a count. | Clear the gap only on confirmation. Disconnected means unverified, not deleted. |
+| Inventory credit | `heads` advertises a placement weight, never the byte balance. Below one disk block report zero; otherwise use power-of-two bands capped at 64 MiB, with one band for all positive balances up to the maximum entry size. Check exact local charges at deposit. | A member cannot track individual changes in the shared balance within a band. A weight is not a reservation. |
 | Near limit or refused for space | At 90% of the configured limit, or when an eligible deposit cannot fit, notify the store owner and active founder privately on the existing full link. Send aggregate used/limit and pressure only. Refresh on change and reconnect. | Show **Almost full** or **Full** beside the installation and its budget. Raise **History sharing** on that host. No remote disk control, message counts, contacts or block information. |
 | Retired, revoked, Off or damaged | Stop new placement there; recompute coverage and wake repair. Enforce existing evidence, opt-out, quarantine and reviewed-free rules. | Show missing coverage until repaired. Never count a disabled or unreadable store as healthy. |
 
@@ -130,15 +131,14 @@ on both. Blind custody is independent of the store operator's DM block
 list; it must not disclose that policy. Never export a suppressed message
 or use storage to deliver to a blocked contact.
 
-Designate installations of [storage accounts](#storage-accounts).
+Designate installations of [services with blind custody](#service-accounts).
 Keep the same-account exclusion: an entitled sibling is not blind
 custody. One storage account can serve all human accounts, including
 the founder. Its installations are distinct peers but not necessarily
 independent failure domains.
 
 **Coverage limits.** The issuer must reach a willing store with room.
-The trial only deposits the active writer's current generation. Include
-retained earlier ranges in repair by verifying the original signed
+Repair retained earlier ranges by verifying the original signed
 issuer view and current owner authorization. Never treat a fetched row
 as a new original, a delivery or a reason to send. Lost originals with
 no surviving authorized copy, missing dependencies, expired courier-only
@@ -154,19 +154,158 @@ predecessors and same-account refusal. Verify exact range recovery with both
 correspondents offline, no message delivery effects and no disclosure
 of the other party, private policy or per-account usage to the founder.
 
-### Storage accounts
+### Scoped service links
+
+Use the ordinary authenticated full connection and existing control and
+copy messages. Select the scope from the signed installations before
+subscribing to any feeds. No remote capability claim can widen it.
+
+| Event | Allowed transition |
+| --- | --- |
+| Two active people | Existing human sync. A service is never a member of either human neighbor ring. |
+| Selecting routes | Reserve up to eight of the person's 64 routes for designated installations before filling spare slots with other services. Preserve the symmetric human rings. A headless service accepts up to 256 human installations, founder first. |
+| Opening or restarting a custody route | The human dials the full protocol regardless of endpoint order. The store may announce readiness with the existing boot proof to wake offline clients. Only the initiator/responder ordering changes; bind both halves to the same authenticated connection and independently pinned genesis. Never negotiate text fallback for custody. |
+| One person and one active service | On the full protocol only, exchange roster inventories and original control proofs. No Safe, names, DM delivery, courier, block, file or voice lane. Enable sealed range exchange only for blind custody. Reject other requests before dispatch. |
+| Public reader, with or without blind custody | After controls, the person may offer public frames using `chat_offer` and `chat`. Omit archive flags and keys. Request missing bodies, including upgrades of held headers. Authenticate the exact event and the zero or one committed objects before saving. No reverse inventory or post. |
+| Position-only offer | A sender may mark positions it can only send as headers with `chat_positions`, a 16-digit lowercase hex mask in filtered offer order, low bit first. Only on a public reader link, never with `chat_archived`. Reject bits outside the page. This is a hint for this offer, never evidence of the kind or authority to release. |
+| Reader decision | Always request an unknown position. Skip an already authenticated header only if marked position-only on this offer. Without the hint, ask for the missing body, including on the same version from another source that has a missing creation. A held body needs neither. Older readers ignore the optional field. |
+| Deferred public frame | On a missing creation or witnessed predecessor, defer. When its evidence arrives, wake the existing pending pass with `chat_fetch` for deferred work only. A transport acceptance updates the link cursor, never a human receipt. |
+| Local public replay | Save a bare single-post wrap in the selected input. Tag 8 for public bodies, tag 16 for detached General positions with the same time, event and sealed packet framing. Reject archive material, reverify signatures and commitments and recheck the final roster. Header-only positions participate in replay but cannot satisfy a body request. |
+| Detached Discord history | After independent carrier and collector verification, the reader can request missing parts with exact `discord_parts` and `discord_manifest` IDs on the same full link. No confirmation challenge, reverse serving, or custody credit. The person checks current reader permission, carrier scope and release evidence, then uses the normal leased, damage- and suppression-aware part read. |
+| Reader receives parts | Recheck connection, human grant, current reader installation, cut, event, manifest and each signed slot before one witnessed save. Invalidate outstanding reads on a roster change or uncertain history. A partial response leaves holes; later inventory changes and new connections can repair them. Retain signed deletes even after collector retirement. |
+| Current control pass complete | The person may ask for their own inventory and missing sealed ranges and offer their own originals. The host may request an empty reverse inventory to signal capacity changes; it gets no personal inventory or plaintext. Recheck the exact live roles on each operation. |
+| Repair after a key rotation | The original writer must remain active. Verify the unchanged ciphertext under its historical signed frontier and require the generation in that owner's certified history. A sibling can fetch but cannot deposit as that writer. Never issue from fetched copies. |
+| Roster refresh or retirement | Fence replies crossing a revision. Stop on loss of either role; never fall through to a person link. Re-evaluate the signed preference and local credit before each new reservation. |
+| Link failure | Refuse only the failed entry, so a bad entry cannot latch the lane or trigger a reconnect loop. A failed connection task closes only that exact connection, never its replacement or another member's link. Failure of the shared writer, installation or authority still fences the service. |
+| Public reader unavailable | Stop public transfers and withdraw the reader. Keep authorized blind custody running. If a human cannot produce an eligible public frame, withhold that item without suspending human chat. |
+
+On a storage link, extend the reverse `copy_sync` wake with
+`capacity: [epoch, enabled, pressure]`. Keep accepting the original
+`heads: [null, epoch]` probe. Neither request returns any owner data.
+The authenticated route identifies the installation; fields cannot
+identify a different subject or change any permission.
+
+| Event | Store | Owner |
+| --- | --- | --- |
+| Open, reauthorize, or change budget | Send the epoch and whether new storage is enabled. Use `null` pressure except for a current founder on a designated store. | Refresh the inventory on a new epoch. Off allows reads but does not count toward live coverage. |
+| Unreadable entries at open | Charge quarantined bytes, tell the operator and disable deposits. Continue serving intact copies to their owners. | Treat as storage off. Do not disclose which owners have damaged copies. |
+| 90% used or a verified deposit exceeds the remaining budget | Notify the local operator. Send `[used_bytes, limit_bytes, refused_for_space]` only on the active founder's link. Round shared usage down to tenths of the budget, capped at the budget. Coalesce changes. Only a new write clears a previous refusal, not an exact retry; recheck actual fullness. | Check the current designation and founder before showing pressure. Repeated notices at the same epoch do not start another inventory scan. |
+| Full or invalid deposit | Return `full` to the depositor only on a storage link for an authenticated capacity refusal. Otherwise use the existing `refused`. | Release the reservation and consider other destinations. Never infer space pressure from a generic refusal. |
+| Disconnect, authority loss or changed selection | Withdraw obsolete reports. | Drop live status and recompute coverage. Neither an alert nor an inventory head proves custody of its predecessors. |
+
+### Local NAS custody
+
+Dedicate a private directory **below** an existing mount to a blind
+installation. Keep `profile.db` on local disk. The archive is independent
+of DM credit and the desktop download cache.
+
+| Event | Transition |
+| --- | --- |
+| Open | Require the selected writer, active `blind_custody`, an existing private directory and an exclusive lock. Before initializing or reopening, check the held root with `fstatfs` for NFS or SMB and verify the owner and mode 0700. Scope content by genesis and installation. Do not create the mount directory when the NAS disappears. |
+| Deposit | The caller supplies sealed bytes, BLAKE3 ID and exact ciphertext length. Stream to private staging through EOF, verify both fields, sync and publish by rename. No eviction, aggregate quota, file-count or attachment-size policy. An interrupted import gives no credit. |
+| Exact lookup | Recheck the writer, role and directory identity. Verify the full digest and length before returning a read handle. Missing or damaged data is unavailable until repaired with verified ciphertext. Never use a filename as an address. |
+| Permission or volume lost | Refuse new operations. Keep the volume intact. Presence gives no content rights, delivery receipt or collector confirmation. |
+| Volume restored | Drop a failed directory handle and lock. Only on the next explicit operation, open the existing private root again, check current scope and take a fresh lock. Never retry the failed operation or write through a replaced handle. Only startup can initialize a missing scoped directory. Treat network filesystem locks as host-local; use one installation only. The systemd sandbox hides `/mnt` and binds only the archive. After a late or replacement mount the configured `.mount` unit triggers a restart of a running peer, giving it a fresh sandbox. Leave a stopped peer stopped. |
+| Erase (required before connecting real media) | Verify the signed tombstone and exact attachment mapping, withdraw leases, and persist suppression before unlink. Remove every mapping and key wrap; keep ciphertext only for another independently verified live reference. Sync the directory, verify absence, and only then confirm cleanup. A missing mount or interruption leaves erasure pending, with reads and re-deposit fenced. |
+
+The archive has no decryption keys. The collector must seal files before
+deposit. The bridge must bind the expected identity to a verified current
+attachment and apply deletion, authority and lease checks before any
+on-demand network transfer. No peer can initiate an archive deposit.
+Keep mirroring disconnected until erasure and restart have passed a
+real-media test. Unlike bounded DM copies, this store has no budget or
+owner range chain, and shares the verified file store with downloads.
+
+### Service accounts
+
+Use one immutable signed service marker with explicit capabilities on
+the stable member account. An installation preference cannot grant
+capabilities. Unknown required capabilities confer no authority; never
+fall back to treating an unsupported service as a person.
 
 | State | Transition |
 | --- | --- |
 | Register headless | On the host generate and keep the keys, verifier and state. Bind the usual random loopback port. Print **On your computer run `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:PORT:127.0.0.1:PORT HOST`, then open URL** with both ports, the operator-supplied SSH destination and public PKCE URL filled in. Never print the callback or secrets. The unchanged native redirect reaches the waiting host, which checks issuer and state and redeems once. Close the forward afterwards. |
-| Enroll | The authenticated founder registers a distinct service identity at `auth.wilk.dev`. Use the same linked signup and invitation checks with an immutable signed **storage account** marker on the stable account. No shared founder device credentials. Only the founder's authenticated management session can enroll or add installations of that service identity. |
+| Enroll | The authenticated founder registers a distinct service identity at `auth.wilk.dev` with the same linked signup and invitation checks. No shared founder device credentials. Initially only the founder's authenticated management session can enroll or add installations. The long-term direction is for any member to add services. |
+| Verify service ownership | Bind the service to the admitting human's enrollment link from its verified invitation. Use that same link on offer, issue, retry, replay and later sign-in. Require both enrollments to belong to the same authenticated owner. Neither a current role nor a change of root reassigns an existing service. |
 | Add installation | Select that identity during the same browser flow. The host gets an ordinary sibling grant with its own keys. Designate each installation separately; removing one never transfers its preference to another. |
-| Sync | Keep ordinary member channel history and serve authorized readers. Keep other accounts' DM ranges encrypted and owner-only. Never confer DM access by designating a host. |
-| Verify traffic | Accept only enrollment, custody, serving and sync operations from storage devices. They can relay original signatures but never author posts (including Safe), DMs, notes, files, Watch actions, reactions, voice or other content. Enforce at receivers on live input and replay, not just in the UI. |
-| Verify governance | Storage accounts cannot invite, hold trust or office, succeed an administrator, vote or count toward any threshold, including three-account co-signing. Check the stable marker even on an undesignated installation. |
-| Present | Project the verified marker consistently on live and saved rosters. List these installations only in **History sharing** and **Always-on copies**, never as people in Members, DM targets (including commands), mentions, Friends, presence, voice or call invitations. Do not filter their membership proofs out of channel or copy verification. |
+| Blind custody | Store and relay sealed originals. No read or search rights. Other accounts' DM ranges remain encrypted and owner-only, including on a host that also serves public history. |
+| Public history | Founder-approved `public_read` covers all public channels, independent of blind custody. A NAS keeping both kinds of history needs both capabilities. Recheck authority before serving. |
+| Search helper | Answer [opt-in searches](storage-sqlite.md#wave-3-search-settings-and-coverage) only within current public read scope. Never infer permission from possessing a copy or from the asker's membership. |
+| Verify traffic | Accept only enrollment, sync and authorized service operations. Services can relay original signatures but never author posts (including Safe), DMs, notes, files, Watch actions, reactions, voice or other content. Enforce at receivers on live input and replay, not just in the UI. |
+| Verify governance | Services cannot invite, hold trust or office, succeed an administrator, vote or count toward any threshold, including three-account co-signing. Check the stable marker even on an undesignated installation. |
+| Present | Project the verified marker consistently on live and saved rosters. Show services as services, including **History sharing** and **Always-on copies** where applicable. Never list them as people in Members, DM targets (including commands), mentions, Friends, presence, voice or call invitations. Do not filter their membership proofs out of channel or copy verification. |
 
-No existing marker distinguishes storage accounts. Keep the marker
+The native fragment and POST select `service_account=new` for first
+enrollment or `service_account=<exact revision>` for another installation.
+Show the network, selection and signed-in Discord identity before returning
+the code. Bind the code to `SHA256("lalia/service\0" + genesis + selection
++ code)` instead of the personal or invitation digest. The founder's
+confirmed object checks a fresh owner login before returning the signup
+pin. After enrollment the founder signs a single-use link for the exact
+marked proof. Redeem using ordinary link
+consent. Both admission and installation recheck that the two enrollment
+links have the same Discord owner at login consumption. Only device
+management combines the two routing indexes; personal login and return
+discovery never choose a service. The destination object independently
+checks the signed marker even for a single matching route.
+
+#### Linux service setup
+
+Build `dart compile exe bin/lalia_service.dart -o /path/to/lalia-service`
+in `app/` after resolving the pinned dependencies. Install it beside the
+matching `lalia-peer` or set `LALIA_PEER` to its absolute path. On both
+machines configure `LALIA_RECOVERY_ORIGIN=https://auth.wilk.dev` and
+`LALIA_RECOVERY_SERVICE` with the independently verified public key.
+Use a private exchange directory (mode 0700) outside the profile on each
+machine. Run the host commands as the account that will own the profile.
+
+1. On the host choose an empty profile path and the smallest capability
+   list needed, in signed order. For a blind store use
+   `caps=blind_custody`; for a public search service use
+   `caps=public_read,search_helper`. Run `lalia-service code recovery`
+   and save the code securely offline. Then run
+   `lalia-service register user@host /path/to/profile "$caps" recovery proof`.
+   Start the printed forward on the browser computer before opening the
+   URL. Close the forward afterwards. If the port is occupied, cancel
+   setup with Ctrl-C and rerun for a new port.
+2. Transfer only `proof` to the founder computer. Compare the printed
+   service revision over a trusted channel. Close the founder profile
+   in Lalia and run
+   `lalia-service invite /path/to/founder "$caps" "$revision" proof link`
+   with the same capabilities and exact revision. Sign in locally as
+   the founder. The founder root stays on this computer.
+3. Transfer `link` privately to the host, mode 0600. Run
+   `lalia-service join user@host /path/to/profile "$caps" link`.
+   Follow the new browser instructions. After success remove the local
+   exchange copies, keeping the recovery code offline.
+4. To add another installation, on that host run
+   `lalia-service install user@other /path/to/new-profile "$revision"`.
+   No recovery code, invitation or copy of the first profile is needed.
+5. For a blind store start
+   `lalia-peer /path/to/profile network serve-copies 10000000000`
+   as the profile owner. The last argument is the local byte budget
+   (here 10 GB, maximum 1 TB). Use zero to serve existing copies without
+   accepting new ones. Restart with a new budget to change it. Keep the
+   recovery origin and key configured for directory updates. The service
+    holds the profile lock, checks the active installation, and opens only
+    roster and sealed storage links. Stop the process before using setup
+    commands on the same profile.
+6. For public history run
+   `lalia-peer /path/to/profile network serve-service 0` instead.
+   This requires `public_read`. On a combined installation the final
+   argument sets the same blind-copy budget as `serve-copies`; on a
+   public-only installation it must be zero. Public history is separate
+   from that budget. `serve-copies` alone never accepts public messages.
+
+Retry an interrupted command with the same inputs. For a lost reply
+retry `join` first without flags; use `--refresh` only to request a
+changed parent. Outputs never overwrite existing files. A service
+installation cannot be opened as a personal chat profile.
+
+#### Service coverage checks
+
+Keep the marker
 separate from the mutable installation preference: a temporarily
 undesignated host must not appear as a person. Test a forwarded browser
 return with a synthetic issuer, an occupied browser port, cancellation,
@@ -174,7 +313,17 @@ wrong identity and a second installation. Check that the service account
 can supply channel history but cannot open a human's DM range. Submit
 correctly signed forbidden content and governance actions from a storage
 device; reject each while allowing the same device to relay a human's
-valid originals. Three distinct storage accounts must yield zero votes.
+valid originals. Three distinct services must yield zero votes. Verify
+that blind custody alone cannot answer a query and revoking reader scope
+withdraws even a prepared result.
+
+**1.0 direction, outside v0.1.** Keep a small chat core and move optional
+features to sandboxed WASM extensions where practical. Share signed,
+content-addressed modules over Lalia using signed offers and blob transfer.
+Receiving bytes is not installation. Each person explicitly installs
+after reviewing requested capabilities. Expose only capability-scoped
+host APIs; an update cannot silently widen grants. Keep inexpensive
+extension points such as search query kinds in today's designs.
 
 ## Message paths
 
@@ -317,7 +466,7 @@ General sync independent, including when this extension is unsupported.
 | State | Transition |
 | --- | --- |
 | Publish | Seal only eligible committed originals. Save the exact entry before offering it. Replay identical bytes after interruption. |
-| Store | Require the active issuing endpoint on a full link, a current generation and matching signed entry. Deduplicate by address. Charge the authenticated account before publication, including staging and index bytes. No expiry or automatic eviction. |
+| Store | Require the active issuing endpoint on a full link, an unambiguous current key and a matching signed entry from a certified generation. Deduplicate by address. Charge the authenticated account before publication, including staging and index bytes. No expiry or automatic eviction. |
 | Discover | Return heads only to a current device of the owning stable account. Pin each signed head separately from the storing peer's report. An unknown or revoked device or a handle alone selects nothing. |
 | Fetch | Start at a frozen head and request predecessors by exact address and position. Batch up to 64 entries and 1 MB including evidence, checking in order. A second store can fill a hole. A wrong stream, substitution, omission, fork or unsupported entry cannot advance the verified chain across that position. Keep competing heads. |
 | Open | Recheck membership and applicable restrictions. Open the sealed selection with the certified historical generation, then verify the original against it. Never count an unavailable key or policy as an empty range. Preserve received evidence without triggering delivery. |
@@ -345,8 +494,9 @@ Reviewed freeing includes them without requiring decryption. Never block
 Safe or General on sharing.
 
 Charge at least one allocation block per entry plus index and directory
-overhead. Give one stable account at most half the budget across all its
-devices. Reserve before staging; sync, install without replacement and
+overhead. On ordinary stores give one stable account at most half the
+budget across all its devices. A designated store uses its total budget.
+Reserve before staging; sync, install without replacement and
 sync the directory before confirming. Duplicate submissions must match
 the saved bytes and need no new space. A store may have disconnected
 ranges or conflicting branches. Keep all their ends discoverable, and
@@ -382,10 +532,15 @@ confirmations on that link. Release an outstanding reservation on refusal
 or disconnect so another connected peer can take it. Do not send a
 refused store another deposit until its capacity changes or it reconnects.
 
-On reconnect include this issuing device's exact stored addresses in its
-private inventory, even between ends. This lets the writer skip duplicate
-uploads without assuming that a store retained a whole run, or persisting
-placement records on the writer. Other devices still need just the ends.
+On reconnect show the issuing device each stored address so it can skip
+duplicate uploads without assuming that a whole run survived. Other owner
+devices see only disconnected ends, including forks. An entry quarantined
+at open contributes no predecessor edge. If a later read fails, expose its
+previously verified predecessor as another end. Return the readable prefix
+of a page. On a fetch starting at the hole, `Heads(0, [predecessor])` may
+suggest a new walk within this owner’s inventory. Follow at most one such
+hint before verifying another new pin. Never count that hint as credit or
+confirmation. A refusal for one address ends only that walk.
 Count an advertised address toward placement only when already pinned
 locally. Never use a listing as evidence of delivery or recovery. A new
 DM wakes placement only; discover again for changed controls or capacity,
@@ -429,7 +584,7 @@ directory update and the corresponding messages are available.
    using new HKDF labels. Lookup must not require the unknown account
    ID inside the directory. Never send the code to a peer. Verify the
    recovered pin, signup, revision and certified recovery commitments;
-   open and verify every applicable [history generation](history.md#recovering-the-keys),
+   open and verify every applicable history generation,
    including concurrent generations.
 2. **Later:** alternatively enroll a discoverable, user-verified passkey with a
    tested PRF path. A separate local PRF-derived envelope opens the same
@@ -480,7 +635,7 @@ visible until a verified resolution includes the historical generations.
 
 ## Adding a sending device
 
-**Owner decision; local trials only.** Trust `auth.wilk.dev` to vouch
+**Decided, for local trials only.** Trust `auth.wilk.dev` to vouch
 for a new device of a linked account. A stolen login or compromised
 service **can add a device that sends as the owner and reads the owner's
 past and future messages**. The mitigation is a persistent alert with
@@ -563,18 +718,21 @@ redemption, sign in again. Never follow redirects from the exchange.
 | Located | Before redemption, allow one read with the same service, S256, redirect, code and deadline. Look up the confirmed genesis and revision by the live session's linked identity. A missing or ambiguous match cannot select an account. Use the existing owner `catch_up` checks, including fresh membership verification. Return `{network_pin, account, confirmed_directory}`. No provisional uploads, names, client-specified IDs or keys. |
 | Prepared | Verify the returned directory against the network pin from the trusted login service, the exact revision and the independently configured service key. Generate fresh keys under lock. Stop on cancellation or a changed tip. |
 | Signed in | The authenticated app submits its dual-signed device request, genesis, revision, current tip and fresh random attempt directly over HTTPS. No review ticket, persistent stream or peer vote. |
-| Issue | Require the fresh unsuspended linked login, exact confirmed public view and eligible account. Reconstruct the statement from verified inputs. Recheck current authority across awaits. Consume this login once before releasing the signed receipt; never refund or rebind it. |
-| Install | Verify the service signature, exact request, parent and interval. Commit the grant and fresh writer before use. A lost response before saving the signed addition requires fresh login. Otherwise resume the saved addition. |
+| Issue | Require the fresh unsuspended linked login, exact confirmed public view and eligible account. Reconstruct the statement from verified inputs. Check the signature, derive all admission paths and independently replay the extending directory. |
+| Publish | Spend the login against the same parent, device and attempt. Check the tip, confirmation and deadline again inside the directory transaction. Save the proof, verification state, reader index and frontier together before returning the receipt. Invalidate existing watches. |
+| Spend without publication | Never refund a session. A fresh login can retry the same device, link, parent and attempt. Serialize competing spends; only the winning transaction can release a signature. A verified change of parent requires a fresh attempt. |
+| Install | Verify the service signature, exact request, parent and interval. Derive the same paths locally. Persist the addition before preparing a fresh writer. |
+| Publication without delivery | A fresh authenticated lookup returns the committed proof. Match **all** the prepared attempt's paths in that directory, check the device is currently active and resume locally, even after receipt expiry. Never reissue for a removed or disputed device. |
 | Unlock separately | Prefer verified sibling key transfer. If no sibling is available, offer **Unlock earlier messages** with `Code::open_history` locally. Verify every certified generation. Wrong code or missing wraps leave encrypted copies locked, never an empty success. Ordinary sync and sending stay independent. |
 
-For the local service trial, use the existing confirmed directory in
+Use the existing confirmed directory in
 the account's recovery object. A provisional upload cannot authorize its
 own confirmation. Look up the linked login before running the verifier.
 Use the earlier of session expiry and ten minutes from login, rounded
 down to a whole second. After signing, spend the session and reserve
 `(revision, attempt)` in the existing private login ledger in one
 conditional write. Recheck the linked identity, session and deadline
-in that write, then check the exact tip and clock before returning
+in that write, then publish against the exact tip before returning
 `{receipt}`. A race can waste a login but cannot release a stale grant.
 The public browser operations cannot invoke this issuer.
 
@@ -588,14 +746,16 @@ original one-minute deadline.
 
 Linux setup offers **Sign in** only for the configured issuer and key.
 If multiple linked networks match, explain that this sign-in requires
-a single network and offer ordinary pairing. On cancellation close the
+a single network. A verified chain of founder readmissions in one
+network resolves to the latest separate account. On cancellation close the
 browser listener. After its return, pass only the raw directory response
 to the stopped peer with a local bind address and the configured pin.
 On success redeem its public packet once, then give it that same directory,
-attempt and receipt. A failed or interrupted preparation stays separate
-from pairing. On **Continue sign-in**, repeat the authenticated directory
+attempt and receipt. On **Continue sign-in**, repeat the authenticated directory
 lookup. For a prepared writer keep the local keys, require the same scope
-and a verified extension of the saved view and start a new attempt. For
+and a verified extension of the saved view. Check for the exact committed
+addition before preparing any new attempt. Keep the original attempt on
+an unchanged parent, including when an earlier write is in flight. For
 an authorized writer finish the saved addition against its exact parent
 and merge current evidence without requesting another receipt. Open chat
 only after the installer has settled the profile.
@@ -610,6 +770,7 @@ public evidence.
 scope = ["https://auth.wilk.dev", service, link, genesis, revision,
          tip, deviceRequestID, attempt]
 receipt = signed signInDevice [scope, issued, expires, requires, extensions]
+requires = ["service-add"]
 ```
 
 Require `issued < expires`, at most 600,000 ms apart, exact JavaScript
@@ -663,57 +824,164 @@ as cut authority.
 
 #### Device management at auth.wilk.dev
 
-**Design for review, not deployed.** For linked accounts this replaces
-the trial's peer Remove and changes who publishes additions. Keep the
-verified directory as the only roster; the web list is a projection.
+**Local implementation, not deployed.** The sign-in alert opens the
+account site. For linked accounts the service publishes additions and
+removals. The verified directory is the only roster; the web list is
+a projection. Linux setup uses the configured issuer for registration,
+invitations and sign-in. Older trial pairing requests cannot be resumed.
 
 | State | Transition | Visible result |
 | --- | --- | --- |
 | New network or invited member | Require [coordinated signup](recovery.md#coordinated-signup-offline-testing) with the pinned issuer before genesis or admission. Verify the signed link at both invitation and installation. Membership and login are separate decisions. | **Register** through `auth.wilk.dev`. Interrupted enrollment resumes the same request. No offline signup fallback. |
+| Missing or different signup issuer, empty folder | Never initialize an account or offer pin, request or pairing exchange. Keep the offline demo separate. | Explain the missing service configuration. |
+| Unfinished trial pairing | Preserve all files. Do not open chat, sign a new request, install an approval or discard the pending state. | Explain that setup needs a new folder and browser sign-in. |
+| Installed folder | Preserve offline chat, connection settings and recovery. Require the configured service for **Invite a member**. | Offer **Manage devices** in place of device pairing. |
+| Legacy commands, service enrollment present | Refuse local pairing, root device removal and manual invitation or join, including a linked guest presented to an offline inviter. Check the signed account before preparing a pairing request and the verified directory before approval or installation. An old offer without the account proof cannot be resumed. | Leave the profile and pending files intact. Use browser sign-in and **Manage devices**. |
 | Chat or sign-in notice | **Manage devices** opens the fixed HTTPS account page in the system browser. Pass no account, credentials, endpoint or callback. Keep **Recognize** local. | The site authenticates the owner and lists devices by network, addition date and fingerprint. No removal on navigation. |
 | Add | At redemption verify the fresh login, pinned enrollment and dual-signed request. Auth signs and commits the complete addition to the confirmed directory **before** returning it. | Even if the installer disappears, the owner can see and remove the grant. A fresh login with the same prepared keys can retrieve the committed proof, never reactivate a removed device. |
-| Remove | After fresh authentication bind the choice to the exact linked account, revision, device and reviewed directory tip. Prepare the [signed cut](history.md#service-managed-devices) and commit against that tip. | Confirm only durable publication. Explain that disconnected peers can lag and previous copies cannot be recalled. |
+| Remove | After fresh authentication bind the choice to the exact linked account, revision, device and reviewed directory tip. Prepare the signed cut and commit against that tip. | Confirm only durable publication. Explain that disconnected peers can lag and previous copies cannot be recalled. |
 | Last device | Cut immediately. Require exactly zero survivor wraps and one wrap for the anchored recovery key. Keep the account and service link eligible for an addition without any active endpoint. | Sign in on a fresh installation; use the code locally to recover history. |
 | Device holding the current root (including the last device) | Cut the device immediately. The root secret may have been copied. Never allow it to reinstate the device or bypass service enrollment. | Persist **Replace your account key with your recovery code** on the site and remaining or newly added devices. Link to [account replacement](recovery.md#recover-after-device-loss) until verified replacement. |
+| Root exposure | Preserve root decisions in the cut's signed past. A concurrent or later root decision has no effect unless signed under a reset descending from the cut. This applies to succession, governance, delegations, names and founder controls. Device grants, service operations and the offline code have their own authority. | Keep sign-in, surviving devices and code recovery available. A routine rotation cannot lift the restriction. |
+| Concurrent code reset and service cut | Retain the retirement and its service notice. Check the signed `rootDevice` on a concurrent reset, even for an ordinary sign-in. A reset already superseded in the cut's signed past cannot expose the current key. For older resets without the field consider all survivors possible holders. Never install a parallel rekey sealed to a superseded code as the new history generation. | Removing a non-holder leaves governance available. A concurrent reset cannot reinstate the device or clear an exposure warning, in either delivery order. |
+| Replace after a service cut | On an active installation review the exact tip and all active devices. Require the old offline code, a different saved code and a matching local recipient key. Issue one ordinary account reset with fresh root and history key, keeping exactly those devices. No pairing, new endpoint or reinstatement. | Sign in first if no installation remains. Remove any more lost devices through **Manage devices** before replacing the key. |
+| Commit a replacement | After checking both codes, stage the exact signed reset and its parent tip with the private root seed, authenticated by the local endpoint. Use the device-authorized directory advance at the pinned account service. Its confirmed frontier must be included and the transaction must still see that frontier or the exact same result. Only after confirmation publish the directory locally. No codes, history secrets or root seed leave the peer. | Two surviving devices can review the same cut. Only one reset can commit; the other must sync the winner, never gossip its own proposal. |
+| Reserve verification across a reset | Only a device signature under the **currently stored** device key can reserve an upload naming a different recovery authority. Require the exact signed tip and proposed authority from the verified result, including after any continuation. The code-only path always requires the stored authority. | This reserves verification work only. The reset still needs all ordinary signatures; no notice or account state is returned. |
+| Interrupted replacement | Recheck the tip, local grant, signed intent and reset proof. Retry only those exact bytes through the service, even after a lost reply. If the local tip changed under the same root, first confirm the new directory without the staged reset to exclude a late commit, then drop the stale proposal and require review. After local publication only finish installing the exact root verified in the witnessed directory. Never sign another change to finish. | Keep both codes until **Check recovery code** verifies the new one. **Finish saving key** resumes the signed change. On refusal open chat to sync first. |
+| Another device changed the root before publication | Only disregard a local intent signed by this endpoint for this network and revision, naming a verified previous root and a proposed key absent from the entire root history. Retire that intent under lock before staging a new change. Never reuse its seed. | A damaged, foreign or previously published intent cannot authorize a different key. A pending current key still requires finishing installation. |
 | Duplicate or race | Serialize changes in the account's existing directory owner. Already cut means success with the original proof. If the view changed, recheck the target and recompute the survivor set before signing. Never retarget a replacement. | Two removals of one device cause one rotation. An add or different removal uses the preceding committed result. No sibling vote, fork prompt or recovery code. |
 | Offline, missing or invalid response | Keep the last verified directory and all local floors. No lease, negative inference or startup wait. Use existing directory watches, reconnect and peer catch-up. | Existing devices work offline. The site cannot confirm a failed write; on return show the committed state. |
 | Verified cut, from any transport | Stop affected links and queued releases immediately. Persist merged evidence and signing floors before any new audience effect. Recheck Safe, channels, DMs, couriers, history, key handoff, media and files. | Informed peers neither accept new work from nor send new traffic to the device. On that installation show **This device was removed**. Previously received keys, messages and external copies cannot be recalled. |
 
-Delete the sibling command, reviewed-tip field, local cut builder,
-signer-age checks, sibling signature variant and their fork UX/tests.
-Keep recognition, ordinary directory verification, key rotation, reset
-and independent conflict handling. Delete unlinked `create`, `request`
-and `join` entry points, root `revoke-device`, peer-only device admission
-and the corresponding setup and recovery instructions together. Retain
-only the linked genesis and invitation completion paths. Test the real
-release entry points against a synthetic issuer. No hidden release
-switch for unlinked fixtures. Verify historical cuts without allowing
-them to authorize new changes. The founder root is not an alternative
-device manager.
+The chat driver no longer issues sibling cuts. Keep recognition,
+historical signature and signer-age checks, ordinary directory
+verification, key rotation, reset and independent conflict handling.
+The offline test networks created by `create` and `request` have no
+service enrollment. Neither command can modify an installation. Retire
+their legacy commands together with those fixtures. Exercise the linked
+entry points against a synthetic issuer, without a release switch for
+tests. The founder root is not an alternative device manager.
+
+**Authority during an outage.** Keep `netRemove`, the independently
+signed network membership cut. It removes an account from this network,
+including all its devices; it cannot selectively revoke an installation,
+change a login, enroll a replacement or recover the account. Do not label
+it as device removal. An informed peer enforces this cut even if the site
+is down. The site must merge the cut before issuing further grants on
+the affected path. No login or invitation undoes an observed cut.
+
+#### First membership and return visits
+
+Use the existing login, linked enrollment, signed directory and native
+PKCE exchange. The founder must explicitly authorize the issuer to admit
+new accounts to a particular genesis. A login is neither a founder key
+nor a network invitation. Never send founder secrets to the site.
+
+| State | Transition |
+| --- | --- |
+| No linked membership | On a fresh Discord login check the configured guild and role for that exact Discord ID. Require a non-pending member. Do not reuse an old account-creation check, email address, provider name or client assertion. A failed check cannot grant a membership. |
+| Manual invitation | A current authorized inviter chooses the network. Issue an expiring, random, single-use `https://auth.wilk.dev/invite#<token>`; retain only its digest and the signed invitation scope. Opening or previewing a link requests only `/invite`. Do not log or forward the URL to Discord. Confirm the network and signed-in identity before redemption. |
+| Eligible via either route | Verify the exact linked account, fresh device request and current signed admission authority. Bind the approval to the network, parent, inviter authority, account and request. Commit membership before exposing the signed result. Consume an invitation only with that result. A duplicate for the same attempt retrieves the same result; a race for a different account cannot transfer it. |
+| Interrupted or stale | No partial installer and no replacement of a published writer. Reopen the original request with fresh authentication. An expired, withdrawn, spent or unauthorized invitation grants nothing. Do not silently choose a different network. |
+| Existing member | Use the confirmed directory and ordinary device addition. Role loss alone does not cut earlier membership. A suspended account, unresolved fork or removed admission must not receive a new grant through the automatic route. |
+| Wrongly removed | The current founder can explicitly sign a **new** admission descending from the observed cut. Verify the new path independently. Retain the cut, its message floors and the retired grants. Use a new account if identity continuity is unwanted. A repeated login cannot act as the founder. |
+| Recovery code | Offer **Copy** and allow paste into the local unlock form. Explain that the code should be stored safely, separately from the device. Do not force retyping. Never put the code in a browser, URL, shared history or command recall. |
+
+**Discord eligibility for automatic admission.** Treat the provider check
+as evidence for one login. It does not grant network membership.
+
+| Event | Transition |
+| --- | --- |
+| First Discord registration | Require verified email and a positive member response. Bind the exact Discord ID, guild and role to the session created by that callback. |
+| Returning Discord sign-in | Repeat the member lookup with the current callback's token and granted scope. Missing scope, role loss, pending membership, wrong identity or guild, malformed response or provider failure leaves the new session without eligibility. Existing login and recovery remain available. |
+| Other sign-in, linking or earlier session | Never inherit another session's check. Store no access token or full member response. |
+| Consider automatic admission | In one database read require the live, unsuspended, under-ten-minute Discord session, original provider binding, matching enrollment and current configured guild and role. Recheck when consuming the login. Check founder authority, network and request independently. |
+
+**Native admission after linked signup.** Use the signed
+first membership
+and the existing pending request file. Keep the bind address local.
+
+| State | Transition |
+| --- | --- |
+| Founder | Require the exact reviewed roster tip, enrolled service and current founder root. Sign only the specified guild and role. Output the public Worker binding. |
+| Register | Request signup on the one native directory lookup. Only a verified first-membership offer may carry a signed signup challenge. Existing memberships use ordinary sign-in. Sign the enrollment locally for the offered network. Redeem this PKCE code once for the enrollment receipt. Enrollment spends the login and confers no membership. |
+| Interrupted enrollment | Keep the original draft, keys and network. A fresh challenge may renew the draft; the service returns the same receipt for an already linked signup. Once signed locally, preserve the receipt in the existing pending enrollment until publication so only the original code can complete it. |
+| Join | Use a separate fresh login. If a prepared attempt exists, submit it directly, even if the reply was lost before the guest directory was indexed. Otherwise discover the current offer, then prepare and redeem. A changed parent requires explicit refresh. |
+| Login spent, publication interrupted | Never restore a spent session. With a fresh eligible login and an unchanged parent, repeat only the identical verified admission ID for that account, attempt, link and device. Serialize competing spends. If already published, retrieve the signed result instead. |
+| Prepared signup | Verify the offered pin against the linked signup, the independent service pin and both local keys. Bind one signed attempt to the offered tip. Save it atomically in `network.request` before returning its public packet. |
+| Lost reply | Reopen with the same keys and return the saved packet. Never quietly retarget a prepared request. For an explicit refresh, present that packet on lookup. Require a changed parent, verify both old signatures and the linked login, and refuse an offer if the guest was already admitted, even before indexing. Only the new signed request can authorize publication. |
+| Finish | Require the selected pin and revision, the exact signed admission under the approved parent and an active matching local device. Prepare empty storage at the admitted prefix, publish the extending verified directory last and adopt any additional controls on open. |
+| Uncertain or changed | A missing key, altered pending record, retired grant or unverified reply cannot publish a profile. Never replace a selected writer. |
+
+#### Relay admission
+
+Use Iroh 1.7.0's HTTP access check in place of the inventory allowlist.
+The signed roster controls application access even over a direct path.
+The relay only checks whether an authenticated endpoint can establish a
+new relayed connection.
+
+| Event | Decision |
+| --- | --- |
+| Incoming relay connection | Iroh sends an empty HTTPS `POST /relay-auth` with `X-Iroh-Endpoint-Id` and the relay's independent bearer token. Check the origin, method, body, canonical ID and token before looking up a device. Never accept an account cookie, deprecated header alone or an ID in the URL. |
+| Registered endpoint | Resolve the exact registered endpoint in the existing registration object. Require its owner to exist and be unsuspended, then recheck the same registration after the account read. Only then respond `200` with body `true`. Do not return an account identifier. |
+| Pending, unregistered, removed or suspended | Deny. A second registration needs its own current authorization. A login, issued code or provisional directory alone cannot enable relay access. Project committed device additions and cuts into registration; do not use registration as a membership proof. |
+| Authority unavailable | Preserve an unavailable registry or account service as HTTP 503. Never translate an outage into a live revocation. |
+
+**Linked endpoint projection.** Keep the mapping to an account object
+separate from its decision. A late index write must never restore an
+older authorization. The registration object handles legacy endpoints
+only until the duplicate setup path is retired.
+
+| Event | Transition |
+| --- | --- |
+| Verified directory | In the same object transaction as the signed proof and tip, replace the active endpoint set for the exact enrolled revision. Include only signup devices and surviving service-granted paths. A pairing, receipt in isolation, inactive grant or another member's endpoint does not qualify. |
+| Confirmed owner | Before spending a publication permit or publishing the first owner-confirmed view or any newly observed devices, reserve private D1 routes to the network, revision and enrollment link. Include historical signup, paired and sign-in endpoints, even if already cut. No routes from provisional uploads. A failed object commit leaves only a hint; a fresh authenticated lookup also backfills pre-projection views. A device cut of an indexed endpoint needs no routing write. |
+| Another confirmed directory observes removal | For each effective removal of another linked revision, reserve its historical endpoint routes and a `(genesis, revision) → observer` hint before commit. Replace the observer's removal projection atomically with its verified tip. Never advance the removed account's own independent frontier or grant access by observation. |
+| Removal hints exist | Before returning success, check each observer's current confirmed projection for this exact genesis, revision and enrollment link. A current removal denies even devices unknown to the observer, including when another check is unavailable. Without a live denial, any unavailable check means outage. Failed publication or a displaced decision cannot assert a removal. Readmission has a separate revision. |
+| Relay check | After authenticating the relay, consult the linked route first. Check the linked owner and Discord association are live and unsuspended and the same confirmed object still lists that endpoint at its current tip. Return only the endpoint-bound boolean. An unavailable check is an outage. |
+| Cut, conflict or suspension | Immediately deny from the current view or live owner state. Keep historical routes so a stale registration cannot overrule a cut. Never select between conflicting owners by arrival order. Only endpoints without a linked route can use the older registration flow. |
+
+Always-on services can use the same route and object decision once their
+signed service identity is bound to the responsible owner. Placement
+preferences alone must never authorize transport.
+
+Each relay runs the pinned 1.7.0 server with a small change to its HTTP
+`AccessControl` implementation. This replaces the stock unconditional
+denial on connection failure, using the same process, systemd unit, TLS
+roots, authenticated endpoint ID and HTTP client. No second listener,
+Worker-side cache, static list or synchronization job. The private
+systemd state directory belongs to this relay only.
+
+| Relay event | Decision and local state |
+| --- | --- |
+| Handshake | Serialize checks of the same endpoint. Always try the configured HTTPS authority first, once, without redirects. Bound the call including the body to two seconds. Never send the relay bearer elsewhere. |
+| Exact HTTP 200 body `true` with matching `X-Lalia-Endpoint` | Record only the authenticated endpoint and last confirmation time. Atomically replace the private file and sync its directory. Allow. A new approval supersedes any prior denial. |
+| Network unreachable, timeout or HTTP 5xx | Allow only a positive record on this host for that exact endpoint confirmed within the last seven days. Never refresh the timestamp on fallback. An unknown endpoint, expired or future timestamp, or unreadable record denies. |
+| HTTP 403 body `false` with matching `X-Lalia-Endpoint` | Deny and evict the endpoint before releasing the next request. |
+| Other response | An edge challenge, redirect, bad bearer or malformed response cannot speak for the registry. Log the outage and use the same unrefreshed fallback. A missing bearer or wrong authority prevents startup. |
+| Restart during outage | Retain completed decisions across service and machine restarts. Ignore temporary files. Never authorize using a stale record after a failed eviction. |
+| Membership or account change | A live denial overrides local history. During an outage the relay cannot learn a new revocation. Existing links are not reauthenticated here. Peers independently enforce verified roster cuts and retire links. |
 
 ### From verified proofs to a roster path
 
-**Current trial, superseded for release by service publication above.**
-A signed login receipt does not
-override `Roster::active`. Add a distinct `netSignInDevice` control with
-one path per surviving admission, like post-rotation pairing. The new
-device signs with its everyday signing key. The service receipt
-authorizes the exact request in the exact parent view; the new signature
-selects one of those paths, never a different device or account.
+A signed login receipt does not override `Roster::active`. Derive one
+path per surviving admission from
+the service receipt in the exact parent view. The new device has already
+signed the request with both keys. The installer and the service must
+independently produce identical paths.
 
 ```
 grant = receiptRecordID
-netSignInDevice = signed [network, set("parents", frontier),
-                         revision, deviceRequestID, admission, grant,
-                         requires, extensions]
+path = H("sign-in-path", [grant, revision, deviceRequestID,
+                          admission, set("parents", frontier)])
 ```
 
-Use `["sign-in-device"]` as the required feature and an empty map
-initially. Supply the original request, receipt and attempt ID alongside the control. As with other controls
+Use the receipt as the control wire. Supply the original request and
+attempt ID alongside the control. As with other controls
 the sorted frontier is detached. Use only the exact antichain, including
 singleton genesis when it is the entire view. Keep the 4 KiB cap on
 each signed record. Charge each path's parents, control ID, nine detached
-IDs and the three signed wires (one ID per started 32 bytes of their
+IDs and the signed wires (one ID per started 32 bytes of their
 combined length) to the directory budget. Apply the existing 4 MiB JSON
 relay limit per path. Reject excess before publication. No splitting one
 proof across partially installed controls.
@@ -737,7 +1005,7 @@ device set or service configuration for the historical one. Refuse the
 whole candidate directory if a sign-in was ineffective or unauthorized
 in its own parent view. Preserve the previous verified directory. A
 valid addition suspended by a later merge stays in the evidence.
-`netSignInDevice` ships as an ordinary required control. Never strip
+The service grant ships as an ordinary required control. Never strip
 the control to manufacture an old-reader view.
 
 Before live activation, generate reordered merges with repeated paths,
@@ -790,7 +1058,7 @@ Record further advances as ordinary directory updates. As on ordinary
 open, pin outstanding control IDs before any live effect. A concurrently
 learned cut, conflicting grant, rekey, replacement or unsupported view
 stops activation; do not silently rebase or discard the evidence. Receipt
-expiry is checked at initial device signing, never to invalidate saved grants.
+expiry is checked on fresh delivery, never to invalidate saved grants.
 
 For the isolated journal trial, use `Log::pin_initial` under the original
 lock and verify on restart that only the expected controls are present.
@@ -810,7 +1078,7 @@ an extra key, a changed service and a cut during installation.
 
 ### Compatibility and the first link
 
-**Owner decision: no compatibility negotiation for sign-in.** Neither
+**Decided: no compatibility negotiation for sign-in.** Neither
 the coordinator nor the native app asks other installations for proof
 of support. An offline or outdated device cannot veto another person's
 sign-in. No new software inventory, cache or device-count limit.
@@ -823,7 +1091,7 @@ versions as such; neither an offline device nor a chat protocol number
 establishes compatibility. The list is advisory. Disabling issuance
 does not revoke a grant or change historical replay.
 
-Apply the [ordinary required-rule pause](history.md#safe-chat-during-an-update).
+Apply the ordinary required-rule pause.
 Keep Safe text working. Never automatically send drafts on upgrade.
 The historical [pre-sign-in fixture](linux-playback.md) rejects an
 incoming directory and retains its old view, or refuses to open a profile
@@ -876,7 +1144,7 @@ history does not provide forward secrecy.
 
 ## “My history from x to y”
 
-Reuse [history transport](history.md#history-transport) with explicit
+Reuse history transport with explicit
 feature negotiation. A calendar interval is a UI filter, not a proof:
 messages can be backdated and concurrent writers have no common clock.
 

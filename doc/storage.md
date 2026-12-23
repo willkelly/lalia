@@ -1,18 +1,25 @@
 # Discord history storage
 
-For **one million synthetic messages excluding media and attachments**,
+For the current selected SQLCipher writer see the [live measurements](storage-sqlite.md#live-guild-traffic)
+and [desktop procedure](#measuring-the-selected-desktop-app). The earlier
+journal and read-only checkpoint figures below are historical baselines.
+The fixtures differ; do not compare their bytes per message directly.
+
+On 18 December 2026 the selected SQLCipher **database alone** used
+**472.20 MB** for one million short synthetic messages without media.
+This [storage probe](storage-sqlite.md#live-guild-traffic) uses shorter
+bodies than the desktop fixture and excludes other profile files.
+
+For **one million synthetic messages excluding media and attachments** in the legacy run,
 the member device used **136.17 MB** with one holder enabled. The
 General blind holder used **124.87 MB** (decimal MB). These are
 measured file lengths. Budget separately for media, backups
 and filesystem overhead. A holder is an additional copy; it never
 replaces the member's journal.
 
-The [encrypted SQLite design](storage-sqlite.md) covers bounded startup
-and indexed scrollback. The figures below measure the legacy journal.
-
 ## Measured profiles
 
-Linux x86-64, Ryzen 7 PRO 7840U, Btrfs with 4 KiB blocks, optimized
+Linux x86-64 on a laptop, Btrfs with 4 KiB blocks, optimized
 `lalia-peer`, loopback, 15 December 2026. Cumulative bytes, including
 the zero-message setup. Bytes/message divide the **whole** profile by
 the number of messages, rounded to one decimal.
@@ -93,8 +100,8 @@ bridge for one channel.
 The writer submits signed pages via the real `discord` JSON Lines command
 with no history window subscribed. Each page contains up to 64 messages;
 finish a partial page at each measurement boundary. The member verifies
-the scope and signature, packs and seals the page in General and writes
-its journal. Wait for each correlated response and check the projected
+the scope and signature, seals only the manifest in General and saves
+detached revisions in SQLCipher. Wait for each correlated response and check the projected
 message count before measuring. This measures local import
 and storage, not a Discord crawl or delivery to another member.
 
@@ -110,10 +117,10 @@ Sum the lengths of **all regular files** below each profile, including
 hidden files and subdirectories. Also report allocated file blocks
 (`st_blocks × 512`), which vary by filesystem and exclude directory
 and inode metadata. The zero-row sample includes the keys, public
-directory, controls, consent and initial journal state. Network size,
+directory, controls, consent and initial database state. Network size,
 membership churn and extra holders change that baseline.
 
-## What scales
+## What scaled in the legacy journal
 
 The Discord mirror and per-channel ordered indexes are reconstructed in
 memory. There is no separate on-disk search database in this path.
@@ -135,7 +142,7 @@ also carries the stable depositor ID (32 bytes) and 40 bytes of journal
 framing. The operator's additional 1 KiB quota charge per object is an
 accounting allowance, not an extra file.
 
-## Million-row comparison
+## Historical million-row comparison
 
 With cold profile data and warm binaries, the first verified window
 took **18.12 s with full replay** and **0.38 s with the prepared
@@ -268,11 +275,11 @@ does not open that lane. No remote history contributed to either view.
 | Trial peer | `e76e1e60f6130048931e8354463f094bcb04c15b13bdc8100f47ade12fffb938` |
 | Flutter `libapp.so` | `5a403605aea3587d20d2590f4fde5f335324eb21b35585ee5e5a984136acd0f8` |
 
-### Reproducing desktop timings
+## Measuring the selected desktop app
 
 Use a disposable checkout (the Flutter build replaces the bundle) and
 an absolute, private, short `TMPDIR` on the filesystem under test. Leave
-`LALIA_PEER`, `LALIA_STORAGE_TRIAL` and `LALIA_STORAGE_SMOKE` unset.
+`LALIA_PEER` and `LALIA_STORAGE_SMOKE` unset.
 For a quick end-to-end check instead, export `LALIA_STORAGE_SMOKE=1`
 before generation and preserve it in the measurement shell. Use a new
 fixture directory on every generation. The optional private sizing
@@ -283,9 +290,15 @@ always compare copies of the same profiles.
 ```sh
 export CARGO_TARGET_DIR="$TMPDIR/target" CARGO_BUILD_JOBS=2
 export LALIA_STORAGE_FIXTURES="$TMPDIR/fixtures"
+export LALIA_STORAGE_ORACLE="$TMPDIR/search-expected.json"
 guix shell -m manifest.scm -- tool/linux-loopback cargo test --release \
-  --frozen -p lalia --test network_peers -- --ignored --nocapture \
-  --exact discord::storage::synthetic_storage
+  --frozen -p lalia --test network_peers -- \
+  --ignored --nocapture discord::storage::synthetic_
+guix shell -m manifest.scm -- tool/linux-loopback cargo test --release \
+  --frozen -p lalia --test network_peers -- \
+  --ignored --nocapture --exact discord::storage::queued_chat_during_import
+guix shell -m manifest.scm -- cargo build --release --frozen -p lalia \
+  --bin lalia-core --bin lalia-peer
 (
   cd app
   CMAKE_BUILD_PARALLEL_LEVEL=2 guix shell -m ../manifest.scm -m ../desktop.scm -- \
@@ -294,38 +307,26 @@ guix shell -m manifest.scm -- tool/linux-loopback cargo test --release \
       flock . flutter build linux --release --no-pub --no-tree-shake-icons \
         -t tool/storage_check.dart'
 )
-cp -a app/build/linux/x64/release/bundle "$TMPDIR/replay"
-cp "$CARGO_TARGET_DIR/release/lalia-peer" "$TMPDIR/replay/lalia-peer"
-cp -a "$TMPDIR/replay" "$TMPDIR/lazy"
-guix shell -m manifest.scm -- cargo build --release --frozen \
-  -p lalia --features storage-trial --bin lalia-peer
-cp "$CARGO_TARGET_DIR/release/lalia-peer" "$TMPDIR/lazy/lalia-peer"
-export LALIA_STORAGE_ORACLE="$TMPDIR/search-expected.json"
-guix shell -m manifest.scm -- tool/linux-loopback cargo test --release \
-  --frozen -p lalia --features storage-trial --test network_peers -- \
-  --ignored --exact discord::storage::synthetic_search_oracle
-measure() {
-  guix shell --pure --preserve='^(TMPDIR|LALIA_STORAGE_(SMOKE|INTERMEDIATE))$' \
-    -m manifest.scm -m desktop.scm iproute2 libcap xorg-server dbus at-spi2-core \
-    -- tool/linux-loopback python3 -B tool/linux-storage.py "$@" "$LALIA_STORAGE_FIXTURES"
-}
-measure "$TMPDIR/replay"
-measure --checkpoint --search --oracle "$LALIA_STORAGE_ORACLE" "$TMPDIR/lazy"
+guix shell --pure --preserve='^(TMPDIR|LALIA_STORAGE_(SMOKE|INTERMEDIATE))$' \
+  -m manifest.scm -m desktop.scm iproute2 libcap xorg-server dbus at-spi2-core \
+  -- tool/linux-loopback python3 -B tool/linux-storage.py --oracle "$LALIA_STORAGE_ORACLE" \
+    app/build/linux/x64/release/bundle "$LALIA_STORAGE_FIXTURES"
 ```
 
-Snapshots copy the quiescent member at a confirmed boundary;
+Snapshots copy the quiescent member after a checked close without a WAL;
 the original writer exits before measurement. Nothing is
 downloaded at startup. The [sampler](../tool/linux-storage.py) runs
 Xvfb at 1280×720 with software rendering and private D-Bus, AT-SPI,
 home and loopback. It pre-reads the bundle. On a fresh copy for each
 launch it syncs and advises `POSIX_FADV_DONTNEED` on each profile file
-or pre-reads it, then requires `fincore` to report zero or all pages
+or faults in its pages, then requires `fincore` to report zero or all pages
 resident respectively. **Cold profile data, warm binaries** does not
 mean a cold machine. Never flush the machine-wide cache.
 
 Start the monotonic clock before spawning the release app. The
 [measurement entry](../app/tool/storage_check.dart) starts `ProcessCore`,
-`Store` and `LaliaApp` directly. “Usable” ends at the Flutter framework
+`Store` and `LaliaApp` directly. “Chat” ends at the frame after the first
+baseline snapshot, independent of Discord. “Usable” ends at the Flutter framework
 frame with the verified source directory and expected count; “window”
 also includes opening that source and checking 100 consecutive expected
 IDs with bodies and no gaps. Neither measures physical display scanout.
@@ -335,13 +336,169 @@ and its own `lalia-peer` child before acknowledging the final frame.
 Peak is `VmHWM` through that point; steady is the resident `VmRSS`
 with the latest window held after the round trip, not a post-GC minimum.
 RSS includes shared mappings in each process. Do not add the two.
-Measure checkpoint preparation separately on the just-copied profile:
-spawn to exit, including publication, with the preparer's own Linux
-`wait4` peak RSS. Exclude the copy and oracle generation.
+For search, start the normal peer on a separate warm copy. Wait for the
+verified directory, then use `history-search` and its single-use demands.
+Time the first page (possibly empty) and exhaustion for `the` and `!`.
+Require complete coverage and compare counts and the SHA-256 of newest-first
+big-endian 64-bit hit IDs with the independent generator. Exclude copying,
+preparation and oracle generation from these timings.
 
-### Scope of the checkpoint trial
+For queued sends, run the normal peer against another private copy. Write
+a full signed 64-row import command, immediately submit a General post
+without waiting for the import response, and time the submit through its
+correlated reply. Check the new source count and the acknowledged row
+each time. Repeat for 100 distinct pages and posts. This includes waiting
+behind the import on the same writer, not network delivery or UI rendering.
 
-The [opt-in peer](../backend/src/bin/lalia-peer/network/storage_trial.rs)
+### Million-message baseline before witnessed settings
+
+The synthetic peer imported 15,627 pages (121,440,000 text bytes,
+265,583,504 signed bytes) in 3,711.94 s summed across size points.
+The closed profile used 549,308,614 bytes (549,363,712 allocated), of
+which 549,294,080 were `profile.db`. This earlier fixture predates the
+required `settings` capability; use matching binaries on copies only.
+
+The desktop bundle's `lalia-peer` SHA-256 was
+`5bef1d7d84f63da70c1527b57db990a39acf151c7f8a57e87b471c1bcdd87bd6`.
+The separate pinned `1c2003d2` queue driver was
+`eec27843750b58003dfed92f3ddc484802be36a7256dd39581fb911561924dca`.
+On a laptop, 2026-12-18, the six launches checked all three windows:
+
+| Profile cache | Usable (s) | First window (s) | Older (ms) | Latest (ms) |
+| --- | --- | --- | --- | --- |
+| Dropped | 41.63, 38.46, 67.32 | 41.72, 38.52, 67.41 | 104, 93, 137 | 136, 64, 96 |
+| Warm | 33.58, 33.80, 38.85 | 33.65, 33.86, 38.96 | 118, 107, 166 | 82, 57, 111 |
+
+Peak RSS through those windows was at most 376,360 KiB for the peer and
+325,924 KiB for Flutter. The usable frame includes verifying the source
+directory; it is not a measure of how soon other chats can accept input.
+
+At `1c2003d2` the 100 queued submits took **273/325/1,999 ms**
+(median/p95/max). At the worst pair, 1,864 ms elapsed before the import
+response, then 135 ms until chat acknowledgement. This misses the
+200 ms target even at the median. The desktop sampler ran concurrently.
+
+A separate instrumented run took **297/385/754 ms**. Median import and
+chat inputs took 61 and 21 ms, plus 105 ms for **each** full snapshot.
+General rows including projection took 65 ms of each snapshot. Median
+carrier append and fold were 5 and 1.2 ms, and applying the separate
+parts batch took 20 ms. WAL admission never exceeded 0.03 ms.
+
+In the slowest traced pair, the chat waited 500 ms (392 ms import
+input, 106 ms snapshot), then took 254 ms (147 ms input, 107 ms
+snapshot). General acceptance alone took 325/133 ms for import/chat,
+including append 16/24 ms and fold 1.1/0.7 ms. Within those appends
+commit took 1.3/10 ms and witness replacement 13/12.5 ms. The separate
+parts transaction spent 18 ms applying, 4.8 ms committing and 7.6 ms
+replacing the witness. The uninstrumented two-second sample cannot be
+attributed more precisely.
+
+Repeating the same probe with the complete-prefix fast path (`0791857c`
+on `1c2003d2`, instrumented peer SHA-256
+`b164f28f72009d4067d8edfc5bb2c3641a53b885eeae565e34dfbf8adb01bf26`)
+took **76/90/237 ms**. Both replies retained the complete snapshot,
+now taking 1.46/1.30 ms at the median. 99 of 100 sends finished under
+100 ms. In the one miss of the 200 ms goal the import reply took 66.8 ms
+and chat took another 169.9 ms, including 144.6 ms to save the independent
+signing checkpoint, 5.8 ms for SQLite append, 0.51 ms to fold and 0.73 ms
+for the snapshot. The checkpoint interval includes file and directory
+sync; keep the signing barrier even when storage stalls.
+
+One additional **dropped-cache** trace on that same code, before
+deferring the duplicate custody check, reached the first peer snapshot
+at 31.80 s. Profile lookup took 2 ms, SQLCipher and witness 14 ms,
+packet verification 2.12 s, other local state under 1 ms, checking all
+detached parts 21.25 s, history replay 0.50 s and signed General replay
+7.80 s. Activation through first snapshot took 0.10 s. The background
+cut took 45.11 s, overlapping that first snapshot. The measured Flutter
+directory frame arrived at 77.61 s; the 0.79 s difference from peer
+publication includes process startup, pipes and rendering. The next
+warm sample failed preflight (133,947 of 134,122 pages resident) and
+was excluded. Instrumented peer SHA-256:
+`3c8f42bc9ca0fa3fc9bae81fe455f23692f97b9f3fef9bb1b8951d90fbfb4c1a`.
+
+The same fixture on copies with the duplicate custody scan deferred
+(instrumented peer `e8a21e0c30ba8f3b65a598fc134fbcffa34a9ef613d4e04864eaae1d9efcda98`)
+returned its first writable snapshot over the pipe in **8.52 s dropped,
+5.33 s warm**. The verified directory with the expected million rows
+arrived in 39.87/23.95 s. Neither number includes Flutter. Prefix
+verification took 2.01/0.27 s, History 356/304 ms and General replay
+6.02/4.68 s. The 31,258 signature checks alone took 5.07/3.96 s **within**
+replay: inner restore took 2.93/2.19 s and outer binding 2.62/2.14 s,
+including their respective signatures. Carrier checks took 200/142 ms,
+installation 127/102 ms, roster recheck 4.1/3.5 ms and projection
+64/51 ms. Rendering General rows from that projection took under 2 µs.
+
+A second instrumented launch (`6f7e1c17f7f1571fbeb8369c88c234593ba73bcd242d1c5cac39a3692c47ff17`)
+split the background cut. The first snapshot arrived at 13.87/6.32 s
+dropped/warm (prefix alone 6.69/0.29 s). From worker start, 44.47/18.27 s
+elapsed: 6.81/5.37 s for General, 7.82/5.74 s for manifests, 32/17 ms
+for the fence, 29.39/6.80 s for detached custody, 306/259 ms for the
+position index and 112/89 ms for missing slots. The complete directory
+arrived at 58.30/24.55 s from spawn. This predates the presence masks.
+
+All three warm literal search pairs matched the independently generated
+hit counts, ordered IDs and complete coverage. Pair two initially failed
+cache preflight (134,111 of 134,122 pages); pairs two and three used the
+stricter mapped preparation. The sampler speaks to the release **peer**
+directly, so these times include full command snapshots, JSON and pipes,
+but no Flutter rendering. These are linear scans before the General
+snapshot optimization; a fast first page does not imply fast exhaustion.
+
+| Literal | First page (ms) | Complete (s) |
+| --- | --- | --- |
+| `the` | 39.33, 36.73, 29.94 | 322.91, 296.83, 417.03 |
+| `!` | 29.75, 49.89, 33.81 | 269.99, 395.16, 307.36 |
+
+### Checkpoint scan budget
+
+On the same laptop, 2026-12-18, a separate sizing probe measured opening
+SQLCipher 4.22.0 and streaming a flat BLAKE3 digest over the ordinal
+(big-endian i64) and fixed-size synthetic blob of each of 15,625 rows,
+one per 64-message carrier. The database used an integer primary key,
+WAL, FULL sync, secure deletion and cipher memory security. Close after
+building, check zero/all resident pages with `fincore` before each run
+and require the digest computed on insertion. Times in ms:
+
+| Bytes per carrier | Closed database (bytes) | Dropped | Warm |
+| --- | ---: | --- | --- |
+| 768 | 12,836,864 | 129, 96, 90 | 99, 88, 82 |
+| 2,816 | 64,155,648 | 395, 349, 356 | 361, 326, 323 |
+
+These are scan costs only. They exclude decoding, indexing, signatures,
+other families and UI startup. The release gate measures the actual
+retained state together with the first writable chat and source window.
+
+### Witnessed General restart
+
+Run `network_log::database::live::bridge::tests::scale::million_admitted_restart`
+with `cargo test --release --locked --offline -p lalia --lib -- --ignored
+--nocapture --exact` followed by the test name. This storage-only probe
+uses 15,625 signed carriers with signed epoch deposits, one million
+synthetic detached messages and a selected SQLCipher database. It keeps
+the interactive room and sealed extensions resident during the worker's
+first cut. It excludes detached grant restoration, the signing barrier,
+other chat families, networking and Flutter.
+
+On the same laptop, 2026-12-18, the closed database was 509,751,296 bytes.
+The first pass requests `POSIX_FADV_DONTNEED` on that file only; cache
+residency was not independently checked. One run per condition, in ms:
+
+| Pass | Open and verify | Read originals | Restore General and seed worker | First Discord cut | Total before window | Latest 100 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eviction requested | 579 | 256 | 440 | 4,818 | 6,094 | 18.27 |
+| Warm | 244 | 199 | 311 | 5,137 | 5,891 | 5.04 |
+
+After the warm cut, interleave 100 single text appends, 100 single
+64-slot carrier appends and their 100 detached fills. Time the witnessed
+operations, excluding fixture construction and signing. Median / p95 /
+max in ms: text 9.23 / 14.24 / 28.64, carrier 9.83 / 17.36 / 19.42,
+fill 16.07 / 26.01 / 34.86. These include the ordinary database write;
+they do not isolate the incremental cost of the admission index.
+
+## Scope of the historical checkpoint trial
+
+The retired opt-in peer (`7dbbb617`, `network/storage_trial.rs`)
 first checks the full legacy journal, General projection and signed
 bridge pages. It requires one control followed by disjoint ordered
 carriers from one synthetic source. `network.trial` stores an encrypted

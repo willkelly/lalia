@@ -75,14 +75,21 @@ def build_wasm(src, env):
     # Optimize for size without changing the native peer profile.
     flags = (f"--sysroot={sysroot} --remap-path-prefix={registry}=/cargo/src "
              "-C linker=lld -C link-arg=--max-memory=67108864 -C strip=symbols")
-    subprocess.run(["guix", "shell", "-m", "manifest.scm", "lld", "--",
-                    "cargo", "rustc", "--frozen", "--release", "--target", "wasm32-unknown-unknown",
-                    "-p", "lalia-core", "--no-default-features", "--features", "recovery-worker",
-                    "--lib", "--crate-type", "cdylib"], cwd=src, check=True,
-                   env=dict(env, CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=flags,
-                            CARGO_PROFILE_RELEASE_OPT_LEVEL="s", CARGO_PROFILE_RELEASE_LTO="fat",
-                            CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"))
-    return (Path(env["CARGO_TARGET_DIR"]) / "wasm32-unknown-unknown/release/lalia_core.wasm").resolve(strict=True)
+    wasm = Path(env["CARGO_TARGET_DIR"]) / "wasm32-unknown-unknown/release/lalia_core.wasm"
+    for feature in ("browser-rekey", "recovery-worker"):
+        # ring's freestanding wasm32 C uses Clang's resource headers,
+        # never the build host's libc from Guix's C_INCLUDE_PATH.
+        subprocess.run(["guix", "shell", "-m", "manifest.scm", "lld", "clang", "--",
+                        "env", "-u", "C_INCLUDE_PATH", "-u", "CPATH",
+                        "cargo", "rustc", "--frozen", "--release", "--target", "wasm32-unknown-unknown",
+                        "-p", "lalia-core", "--no-default-features", "--features", feature,
+                        "--lib", "--crate-type", "cdylib"], cwd=src, check=True,
+                       env=dict(env, CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=flags,
+                                CARGO_PROFILE_RELEASE_OPT_LEVEL="s", CARGO_PROFILE_RELEASE_LTO="fat",
+                                CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1"))
+        if feature == "browser-rekey":
+            shutil.copyfile(wasm, wasm.with_name("lalia_rekey.wasm"))
+    return wasm.resolve(strict=True)
 
 
 def check_sign_in(wasm, work, target):
@@ -94,7 +101,7 @@ def check_sign_in(wasm, work, target):
                LALIA_SIGN_IN=str(work / "sign-in.json"))
     cargo = ["guix", "shell", "-m", "manifest.scm", "--", "cargo"]
     for command in [
-        [*cargo, "build", "--frozen", "-p", "lalia-core", "--example", "recovery-authority"],
+        [*cargo, "build", "--frozen", "-p", "lalia-core", "--features", "hpke", "--example", "recovery-authority"],
         [*cargo, "test", "--frozen", "-p", "lalia-core", "--lib", "--", "--ignored", "--exact",
          "roster::signin::tests::service::sign_in_fixture"],
         ["node", "--test", "cloudflare/tests/recovery-sign-in.mjs"],
@@ -144,7 +151,7 @@ def prepare(output, work, supplied):
     # Cargo also resolves host-specific dependencies when cross-compiling.
     tree = run(*guix, "cargo", "tree", "--frozen", "--target", "wasm32-unknown-unknown",
                "--target", "x86_64-unknown-linux-gnu",
-               "-p", "lalia-core", "--no-default-features", "--features", "recovery-worker",
+               "-p", "lalia-core", "--no-default-features", "--features", "recovery-worker,browser-rekey",
                "--edges", "normal,build", "--prefix", "none", "--format", "{p}",
                environment=env if supplied else dict(env, CARGO_HOME=str(home)))
     selected = set()
@@ -177,9 +184,11 @@ def prepare(output, work, supplied):
     wasm = build_wasm(src, env)
     require(wasm == work / "target/wasm32-unknown-unknown/release/lalia_core.wasm",
             "Unexpected verifier build output")
-    for path in (work, home, Path.home()):
-        require(os.fsencode(path) not in wasm.read_bytes(), "Unmapped local path in verifier")
-    shutil.copyfile(wasm, output / wasm.name)
+    rekey = wasm.with_name("lalia_rekey.wasm")
+    for module in (wasm, rekey):
+        for path in (work, home, Path.home()):
+            require(os.fsencode(path) not in module.read_bytes(), "Unmapped local path in Wasm")
+        shutil.copyfile(module, output / module.name)
     notices = output / "RUST-NOTICES.txt"
     notices.write_text("\n".join(terms) + "\n")
     index = {
@@ -187,7 +196,8 @@ def prepare(output, work, supplied):
         "rustc": run(*guix, "rustc", "--version", "--verbose"),
         "cargo": run(*guix, "cargo", "--version"),
         "runtime": runtime,
-        "packages": packages, "wasmSHA256": digest(wasm), "noticesSHA256": digest(notices),
+        "packages": packages, "wasmSHA256": digest(wasm), "rekeySHA256": digest(rekey),
+        "noticesSHA256": digest(notices),
     }
     (output / "index.json").write_text(json.dumps(index, sort_keys=True, indent=2) + "\n")
 

@@ -1112,6 +1112,9 @@ patched"
             if [ "${FAIL-}" = trial-peer ] || [ "${FAIL-}" = trial-core ]; then
                 echo LALIA_STORAGE_TRIAL >> "$CARGO_TARGET_DIR/release/lalia-${FAIL#trial-}"
             fi
+            if [ "${FAIL-}" = crash-peer ] || [ "${FAIL-}" = crash-core ]; then
+                echo LALIA_CRASH_TESTS >> "$CARGO_TARGET_DIR/release/lalia-${FAIL#crash-}"
+            fi
         fi ;;
 esac""",
             "cmake": f"""
@@ -1193,13 +1196,6 @@ esac""",
         (root / "level two").chmod(0o755)
         (root / "pre import").write_text("pre import")
         (root / "pre import").chmod(0o755)
-        (root / "tool/private-fonts.py").write_text("""
-import os, sys
-assert os.environ["LOOPBACK"] == "1"
-assert sys.argv[1:] == ["check-linux", "flutter"]
-if os.environ.get("FAIL") == "native-stage":
-    sys.exit(1)
-""")
         (root / "tool/test-member-relay.py").write_text(f"""
 import os, sys
 from pathlib import Path
@@ -1259,6 +1255,52 @@ if os.environ.get("FAIL") == "replaced":
         stamp = root / f"app/build/linux/{arch}/release/bundle/data/lalia-build.txt"
         return stamp, env, revision, arch, icons
 
+    @unittest.skipUnless(os.uname().machine == "x86_64", "only x86_64 has this backend")
+    def test_release_library_has_the_signature_backend(self):
+        # The release flags replace those of .cargo/config.toml, so linux-build
+        # has to repeat them, and to look at the library it got.
+        root = self.root
+        for directory in ("tool", ".cargo", "app"):
+            (root / directory).mkdir()
+        shutil.copy(tool / "linux-build", root / "tool")
+        shutil.copy(tool.parent / ".cargo/config.toml", root / ".cargo")
+        for name, body in {
+            "rustc": "echo 'test compiler'",
+            "pkg-config": "exit 0",
+            "flutter": """
+case "$3" in
+    --version) echo 'Flutter 3.41.4 test' ;;
+    *) echo "Reached Flutter" >&2; exit 1 ;;
+esac""",
+            "cargo": """
+case "$*" in
+    "metadata "*)
+        echo '{"workspace_root":"/build","packages":[{"source":"registry","manifest_path":"/registry/src/-abc/pkg-1/Cargo.toml"}]}' ;;
+    "build --frozen -p lalia-api --release")
+        printf %s "$CARGO_ENCODED_RUSTFLAGS" > flags
+        mkdir -p "$CARGO_TARGET_DIR/release"
+        echo "$SYMBOL" > "$CARGO_TARGET_DIR/release/liblalia_api.so" ;;
+    *) exit 2 ;;
+esac""",
+        }.items():
+            (root / name).write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+            (root / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GUIX_ENVIRONMENT=str(root),
+                   RUSTC="rustc", RUSTFLAGS="-C debuginfo=0")
+        for name in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR"):
+            env.pop(name, None)
+        backend = "Missing the AVX-512 signature backend"
+        for symbol in ("spec_avx512ifma_avx512vl", "spec_avx2"):
+            with self.subTest(symbol=symbol):
+                result = subprocess.run(["tool/linux-build", "flutter", "release"], cwd=root,
+                                        env=dict(env, SYMBOL=symbol), capture_output=True, text=True)
+                has = symbol != "spec_avx2"
+                self.assertEqual("Reached Flutter" in result.stderr, has, result.stderr)
+                self.assertEqual(backend in result.stderr, not has, result.stderr)
+        self.assertEqual((root / "flags").read_text().split("\x1f"), [
+            "-C", "debuginfo=0", "--cfg", 'curve25519_dalek_backend="avx512"',
+            "--remap-path-prefix=/build=/lalia", "--remap-path-prefix=/registry/src/-abc=/cargo/src"])
+
     def test_release_stamp(self):
         stamp, env, revision, _, icons = self.build_release()
         checked = stamp.read_bytes()
@@ -1294,7 +1336,8 @@ if os.environ.get("FAIL") == "replaced":
                         "safe-event drift", "general drift", "general-seal drift", "removal drift",
                         "vectors", "missing", "core", "seed", "filter", "inline", "pages", "empty", "stale", "rust", "builder", "rpath",
                         "asset", "trial-peer", "trial-app", "trial-core",
-                         "reaction-courier", "empty-courier", "holder-upgrade", "block-import", "empty-import", "named-notes", "native-stage",
+                        "crash-peer", "crash-core",
+                         "reaction-courier", "empty-courier", "holder-upgrade", "block-import", "empty-import", "named-notes",
                          "sqlite-refusal", "sqlcipher", "empty-sqlcipher",
                         "member-relay", "paired", "playback", "voice", "voice-apm", "voice-opus",
                         "voice-jitter", "voice-mix", "voice-wire", "voice-capture", "voice-device", "voice-pulse", "voice-hook", "player-hook",
@@ -1316,6 +1359,8 @@ if os.environ.get("FAIL") == "replaced":
                     self.assertIn("Player starvation test hook", result.stderr)
                 if failure in ("trial-peer", "trial-app", "trial-core"):
                     self.assertIn("Storage trial in release binary", result.stderr)
+                if failure in ("crash-peer", "crash-core"):
+                    self.assertIn("Crash tests in release binary", result.stderr)
                 if failure.endswith(" drift"):
                     self.assertIn(failure.replace(" drift", " vector drift"), result.stderr)
                 if failure in ("missing", "seed", "filter", "inline", "pages", "empty", "empty-courier", "empty-import", "empty-ui",

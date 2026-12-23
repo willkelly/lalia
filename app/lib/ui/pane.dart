@@ -1,6 +1,7 @@
 import 'dart:async' show Timer, unawaited;
 import 'dart:math';
 import 'dart:ui' show PointerDeviceKind, SemanticsHitTestBehavior;
+import 'dart:ui' as ui show Image, ImageByteFormat;
 
 import 'package:flutter/gestures.dart'
     show DragStartBehavior, kDoubleTapTimeout, kPrimaryButton;
@@ -16,20 +17,24 @@ import '../core/protocol.dart';
 import 'calendar_time.dart';
 import 'desktop_files.dart';
 import 'file_view.dart';
+import 'gif_picker.dart';
 import 'ident.dart';
+import 'inline_image.dart';
 import 'key_fence.dart';
+import 'klipy.dart';
 import 'link_card.dart';
 import 'model.dart';
 import 'note_pane.dart';
 import 'notes_sync.dart' show Typed;
 import 'room.dart';
 import 'sidebar.dart'
-    show AtLeast, Marker, OffButton, Pressable, mutedMark, two;
+    show AtLeast, Marker, OffButton, Pressable, channelOptions, mutedMark, two;
 import 'store.dart';
 import 'theme.dart';
 import 'watch.dart' show PanelOpened;
 
 part 'composer.dart';
+part 'image_post.dart';
 part 'message_log.dart';
 part 'message_row.dart';
 part 'transcript.dart';
@@ -246,6 +251,7 @@ class PaneView extends StatelessWidget {
     this.canOpenSetup = false,
     this.passNoteTyping,
     required this.focusNode,
+    required this.searchFocus,
     required this.showMenu,
     required this.arrange,
     required this.folded,
@@ -260,6 +266,7 @@ class PaneView extends StatelessWidget {
   final bool Function(TextEditingValue)? passNoteTyping;
   final String chat;
   final FocusNode focusNode;
+  final FocusNode searchFocus;
 
   /// Whether to offer a button that opens the sidebar drawer.
   final bool showMenu;
@@ -304,21 +311,53 @@ class PaneView extends StatelessWidget {
         onTap: () => store.dispatch(FocusItem(id)),
         child: Container(
           color: active ? Lalia.bg : Lalia.inactivePane,
+          // Keep the wrapper mounted when focus moves. Reparenting a note
+          // during an IME commit would disconnect its editor.
+          foregroundDecoration: BoxDecoration(
+            border: active && s.items.length > 1
+                ? const Border(left: BorderSide(color: Lalia.accent, width: 3))
+                : null,
+          ),
           child: AtLeast(
             height: header,
             alignment: Alignment.topCenter,
             builder: (context, box) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _header(context, s, id, active, box.maxWidth, header, touch),
+                if (s.finding case final search? when search.chat == id)
+                  SizedBox(
+                    height: header,
+                    child: _FindBar(
+                      store,
+                      id,
+                      search.query,
+                      box.maxWidth,
+                      searchFocus,
+                    ),
+                  )
+                else
+                  _header(context, s, id, active, box.maxWidth, header, touch),
                 if (note != null && s.core.notesPaused)
                   Expanded(child: Center(child: Text(s.notesPauseLabel)))
                 else if (note != null)
                   Expanded(
                     child: NoteView(
                       state: note,
+                      online:
+                          s.online &&
+                          (s.core.networkId == null ||
+                              s.core.routes.values.any(
+                                (route) => route.status == 'online',
+                              )),
                       budget: s.core.noteBudget,
                       current: s.currentNote(note.facts),
+                      predecessor: s.documents
+                          .where(
+                            (d) =>
+                                d.chat == note.chat && d.successor == note.id,
+                          )
+                          .singleOrNull
+                          ?.id,
                       onContinue: switch (s.continuation) {
                         final prefix?
                             when !note.unavailable &&
@@ -351,6 +390,9 @@ class PaneView extends StatelessWidget {
                           ? () => store.dispatch(const Escape())
                           : null,
                       memberName: s.memberName,
+                      editorLabels: s.core.networkId == null
+                          ? null
+                          : s.networkEditorLabels(note.editors),
                       onLink: (uri) => store.dispatch(OpenLink('$uri')),
                       onNote: (id) => store.dispatch(OpenNote(note.chat, id)),
                       focusNode: focusNode,
@@ -389,6 +431,15 @@ class PaneView extends StatelessWidget {
                             : RoomInvite(store: store, chat: id),
                       ),
                     ),
+                  if (!blocked &&
+                      !pairedInvite &&
+                      s.dialog == null &&
+                      s.finding == null &&
+                      s.hasCalendar(id) &&
+                      s.core.calendarUsable &&
+                      s.core.calendar!.isNotEmpty &&
+                      box.maxHeight - header >= 10 * lineHeight * scale)
+                    _nextEvent(context, id),
                   Expanded(
                     child: Stack(
                       children: [
@@ -407,6 +458,89 @@ class PaneView extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  // The peer publishes schedules separately from posts. Show the same
+  // next event the agenda opens on, without inventing a transcript row.
+  Widget _nextEvent(BuildContext context, String chat) {
+    final agenda = CalendarAgenda(chat, store.calendarTime);
+    final rows = agenda.events(store.state.core);
+    final first = agenda.firstLive(rows);
+    if (first < 0) return const SizedBox.shrink();
+    final row = rows[first];
+    final event = row.details!;
+    final now = event.allDay
+        ? agenda.today.millisecondsSinceEpoch
+        : agenda.time.nowMs;
+    if (event.startMs - now > 2 * Duration.millisecondsPerDay ||
+        store.state.dismissedEvents.contains(row.bannerKey)) {
+      return const SizedBox.shrink();
+    }
+    final time = eventRange(
+      event,
+      today: agenda.today,
+      offset: agenda.time.offset,
+      use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    return ColoredBox(
+      color: Lalia.panelRaised,
+      child: m.Row(
+        children: [
+          Expanded(
+            child: Pressable(
+              identifier: ident('next-event', chat),
+              radius: 0,
+              label: 'Open calendar · ${event.title} · $time',
+              onTap: () =>
+                  store.dispatch(ShowCalendar(chat, time: store.calendarTime)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: m.Row(
+                  children: [
+                    const Glyph(
+                      Icons.event_outlined,
+                      size: 18,
+                      color: Lalia.accent,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            event.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            time,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: Lalia.soft,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss event reminder',
+            onPressed: () => store.dispatch(DismissEvent(row)),
+            icon: const Glyph(Icons.close, size: 16, color: Lalia.soft),
+          ),
+        ],
       ),
     );
   }
@@ -452,7 +586,8 @@ class PaneView extends StatelessWidget {
       identifier: ident('discord-${direction.name}', id),
     );
     final folderNotice = s.folderNotice(id);
-    final shareFolder = folderNotice == null && s.myFolder == null;
+    final network = s.core.networkId != null;
+    final close = action('Close $labelName', Icons.close, CloseItem(id));
     final actions = [
       if (active) ...[
         if (folderNotice != null)
@@ -485,11 +620,8 @@ class PaneView extends StatelessWidget {
             Icons.vertical_align_bottom,
           ),
         ],
-        if (!folded)
-          action('Find a conversation', Icons.search, const OpenPicker()),
-        action('Overview', Icons.grid_view, const OpenOverview()),
-        if (folded)
-          action('Find a conversation', Icons.search, const OpenPicker()),
+        if (chat != null)
+          action('Search in conversation', Icons.search, FindInChat(id)),
         action(
           'Open beside',
           Icons.vertical_split_outlined,
@@ -506,16 +638,9 @@ class PaneView extends StatelessWidget {
         if (s.hasSharedFiles(id))
           _HeaderAction(
             'Shared files',
-            Icons.attach_file,
+            Icons.snippet_folder_outlined,
             () => store.dispatch(ShowFiles(id)),
             identifier: ident('files', id),
-          ),
-        if (folderNotice == null && s.hasFolders(id))
-          _HeaderAction(
-            shareFolder ? 'Share a folder…' : 'Shared folders',
-            Icons.folder_shared_outlined,
-            () => store.dispatch(ShowFolders.header(id, choose: shareFolder)),
-            identifier: ident('folders', id),
           ),
         if (store.watch.watches && store.watch.hostsIn(id))
           _HeaderAction(
@@ -541,21 +666,27 @@ class PaneView extends StatelessWidget {
             const Expel(),
           ),
       ],
-      if (s.items.length > 1)
-        action('Close $labelName', Icons.close, CloseItem(id)),
+      if (s.items.length > 1 && (!network || !active)) close,
     ];
     final discord = s.isDiscord(id);
     final safe = id == safeChannel.id && safeAudienceInPane(s);
+    final encryptedChannel =
+        network &&
+        (id == generalChannel.id || s.isNative(id)) &&
+        chat?.encrypted == true;
     final longKind = discord || chat?.encrypted == true;
     final kind = chat == null
-        ? 'Shared note · ${s.chat(noteAt(id)?.chat ?? '')?.name ?? ''}'
+        ? switch (s.notes[id]?.facts) {
+            Doc(recoveryOnly: true) when !s.core.notesPaused => 'Local copy',
+            Doc(chat: final scope) when !s.core.notesPaused =>
+              'Shared with ${s.chat(scope)?.name ?? scope}',
+            _ => 'Shared note',
+          }
         : chat.isDm
         ? 'Direct message · Private'
         : discord
         ? 'Discord · Incoming only'
-        : s.core.networkId != null &&
-              (id == generalChannel.id || s.isNative(id)) &&
-              chat.encrypted == true
+        : encryptedChannel
         ? 'Encrypted channel'
         : 'Channel';
     const detail = TextStyle(fontSize: 13, color: Lalia.dim);
@@ -593,7 +724,7 @@ class PaneView extends StatelessWidget {
             name,
             semanticsLabel: [
               labelName,
-              if (!showKind) kind,
+              if (!showKind || kind == 'Channel') kind,
               if (!showHint && hint != null) hintLabel,
             ].join(', '),
             maxLines: 1,
@@ -625,6 +756,30 @@ class PaneView extends StatelessWidget {
               children: [
                 if (!active) Marker(state: s, chat: id, filled: true),
                 if (active && s.muted(id)) mutedMark,
+                if (stack.length > 1 && !folded)
+                  Semantics(
+                    label: '${at.item + 1} of ${stack.length} in stack',
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: m.Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < stack.length; i++)
+                            Container(
+                              margin: const EdgeInsets.only(right: 2),
+                              width: 9,
+                              height: 3,
+                              decoration: BoxDecoration(
+                                color: i == at.item
+                                    ? (active ? Lalia.accent : Lalia.soft)
+                                    : Lalia.dialogLine,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (folded)
                   Padding(
                     padding: const EdgeInsets.only(left: 8),
@@ -640,7 +795,7 @@ class PaneView extends StatelessWidget {
             ),
           ),
         ),
-        if (showKind)
+        if (showKind && kind != 'Channel')
           Expanded(
             flex: longKind ? 1 : 2,
             child: Padding(
@@ -655,13 +810,8 @@ class PaneView extends StatelessWidget {
           ),
       ],
     );
-    // Echo the destination chip at the log, where the reader's eye is.
     final rule = active && s.visibleItems.length > 1
-        ? Color.lerp(
-            Lalia.line,
-            _destinationColor(discord, chat?.isDm == true),
-            .6,
-          )!
+        ? Lalia.accent
         : Lalia.line;
     return Container(
       height: height,
@@ -708,13 +858,32 @@ class PaneView extends StatelessWidget {
                     nameWidth * (compact || safe ? 1 : share) +
                     markerWidth +
                     audienceWidth;
-                final slots = max(
+                final trailingClose =
+                    network &&
+                    active &&
+                    s.items.length > 1 &&
+                    box.maxWidth >= reserve + 2 * target;
+                final available = max(
                   1,
-                  ((box.maxWidth - reserve) / target).floor(),
+                  ((box.maxWidth - reserve) / target).floor() -
+                      (trailingClose ? 1 : 0),
                 );
-                final overflow = actions.length > slots;
-                final count = overflow ? slots - 1 : actions.length;
-                final room = box.maxWidth - target * min(slots, actions.length);
+                final slots = network
+                    ? min(compact || trailingClose ? 2 : 3, available)
+                    : available;
+                final options = active && s.canCustomizeChannel(id);
+                final resize = active && arrange;
+                final menuClose =
+                    network && active && s.items.length > 1 && !trailingClose;
+                final overflow =
+                    actions.length > slots || menuClose || options || resize;
+                final count = overflow
+                    ? min(slots - 1, actions.length)
+                    : actions.length;
+                final room =
+                    box.maxWidth -
+                    target *
+                        (count + (overflow ? 1 : 0) + (trailingClose ? 1 : 0));
                 final hintWidth = hint == null
                     ? 0.0
                     : 20 +
@@ -735,6 +904,7 @@ class PaneView extends StatelessWidget {
                 final label = title(
                   remaining,
                   !safe &&
+                      !encryptedChannel &&
                       !compact &&
                       remaining >= reserve &&
                       !(peerOnline && showHint),
@@ -760,7 +930,11 @@ class PaneView extends StatelessWidget {
                             ? '$hintLabel. Show member list'
                             : '$hintLabel. Show Lalia members',
                         radius: Lalia.radius,
-                        onTap: () => store.dispatch(const OpenMembers()),
+                        onTap: () => store.dispatch(
+                          s.core.directMessages
+                              ? const OpenPicker(filter: PickerFilter.people)
+                              : const OpenMembers(),
+                        ),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: Center(
@@ -778,6 +952,14 @@ class PaneView extends StatelessWidget {
                           tooltip: 'More actions for $labelName',
                           itemBuilder: (_) => [
                             for (final a in actions.skip(count)) a.menuItem(),
+                            if (resize)
+                              action(
+                                'Cycle column width',
+                                Icons.width_wide_outlined,
+                                CycleWidth(id),
+                              ).menuItem(),
+                            if (options) ...channelOptions(store, id),
+                            if (menuClose) close.menuItem(),
                           ],
                           child: SizedBox(
                             width: target,
@@ -798,6 +980,7 @@ class PaneView extends StatelessWidget {
                           ),
                         ),
                       ),
+                    if (trailingClose) close.button(target),
                   ],
                 );
               },
@@ -861,6 +1044,133 @@ Color _destinationColor(bool incoming, bool dm) => incoming
     : dm
     ? Lalia.dmNumber
     : Lalia.accent;
+
+class _FindBar extends StatefulWidget {
+  const _FindBar(this.store, this.chat, this.query, this.width, this.focus);
+  final FocusNode focus;
+  final Store store;
+  final String chat;
+  final String query;
+  final double width;
+
+  @override
+  State<_FindBar> createState() => _FindBarState();
+}
+
+class _FindBarState extends State<_FindBar> {
+  late final _text = TextEditingController(text: widget.query);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focus.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    final s = store.state;
+    final chat = widget.chat;
+    final query = widget.query;
+    final hits = query.trim().isEmpty && s.finding?.target == null
+        ? const <LogPosition>[]
+        : s.messageMatches(query, chat: chat).map(s.positionOf).toList();
+    final index = hits.indexWhere((p) => p == s.finding?.target);
+    final showLabel =
+        query.trim().isNotEmpty &&
+        (hits.isEmpty || index == hits.length - 1) &&
+        widget.width >= MediaQuery.textScalerOf(context).scale(540);
+    void searchAll() =>
+        store.dispatch(const OpenPicker(filter: PickerFilter.messages));
+    void move(int delta) {
+      if (hits.isEmpty) return;
+      final next = index < 0 ? 0 : (index + delta) % hits.length;
+      store.dispatch(FindInChat(chat, query: query, target: hits[next]));
+      widget.focus.requestFocus();
+    }
+
+    Widget button(IconData icon, String label, VoidCallback? tap) => IconButton(
+      constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
+      padding: EdgeInsets.zero,
+      tooltip: label,
+      onPressed: tap,
+      icon: Glyph(icon, size: 18),
+    );
+    return ColoredBox(
+      color: Lalia.panelRaised,
+      child: m.Row(
+        children: [
+          if (!showLabel)
+            button(Icons.manage_search, 'Search all conversations', searchAll)
+          else
+            const SizedBox(width: 12),
+          Expanded(
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: (_, event) {
+                if (event is KeyUpEvent ||
+                    _text.value.composing.isValid ||
+                    event.logicalKey != LogicalKeyboardKey.enter &&
+                        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+                  return KeyEventResult.ignored;
+                }
+                if (event is KeyDownEvent) {
+                  move(HardwareKeyboard.instance.isShiftPressed ? 1 : -1);
+                }
+                return KeyEventResult.handled;
+              },
+              child: TextField(
+                focusNode: widget.focus,
+                controller: _text,
+                decoration: InputDecoration.collapsed(
+                  hintText: 'Search ${s.labelName(chat)}',
+                ),
+                onTapOutside: (_) {},
+                onChanged: (value) =>
+                    store.dispatch(FindInChat(chat, query: value)),
+                onEditingComplete: () => move(-1),
+              ),
+            ),
+          ),
+          if (query.trim().isNotEmpty || hits.isNotEmpty)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 82 * iconScale(context)),
+              child: Text(
+                hits.isEmpty
+                    ? 'No matches'
+                    : index < 0
+                    ? '${hits.length} matches'
+                    : '${index + 1} of ${hits.length}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Lalia.soft),
+              ),
+            ),
+          if (showLabel)
+            TextButton(
+              onPressed: searchAll,
+              child: const Text('Search all conversations'),
+            ),
+          if (hits.isNotEmpty) ...[
+            button(Icons.keyboard_arrow_up, 'Previous match', () => move(1)),
+            button(Icons.keyboard_arrow_down, 'Next match', () => move(-1)),
+          ],
+          button(
+            Icons.close,
+            'Close search',
+            () => store.dispatch(const Escape()),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _SafeAudience extends StatelessWidget {
   const _SafeAudience({required this.width});

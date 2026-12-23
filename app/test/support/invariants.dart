@@ -54,14 +54,23 @@ List<String> remembered(UiState s) => [
 bool roomFor(UiState s, int n) =>
     s.lines - (n - 1) * itemChromeLines >= n * minItemLines;
 
-/// The conversations on screen.  Only the space on screen shows, and of
-/// its strip only [UiState.fit] columns from where it is scrolled to.  A
+int _slots(UiState s, Space sp) {
+  if (s.fit == 1 || sp.column?.width == ColumnWidth.full) return 1;
+  return sp.column?.width == ColumnWidth.automatic ? s.fit : 2;
+}
+
+/// The conversations on screen. Only the current space shows, and of
+/// its strip only the whole columns from where it is scrolled to. A
 /// window one column wide shows the focused item alone, and so does a
 /// column too short for its stack.
 List<String> onScreen(UiState s) {
   final sp = s.spaces[s.space];
   return [
-    for (var j = sp.first; j < sp.first + s.fit && j < sp.columns.length; j++)
+    for (
+      var j = sp.first;
+      j < sp.first + _slots(s, sp) && j < sp.columns.length;
+      j++
+    )
       for (var k = 0; k < sp.columns[j].items.length; k++)
         if (k == sp.columns[j].focus ||
             (s.fit > 1 && roomFor(s, sp.columns[j].items.length)))
@@ -100,9 +109,10 @@ void checkInvariants(UiState s, String why) {
     // Each strip is scrolled so that its focused column is on screen,
     // and no further than its last column.
     expect(sp.first, inInclusiveRange(0, sp.focus), reason: why);
-    expect(sp.focus, lessThan(sp.first + s.fit), reason: 'off strip: $why');
+    final end = sp.first + _slots(s, sp);
+    expect(sp.focus, lessThan(end), reason: 'off strip: $why');
     if (sp.first > 0) {
-      expect(sp.first + s.fit, lessThanOrEqualTo(n), reason: 'gap: $why');
+      expect(end, lessThanOrEqualTo(n), reason: 'gap: $why');
     }
     for (final column in sp.columns) {
       final items = column.items;

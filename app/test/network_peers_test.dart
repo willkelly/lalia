@@ -27,11 +27,19 @@ Future<(Store, Future<void> Function())> _open(
   String draft = '',
   List<String> channels = const [],
   String? incomingChannel,
+  void Function(Snapshot page)? onOpening,
 }) async {
   final core = await ProcessCore.start(
     profile.executable,
     stateFile: profile.dir,
   );
+  if (onOpening != null) {
+    final subscription = core.opening.listen((page) {
+      expect(core.draftDatabase, isNull);
+      onOpening(page);
+    });
+    addTearDown(subscription.cancel);
+  }
   // Deliberately reuse client IDs across authors, but not across restarts.
   final store = Store(core, clientId: restart ? 'second' : 'first');
   var stopped = false;
@@ -477,14 +485,18 @@ Future<void> _shareFile(
   }
   await until(a, (s) => s.row(chat, post.id)?.peer == true);
 
-  c.dispatch(FileAct(key, 'download'));
+  final destination = await Directory('${root.path}/downloads').create();
+  final existing = File('${destination.path}/$name');
+  await existing.writeAsString('keep me');
+  await _chooseDownloads(c, destination.path);
+  c.dispatch(DownloadFiles([c.state.file(key)!]));
   expect(c.state.filing, isNotEmpty);
-  await until(c, (s) => s.filing.isEmpty);
+  await until(c, (s) => s.downloads == null);
   expect(c.state.lastError, isNull);
-  await until(
-    c,
-    (s) => const {'cached', 'failed', 'closed'}.contains(s.file(key)?.download),
-  );
+  final saved = c.state.savedPath(c.state.file(key)!);
+  expect(saved, '${destination.path}/sample (2).${name.split('.').last}');
+  expect(await File(saved!).readAsBytes(), bytes);
+  expect(await existing.readAsString(), 'keep me');
   await _previewAndSave(c, key, root, bytes, preview: !fromFolder);
 
   expect(b.state.file(key)!.download, 'offered');
@@ -497,6 +509,19 @@ Future<void> _shareFile(
     final contents = await entry.readAsString(encoding: latin1);
     expect(contents.contains(payload), isFalse, reason: entry.path);
   }
+}
+
+Future<void> _chooseDownloads(Store store, String path) async {
+  store.dispatch(const OpenSettings());
+  store.dispatch(const OpenDownloads());
+  store.dispatch(FolderPath(path));
+  final s = store.state;
+  if (s.dialog case final FolderDialog dialog) {
+    store.dispatch(FolderAct(dialog, s.core.folders!, FolderDestination(path)));
+  }
+  await until(store, (s) => s.folderSeq == null);
+  expect(store.state.core.folders!.destination, path);
+  store.dispatch(const Escape());
 }
 
 Future<void> _previewAndSave(
@@ -631,6 +656,85 @@ Future<void> _upgrade(String current, String next) async {
 
 void main() {
   final current = Platform.environment['LALIA_PEER'];
+  test(
+    'EOF saves visible panes and reopens verified history before drafts',
+    () async {
+      final root = await Directory.systemTemp.createTemp('lalia-panes-');
+      addTearDown(() => root.delete(recursive: true));
+      final profile = NetworkProfile(current!, '${root.path}/member');
+      final socket = await RawDatagramSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      try {
+        await profile.signup('127.0.0.1:${socket.port}');
+      } finally {
+        socket.close();
+      }
+      final (store, stop) = await _open(profile);
+      final post = await _post(store, _general, 'Before close', queued: true);
+      store.dispatch(const ViewportChanged(fit: 2, lines: 40));
+      store.dispatch(const SelectChat(_safe, beside: true));
+      store.dispatch(const DraftChanged(_safe, 'Local draft', 5, 5));
+      store.dispatch(const SelectChat(_general));
+      await stop();
+
+      final pages = <Snapshot>[];
+      final (again, _) = await _open(
+        profile,
+        restart: true,
+        onOpening: pages.add,
+      );
+      final page = pages.single;
+      expect(page.rows.single.eventId, post.eventId);
+      expect(page.rows.single.status, 'checking');
+      expect(page.paneLayout!.panes.map((p) => p.chat), [_general, _safe]);
+      expect(page.paneLayout!.focus, _general);
+      expect(page.toJson().toString(), isNot(contains('Local draft')));
+      expect(again.openingLayout, isNull);
+      expect(again.state.core.paneLayout!.toJson(), page.paneLayout!.toJson());
+      expect(again.state.core.rows.single.status, 'queued');
+      expect(again.state.conv(_safe).draft, 'Local draft');
+    },
+    skip: current == null ? 'LALIA_PEER is not set' : null,
+  );
+  test(
+    'SQLite restores private typing after moving a closed network folder',
+    () async {
+      final root = await Directory.systemTemp.createTemp('lalia-sqlite-');
+      addTearDown(() => root.delete(recursive: true));
+      final profile = NetworkProfile(current!, '${root.path}/member');
+      final socket = await RawDatagramSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      try {
+        await profile.signup('127.0.0.1:${socket.port}');
+      } finally {
+        socket.close();
+      }
+      final (store, stop) = await _open(profile);
+      const typing = 'synthetic private typing 🐈';
+      store.dispatch(const DraftChanged(_general, typing, 6, 2));
+      await stop();
+      expect(store.draftError, isNull);
+      final moved = await Directory(profile.dir).rename('${root.path}/moved');
+      for (final file in moved.listSync()) {
+        expect(file.path, isNot(endsWith('.lock.drafts')));
+        expect(file.path, isNot(matches(r'network-[a-f0-9-]+\.lock$')));
+      }
+      final (again, _) = await _open(
+        NetworkProfile(current, moved.path),
+        restart: true,
+        draft: typing,
+      );
+      final c = again.state.conv(_general);
+      expect((c.selBase, c.selExtent), (6, 2));
+      expect(again.state.core.rows, isEmpty);
+      expect(again.state.core.toJson().toString(), isNot(contains(typing)));
+    },
+    skip: current == null ? 'LALIA_PEER is not set' : null,
+  );
   test(
     'Friends checks a second network on open and restores the first on refusal',
     () async {
@@ -1000,6 +1104,9 @@ void main() {
       await until(a, (s) => s.core.folders?.connected == 1);
       final source = await Directory('${root.path}/album').create();
       await File('${source.path}/score').writeAsString('verse');
+      await File('${source.path}/lyrics').writeAsString('chorus');
+      final downloads = await Directory('${root.path}/downloads').create();
+      await _chooseDownloads(b, downloads.path);
       Future<void> act(Store store, FolderAction action) async {
         final s = store.state;
         if (s.dialog case final FolderDialog dialog) {
@@ -1028,8 +1135,10 @@ void main() {
       b.dispatch(SelectChat(chat));
       b.dispatch(ShowFolders.header(chat));
       await act(b, FolderBrowse(sender, share.revision, 0));
-      final entry = b.state.core.folders!.page!.entries.single;
-      expect(entry.path, 'score');
+      final view = b.state.core.folders!;
+      final entries = view.page!.entries;
+      expect(entries.map((e) => e.path), unorderedEquals(['score', 'lyrics']));
+      final entry = entries.first;
       final card = b.state.folderFile((
         chat: _general,
         sender: sender,
@@ -1039,6 +1148,23 @@ void main() {
       expect(b.state.filesOf(chat), isEmpty);
       expect(b.state.filesOf(_general), isEmpty);
       expect(c.state.liveFolders, isEmpty);
+      if (b.state.dialog case final FolderDialog listing) {
+        b.dispatch(DownloadSelection(listing, view, entries));
+      }
+      expect(b.state.folderBatch, isNotNull);
+      b.dispatch(const Escape());
+      await until(b, (s) => s.folderBatch == null);
+      expect(b.state.lastError, isNull);
+      expect(b.state.core.folders?.problem, isNull);
+      expect(b.state.completedDownload?.count, 2);
+      for (final entry in entries) {
+        expect(
+          b.state.folderCopy(share, entry),
+          '${downloads.path}/${entry.path}',
+        );
+      }
+      expect(await File('${downloads.path}/score').readAsString(), 'verse');
+      expect(await File('${downloads.path}/lyrics').readAsString(), 'chorus');
       if (a.state.dialog case final FolderDialog dialog) {
         a.dispatch(FolderNavigate(dialog, FolderPanel.stop));
       }

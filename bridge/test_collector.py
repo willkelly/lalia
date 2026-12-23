@@ -15,12 +15,16 @@ else:
 
 
 class OptionsTest(unittest.TestCase):
-    def test_only_explicit_collector_option_enables_channel_titles(self):
-        self.assertFalse(collector.channel_titles_enabled([]))
-        self.assertTrue(collector.channel_titles_enabled(["--channel-titles"]))
-        for args in (["--channel"], ["connect", "--channel-titles"], ["--channel-titles", "1"]):
+    def test_history_and_titles_are_independent_explicit_options(self):
+        self.assertEqual(collector.options([]), {"channel_titles": False, "full_history": False})
+        self.assertEqual(collector.options(["--channel-titles"]),
+                         {"channel_titles": True, "full_history": False})
+        self.assertEqual(collector.options(["--full-history", "--channel-titles"]),
+                         {"channel_titles": True, "full_history": True})
+        for args in (["--channel"], ["connect", "--channel-titles"], ["--channel-titles", "1"],
+                     ["--full-history", "--full-history"]):
             with self.subTest(args=args), self.assertRaises(ValueError):
-                collector.channel_titles_enabled(args)
+                collector.options(args)
 
 
 class TransportTest(unittest.IsolatedAsyncioTestCase):

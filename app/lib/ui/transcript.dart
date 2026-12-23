@@ -114,7 +114,7 @@ class _ComposerPointerState extends State<_ComposerPointer> {
   final code = id == null || (row.outgoing && name == null)
       ? null
       : s.networkCode(id);
-  return (id, name, code, name ?? code ?? s.memberName(row.author));
+  return (id, name, code, name ?? s.memberName(row.author));
 }
 
 Iterable<MessageLink> _links(UiState s, Row row) =>
@@ -129,8 +129,8 @@ final _lineBreak = RegExp(r'\r\n|[\r\n\u0085\u2028\u2029]');
 final _isolates = RegExp(r'[\u2066-\u2069]');
 
 String _transcriptNick(UiState s, Row row) {
-  final (_, name, code, display) = _attribution(s, row);
-  return name == null && code != null ? code : '<$display>';
+  final (_, _, _, display) = _attribution(s, row);
+  return '<$display>';
 }
 
 String _transcriptLine(
@@ -209,7 +209,7 @@ TextRange? _wordAt(RenderParagraph paragraph, Offset point, int length) {
 
 class _Click {
   _Click(this.position, this.point, this.count, this.text);
-  final _LogPosition position;
+  final LogPosition position;
   final Offset point;
   final int count;
   final String text;
@@ -220,8 +220,8 @@ class _Click {
 // Anchor in the log, hit-test only mounted rows and paint only mounted
 // highlights. A WidgetSpan occupies one paragraph offset, even for a URL.
 mixin _TranscriptSelection on State<Log> {
-  Map<_LogPosition, _LogEntry> get _entries;
-  _LogPosition _position(Row row);
+  Map<LogPosition, _LogEntry> get _entries;
+  LogPosition _position(Row row);
   void _showSelectedName(_LogEntry? entry);
   RenderSliverList? _sliver;
   late List<Row> _rows;
@@ -243,14 +243,12 @@ mixin _TranscriptSelection on State<Log> {
   // source of GTK PRIMARY even when the highlight has gone away.
   _Span? _retained;
 
-  String? _divider(int i) {
-    int? stamp(Row row) => row.gap == null ? row.ts : null;
-    return transcriptDivider(
-      i == 0 || _rows[i].directGap != null ? null : stamp(_rows[i - 1]),
-      stamp(_rows[i]),
-      widget.store.calendarOffset,
-    );
-  }
+  String? _divider(int i) => dayAbove(
+    _rows,
+    i,
+    widget.store.calendarOffset,
+    now: widget.store.wallClock(),
+  );
 
   bool _sameTarget(UiState s) =>
       s.activeChat == widget.chat &&

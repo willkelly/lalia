@@ -1,0 +1,1122 @@
+//! Leaf feature contract and value types for Lalia (`structure-gate.md` §1).
+//!
+//! Depends ONLY on `lalia-proto`. Defines `FeatureDef`, its pure fold helpers,
+//! typed command/refusal/status/window/draft/damage value types, and type-erased
+//! `FeatureOps` registered explicitly at `lalia-core` open time.
+
+#![deny(
+    unused_must_use,
+    clippy::let_underscore_must_use,
+    clippy::let_underscore_future,
+    clippy::wildcard_enum_match_arm,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::dbg_macro
+)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+use std::collections::BTreeMap;
+
+use lalia_proto::chat::{AuthorId, MAX_ORDER_TIMESTAMP_MS};
+use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId};
+use lalia_proto::personal::ItemRef;
+use lalia_proto::sender_keys::CryptoError;
+use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::wire::{RecordTooLarge, WireError};
+use minicbor::{Decode, Encode};
+
+/// Where an entry belongs (`core-tables.md` T3 & T4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemAim {
+    Create,
+    On(Vec<u8>),
+    Slot(Vec<u8>),
+    /// Forward-unknown newer format/variant: kept silent & unassigned until app upgrades.
+    ForwardUnknown {
+        signed_time_ms: Option<i64>,
+    },
+    /// Malformed payload: NEVER folded into any item; gets its own T3 damage row keyed by `nr`.
+    Damaged {
+        signed_time_ms: Option<i64>,
+    },
+}
+
+/// Outcome of classifying a live entry's payload for a registered feature (`core-tables.md` T3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AimOutcome {
+    Item(Vec<u8>),
+    ForwardUnknown { signed_time_ms: Option<i64> },
+    Damaged { signed_time_ms: Option<i64> },
+}
+
+/// Compact CBOR metadata stored in `items.data` for an independent T3 damage row.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct DamageItemData {
+    #[n(0)]
+    pub nr: i64,
+    #[n(1)]
+    pub reason: String,
+}
+
+/// Typed per-chat status (`core-tables.md` T1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatStatus {
+    Ready {
+        version: u32,
+    },
+    Preparing {
+        version: u32,
+        next_nr: i64,
+        done: u64,
+        total: u64,
+    },
+    Stalled {
+        version: u32,
+        next_nr: i64,
+        done: u64,
+        total: u64,
+        due_ms: i64,
+        error: String,
+    },
+    Denied,
+}
+
+/// Typed unread count (`core-tables.md` T1): NEVER `Known(0)` when preparing/stalled/denied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadCount {
+    Known(u64),
+    Unknown,
+    None,
+}
+
+/// Failures while staging a local command, before any persistent change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageError {
+    EntropyUnavailable,
+    BlindPeer,
+    Crypto(CryptoError),
+    Wire(WireError),
+}
+
+impl From<WireError> for StageError {
+    fn from(error: WireError) -> Self {
+        Self::Wire(error)
+    }
+}
+
+impl From<CryptoError> for StageError {
+    fn from(error: CryptoError) -> Self {
+        Self::Crypto(error)
+    }
+}
+
+impl std::fmt::Display for StageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EntropyUnavailable => f.write_str("OS randomness unavailable"),
+            Self::BlindPeer => f.write_str("blind peer cannot author entries"),
+            Self::Crypto(reason) => write!(f, "encryption failed: {reason:?}"),
+            Self::Wire(reason) => reason.fmt(f),
+        }
+    }
+}
+
+impl<R> From<StageError> for CommandRefusal<R> {
+    fn from(error: StageError) -> Self {
+        if let StageError::Wire(WireError::RecordTooLarge(size))
+        | StageError::Crypto(CryptoError::Wire(WireError::RecordTooLarge(size))) = error
+        {
+            Self::RecordTooLarge(size)
+        } else {
+            Self::Staging(error)
+        }
+    }
+}
+
+/// Typed command refusal (`core-tables.md` T2 + PINNED 14:45). Zero string matching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandRefusal<R> {
+    NoAccess,
+    NotOpenYet {
+        done: u64,
+        total: u64,
+    },
+    NotFound,
+    StampOverflow,
+    /// The action ID already saved other content, for this item if it is known.
+    Conflict(Option<Vec<u8>>),
+    FromFuture {
+        base_nr: i64,
+        max_nr: i64,
+    },
+    BaseGone {
+        base_nr: i64,
+    },
+    FingerprintMismatch,
+    Feature(R),
+    RecordTooLarge(RecordTooLarge),
+    Staging(StageError),
+    StoreError(String),
+}
+
+impl<R: std::fmt::Display> std::fmt::Display for CommandRefusal<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAccess => write!(f, "send denied (draft retained): no access"),
+            Self::NotOpenYet { done, total } => {
+                write!(f, "chat preparing ({done} of {total}, draft retained)")
+            }
+            Self::NotFound => write!(f, "target item not found"),
+            Self::StampOverflow => write!(f, "saved timestamp cannot advance"),
+            Self::Conflict(_) => write!(f, "refusing to resend action_id with different content"),
+            Self::FromFuture { base_nr, max_nr } => {
+                write!(f, "base_nr {base_nr} exceeds max_nr {max_nr}")
+            }
+            Self::BaseGone { base_nr } => write!(f, "base_nr {base_nr} can no longer be rebuilt"),
+            Self::FingerprintMismatch => write!(f, "base fingerprint mismatch"),
+            Self::Feature(why) => write!(f, "{why}"),
+            Self::RecordTooLarge(size) => size.fmt(f),
+            Self::Staging(why) => write!(f, "cannot prepare command: {why}"),
+            Self::StoreError(err) => write!(f, "store error: {err}"),
+        }
+    }
+}
+
+/// Typed outcome of `command<F>` (`core-tables.md` T2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOutcome<R> {
+    Done {
+        device: DeviceId,
+        event_id: EventId,
+        nr: i64,
+        replayed: bool,
+    },
+    Refused(CommandRefusal<R>),
+}
+
+/// Target classification derived by `FeatureDef::command_target` so callers NEVER pass
+/// inconsistent `needs_existing_item` / target / fingerprint fields (`S1`/`C11`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandTarget {
+    /// Creates a new item (`needs_existing_item = false`; `draft_scope` is the draft `item` key).
+    New { draft_scope: Vec<u8> },
+    /// Creates a distinct item but needs a live, resolved parent.
+    NewOn(Vec<u8>),
+    /// Targets an existing item (`needs_existing_item = true`; core folds it into `now`).
+    Existing(Vec<u8>),
+    /// A member setting, optionally referring to a Create in another audience.
+    Slot {
+        name: Vec<u8>,
+        refers: Option<(AudienceId, ItemRef)>,
+    },
+}
+
+impl CommandTarget {
+    pub fn item_bytes(&self) -> &[u8] {
+        match self {
+            Self::New { draft_scope } => draft_scope.as_slice(),
+            Self::NewOn(k) | Self::Existing(k) => k.as_slice(),
+            Self::Slot { name, .. } => name,
+        }
+    }
+
+    /// The item that the command acted on, once saved as this entry.
+    pub fn saved_item(self, device: DeviceId, event: EventId) -> Vec<u8> {
+        match self {
+            Self::New { .. } | Self::NewOn(_) => default_item_key(device, event),
+            Self::Existing(item) | Self::Slot { name: item, .. } => item,
+        }
+    }
+
+    pub fn needs_existing_item(&self) -> bool {
+        matches!(self, Self::NewOn(_) | Self::Existing(_))
+    }
+}
+
+/// Wire timestamps outside the representable range have no ordering value.
+pub fn checked_stamp(stamp: i64) -> Option<i64> {
+    (stamp <= MAX_ORDER_TIMESTAMP_MS).then_some(stamp)
+}
+
+/// T2: start with the node clock (or an earlier requested creation time).
+/// A reply must beat its parent's local place; a replacement must beat the
+/// last authorized write, even if the clock has moved backwards.
+pub fn command_stamp(now: i64, previous: Option<i64>) -> Option<i64> {
+    let stamp = match previous {
+        Some(previous) => now.max(previous.checked_add(1)?),
+        None => now,
+    };
+    checked_stamp(stamp)
+}
+
+/// Generic command input for ONE shared `command<F>` route (`S1`/`C11`).
+/// Operation, target, `needs_existing_item`, and request fingerprint are ALL derived by the core
+/// from `F` so callers cannot supply inconsistent metadata.
+#[derive(Debug, Clone)]
+pub struct CommandRequest<C> {
+    pub chat: AudienceId,
+    pub action_id: String,
+    pub base_nr: Option<i64>,
+    pub base_fingerprint: Option<[u8; 32]>,
+    pub explicit_event_id: Option<EventId>,
+    pub command: C,
+}
+
+/// Generic window pagination cursor: breaks ties cleanly by `damage_nr` (for damaged rows) vs
+/// `item_key` (for healthy items) so damaged and healthy rows at the same `place` never collide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowCursor {
+    pub place: i64,
+    pub damage_nr: Option<i64>,
+    pub item_key: Vec<u8>,
+}
+
+/// One row returned by the ONE shared `window<F>` route (`S1`/`C11`, `core-tables.md` T1/T3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowRow {
+    Item {
+        item_key: Vec<u8>,
+        place: i64,
+        view: ItemRowView,
+        /// Of the entry that made the item, or that set the slot.
+        author: Option<AuthorId>,
+        entry: Option<(DeviceId, EventId)>,
+        client_id: Option<String>,
+        /// Only a verified primary read can confirm delivery of a local entry.
+        delivered: bool,
+    },
+    Damaged {
+        nr: i64,
+        /// Absent only if the store was altered.
+        entry: Option<(DeviceId, EventId)>,
+        place: i64,
+        reason: String,
+    },
+}
+
+/// Bounded page returned by the ONE shared `window<F>` route (`limit <= 50`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPage {
+    pub status: ChatStatus,
+    pub rows: Vec<WindowRow>,
+    pub has_more: bool,
+    pub older_cursor: Option<WindowCursor>,
+}
+
+/// Typed read error returned by `window<F>` (`core-tables.md` PINNED 19:00):
+/// read-time R9 verification failures (altered local store) are NEVER converted into
+/// per-row `WindowRow::Damaged` rows; they are recorded in global `store_damage_rows()`
+/// and returned loudly here so unverified plaintext is never rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowReadError {
+    StoreIntegrity(Vec<StoreDamageRow>),
+    Store(String),
+}
+
+impl std::fmt::Display for WindowReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StoreIntegrity(rows) => {
+                write!(
+                    f,
+                    "local store integrity check failed ({} damaged row(s))",
+                    rows.len()
+                )
+            }
+            Self::Store(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for WindowReadError {}
+
+/// Generic post-admission entry input for ONE shared `receive_accepted<F>` route (`S1`/`C11`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedInput {
+    pub chat: AudienceId,
+    pub device: DeviceId,
+    pub event_id: EventId,
+    pub author: AuthorId,
+    pub signed_time_ms: Option<i64>,
+    pub received_ms: i64,
+    pub payload: Vec<u8>,
+}
+
+/// Persisted draft record (`core-tables.md` T2 DRAFT).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftRecord {
+    pub feature: FeatureLabel,
+    pub chat: AudienceId,
+    pub item: Vec<u8>,
+    pub action_id: String,
+    pub text: String,
+    pub base_nr: i64,
+    pub base_fp: Vec<u8>,
+}
+
+/// Store-level damage row for untrusted `(chat, nr)` entries (`core-tables.md` T3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreDamageRow {
+    pub chat_raw: Vec<u8>,
+    pub nr: i64,
+    pub device_raw: Vec<u8>,
+    pub event_raw: Vec<u8>,
+    pub reason: String,
+}
+
+/// Who may author a given payload (`core-items.md` §2 `who`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteWho {
+    Anyone,
+    Creator,
+}
+
+/// A declaration that these signed-order extrema suffice to reproduce the
+/// full fold. Roles are numbered by position; a boundary refers to an
+/// earlier role. Identity is the Create with the default device/event key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reduction {
+    Identity,
+    First(WriteWho),
+    LastBefore {
+        role: usize,
+        who: WriteWho,
+    },
+    /// One winner per (author, feature-defined group).
+    LastPerGroup,
+}
+
+impl Reduction {
+    pub const fn who(self) -> WriteWho {
+        match self {
+            Self::Identity | Self::LastPerGroup => WriteWho::Anyone,
+            Self::First(who) | Self::LastBefore { who, .. } => who,
+        }
+    }
+}
+
+/// The feature assigns each ordinary item entry to one declared role.
+pub struct Rank {
+    pub role: usize,
+    pub group: Vec<u8>,
+}
+
+pub struct ReductionPlan<T> {
+    pub roles: &'static [Reduction],
+    pub role: fn(&T) -> usize,
+    /// Invoked only for LastPerGroup. The author prefix is implicit.
+    pub group: fn(&T) -> &[u8],
+}
+
+impl<T> ReductionPlan<T> {
+    const fn validate(&self) {
+        assert!(!self.roles.is_empty(), "empty reduction plan");
+        let mut identity = false;
+        let mut needs_creator = false;
+        let mut i = 0;
+        while i < self.roles.len() {
+            let rule = self.roles[i];
+            needs_creator |= matches!(rule.who(), WriteWho::Creator);
+            match rule {
+                Reduction::Identity => {
+                    assert!(!identity, "duplicate identity");
+                    identity = true;
+                }
+                Reduction::LastBefore { role, .. } => {
+                    assert!(role < i, "forward reduction boundary");
+                    assert!(
+                        matches!(
+                            self.roles[role],
+                            Reduction::First(_) | Reduction::LastBefore { .. }
+                        ),
+                        "boundary must select a single ordered row"
+                    );
+                }
+                Reduction::First(_) | Reduction::LastPerGroup => {}
+            }
+            i += 1;
+        }
+        assert!(identity || !needs_creator, "creator role requires identity");
+    }
+}
+
+/// Persisted `items.status` discriminant (`core-items.md` §2 `show`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i64)]
+pub enum ItemStatus {
+    Shown = 0,
+    Deleted = 2,
+    Damaged = 3,
+}
+
+impl ItemStatus {
+    pub fn from_i64(v: i64) -> Option<Self> {
+        match v {
+            0 => Some(Self::Shown),
+            2 => Some(Self::Deleted),
+            3 => Some(Self::Damaged),
+            _ => None,
+        }
+    }
+}
+
+/// One decoded, live, authorized entry fed to `FeatureDef::start` / `FeatureDef::add`.
+#[derive(Debug, Clone, Copy)]
+pub struct ItemEntry<'a, T = ()> {
+    pub device: DeviceId,
+    pub event_id: EventId,
+    pub author: AuthorId,
+    pub stamp_ms: i64,
+    pub received_ms: i64,
+    pub nr: i64,
+    pub payload: &'a [u8],
+    pub decoded: T,
+}
+
+/// Raw row loaded from `entries` for one `(chat, feature, item)` before core filtering.
+/// Includes departure marks (`mark != 0`) and preserves corrupt authors (`author == None`)
+/// so the core always computes `changed = MAX(nr)` and surfaces damaged rows visibly.
+#[derive(Debug, Clone, Copy)]
+pub struct RawEntryRow<'a> {
+    pub device: DeviceId,
+    pub event_id: EventId,
+    pub author: Option<AuthorId>,
+    pub stamp_ms: i64,
+    pub received_ms: i64,
+    pub nr: i64,
+    pub mark: bool,
+    pub payload: &'a [u8],
+}
+
+/// Pure materialized row output of `FeatureDef::show` (`core-items.md` §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRowView {
+    pub status: ItemStatus,
+    pub stamp: i64,
+    pub own: i64,
+    pub time: i64,
+    pub after: Option<Vec<u8>>,
+    /// `0` if this item does not count as unread; otherwise the highest counting entry `nr`.
+    pub unread: i64,
+    /// Highest `nr` across ALL valid `entries` rows for this item (marks included).
+    pub changed: i64,
+    /// Small CBOR metadata (`items.data`); never carries large note bodies.
+    pub data: Vec<u8>,
+    /// Optional searchable body text stored in `item_texts(row, text)`.
+    pub text: Option<String>,
+}
+
+/// Actor metadata passed to `FeatureDef::decide`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandActor {
+    pub author: AuthorId,
+    pub device: DeviceId,
+    pub action_id: String,
+}
+
+/// Inputs resolved in the same transaction as the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandContext<'a> {
+    pub actor: &'a CommandActor,
+    pub stamp_ms: i64,
+    pub read: Option<ReadContext>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadContext {
+    pub requested_nr: i64,
+    pub prior: Option<(ItemRef, i64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum SummaryFlag {
+    #[n(0)]
+    Muted,
+    #[n(1)]
+    Dimmed,
+}
+
+/// An item's contribution to a different chat's summary.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum SummaryEffect {
+    #[n(0)]
+    ReadThrough(#[n(0)] AudienceId, #[n(1)] ItemRef),
+    #[n(1)]
+    Flag(#[n(0)] AudienceId, #[n(1)] SummaryFlag, #[n(2)] bool),
+}
+
+impl SummaryEffect {
+    pub fn target(&self) -> AudienceId {
+        match self {
+            Self::ReadThrough(chat, _) | Self::Flag(chat, ..) => *chat,
+        }
+    }
+}
+
+/// Pure result of `FeatureDef::decide` with feature-typed refusals (NO strings!).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecideResult<R> {
+    Write(Vec<u8>),
+    Refuse(R),
+}
+
+/// Extract an item's optional contribution to the chat list.
+pub type SummaryEffectFn<S> = fn(&S) -> Option<SummaryEffect>;
+
+/// Pure feature contract over ONE item (`structure-gate.md` §1 + `core-tables.md` T2/T4).
+pub trait FeatureDef: 'static {
+    type State: Clone + Send + 'static;
+    /// Carried from classification through authorization and the fold.
+    type Decoded;
+    type Command;
+    type Refuse: std::fmt::Debug + std::fmt::Display + Clone + PartialEq + Eq;
+    const LABEL: FeatureLabel;
+    /// Raise when saved entries would produce different rows or effects.
+    /// Every chat is then rebuilt when the store next opens.
+    const VIEW_VERSION: u32;
+    /// Absent for features where every historical contribution matters.
+    const REDUCTION: Option<ReductionPlan<Self::Decoded>> = None;
+
+    /// Declaring this capability confines commands to the member's personal audience.
+    const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = None;
+    fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded);
+    fn who(entry: &ItemEntry<'_, Self::Decoded>) -> WriteWho {
+        match Self::REDUCTION {
+            Some(plan) => plan.roles[(plan.role)(&entry.decoded)].who(),
+            None => WriteWho::Anyone,
+        }
+    }
+    fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State>;
+    fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>);
+    fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView;
+
+    /// Canonical base-check fingerprint of a materialized item view (T2 step 5).
+    fn view_fingerprint(view: &ItemRowView) -> [u8; 32] {
+        default_view_fingerprint(view)
+    }
+
+    /// R9 content verification against the decrypted primary entry.
+    fn verify_read_content(_primary_plaintext: &[u8], _row: &ItemRowView) -> bool {
+        true
+    }
+
+    fn command_op(cmd: &Self::Command) -> &'static str;
+    fn command_target(cmd: &Self::Command) -> CommandTarget;
+    /// Optional imported creation time. T2 ignores this for replacements.
+    fn requested_time_ms(_cmd: &Self::Command) -> Option<i64> {
+        None
+    }
+    fn command_fingerprint(cmd: &Self::Command) -> Result<Vec<u8>, Self::Refuse>;
+    /// Optional content blob hash attached to the encrypted envelope for this command.
+    fn command_blob_hash(_cmd: &Self::Command) -> Option<BlobHash> {
+        None
+    }
+    fn decide(
+        now: Option<&Self::State>,
+        base: Option<&Self::State>,
+        context: &CommandContext<'_>,
+        cmd: &Self::Command,
+    ) -> DecideResult<Self::Refuse>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Primary {
+    pub device: DeviceId,
+    pub event: EventId,
+    pub create_nr: Option<i64>,
+}
+
+pub struct Projection {
+    pub view: ItemRowView,
+    pub primary: Primary,
+    pub effect: Option<SummaryEffect>,
+}
+
+/// Type-erased row fold function stored in `FeatureOps`.
+pub type FoldRowFn = fn(&[u8], &[RawEntryRow<'_>], Option<AuthorId>) -> Option<Projection>;
+
+/// Candidates for one item, using the signed times decoded from the payloads.
+/// Combine pages by retaining the first Create and the last Slot per author.
+pub struct FoldPage<'a> {
+    pub changed: i64,
+    pub create: Option<ItemEntry<'a>>,
+    pub on: Vec<ItemEntry<'a>>,
+    pub slots: Vec<ItemEntry<'a>>,
+}
+
+/// A selected item's reducer. Only owned feature state survives a page boundary.
+pub trait RowFold: Send {
+    fn add(&mut self, row: ItemEntry<'_>);
+    fn finish(self: Box<Self>, changed: i64, local_author: Option<AuthorId>) -> Option<Projection>;
+}
+
+pub type StartFoldFn = fn(Option<ItemEntry<'_>>) -> Option<Box<dyn RowFold>>;
+pub type AimFn = fn(DeviceId, EventId, &[u8]) -> (AimOutcome, i64, Option<Rank>);
+
+/// Type-erased feature vtable registered explicitly into `lalia-core` at open time (`S1`/`C11`).
+#[derive(Clone, Copy)]
+pub struct FeatureOps {
+    pub label: FeatureLabel,
+    pub view_version: u32,
+    roles: &'static [Reduction],
+    pub aim: AimFn,
+    pub readable_signed_time: fn(&[u8]) -> Option<i64>,
+    pub fold_row: FoldRowFn,
+    pub select: for<'a> fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>,
+    pub start_fold: StartFoldFn,
+    pub view_fingerprint: fn(&ItemRowView) -> [u8; 32],
+    pub verify_read_content: fn(&[u8], &ItemRowView) -> bool,
+}
+
+impl ItemAim {
+    fn signed_time(&self, stamp: i64) -> Option<i64> {
+        match self {
+            Self::Create | Self::On(_) | Self::Slot(_) => Some(stamp),
+            Self::Damaged { signed_time_ms } | Self::ForwardUnknown { signed_time_ms } => {
+                *signed_time_ms
+            }
+        }
+    }
+}
+
+/// Apply the wire ceiling to every registered feature, including readable
+/// timestamps on otherwise unrecognized or damaged records.
+fn classify<F: FeatureDef>(payload: &[u8]) -> (ItemAim, i64, F::Decoded) {
+    let (aim, stamp, decoded) = F::aim(payload);
+    if aim
+        .signed_time(stamp)
+        .is_some_and(|ms| checked_stamp(ms).is_none())
+    {
+        return (
+            ItemAim::Damaged {
+                signed_time_ms: None,
+            },
+            0,
+            decoded,
+        );
+    }
+    (aim, stamp, decoded)
+}
+
+impl FeatureOps {
+    pub const fn roles(&self) -> &'static [Reduction] {
+        self.roles
+    }
+
+    pub const fn of<F: FeatureDef>() -> Self {
+        fn aim_fn<F: FeatureDef>(
+            device: DeviceId,
+            event_id: EventId,
+            payload: &[u8],
+        ) -> (AimOutcome, i64, Option<Rank>) {
+            let (aim, stamp, decoded) = classify::<F>(payload);
+            let out = match aim {
+                ItemAim::Create => AimOutcome::Item(default_item_key(device, event_id)),
+                ItemAim::On(k) | ItemAim::Slot(k) => AimOutcome::Item(k),
+                ItemAim::ForwardUnknown { signed_time_ms } => {
+                    AimOutcome::ForwardUnknown { signed_time_ms }
+                }
+                ItemAim::Damaged { signed_time_ms } => AimOutcome::Damaged { signed_time_ms },
+            };
+            let rank = match (&out, F::REDUCTION) {
+                (AimOutcome::Item(_), Some(plan)) => {
+                    let role = (plan.role)(&decoded);
+                    let group = match plan.roles[role] {
+                        Reduction::LastPerGroup => (plan.group)(&decoded).to_vec(),
+                        Reduction::Identity
+                        | Reduction::First(_)
+                        | Reduction::LastBefore { .. } => Vec::new(),
+                    };
+                    Some(Rank { role, group })
+                }
+                _ => None,
+            };
+            (out, stamp, rank)
+        }
+        fn readable_signed_time_fn<F: FeatureDef>(payload: &[u8]) -> Option<i64> {
+            let (aim, stamp, _) = classify::<F>(payload);
+            aim.signed_time(stamp)
+        }
+        Self {
+            label: F::LABEL,
+            view_version: F::VIEW_VERSION,
+            roles: const {
+                match F::REDUCTION {
+                    Some(plan) => {
+                        plan.validate();
+                        plan.roles
+                    }
+                    None => &[],
+                }
+            },
+            aim: aim_fn::<F>,
+            readable_signed_time: readable_signed_time_fn::<F>,
+            fold_row: project::<F>,
+            select: select_page::<F>,
+            start_fold: start_fold::<F>,
+            view_fingerprint: F::view_fingerprint,
+            verify_read_content: F::verify_read_content,
+        }
+    }
+}
+
+/// Default canonical 48-byte `item` key (`device[0..32] || event_id[0..16]`).
+pub fn default_item_key(device: DeviceId, event_id: EventId) -> Vec<u8> {
+    let mut out = Vec::with_capacity(48);
+    out.extend_from_slice(device.as_bytes());
+    out.extend_from_slice(event_id.as_bytes());
+    out
+}
+
+/// Decode a 48-byte default `item` key back into `(DeviceId, EventId)`.
+pub fn decode_default_item_key(bytes: &[u8]) -> Option<(DeviceId, EventId)> {
+    let dev_slice = bytes.get(..32)?;
+    let ev_slice = bytes.get(32..48)?;
+    if bytes.len() != 48 {
+        return None;
+    }
+    let dev: [u8; 32] = dev_slice.try_into().ok()?;
+    let ev: [u8; 16] = ev_slice.try_into().ok()?;
+    Some((DeviceId::from_bytes(dev), EventId::from_bytes(ev)))
+}
+
+/// Default canonical fingerprint over all visible fields of an `ItemRowView`.
+pub fn default_view_fingerprint(view: &ItemRowView) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"lalia.item_view.fingerprint.v1\0");
+    h.update(&(view.status as i64).to_be_bytes());
+    h.update(&view.stamp.to_be_bytes());
+    match view.after.as_deref() {
+        Some(a) => {
+            h.update(&[1u8]);
+            h.update(&(a.len() as u32).to_be_bytes());
+            h.update(a);
+        }
+        None => {
+            h.update(&[0u8]);
+        }
+    }
+    h.update(&(view.data.len() as u32).to_be_bytes());
+    h.update(&view.data);
+    match view.text.as_deref() {
+        Some(t) => {
+            h.update(&[1u8]);
+            h.update(&(t.len() as u32).to_be_bytes());
+            h.update(t.as_bytes());
+        }
+        None => {
+            h.update(&[0u8]);
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Canonical deterministic entry ID derived from `(chat, operation, action_id)` (`core-items.md` §3).
+pub fn derive_command_event_id(chat: AudienceId, operation: &str, action_id: &str) -> EventId {
+    let mut h = blake3::Hasher::new();
+    h.update(b"lalia.command.event_id.v1\0");
+    h.update(chat.as_bytes());
+    h.update(&(operation.len() as u32).to_be_bytes());
+    h.update(operation.as_bytes());
+    h.update(&(action_id.len() as u32).to_be_bytes());
+    h.update(action_id.as_bytes());
+    let out = h.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&out.as_bytes()[..16]);
+    EventId::from_bytes(id)
+}
+
+/// Deterministic request fingerprint stored in `sent` (`core-items.md` §1 `sent`):
+/// commits to `(chat, operation, target, base_nr, base_fingerprint, content)` — NEVER the timestamp!
+pub fn derive_request_fingerprint(
+    chat: AudienceId,
+    operation: &str,
+    target: &CommandTarget,
+    base_nr: Option<i64>,
+    base_fingerprint: Option<&[u8; 32]>,
+    content: &[u8],
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"lalia.command.fingerprint.v1\0");
+    h.update(chat.as_bytes());
+    h.update(&(operation.len() as u32).to_be_bytes());
+    h.update(operation.as_bytes());
+    h.update(&[u8::from(target.needs_existing_item())]);
+    let target_item = target.item_bytes();
+    h.update(&(target_item.len() as u32).to_be_bytes());
+    h.update(target_item);
+    match base_nr {
+        Some(n) => {
+            h.update(&[1u8]);
+            h.update(&n.to_be_bytes());
+        }
+        None => {
+            h.update(&[0u8]);
+        }
+    }
+    match base_fingerprint {
+        Some(fp) => {
+            h.update(&[1u8]);
+            h.update(fp);
+        }
+        None => {
+            h.update(&[0u8]);
+        }
+    }
+    h.update(&(content.len() as u32).to_be_bytes());
+    h.update(content);
+    *h.finalize().as_bytes()
+}
+
+/// Core-driven fold over one item's raw `entries` rows (`core-tables.md` T3 & T4).
+///
+/// The core handles ALL of:
+/// - `changed = MAX(nr)` across ALL valid live rows + valid departure marks (damaged rows excluded)
+/// - Skipping departure marks (`mark == true`) from content
+/// - Never folding damaged rows into an item so damaged edits NEVER hide a healthy `Create`
+/// - Filtering `Slot` entries to the single newest winner per `(slot_name, author)` BEFORE `F::add`
+/// - Running `Create` first, then remaining allowed entries in signed order
+///   `(stamp_ms, device, event_id)`, checking `WriteWho::Creator` against `Create.author`
+/// - Returning `None` when only `On` entries exist without a `Create` (waiting)
+pub fn fold_feature_state<F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'_>],
+) -> (Option<F::State>, i64, bool, i64) {
+    let (state, changed, damaged, receipt) = fold::<F>(item_key, rows);
+    (state.map(|item| item.state), changed, damaged, receipt)
+}
+
+struct Folded<F: FeatureDef> {
+    state: F::State,
+    creator: Option<AuthorId>,
+    primary: Option<Primary>,
+    latest_stamp: i64,
+}
+
+/// T2 needs the same winners as projection, even before a rebuild reaches this item.
+pub fn command_item<F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'_>],
+) -> Option<(F::State, i64)> {
+    fold::<F>(item_key, rows)
+        .0
+        .map(|item| (item.state, item.latest_stamp))
+}
+
+struct Selection<'a, T> {
+    create: Option<ItemEntry<'a, T>>,
+    on: Vec<ItemEntry<'a, T>>,
+    slots: BTreeMap<AuthorId, ItemEntry<'a, T>>,
+    changed: i64,
+    damaged: bool,
+    receipt: i64,
+}
+
+fn select<'a, F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'a>],
+) -> Selection<'a, F::Decoded> {
+    let (mut changed, mut has_damaged, mut fallback_received) = (0i64, false, 0i64);
+    let mut create_entry: Option<ItemEntry<'_, F::Decoded>> = None;
+    let mut on_entries = Vec::new();
+    let mut slot_winners: BTreeMap<AuthorId, ItemEntry<'_, F::Decoded>> = BTreeMap::new();
+
+    for r in rows {
+        if r.mark {
+            changed = changed.max(r.nr);
+            continue;
+        }
+        fallback_received = fallback_received.max(r.received_ms);
+        let Some(author) = r.author else {
+            has_damaged = true;
+            continue;
+        };
+        let (aim, stamp_ms, decoded) = classify::<F>(r.payload);
+        let entry = ItemEntry {
+            decoded,
+            device: r.device,
+            event_id: r.event_id,
+            author,
+            stamp_ms,
+            received_ms: r.received_ms,
+            nr: r.nr,
+            payload: r.payload,
+        };
+        match aim {
+            ItemAim::Create if default_item_key(r.device, r.event_id).as_slice() == item_key => {
+                changed = changed.max(r.nr);
+                if create_entry.as_ref().is_none_or(|c| {
+                    (entry.stamp_ms, entry.device, entry.event_id)
+                        < (c.stamp_ms, c.device, c.event_id)
+                }) {
+                    create_entry = Some(entry);
+                }
+            }
+            ItemAim::On(t) if t.as_slice() == item_key => {
+                changed = changed.max(r.nr);
+                on_entries.push(entry);
+            }
+            ItemAim::Slot(s) if s.as_slice() == item_key => {
+                changed = changed.max(r.nr);
+                if slot_winners.get(&author).is_none_or(|cur| {
+                    (entry.stamp_ms, entry.device, entry.event_id)
+                        > (cur.stamp_ms, cur.device, cur.event_id)
+                }) {
+                    slot_winners.insert(author, entry);
+                }
+            }
+            ItemAim::ForwardUnknown { .. } => {}
+            ItemAim::Create | ItemAim::On(_) | ItemAim::Slot(_) | ItemAim::Damaged { .. } => {
+                has_damaged = true;
+            }
+        }
+    }
+
+    Selection {
+        create: create_entry,
+        on: on_entries,
+        slots: slot_winners,
+        changed,
+        damaged: has_damaged,
+        receipt: fallback_received,
+    }
+}
+
+fn with_decoded<T, U>(entry: ItemEntry<'_, T>, decoded: U) -> ItemEntry<'_, U> {
+    ItemEntry {
+        device: entry.device,
+        event_id: entry.event_id,
+        author: entry.author,
+        stamp_ms: entry.stamp_ms,
+        received_ms: entry.received_ms,
+        nr: entry.nr,
+        decoded,
+        payload: entry.payload,
+    }
+}
+
+fn select_page<'a, F: FeatureDef>(key: &[u8], rows: &[RawEntryRow<'a>]) -> FoldPage<'a> {
+    let page = select::<F>(key, rows);
+    let raw = |entry| with_decoded(entry, ());
+    FoldPage {
+        changed: page.changed,
+        create: page.create.map(raw),
+        on: page.on.into_iter().map(raw).collect(),
+        slots: page.slots.into_values().map(raw).collect(),
+    }
+}
+
+impl<F: FeatureDef> Folded<F> {
+    fn start(create: Option<&ItemEntry<'_, F::Decoded>>) -> Option<Self> {
+        Some(Self {
+            state: F::start(create)?,
+            creator: create.map(|e| e.author),
+            primary: create.map(|e| Primary {
+                device: e.device,
+                event: e.event_id,
+                create_nr: Some(e.nr),
+            }),
+            latest_stamp: create.map_or(i64::MIN, |e| e.stamp_ms),
+        })
+    }
+
+    fn apply(&mut self, e: &ItemEntry<'_, F::Decoded>) {
+        if self.creator.is_none() {
+            self.primary = Some(Primary {
+                device: e.device,
+                event: e.event_id,
+                create_nr: None,
+            });
+        }
+        if self.creator.is_none_or(|author| e.author == author)
+            || matches!(F::who(e), WriteWho::Anyone)
+        {
+            self.latest_stamp = self.latest_stamp.max(e.stamp_ms);
+            F::add(&mut self.state, e);
+        }
+    }
+
+    fn projection(&self, changed: i64, local_author: Option<AuthorId>) -> Option<Projection> {
+        let primary = self.primary?;
+        let mut view = F::show(&self.state, local_author);
+        view.changed = changed;
+        Some(Projection {
+            view,
+            primary,
+            effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
+        })
+    }
+}
+
+// The selector already checked the header and classified the payload. Rehydrate
+// the feature's private decoded value only for candidates read back from staging.
+fn selected_entry<F: FeatureDef>(row: ItemEntry<'_>) -> ItemEntry<'_, F::Decoded> {
+    with_decoded(row, F::aim(row.payload).2)
+}
+
+fn start_fold<F: FeatureDef>(create: Option<ItemEntry<'_>>) -> Option<Box<dyn RowFold>> {
+    Some(Box::new(Folded::<F>::start(
+        create.map(selected_entry::<F>).as_ref(),
+    )?))
+}
+
+impl<F: FeatureDef> RowFold for Folded<F> {
+    fn add(&mut self, row: ItemEntry<'_>) {
+        self.apply(&selected_entry::<F>(row));
+    }
+
+    fn finish(self: Box<Self>, changed: i64, local_author: Option<AuthorId>) -> Option<Projection> {
+        self.projection(changed, local_author)
+    }
+}
+
+fn fold<F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'_>],
+) -> (Option<Folded<F>>, i64, bool, i64) {
+    let Selection {
+        create,
+        mut on,
+        slots,
+        changed,
+        damaged,
+        receipt,
+    } = select::<F>(item_key, rows);
+    if create.is_none() {
+        // On entries wait for their Create. Independent slots can start now.
+        on.clear();
+    }
+    on.extend(slots.into_values());
+    if create.is_none() && on.is_empty() {
+        return (None, changed, damaged, receipt);
+    }
+    on.sort_by_key(|e| (e.stamp_ms, e.device, e.event_id));
+    let Some(mut folded) = Folded::<F>::start(create.as_ref()) else {
+        return (None, changed, damaged || create.is_some(), receipt);
+    };
+    for entry in &on {
+        folded.apply(entry);
+    }
+    (Some(folded), changed, damaged, receipt)
+}
+
+/// Core-driven fold + `show` (`core-tables.md` T3 & T4): damaged rows are NEVER folded into
+/// healthy items (they live independently as `is_damage = 1` rows keyed by `nr`).
+pub fn fold_feature_row<F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'_>],
+    local_author: Option<AuthorId>,
+) -> Option<ItemRowView> {
+    project::<F>(item_key, rows, local_author).map(|p| p.view)
+}
+
+fn project<F: FeatureDef>(
+    item_key: &[u8],
+    rows: &[RawEntryRow<'_>],
+    local_author: Option<AuthorId>,
+) -> Option<Projection> {
+    let (state, changed, _, _) = fold::<F>(item_key, rows);
+    state?.projection(changed, local_author)
+}

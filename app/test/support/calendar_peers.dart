@@ -32,11 +32,20 @@ Future<void> saveEvent(
   if (details.allDay != store.state.agenda!.allDay) {
     store.dispatch(CalendarDecide(view, CalendarChoice.toggleAllDay));
   }
-  String date(int ms) => details.allDay
-      ? civilDate(ms)
-      : DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toIso8601String();
-  type(CalendarField.start, date(details.startMs));
-  type(CalendarField.end, date(details.endMs - (details.allDay ? 1 : 0)));
+  final form = store.state.agenda!;
+  void pick(CalendarEdge edge, int ms) {
+    final wall = calendarWall(
+      ms,
+      details.allDay ? utcOffset : form.time.offset,
+    );
+    store.dispatch(CalendarPicked(view, form.draft!, edge, wall, instant: ms));
+  }
+
+  pick(CalendarEdge.start, details.startMs);
+  pick(
+    CalendarEdge.end,
+    details.endMs - (details.allDay ? Duration.millisecondsPerDay : 0),
+  );
   store.dispatch(CalendarSave(view, store.state.agenda!.draft!));
   expect(store.state.calendarRequest?.action.details, details);
   await _saved(store);

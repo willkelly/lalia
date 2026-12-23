@@ -1096,7 +1096,13 @@ void main() {
               final op = pick(offered);
               log.add('press $op');
               pressed.add(op);
-              store.watching(ActionPressed(op, nowMs: now));
+              store.watching(
+                ActionPressed(
+                  op,
+                  nowMs: now,
+                  rateMilli: op == 'set_rate' ? pick(rates) : null,
+                ),
+              );
               // What was offered is taken.  One refusal cannot be
               // foreseen: the other side may hold a room it can still
               // resume, which nothing shows this one.

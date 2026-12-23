@@ -44,7 +44,7 @@ class MarkdownView extends StatelessWidget {
 
   // The bundled monospace, with its fallbacks: a family the build does
   // not carry is one a browser asks a font server for.
-  static const _mono = Lalia.code;
+  static final _mono = Lalia.code;
 
   /// How far each level of a list is set in, and the most levels shown
   /// apart, so that the deepest still has room in a narrow view.

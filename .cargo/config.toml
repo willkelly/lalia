@@ -1,0 +1,5 @@
+# Check signatures with AVX-512 where the processor has it. The crate still picks AVX-512, AVX2 or
+# plain code when the program runs, so the same binary works on older processors. Its build script
+# refuses this backend on other architectures. RUSTFLAGS in the environment replace these flags.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ['--cfg', 'curve25519_dalek_backend="avx512"']

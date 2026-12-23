@@ -1,0 +1,61 @@
+  pub field lalia_test_fixtures::EntryChange.author: Option<Vec<u8>>
+  pub field lalia_test_fixtures::EntryChange.chat: Option<Vec<u8>>
+  pub field lalia_test_fixtures::EntryChange.device: Option<Vec<u8>>
+  pub field lalia_test_fixtures::EntryChange.event: Option<Vec<u8>>
+  pub field lalia_test_fixtures::EntryChange.mark: Option<i64>
+  pub field lalia_test_fixtures::EntryChange.nr: Option<i64>
+  pub field lalia_test_fixtures::EntryChange.payload: Option<Vec<u8>>
+  pub field lalia_test_fixtures::EntryChange.received: Option<i64>
+  pub field lalia_test_fixtures::EntryChange.stamp: Option<Option<i64>>
+  pub field lalia_test_fixtures::PostChange.chat: lalia_proto::ids::AudienceId
+  pub field lalia_test_fixtures::PostChange.device: lalia_proto::ids::DeviceId
+  pub field lalia_test_fixtures::PostChange.event: lalia_proto::ids::EventId
+  pub field lalia_test_fixtures::PostChange.payload: Vec<u8>
+  pub field lalia_test_fixtures::PostChange.received: Option<i64>
+  pub field lalia_test_fixtures::PostChange.stamp: i64
+  variant lalia_test_fixtures::DiskCorruption::BulkInsertAcceptedEntries(Vec<(lalia_proto::wire::SignedEnvelope, Vec<u8>, u64)>)
+  variant lalia_test_fixtures::DiskCorruption::CorruptDmBody { audience_id: lalia_proto::ids::AudienceId, bytes: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptEntryPayload { audience_id: lalia_proto::ids::AudienceId, device: lalia_proto::ids::DeviceId, event_id: lalia_proto::ids::EventId, payload: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptEnvelope { audience_id: Option<lalia_proto::ids::AudienceId>, event_id: Option<lalia_proto::ids::EventId>, bytes: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptItemData { audiences: Vec<lalia_proto::ids::AudienceId>, data: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptItemText { audience_id: Option<lalia_proto::ids::AudienceId>, feature: Option<lalia_proto::sync_gate::FeatureLabel>, item_key: Option<Vec<u8>>, text: String }
+  variant lalia_test_fixtures::DiskCorruption::CorruptMeta { key: String, bytes: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptSenderKeys { bytes: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::CorruptSyncRecord { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash, bytes: Vec<u8> }
+  variant lalia_test_fixtures::DiskCorruption::DeleteAcceptedEntries
+  variant lalia_test_fixtures::DiskCorruption::DeleteLegacyMode
+  variant lalia_test_fixtures::DiskCorruption::DeleteSyncWinner { audience_id: lalia_proto::ids::AudienceId, device: lalia_proto::ids::DeviceId, event_id: lalia_proto::ids::EventId, id: lalia_proto::ids::EntryHash }
+  variant lalia_test_fixtures::DiskCorruption::DropViewTables
+  variant lalia_test_fixtures::DiskCorruption::MisdirectAttestation { audience_id: lalia_proto::ids::AudienceId, signer: lalia_proto::ids::DeviceId, id: lalia_proto::ids::EntryHash, other: lalia_proto::ids::EntryHash }
+  variant lalia_test_fixtures::DiskCorruption::SetAuthorSeq { audience_id: lalia_proto::ids::AudienceId, device: lalia_proto::ids::DeviceId, count: u64 }
+  variant lalia_test_fixtures::DiskCorruption::SetChatState { audience_id: Option<lalia_proto::ids::AudienceId>, version: Option<u32>, next: Option<Option<i64>> }
+  variant lalia_test_fixtures::DiskCorruption::WipeViews { audience_id: Option<lalia_proto::ids::AudienceId> }
+  variant lalia_test_fixtures::IncompatibleSetting::AutoVacuumFull
+  variant lalia_test_fixtures::IncompatibleSetting::AutoVacuumIncremental
+  variant lalia_test_fixtures::IncompatibleSetting::PageSize8192
+  variant lalia_test_fixtures::IncompatibleSetting::Utf16Le
+impl Clone for lalia_test_fixtures::DiskCorruption
+impl Clone for lalia_test_fixtures::EntryChange
+impl Clone for lalia_test_fixtures::IncompatibleSetting
+impl Copy for lalia_test_fixtures::IncompatibleSetting
+impl Debug for lalia_test_fixtures::DiskCorruption
+impl Debug for lalia_test_fixtures::EntryChange
+impl Debug for lalia_test_fixtures::IncompatibleSetting
+impl Default for lalia_test_fixtures::EntryChange
+pub enum lalia_test_fixtures::DiskCorruption
+pub enum lalia_test_fixtures::IncompatibleSetting
+pub fn lalia_test_fixtures::apply_disk_corruption(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
+pub fn lalia_test_fixtures::import_legacy(path: &std::path::Path, expected: usize) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::incompatible_store(path: &std::path::Path, setting: IncompatibleSetting) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::old_reply_positions(path: &std::path::Path, positions: &[(lalia_proto::ids::AudienceId, i64)]) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::old_view(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, changes: &[(EntryChange, i64)]) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::replace_unhashed(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, event: lalia_proto::ids::EventId, envelope: &[u8]) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::rewrite_posts(path: &std::path::Path, edits: impl IntoIterator<Item = PostChange>) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::seed_reader(source: &std::path::Path, reader: &std::path::Path, namespace: Option<lalia_proto::ids::AudienceId>) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::stale_item_data(path: &std::path::Path, expected: usize, reset_place: bool) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::stale_rank(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, nr: i64) -> anyhow::Result<()>
+pub fn lalia_test_fixtures::unconfirmed<const N: usize>(path: &std::path::Path, chats: [lalia_proto::ids::AudienceId; N], device: lalia_proto::ids::DeviceId) -> anyhow::Result<[(u64, u64); N]>
+pub fn lalia_test_fixtures::without_ranks(path: &std::path::Path) -> anyhow::Result<()>
+pub mod lalia_test_fixtures
+pub struct lalia_test_fixtures::EntryChange
+pub struct lalia_test_fixtures::PostChange

@@ -707,7 +707,8 @@ def compare_bundle(bundle, binary, link, published, revision):
             require(app is None or app == path.parts[2], "Multiple published apps")
             app = path.parts[2]
             local = bundle.joinpath(*path.parts[4:])
-            require(local in pending and not local.is_symlink() and "private-fonts" not in path.parts,
+            require(local in pending and not local.is_symlink() and "private-fonts" not in path.parts
+                    and path.name != "typefaces.pack",
                     f"Missing, duplicate or invalid bundle member: {path}")
             pending.remove(local)
             # Guix store objects have canonical read-only modes. Only the

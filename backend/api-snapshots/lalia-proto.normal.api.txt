@@ -1,0 +1,1710 @@
+  pub field lalia_proto::chat::AttachmentRef.blind_ref: Option<BlindBlobRef>
+  pub field lalia_proto::chat::AttachmentRef.blob_hash: crate::ids::BlobHash
+  pub field lalia_proto::chat::AttachmentRef.mime: Option<String>
+  pub field lalia_proto::chat::AttachmentRef.name: String
+  pub field lalia_proto::chat::AttachmentRef.size: u64
+  pub field lalia_proto::chat::BlindBlobRef.ciphertext_hash: crate::ids::BlobHash
+  pub field lalia_proto::chat::BlindBlobRef.key_id: crate::ids::KeyId
+  pub field lalia_proto::chat::LinkPreview.host: String
+  pub field lalia_proto::chat::LinkPreview.summary: Option<String>
+  pub field lalia_proto::chat::LinkPreview.title: Option<String>
+  pub field lalia_proto::chat::LinkPreview.url: String
+  pub field lalia_proto::chat::MessageRef.device: crate::ids::DeviceId
+  pub field lalia_proto::chat::MessageRef.event_id: crate::ids::EventId
+  pub field lalia_proto::chat::RawOrderKey.device: crate::ids::DeviceId
+  pub field lalia_proto::chat::RawOrderKey.event_id: crate::ids::EventId
+  pub field lalia_proto::chat::RawOrderKey.posted_time_ms: i64
+  pub field lalia_proto::chat::TimelineOrderKey.clamped_time_ms: i64
+  pub field lalia_proto::chat::TimelineOrderKey.device: crate::ids::DeviceId
+  pub field lalia_proto::chat::TimelineOrderKey.event_id: crate::ids::EventId
+  pub field lalia_proto::ids::AudienceId.0: ByteArray<32>
+  pub field lalia_proto::ids::BlobHash.0: ByteArray<32>
+  pub field lalia_proto::ids::DeviceId.0: ByteArray<32>
+  pub field lalia_proto::ids::EntryHash.0: ByteArray<32>
+  pub field lalia_proto::ids::EventId.0: ByteArray<16>
+  pub field lalia_proto::ids::KeyId.0: ByteArray<16>
+  pub field lalia_proto::ids::MemberId.0: ByteArray<32>
+  pub field lalia_proto::ids::NetworkId.0: ByteArray<32>
+  pub field lalia_proto::ids::Nonce.0: ByteArray<12>
+  pub field lalia_proto::ids::X25519Public.0: ByteArray<32>
+  pub field lalia_proto::link::Attempt.cancelled: bool
+  pub field lalia_proto::link::Attempt.hello_due: Option<u64>
+  pub field lalia_proto::link::Handle.peer: crate::ids::DeviceId
+  pub field lalia_proto::link::Snapshot.attempts: &'a std::collections::BTreeMap<Handle, Attempt>
+  pub field lalia_proto::link::Snapshot.closing: &'a std::collections::BTreeSet<Handle>
+  pub field lalia_proto::link::Snapshot.generation: Option<Handle>
+  pub field lalia_proto::link::Snapshot.last_failure: Option<Failure>
+  pub field lalia_proto::link::Snapshot.links: &'a std::collections::BTreeMap<Handle, (u64, [u8; 32])>
+  pub field lalia_proto::link::Snapshot.outgoing: Option<Handle>
+  pub field lalia_proto::link::Snapshot.report: Option<&'a (u64, std::collections::BTreeSet<crate::ids::DeviceId>)>
+  pub field lalia_proto::link::Snapshot.start: Option<[u8; 16]>
+  pub field lalia_proto::link::Snapshot.state: State
+  pub field lalia_proto::personal::ItemRef.feature: crate::sync_gate::FeatureLabel
+  pub field lalia_proto::personal::ItemRef.item: Vec<u8>
+  pub field lalia_proto::personal::PersonalPayload.setting: Setting
+  pub field lalia_proto::personal::PersonalPayload.stamp_ms: i64
+  pub field lalia_proto::roster::AudienceRecord.archived: Option<bool>
+  pub field lalia_proto::roster::AudienceRecord.audience_id: crate::ids::AudienceId
+  pub field lalia_proto::roster::AudienceRecord.bridged: Option<bool>
+  pub field lalia_proto::roster::AudienceRecord.dm_nonce: Option<minicbor::bytes::ByteArray<32>>
+  pub field lalia_proto::roster::AudienceRecord.initial_name: Option<String>
+  pub field lalia_proto::roster::AudienceRecord.members: Vec<crate::ids::MemberId>
+  pub field lalia_proto::roster::AudienceRecord.original_members: Option<Vec<crate::ids::MemberId>>
+  pub field lalia_proto::roster::DeviceEnrollmentProof.signature: minicbor::bytes::ByteArray<64>
+  pub field lalia_proto::roster::DeviceRecord.active: bool
+  pub field lalia_proto::roster::DeviceRecord.device_id: crate::ids::DeviceId
+  pub field lalia_proto::roster::DeviceRecord.kind: DeviceKind
+  pub field lalia_proto::roster::MemberRecord.active: bool
+  pub field lalia_proto::roster::MemberRecord.display_name: Option<String>
+  pub field lalia_proto::roster::MemberRecord.member_id: crate::ids::MemberId
+  pub field lalia_proto::roster::MemberRecord.role: Role
+  pub field lalia_proto::roster::RosterBody.audiences: Vec<AudienceRecord>
+  pub field lalia_proto::roster::RosterBody.devices: Vec<DeviceRecord>
+  pub field lalia_proto::roster::RosterBody.members: Vec<MemberRecord>
+  pub field lalia_proto::roster::RosterBody.network_id: crate::ids::NetworkId
+  pub field lalia_proto::roster::RosterBody.version: u64
+  pub field lalia_proto::seal::HistorySealBody.audience_id: crate::ids::AudienceId
+  pub field lalia_proto::seal::HistorySealBody.chunk_index: Option<u32>
+  pub field lalia_proto::seal::HistorySealBody.network_id: crate::ids::NetworkId
+  pub field lalia_proto::seal::HistorySealBody.revoked_device: crate::ids::DeviceId
+  pub field lalia_proto::seal::HistorySealBody.sealed_entries: Vec<(crate::ids::EventId, crate::ids::EntryHash)>
+  pub field lalia_proto::sender_keys::KeyWrapBody.audience_id: crate::ids::AudienceId
+  pub field lalia_proto::sender_keys::KeyWrapBody.ciphertext: minicbor::bytes::ByteVec
+  pub field lalia_proto::sender_keys::KeyWrapBody.ephemeral_pub: crate::ids::X25519Public
+  pub field lalia_proto::sender_keys::KeyWrapBody.key_id: crate::ids::KeyId
+  pub field lalia_proto::sender_keys::KeyWrapBody.network_id: crate::ids::NetworkId
+  pub field lalia_proto::sender_keys::KeyWrapBody.recipient_device: crate::ids::DeviceId
+  pub field lalia_proto::sender_keys::KeyWrapBody.sender_device: crate::ids::DeviceId
+  pub field lalia_proto::sender_keys::PersistedKeyBook.confirmed_private_devices: Option<Vec<(crate::ids::AudienceId, crate::ids::DeviceId)>>
+  pub field lalia_proto::sender_keys::PersistedKeyBook.keys: Vec<PersistedSenderKey>
+  pub field lalia_proto::sender_keys::PersistedKeyBook.revoked_approvals: Option<Vec<crate::ids::DeviceId>>
+  pub field lalia_proto::sender_keys::PersistedSenderKey.audience_id: crate::ids::AudienceId
+  pub field lalia_proto::sender_keys::PersistedSenderKey.is_outbound: bool
+  pub field lalia_proto::sender_keys::PersistedSenderKey.key_bytes: minicbor::bytes::ByteArray<32>
+  pub field lalia_proto::sender_keys::PersistedSenderKey.key_id: crate::ids::KeyId
+  pub field lalia_proto::sender_keys::PersistedSenderKey.sender_device: crate::ids::DeviceId
+  pub field lalia_proto::sync::Ack.id: crate::ids::EntryHash
+  pub field lalia_proto::sync::Ack.outcome: super::Outcome
+  pub field lalia_proto::sync::Credit.ids: Vec<crate::ids::EntryHash>
+  pub field lalia_proto::sync::Credit.refused: bool
+  pub field lalia_proto::sync::Fingerprint.count: u64
+  pub field lalia_proto::sync::Fingerprint.digest: [u8; 32]
+  pub field lalia_proto::sync::Head.hash: [u8; 32]
+  pub field lalia_proto::sync::Head.version: u64
+  pub field lalia_proto::sync::ListPage.audiences: Vec<crate::ids::AudienceId>
+  pub field lalia_proto::sync::ListPage.generation: u64
+  pub field lalia_proto::sync::ListPage.head: Head
+  pub field lalia_proto::sync::ListPage.last: bool
+  pub field lalia_proto::sync::ListPage.partial: bool
+  pub field lalia_proto::sync::ListPage.previous: Option<crate::ids::AudienceId>
+  pub field lalia_proto::sync::Open.audience: crate::ids::AudienceId
+  pub field lalia_proto::sync::Open.counter: u64
+  pub field lalia_proto::sync::Open.covers: u64
+  pub field lalia_proto::sync::Open.opener: crate::ids::DeviceId
+  pub field lalia_proto::sync::Open.start: [u8; 16]
+  pub field lalia_proto::sync::Receive.batch: super::RecordBatch
+  pub field lalia_proto::sync::Receive.membership: bool
+  pub field lalia_proto::sync::Session.audience: crate::ids::AudienceId
+  pub field lalia_proto::sync::Session.counter: u64
+  pub field lalia_proto::sync::Session.peer: crate::ids::DeviceId
+  pub field lalia_proto::sync::Session.start: [u8; 16]
+  pub field lalia_proto::sync::pair::Binding.handle: crate::link::Handle
+  pub field lalia_proto::sync::pair::Binding.id: super::Session
+  pub field lalia_proto::sync::pair::Facts.cut: i64
+  pub field lalia_proto::sync::pair::Facts.keeper: &'a crate::link::Keeper
+  pub field lalia_proto::sync::pair::Facts.observed: i64
+  pub field lalia_proto::sync::pair::Facts.ready: bool
+  pub field lalia_proto::sync::pair::Facts.trust: &'a crate::trust::Trust
+  pub field lalia_proto::sync::pair::Start.binding: Binding
+  pub field lalia_proto::sync::pair::Start.cut: i64
+  pub field lalia_proto::sync::pair::Start.head: super::Head
+  pub field lalia_proto::sync::pair::Start.observed: i64
+  pub field lalia_proto::sync::walk::Completion.clean_through: Option<i64>
+  pub field lalia_proto::sync::walk::Completion.complete: bool
+  pub field lalia_proto::sync::walk::Completion.full_cut: Option<i64>
+  pub field lalia_proto::sync::walk::Completion.push: super::Push
+  pub field lalia_proto::sync::walk::Completion.scope: crate::trust::SyncScope
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.audience_id: crate::ids::AudienceId
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.author_seq: Option<u64>
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.blob_hash: Option<crate::ids::BlobHash>
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.ciphertext: minicbor::bytes::ByteVec
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.event_id: crate::ids::EventId
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.feature: Option<FeatureLabel>
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.hour: Option<i64>
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.key_id: crate::ids::KeyId
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.network_id: crate::ids::NetworkId
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.nonce: crate::ids::Nonce
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.stream_id: Option<[u8; 16]>
+  pub field lalia_proto::trust::EntryFacts.admitted_here: bool
+  pub field lalia_proto::trust::EntryFacts.covered: bool
+  pub field lalia_proto::trust::EntryFacts.key_available: bool
+  pub field lalia_proto::trust::Left.audience: crate::ids::AudienceId
+  pub field lalia_proto::trust::Left.person: crate::ids::MemberId
+  pub field lalia_proto::trust::Readers.eligible: std::collections::BTreeSet<crate::ids::DeviceId>
+  pub field lalia_proto::trust::Readers.waiting: std::collections::BTreeSet<crate::ids::DeviceId>
+  pub field lalia_proto::trust::Rights.reads: bool
+  pub field lalia_proto::trust::Rights.syncs: SyncScope
+  pub field lalia_proto::trust::Rights.writes: bool
+  pub field lalia_proto::wire::EnvelopeFields.domain: String
+  pub field lalia_proto::wire::EnvelopeFields.payload: minicbor::bytes::ByteVec
+  pub field lalia_proto::wire::EnvelopeFields.signature: minicbor::bytes::ByteArray<64>
+  pub field lalia_proto::wire::EnvelopeFields.signer: crate::ids::DeviceId
+  pub field lalia_proto::wire::RecordTooLarge.actual: usize
+  pub field lalia_proto::wire::RecordTooLarge.limit: usize
+  variant lalia_proto::chat::AuthorId::Device(crate::ids::DeviceId)
+  variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
+  variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview> }
+  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_proto::chat::ChatPayload::Reaction { posted_time_ms: i64, target: MessageRef, emoji: String, desired: ReactionState }
+  variant lalia_proto::chat::ChatPayload::Unknown(UnknownPayload)
+  variant lalia_proto::chat::ChatPayload::Withdraw { posted_time_ms: i64, target: MessageRef }
+  variant lalia_proto::chat::ReactionState::Absent
+  variant lalia_proto::chat::ReactionState::Present
+  variant lalia_proto::dm::DmError::AudienceIdCollision(crate::ids::AudienceId)
+  variant lalia_proto::dm::DmError::DirectDmCannotBeLeft
+  variant lalia_proto::dm::DmError::InactiveOrUnknownParticipant(crate::ids::MemberId)
+  variant lalia_proto::dm::DmError::TooFewParticipants
+  variant lalia_proto::dm::DmRecoveryError::AlreadyRunning
+  variant lalia_proto::dm::DmRecoveryError::Closed
+  variant lalia_proto::dm::DmRecoveryError::DeviceNotActive
+  variant lalia_proto::dm::DmRecoveryError::Local(String)
+  variant lalia_proto::dm::DmRecoveryError::NotAMemberDevice
+  variant lalia_proto::dm::DmRecoveryError::ReaderKeyMismatch
+  variant lalia_proto::dm::DmRecoveryError::ReaderRevoked
+  variant lalia_proto::dm::EnrollmentError::DeviceNotActive
+  variant lalia_proto::dm::EnrollmentError::NoRosterSigner
+  variant lalia_proto::dm::EnrollmentError::PinRequired
+  variant lalia_proto::link::Action::Apply(crate::wire::SignedEnvelope)
+  variant lalia_proto::link::Action::Reply(super::Frame)
+  variant lalia_proto::link::Action::Wait
+  variant lalia_proto::link::Failure::Cancelled
+  variant lalia_proto::link::Failure::Draining
+  variant lalia_proto::link::Failure::HandshakeTimeout
+  variant lalia_proto::link::Failure::Inactive
+  variant lalia_proto::link::Failure::InboundLimit
+  variant lalia_proto::link::Failure::NotConnected
+  variant lalia_proto::link::Failure::Protocol
+  variant lalia_proto::link::Failure::StaleStart
+  variant lalia_proto::link::Failure::Transport
+  variant lalia_proto::link::Frame::Hello { network: crate::ids::NetworkId, start: [u8; 16], clock_ms: i64, version: u64, body_hash: [u8; 32] }
+  variant lalia_proto::link::Frame::Presence { start: [u8; 16], number: u64, devices: std::collections::BTreeSet<crate::ids::DeviceId>, version: u64, body_hash: [u8; 32] }
+  variant lalia_proto::link::FrameError::Malformed
+  variant lalia_proto::link::FrameError::TooLarge
+  variant lalia_proto::link::FrameError::UnknownKind(u8)
+  variant lalia_proto::link::State::Absent
+  variant lalia_proto::link::State::Dialling
+  variant lalia_proto::link::State::Ending
+  variant lalia_proto::link::State::Linked
+  variant lalia_proto::link::State::Ready
+  variant lalia_proto::link::State::Waiting { due_ms: u64 }
+  variant lalia_proto::personal::Setting::Dim(crate::ids::AudienceId, bool)
+  variant lalia_proto::personal::Setting::Mute(crate::ids::AudienceId, bool)
+  variant lalia_proto::personal::Setting::Read(crate::ids::AudienceId, ItemRef)
+  variant lalia_proto::personal::Setting::Unknown(UnknownSetting)
+  variant lalia_proto::roster::AudienceKind::Channel
+  variant lalia_proto::roster::AudienceKind::Dm
+  variant lalia_proto::roster::AudienceKind::Personal
+  variant lalia_proto::roster::AudienceKind::Unknown(u32)
+  variant lalia_proto::roster::DeviceKind::BlindPeer
+  variant lalia_proto::roster::DeviceKind::BridgeDevice { enc_key: crate::ids::X25519Public }
+  variant lalia_proto::roster::DeviceKind::Fido2Reader { member_id: crate::ids::MemberId, enc_key: crate::ids::X25519Public, provenance: DeviceProvenance }
+  variant lalia_proto::roster::DeviceKind::MemberDevice { member_id: crate::ids::MemberId, enc_key: crate::ids::X25519Public, provenance: DeviceProvenance, enrollment_proof: Option<DeviceEnrollmentProof> }
+  variant lalia_proto::roster::DeviceKind::Unknown(u32)
+  variant lalia_proto::roster::DeviceLifecycle::Active
+  variant lalia_proto::roster::DeviceLifecycle::New
+  variant lalia_proto::roster::DeviceLifecycle::Revoked
+  variant lalia_proto::roster::DeviceProvenance::PrincipalApproved { approver: crate::ids::DeviceId, signature: minicbor::bytes::ByteArray<64> }
+  variant lalia_proto::roster::DeviceProvenance::ServiceReadmitted
+  variant lalia_proto::roster::DeviceProvenance::Unknown(u32)
+  variant lalia_proto::roster::Role::Admin
+  variant lalia_proto::roster::Role::Founder
+  variant lalia_proto::roster::Role::Member
+  variant lalia_proto::roster::Role::Unknown(u32)
+  variant lalia_proto::roster::RosterActor::FounderLoginRecovery { member_id: crate::ids::MemberId }
+  variant lalia_proto::roster::RosterActor::Member(crate::ids::MemberId)
+  variant lalia_proto::roster::RosterEffect::Applied { version: u64, added_readers: std::collections::BTreeMap<crate::ids::AudienceId, std::collections::BTreeSet<crate::ids::DeviceId>>, removed_readers: std::collections::BTreeMap<crate::ids::AudienceId, std::collections::BTreeSet<crate::ids::DeviceId>>, revoked_devices: std::collections::BTreeSet<crate::ids::DeviceId> }
+  variant lalia_proto::roster::RosterEffect::AudienceRejected { audience_id: crate::ids::AudienceId, reason: RosterError }
+  variant lalia_proto::roster::RosterEffect::Ignored(RosterIgnoreReason)
+  variant lalia_proto::roster::RosterEffect::Rejected(RosterError)
+  variant lalia_proto::roster::RosterEffect::Warning(RosterError)
+  variant lalia_proto::roster::RosterError::AudienceDropped(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::AudienceKindChanged(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::ConflictingVersion { version: u64 }
+  variant lalia_proto::roster::RosterError::DeviceDropped(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::DeviceRecordChanged(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::DirectDmCannotBeLeft(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::DirectDmIdSquatted(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::DmAudienceExpanded(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::DuplicateAudience(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::DuplicateDevice(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::DuplicateMember(crate::ids::MemberId)
+  variant lalia_proto::roster::RosterError::InactiveMemberActiveDevice(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::InvalidDmAudience(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::InvalidEncKey(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::InvalidEnrollmentProof(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::InvalidPersonalAudience(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::InvalidPrincipalApproval(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::LimitExceeded
+  variant lalia_proto::roster::RosterError::MemberDropped(crate::ids::MemberId)
+  variant lalia_proto::roster::RosterError::NoActiveFounder
+  variant lalia_proto::roster::RosterError::NoOpChange
+  variant lalia_proto::roster::RosterError::RevokedDeviceReactivated(crate::ids::DeviceId)
+  variant lalia_proto::roster::RosterError::UnauthorizedActor
+  variant lalia_proto::roster::RosterError::UnknownMember(crate::ids::MemberId)
+  variant lalia_proto::roster::RosterError::UnknownVariant
+  variant lalia_proto::roster::RosterError::VersionOverflow
+  variant lalia_proto::roster::RosterError::Wire(crate::wire::WireError)
+  variant lalia_proto::roster::RosterError::WrongNetwork
+  variant lalia_proto::roster::RosterError::WrongSigner
+  variant lalia_proto::roster::RosterError::ZeroVersion
+  variant lalia_proto::roster::RosterEvent::IncomingRoster(crate::wire::SignedEnvelope)
+  variant lalia_proto::roster::RosterIgnoreReason::OlderOrEqualVersion { current: u64, incoming: u64 }
+  variant lalia_proto::roster::TypedRosterRequest::AddDevice { device: DeviceRecord, enrollment_proof: Option<DeviceEnrollmentProof> }
+  variant lalia_proto::roster::TypedRosterRequest::AddMember { member_id: crate::ids::MemberId, display_name: Option<String> }
+  variant lalia_proto::roster::TypedRosterRequest::CreateChannel { audience_id: crate::ids::AudienceId, initial_name: Option<String>, members: Vec<crate::ids::MemberId>, bridged: bool }
+  variant lalia_proto::roster::TypedRosterRequest::RemoveMember { member_id: crate::ids::MemberId }
+  variant lalia_proto::roster::TypedRosterRequest::RevokeDevice { device_id: crate::ids::DeviceId }
+  variant lalia_proto::roster::TypedRosterRequest::SetChannelMembers { audience_id: crate::ids::AudienceId, members: Vec<crate::ids::MemberId> }
+  variant lalia_proto::roster::TypedRosterRequest::SetRole { member_id: crate::ids::MemberId, role: Role }
+  variant lalia_proto::roster::TypedRosterRequest::UpdateChannel { audience_id: crate::ids::AudienceId, initial_name: Option<String>, archived: Option<bool>, bridged: Option<bool> }
+  variant lalia_proto::sender_keys::CryptoError::DecryptFailed
+  variant lalia_proto::sender_keys::CryptoError::EncryptFailed
+  variant lalia_proto::sender_keys::CryptoError::KeyIdCommitmentMismatch
+  variant lalia_proto::sender_keys::CryptoError::LowOrderKey
+  variant lalia_proto::sender_keys::CryptoError::MissingKey
+  variant lalia_proto::sender_keys::CryptoError::NotPendingConfirm
+  variant lalia_proto::sender_keys::CryptoError::UnauthorizedRecipient
+  variant lalia_proto::sender_keys::CryptoError::UnauthorizedWrapper
+  variant lalia_proto::sender_keys::CryptoError::Wire(crate::wire::WireError)
+  variant lalia_proto::sender_keys::SenderKeyEffect::EmitWrap(crate::wire::SignedEnvelope)
+  variant lalia_proto::sender_keys::SenderKeyEffect::Ignored(SenderKeyIgnoreReason)
+  variant lalia_proto::sender_keys::SenderKeyEffect::KeyInstalled { audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId }
+  variant lalia_proto::sender_keys::SenderKeyEffect::KeyRolled { audience_id: crate::ids::AudienceId, key_id: crate::ids::KeyId }
+  variant lalia_proto::sender_keys::SenderKeyEffect::RecipientKeySkipped { audience_id: crate::ids::AudienceId, recipient_device: crate::ids::DeviceId, reason: CryptoError }
+  variant lalia_proto::sender_keys::SenderKeyEffect::Rejected(CryptoError)
+  variant lalia_proto::sender_keys::SenderKeyIgnoreReason::KeyAlreadyInstalled(crate::ids::AudienceId, crate::ids::DeviceId, crate::ids::KeyId)
+  variant lalia_proto::sender_keys::SenderKeyIgnoreReason::WrapForOtherRecipient(crate::ids::DeviceId)
+  variant lalia_proto::sync::Key::Entry(Hour, crate::ids::EntryHash)
+  variant lalia_proto::sync::Key::Id(crate::ids::EntryHash)
+  variant lalia_proto::sync::Message::Ack(Vec<Ack>)
+  variant lalia_proto::sync::Message::Difference([bool; 2])
+  variant lalia_proto::sync::Message::Done { complete: bool }
+  variant lalia_proto::sync::Message::End(super::Range)
+  variant lalia_proto::sync::Message::Equal
+  variant lalia_proto::sync::Message::Ids(Vec<super::Key>)
+  variant lalia_proto::sync::Message::Open(Open)
+  variant lalia_proto::sync::Message::Records(RecordBatch)
+  variant lalia_proto::sync::Message::Request(Vec<super::Key>)
+  variant lalia_proto::sync::Message::Scope(crate::trust::SyncScope)
+  variant lalia_proto::sync::Message::Select(super::Range, super::Fingerprint)
+  variant lalia_proto::sync::Message::Split([super::Fingerprint; 2])
+  variant lalia_proto::sync::Message::Superseded(crate::ids::EntryHash)
+  variant lalia_proto::sync::Network::Body(crate::ids::AudienceId, u64, Vec<u8>)
+  variant lalia_proto::sync::Network::Link(crate::link::Frame)
+  variant lalia_proto::sync::Network::List(ListPage)
+  variant lalia_proto::sync::Network::Request(crate::ids::AudienceId, u64)
+  variant lalia_proto::sync::Network::Roster(crate::wire::SignedEnvelope)
+  variant lalia_proto::sync::Network::Want(crate::ids::AudienceId, u64)
+  variant lalia_proto::sync::Network::Witness(crate::ids::AudienceId, u64, Vec<u8>)
+  variant lalia_proto::sync::Outcome::RefusedCap
+  variant lalia_proto::sync::Outcome::Stored
+  variant lalia_proto::sync::Outcome::Superseded
+  variant lalia_proto::sync::Set::Entries
+  variant lalia_proto::sync::Set::Keys
+  variant lalia_proto::sync::Set::Membership
+  variant lalia_proto::sync::discovery::AnswerFrame::Body(crate::ids::AudienceId, u64, crate::trust::DmBody)
+  variant lalia_proto::sync::discovery::AnswerFrame::Witness(crate::ids::AudienceId, u64, crate::ids::EntryHash)
+  variant lalia_proto::sync::discovery::Recovery::Complete
+  variant lalia_proto::sync::discovery::Recovery::Incomplete
+  variant lalia_proto::sync::discovery::Recovery::NoHolder
+  variant lalia_proto::sync::discovery::Reply::Ignored
+  variant lalia_proto::sync::discovery::Reply::Introduce(Box<trust::Event>)
+  variant lalia_proto::sync::discovery::Reply::Staged
+  variant lalia_proto::sync::discovery::Reply::Suppressed(crate::ids::AudienceId)
+  variant lalia_proto::sync::pair::Demand::High { generation: u64, pending: bool, sent: std::collections::BTreeSet<crate::link::Handle> }
+  variant lalia_proto::sync::pair::Demand::Low { wanted: u64, attempted: u64, local_pending: bool }
+  variant lalia_proto::sync::pair::Effect::Accept(Start)
+  variant lalia_proto::sync::pair::Effect::Cancel(Binding, Reason)
+  variant lalia_proto::sync::pair::Effect::Close(crate::link::Handle)
+  variant lalia_proto::sync::pair::Effect::ConsumeRoom(i64)
+  variant lalia_proto::sync::pair::Effect::Exhausted
+  variant lalia_proto::sync::pair::Effect::Open(Start, super::Open)
+  variant lalia_proto::sync::pair::Effect::Refuse(crate::link::Handle, super::Open, Reason)
+  variant lalia_proto::sync::pair::Effect::WakeNetwork
+  variant lalia_proto::sync::pair::Event::Available
+  variant lalia_proto::sync::pair::Event::Committed
+  variant lalia_proto::sync::pair::Event::Done(Binding, crate::trust::SyncScope, bool)
+  variant lalia_proto::sync::pair::Event::Ended(Binding, Option<Reason>)
+  variant lalia_proto::sync::pair::Event::Lost(crate::link::Handle)
+  variant lalia_proto::sync::pair::Event::Open(crate::link::Handle, super::Open)
+  variant lalia_proto::sync::pair::Event::Refused(Binding)
+  variant lalia_proto::sync::pair::Event::Room(i64)
+  variant lalia_proto::sync::pair::Event::Sent(crate::link::Handle, u64)
+  variant lalia_proto::sync::pair::Event::Trigger
+  variant lalia_proto::sync::pair::Event::Want(crate::link::Handle, u64)
+  variant lalia_proto::sync::pair::Reason::Local
+  variant lalia_proto::sync::pair::Reason::Permission
+  variant lalia_proto::sync::pair::Reason::Protocol
+  variant lalia_proto::sync::pair::Reason::Restart
+  variant lalia_proto::sync::pair::Reason::UnknownAudience
+  variant lalia_proto::sync::pair::Stage::Push { scope: crate::trust::SyncScope, complete: bool }
+  variant lalia_proto::sync::pair::Stage::Walking
+  variant lalia_proto::sync::pair::State::Idle(Reason)
+  variant lalia_proto::sync::pair::State::Open(Start, Stage)
+  variant lalia_proto::sync::walk::Effect::Children([super::Range; 2])
+  variant lalia_proto::sync::walk::Effect::Commit(super::Receive)
+  variant lalia_proto::sync::walk::Effect::Complete(Completion)
+  variant lalia_proto::sync::walk::Effect::Fingerprint(super::Range)
+  variant lalia_proto::sync::walk::Effect::Keys(super::Range, Option<super::Key>)
+  variant lalia_proto::sync::walk::Effect::Original(super::Key)
+  variant lalia_proto::sync::walk::Effect::Read
+  variant lalia_proto::sync::walk::Effect::Send(super::Message)
+  variant lalia_proto::sync::walk::Event::Children([super::Fingerprint; 2])
+  variant lalia_proto::sync::walk::Event::Committed(Vec<super::Outcome>)
+  variant lalia_proto::sync::walk::Event::Fingerprint(super::Fingerprint)
+  variant lalia_proto::sync::walk::Event::Frame(super::Message)
+  variant lalia_proto::sync::walk::Event::Keys(Vec<super::Key>)
+  variant lalia_proto::sync::walk::Event::Original(Option<crate::wire::SignedEnvelope>)
+  variant lalia_proto::sync::walk::Event::Sent
+  variant lalia_proto::sync_gate::FeatureLabel::Bridge
+  variant lalia_proto::sync_gate::FeatureLabel::Calendar
+  variant lalia_proto::sync_gate::FeatureLabel::Chat
+  variant lalia_proto::sync_gate::FeatureLabel::Folders
+  variant lalia_proto::sync_gate::FeatureLabel::Notes
+  variant lalia_proto::sync_gate::FeatureLabel::Personal
+  variant lalia_proto::sync_gate::FeatureLabel::Unknown(UnknownFeatureTag)
+  variant lalia_proto::sync_gate::RejectReason::NotAcceptedForRender
+  variant lalia_proto::sync_gate::RejectReason::UnauthorizedOrRevokedAuthor
+  variant lalia_proto::sync_gate::RejectReason::Wire(crate::wire::WireError)
+  variant lalia_proto::sync_gate::RejectReason::WrongNetwork
+  variant lalia_proto::trust::Change::Dm { audience: crate::ids::AudienceId, record: Option<crate::ids::EntryHash>, replaced: Option<crate::ids::EntryHash>, availability_changed: bool, departure_changed: bool }
+  variant lalia_proto::trust::Change::Roster { effects: Vec<crate::roster::RosterEffect>, dropped: std::collections::BTreeSet<crate::ids::DeviceId>, added: std::collections::BTreeSet<crate::ids::DeviceId> }
+  variant lalia_proto::trust::Change::Superseded { winner: crate::ids::EntryHash }
+  variant lalia_proto::trust::Change::Unchanged
+  variant lalia_proto::trust::Charge::Exempt
+  variant lalia_proto::trust::Charge::Held
+  variant lalia_proto::trust::Control::Attestation
+  variant lalia_proto::trust::Control::Left(super::Left)
+  variant lalia_proto::trust::Control::Seal(crate::seal::HistorySealBody)
+  variant lalia_proto::trust::Control::Wrap(crate::sender_keys::KeyWrapBody)
+  variant lalia_proto::trust::Discovery::Offer
+  variant lalia_proto::trust::Discovery::Omit
+  variant lalia_proto::trust::Discovery::Partial
+  variant lalia_proto::trust::Eligibility::Admitted
+  variant lalia_proto::trust::Eligibility::Held(Hold)
+  variant lalia_proto::trust::Eligibility::NoAccess
+  variant lalia_proto::trust::Eligibility::Retained(Retain)
+  variant lalia_proto::trust::Eligibility::UnknownSigner
+  variant lalia_proto::trust::Event::Damage { audience: crate::ids::AudienceId, signer: crate::ids::DeviceId, person: Option<crate::ids::MemberId>, record: crate::ids::EntryHash }
+  variant lalia_proto::trust::Event::DmControl { audience: crate::ids::AudienceId, envelope: crate::wire::SignedEnvelope }
+  variant lalia_proto::trust::Event::Introduce { audience: crate::ids::AudienceId, body: DmBody, attestation: crate::wire::SignedEnvelope, source: Source }
+  variant lalia_proto::trust::Event::Roster(crate::wire::SignedEnvelope)
+  variant lalia_proto::trust::Hold::Seal
+  variant lalia_proto::trust::Retain::Blind
+  variant lalia_proto::trust::Retain::Key
+  variant lalia_proto::trust::Source::Local
+  variant lalia_proto::trust::Source::Peer(crate::ids::DeviceId)
+  variant lalia_proto::trust::SyncScope::Controls
+  variant lalia_proto::trust::SyncScope::Full
+  variant lalia_proto::trust::SyncScope::None
+  variant lalia_proto::trust::TrustError::DirectLeave
+  variant lalia_proto::trust::TrustError::EmptySeal
+  variant lalia_proto::trust::TrustError::InvalidBody
+  variant lalia_proto::trust::TrustError::InvalidSavedMembership
+  variant lalia_proto::trust::TrustError::InvalidSequence
+  variant lalia_proto::trust::TrustError::Permission
+  variant lalia_proto::trust::TrustError::Roster(crate::roster::RosterError)
+  variant lalia_proto::trust::TrustError::UnknownSigner
+  variant lalia_proto::trust::TrustError::Wire(crate::wire::WireError)
+  variant lalia_proto::trust::TrustError::WrongAudience
+  variant lalia_proto::trust::TrustError::WrongNetwork
+  variant lalia_proto::wire::WireError::BadSignature
+  variant lalia_proto::wire::WireError::Decode(String)
+  variant lalia_proto::wire::WireError::DomainMismatch
+  variant lalia_proto::wire::WireError::Encode(String)
+  variant lalia_proto::wire::WireError::InvalidPublicKey
+  variant lalia_proto::wire::WireError::RecordTooLarge(RecordTooLarge)
+impl Clone for lalia_proto::chat::AttachmentRef
+impl Clone for lalia_proto::chat::AuthorId
+impl Clone for lalia_proto::chat::BlindBlobRef
+impl Clone for lalia_proto::chat::ChatPayload
+impl Clone for lalia_proto::chat::LinkPreview
+impl Clone for lalia_proto::chat::MessageRef
+impl Clone for lalia_proto::chat::RawOrderKey
+impl Clone for lalia_proto::chat::ReactionState
+impl Clone for lalia_proto::chat::TimelineOrderKey
+impl Clone for lalia_proto::chat::UnknownPayload
+impl Clone for lalia_proto::dm::DmError
+impl Clone for lalia_proto::dm::DmRecoveryError
+impl Clone for lalia_proto::dm::EnrollmentError
+impl Clone for lalia_proto::ids::AudienceId
+impl Clone for lalia_proto::ids::BlobHash
+impl Clone for lalia_proto::ids::DeviceId
+impl Clone for lalia_proto::ids::EntryHash
+impl Clone for lalia_proto::ids::EventId
+impl Clone for lalia_proto::ids::KeyId
+impl Clone for lalia_proto::ids::MemberId
+impl Clone for lalia_proto::ids::NetworkId
+impl Clone for lalia_proto::ids::Nonce
+impl Clone for lalia_proto::ids::X25519Public
+impl Clone for lalia_proto::link::Attempt
+impl Clone for lalia_proto::link::Failure
+impl Clone for lalia_proto::link::Frame
+impl Clone for lalia_proto::link::FrameError
+impl Clone for lalia_proto::link::Handle
+impl Clone for lalia_proto::link::State
+impl Clone for lalia_proto::personal::ItemRef
+impl Clone for lalia_proto::personal::PersonalPayload
+impl Clone for lalia_proto::personal::Setting
+impl Clone for lalia_proto::personal::UnknownSetting
+impl Clone for lalia_proto::roster::AudienceKind
+impl Clone for lalia_proto::roster::AudienceRecord
+impl Clone for lalia_proto::roster::DeviceEnrollmentProof
+impl Clone for lalia_proto::roster::DeviceKind
+impl Clone for lalia_proto::roster::DeviceLifecycle
+impl Clone for lalia_proto::roster::DeviceProvenance
+impl Clone for lalia_proto::roster::DeviceRecord
+impl Clone for lalia_proto::roster::MemberRecord
+impl Clone for lalia_proto::roster::Role
+impl Clone for lalia_proto::roster::RosterActor
+impl Clone for lalia_proto::roster::RosterBody
+impl Clone for lalia_proto::roster::RosterEffect
+impl Clone for lalia_proto::roster::RosterError
+impl Clone for lalia_proto::roster::RosterEvent
+impl Clone for lalia_proto::roster::RosterIgnoreReason
+impl Clone for lalia_proto::roster::RosterState
+impl Clone for lalia_proto::roster::TypedRosterRequest
+impl Clone for lalia_proto::seal::HistorySealBody
+impl Clone for lalia_proto::sender_keys::CryptoError
+impl Clone for lalia_proto::sender_keys::KeyWrapBody
+impl Clone for lalia_proto::sender_keys::PersistedKeyBook
+impl Clone for lalia_proto::sender_keys::PersistedSenderKey
+impl Clone for lalia_proto::sender_keys::SenderKeyEffect
+impl Clone for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl Clone for lalia_proto::sender_keys::SenderKeyState
+impl Clone for lalia_proto::sender_keys::SymmetricKey
+impl Clone for lalia_proto::sender_keys::X25519Secret
+impl Clone for lalia_proto::sync::Ack
+impl Clone for lalia_proto::sync::Fingerprint
+impl Clone for lalia_proto::sync::Head
+impl Clone for lalia_proto::sync::Hour
+impl Clone for lalia_proto::sync::Key
+impl Clone for lalia_proto::sync::ListPage
+impl Clone for lalia_proto::sync::Message
+impl Clone for lalia_proto::sync::Network
+impl Clone for lalia_proto::sync::Open
+impl Clone for lalia_proto::sync::Outcome
+impl Clone for lalia_proto::sync::Range
+impl Clone for lalia_proto::sync::RecordBatch
+impl Clone for lalia_proto::sync::Session
+impl Clone for lalia_proto::sync::Set
+impl Clone for lalia_proto::sync::discovery::Recovery
+impl Clone for lalia_proto::sync::pair::Binding
+impl Clone for lalia_proto::sync::pair::Demand
+impl Clone for lalia_proto::sync::pair::Effect
+impl Clone for lalia_proto::sync::pair::Event
+impl Clone for lalia_proto::sync::pair::Reason
+impl Clone for lalia_proto::sync::pair::Stage
+impl Clone for lalia_proto::sync::pair::Start
+impl Clone for lalia_proto::sync::pair::State
+impl Clone for lalia_proto::sync_gate::EncryptedEntryBody
+impl Clone for lalia_proto::sync_gate::FeatureLabel
+impl Clone for lalia_proto::sync_gate::RejectReason
+impl Clone for lalia_proto::sync_gate::UnknownFeatureTag
+impl Clone for lalia_proto::trust::Change
+impl Clone for lalia_proto::trust::Charge
+impl Clone for lalia_proto::trust::Control
+impl Clone for lalia_proto::trust::Discovery
+impl Clone for lalia_proto::trust::DmBody
+impl Clone for lalia_proto::trust::Eligibility
+impl Clone for lalia_proto::trust::EntryFacts
+impl Clone for lalia_proto::trust::Event
+impl Clone for lalia_proto::trust::Hold
+impl Clone for lalia_proto::trust::Left
+impl Clone for lalia_proto::trust::Readers
+impl Clone for lalia_proto::trust::Retain
+impl Clone for lalia_proto::trust::Rights
+impl Clone for lalia_proto::trust::Source
+impl Clone for lalia_proto::trust::SyncScope
+impl Clone for lalia_proto::trust::Trust
+impl Clone for lalia_proto::trust::TrustError
+impl Clone for lalia_proto::trust::VerifiedControl
+impl Clone for lalia_proto::trust::VerifiedEntry
+impl Clone for lalia_proto::wire::EnvelopeFields
+impl Clone for lalia_proto::wire::RecordTooLarge
+impl Clone for lalia_proto::wire::SignedEnvelope
+impl Clone for lalia_proto::wire::WireError
+impl Copy for lalia_proto::chat::AuthorId
+impl Copy for lalia_proto::chat::MessageRef
+impl Copy for lalia_proto::chat::RawOrderKey
+impl Copy for lalia_proto::chat::ReactionState
+impl Copy for lalia_proto::chat::TimelineOrderKey
+impl Copy for lalia_proto::dm::EnrollmentError
+impl Copy for lalia_proto::ids::AudienceId
+impl Copy for lalia_proto::ids::BlobHash
+impl Copy for lalia_proto::ids::DeviceId
+impl Copy for lalia_proto::ids::EntryHash
+impl Copy for lalia_proto::ids::EventId
+impl Copy for lalia_proto::ids::KeyId
+impl Copy for lalia_proto::ids::MemberId
+impl Copy for lalia_proto::ids::NetworkId
+impl Copy for lalia_proto::ids::Nonce
+impl Copy for lalia_proto::ids::X25519Public
+impl Copy for lalia_proto::link::Failure
+impl Copy for lalia_proto::link::FrameError
+impl Copy for lalia_proto::link::Handle
+impl Copy for lalia_proto::link::State
+impl Copy for lalia_proto::roster::AudienceKind
+impl Copy for lalia_proto::roster::DeviceLifecycle
+impl Copy for lalia_proto::roster::Role
+impl Copy for lalia_proto::roster::RosterActor
+impl Copy for lalia_proto::sync::Ack
+impl Copy for lalia_proto::sync::Fingerprint
+impl Copy for lalia_proto::sync::Head
+impl Copy for lalia_proto::sync::Hour
+impl Copy for lalia_proto::sync::Key
+impl Copy for lalia_proto::sync::Open
+impl Copy for lalia_proto::sync::Outcome
+impl Copy for lalia_proto::sync::Range
+impl Copy for lalia_proto::sync::Session
+impl Copy for lalia_proto::sync::Set
+impl Copy for lalia_proto::sync::discovery::Recovery
+impl Copy for lalia_proto::sync::pair::Binding
+impl Copy for lalia_proto::sync::pair::Effect
+impl Copy for lalia_proto::sync::pair::Event
+impl Copy for lalia_proto::sync::pair::Reason
+impl Copy for lalia_proto::sync::pair::Stage
+impl Copy for lalia_proto::sync::pair::Start
+impl Copy for lalia_proto::sync::pair::State
+impl Copy for lalia_proto::sync_gate::FeatureLabel
+impl Copy for lalia_proto::sync_gate::UnknownFeatureTag
+impl Copy for lalia_proto::trust::Charge
+impl Copy for lalia_proto::trust::Discovery
+impl Copy for lalia_proto::trust::Eligibility
+impl Copy for lalia_proto::trust::EntryFacts
+impl Copy for lalia_proto::trust::Hold
+impl Copy for lalia_proto::trust::Retain
+impl Copy for lalia_proto::trust::Rights
+impl Copy for lalia_proto::trust::Source
+impl Copy for lalia_proto::trust::SyncScope
+impl Copy for lalia_proto::trust::VerifiedEntry
+impl Copy for lalia_proto::wire::RecordTooLarge
+impl Debug for lalia_proto::chat::AttachmentRef
+impl Debug for lalia_proto::chat::AuthorId
+impl Debug for lalia_proto::chat::BlindBlobRef
+impl Debug for lalia_proto::chat::ChatPayload
+impl Debug for lalia_proto::chat::LinkPreview
+impl Debug for lalia_proto::chat::MessageRef
+impl Debug for lalia_proto::chat::RawOrderKey
+impl Debug for lalia_proto::chat::ReactionState
+impl Debug for lalia_proto::chat::TimelineOrderKey
+impl Debug for lalia_proto::chat::UnknownPayload
+impl Debug for lalia_proto::dm::DmError
+impl Debug for lalia_proto::dm::DmRecoveryError
+impl Debug for lalia_proto::dm::EnrollmentError
+impl Debug for lalia_proto::dm::HmacSecretOutput
+impl Debug for lalia_proto::ids::AudienceId
+impl Debug for lalia_proto::ids::BlobHash
+impl Debug for lalia_proto::ids::DeviceId
+impl Debug for lalia_proto::ids::EntryHash
+impl Debug for lalia_proto::ids::EventId
+impl Debug for lalia_proto::ids::KeyId
+impl Debug for lalia_proto::ids::MemberId
+impl Debug for lalia_proto::ids::NetworkId
+impl Debug for lalia_proto::ids::Nonce
+impl Debug for lalia_proto::ids::X25519Public
+impl Debug for lalia_proto::link::Action
+impl Debug for lalia_proto::link::Attempt
+impl Debug for lalia_proto::link::Failure
+impl Debug for lalia_proto::link::Frame
+impl Debug for lalia_proto::link::FrameError
+impl Debug for lalia_proto::link::Handle
+impl Debug for lalia_proto::link::Keeper
+impl Debug for lalia_proto::link::Snapshot
+impl Debug for lalia_proto::link::State
+impl Debug for lalia_proto::personal::ItemRef
+impl Debug for lalia_proto::personal::PersonalPayload
+impl Debug for lalia_proto::personal::Setting
+impl Debug for lalia_proto::personal::UnknownSetting
+impl Debug for lalia_proto::roster::AudienceKind
+impl Debug for lalia_proto::roster::AudienceRecord
+impl Debug for lalia_proto::roster::DeviceEnrollmentProof
+impl Debug for lalia_proto::roster::DeviceKind
+impl Debug for lalia_proto::roster::DeviceLifecycle
+impl Debug for lalia_proto::roster::DeviceProvenance
+impl Debug for lalia_proto::roster::DeviceRecord
+impl Debug for lalia_proto::roster::MemberRecord
+impl Debug for lalia_proto::roster::Role
+impl Debug for lalia_proto::roster::RosterActor
+impl Debug for lalia_proto::roster::RosterBody
+impl Debug for lalia_proto::roster::RosterEffect
+impl Debug for lalia_proto::roster::RosterError
+impl Debug for lalia_proto::roster::RosterEvent
+impl Debug for lalia_proto::roster::RosterIgnoreReason
+impl Debug for lalia_proto::roster::RosterState
+impl Debug for lalia_proto::roster::TypedRosterRequest
+impl Debug for lalia_proto::seal::HistorySealBody
+impl Debug for lalia_proto::sender_keys::CryptoError
+impl Debug for lalia_proto::sender_keys::KeyWrapBody
+impl Debug for lalia_proto::sender_keys::PersistedKeyBook
+impl Debug for lalia_proto::sender_keys::PersistedSenderKey
+impl Debug for lalia_proto::sender_keys::SenderKeyEffect
+impl Debug for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl Debug for lalia_proto::sync::Ack
+impl Debug for lalia_proto::sync::Credit
+impl Debug for lalia_proto::sync::Fingerprint
+impl Debug for lalia_proto::sync::Head
+impl Debug for lalia_proto::sync::Hour
+impl Debug for lalia_proto::sync::Key
+impl Debug for lalia_proto::sync::ListPage
+impl Debug for lalia_proto::sync::Message
+impl Debug for lalia_proto::sync::Network
+impl Debug for lalia_proto::sync::Open
+impl Debug for lalia_proto::sync::Outcome
+impl Debug for lalia_proto::sync::Push
+impl Debug for lalia_proto::sync::Range
+impl Debug for lalia_proto::sync::Receive
+impl Debug for lalia_proto::sync::RecordBatch
+impl Debug for lalia_proto::sync::Session
+impl Debug for lalia_proto::sync::Set
+impl Debug for lalia_proto::sync::discovery::AnswerFrame
+impl Debug for lalia_proto::sync::discovery::Lists
+impl Debug for lalia_proto::sync::discovery::Recovery
+impl Debug for lalia_proto::sync::discovery::Reply
+impl Debug for lalia_proto::sync::pair::Binding
+impl Debug for lalia_proto::sync::pair::Demand
+impl Debug for lalia_proto::sync::pair::Effect
+impl Debug for lalia_proto::sync::pair::Event
+impl Debug for lalia_proto::sync::pair::Pair
+impl Debug for lalia_proto::sync::pair::Reason
+impl Debug for lalia_proto::sync::pair::Stage
+impl Debug for lalia_proto::sync::pair::Start
+impl Debug for lalia_proto::sync::pair::State
+impl Debug for lalia_proto::sync::walk::Completion
+impl Debug for lalia_proto::sync::walk::Effect
+impl Debug for lalia_proto::sync::walk::Event
+impl Debug for lalia_proto::sync::walk::Walk
+impl Debug for lalia_proto::sync_gate::EncryptedEntryBody
+impl Debug for lalia_proto::sync_gate::FeatureLabel
+impl Debug for lalia_proto::sync_gate::RejectReason
+impl Debug for lalia_proto::sync_gate::UnknownFeatureTag
+impl Debug for lalia_proto::trust::Change
+impl Debug for lalia_proto::trust::Charge
+impl Debug for lalia_proto::trust::Control
+impl Debug for lalia_proto::trust::Discovery
+impl Debug for lalia_proto::trust::DmBody
+impl Debug for lalia_proto::trust::Eligibility
+impl Debug for lalia_proto::trust::EntryFacts
+impl Debug for lalia_proto::trust::Event
+impl Debug for lalia_proto::trust::Hold
+impl Debug for lalia_proto::trust::Left
+impl Debug for lalia_proto::trust::Readers
+impl Debug for lalia_proto::trust::Retain
+impl Debug for lalia_proto::trust::Rights
+impl Debug for lalia_proto::trust::Source
+impl Debug for lalia_proto::trust::SyncScope
+impl Debug for lalia_proto::trust::Trust
+impl Debug for lalia_proto::trust::TrustError
+impl Debug for lalia_proto::trust::VerifiedControl
+impl Debug for lalia_proto::trust::VerifiedEntry
+impl Debug for lalia_proto::wire::EnvelopeFields
+impl Debug for lalia_proto::wire::RecordTooLarge
+impl Debug for lalia_proto::wire::Signatures
+impl Debug for lalia_proto::wire::SignedEnvelope
+impl Debug for lalia_proto::wire::WireError
+impl Decode<'a, C> for lalia_proto::wire::SignedEnvelope
+impl Decode<'b, C> for lalia_proto::chat::ChatPayload
+impl Decode<'b, C> for lalia_proto::personal::Setting
+impl Decode<'b, C> for lalia_proto::roster::AudienceKind
+impl Decode<'b, C> for lalia_proto::roster::DeviceKind
+impl Decode<'b, C> for lalia_proto::roster::DeviceProvenance
+impl Decode<'b, C> for lalia_proto::roster::Role
+impl Decode<'b, C> for lalia_proto::sync_gate::FeatureLabel
+impl Decode<'bytes, Ctx> for lalia_proto::chat::AttachmentRef
+impl Decode<'bytes, Ctx> for lalia_proto::chat::AuthorId
+impl Decode<'bytes, Ctx> for lalia_proto::chat::BlindBlobRef
+impl Decode<'bytes, Ctx> for lalia_proto::chat::LinkPreview
+impl Decode<'bytes, Ctx> for lalia_proto::chat::MessageRef
+impl Decode<'bytes, Ctx> for lalia_proto::chat::RawOrderKey
+impl Decode<'bytes, Ctx> for lalia_proto::chat::ReactionState
+impl Decode<'bytes, Ctx> for lalia_proto::chat::TimelineOrderKey
+impl Decode<'bytes, Ctx> for lalia_proto::ids::AudienceId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::BlobHash
+impl Decode<'bytes, Ctx> for lalia_proto::ids::DeviceId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::EntryHash
+impl Decode<'bytes, Ctx> for lalia_proto::ids::EventId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::KeyId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::MemberId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::NetworkId
+impl Decode<'bytes, Ctx> for lalia_proto::ids::Nonce
+impl Decode<'bytes, Ctx> for lalia_proto::ids::X25519Public
+impl Decode<'bytes, Ctx> for lalia_proto::personal::ItemRef
+impl Decode<'bytes, Ctx> for lalia_proto::personal::PersonalPayload
+impl Decode<'bytes, Ctx> for lalia_proto::roster::AudienceRecord
+impl Decode<'bytes, Ctx> for lalia_proto::roster::DeviceEnrollmentProof
+impl Decode<'bytes, Ctx> for lalia_proto::roster::DeviceRecord
+impl Decode<'bytes, Ctx> for lalia_proto::roster::MemberRecord
+impl Decode<'bytes, Ctx> for lalia_proto::roster::RosterBody
+impl Decode<'bytes, Ctx> for lalia_proto::seal::HistorySealBody
+impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::KeyWrapBody
+impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::PersistedKeyBook
+impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::PersistedSenderKey
+impl Decode<'bytes, Ctx> for lalia_proto::sync::Session
+impl Decode<'bytes, Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
+impl Decode<'bytes, Ctx> for lalia_proto::trust::Left
+impl Decode<'bytes, Ctx> for lalia_proto::wire::EnvelopeFields
+impl Decode<'bytes, Ctx> for lalia_proto::wire::RecordTooLarge
+impl Default for lalia_proto::sync::RecordBatch
+impl Default for lalia_proto::sync::discovery::Lists
+impl Default for lalia_proto::trust::EntryFacts
+impl Default for lalia_proto::trust::Readers
+impl Default for lalia_proto::trust::Rights
+impl Default for lalia_proto::trust::SyncScope
+impl Default for lalia_proto::wire::Signatures
+impl Deref for lalia_proto::wire::SignedEnvelope
+impl Display for lalia_proto::dm::DmError
+impl Display for lalia_proto::dm::DmRecoveryError
+impl Display for lalia_proto::link::FrameError
+impl Display for lalia_proto::wire::RecordTooLarge
+impl Display for lalia_proto::wire::WireError
+impl Drop for lalia_proto::sender_keys::SymmetricKey
+impl Drop for lalia_proto::sender_keys::X25519Secret
+impl Encode<C> for lalia_proto::chat::ChatPayload
+impl Encode<C> for lalia_proto::personal::Setting
+impl Encode<C> for lalia_proto::roster::AudienceKind
+impl Encode<C> for lalia_proto::roster::DeviceKind
+impl Encode<C> for lalia_proto::roster::DeviceProvenance
+impl Encode<C> for lalia_proto::roster::Role
+impl Encode<C> for lalia_proto::sync_gate::FeatureLabel
+impl Encode<C> for lalia_proto::wire::SignedEnvelope
+impl Encode<Ctx> for lalia_proto::chat::AttachmentRef
+impl Encode<Ctx> for lalia_proto::chat::AuthorId
+impl Encode<Ctx> for lalia_proto::chat::BlindBlobRef
+impl Encode<Ctx> for lalia_proto::chat::LinkPreview
+impl Encode<Ctx> for lalia_proto::chat::MessageRef
+impl Encode<Ctx> for lalia_proto::chat::RawOrderKey
+impl Encode<Ctx> for lalia_proto::chat::ReactionState
+impl Encode<Ctx> for lalia_proto::chat::TimelineOrderKey
+impl Encode<Ctx> for lalia_proto::ids::AudienceId
+impl Encode<Ctx> for lalia_proto::ids::BlobHash
+impl Encode<Ctx> for lalia_proto::ids::DeviceId
+impl Encode<Ctx> for lalia_proto::ids::EntryHash
+impl Encode<Ctx> for lalia_proto::ids::EventId
+impl Encode<Ctx> for lalia_proto::ids::KeyId
+impl Encode<Ctx> for lalia_proto::ids::MemberId
+impl Encode<Ctx> for lalia_proto::ids::NetworkId
+impl Encode<Ctx> for lalia_proto::ids::Nonce
+impl Encode<Ctx> for lalia_proto::ids::X25519Public
+impl Encode<Ctx> for lalia_proto::personal::ItemRef
+impl Encode<Ctx> for lalia_proto::personal::PersonalPayload
+impl Encode<Ctx> for lalia_proto::roster::AudienceRecord
+impl Encode<Ctx> for lalia_proto::roster::DeviceEnrollmentProof
+impl Encode<Ctx> for lalia_proto::roster::DeviceRecord
+impl Encode<Ctx> for lalia_proto::roster::MemberRecord
+impl Encode<Ctx> for lalia_proto::roster::RosterBody
+impl Encode<Ctx> for lalia_proto::seal::HistorySealBody
+impl Encode<Ctx> for lalia_proto::sender_keys::KeyWrapBody
+impl Encode<Ctx> for lalia_proto::sender_keys::PersistedKeyBook
+impl Encode<Ctx> for lalia_proto::sender_keys::PersistedSenderKey
+impl Encode<Ctx> for lalia_proto::sync::Session
+impl Encode<Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
+impl Encode<Ctx> for lalia_proto::trust::Left
+impl Encode<Ctx> for lalia_proto::wire::EnvelopeFields
+impl Encode<Ctx> for lalia_proto::wire::RecordTooLarge
+impl Eq for lalia_proto::chat::AttachmentRef
+impl Eq for lalia_proto::chat::AuthorId
+impl Eq for lalia_proto::chat::BlindBlobRef
+impl Eq for lalia_proto::chat::ChatPayload
+impl Eq for lalia_proto::chat::LinkPreview
+impl Eq for lalia_proto::chat::MessageRef
+impl Eq for lalia_proto::chat::RawOrderKey
+impl Eq for lalia_proto::chat::ReactionState
+impl Eq for lalia_proto::chat::TimelineOrderKey
+impl Eq for lalia_proto::chat::UnknownPayload
+impl Eq for lalia_proto::dm::DmError
+impl Eq for lalia_proto::dm::DmRecoveryError
+impl Eq for lalia_proto::dm::EnrollmentError
+impl Eq for lalia_proto::ids::AudienceId
+impl Eq for lalia_proto::ids::BlobHash
+impl Eq for lalia_proto::ids::DeviceId
+impl Eq for lalia_proto::ids::EntryHash
+impl Eq for lalia_proto::ids::EventId
+impl Eq for lalia_proto::ids::KeyId
+impl Eq for lalia_proto::ids::MemberId
+impl Eq for lalia_proto::ids::NetworkId
+impl Eq for lalia_proto::ids::Nonce
+impl Eq for lalia_proto::ids::X25519Public
+impl Eq for lalia_proto::link::Attempt
+impl Eq for lalia_proto::link::Failure
+impl Eq for lalia_proto::link::Frame
+impl Eq for lalia_proto::link::FrameError
+impl Eq for lalia_proto::link::Handle
+impl Eq for lalia_proto::link::State
+impl Eq for lalia_proto::personal::ItemRef
+impl Eq for lalia_proto::personal::PersonalPayload
+impl Eq for lalia_proto::personal::Setting
+impl Eq for lalia_proto::personal::UnknownSetting
+impl Eq for lalia_proto::roster::AudienceKind
+impl Eq for lalia_proto::roster::AudienceRecord
+impl Eq for lalia_proto::roster::DeviceEnrollmentProof
+impl Eq for lalia_proto::roster::DeviceKind
+impl Eq for lalia_proto::roster::DeviceLifecycle
+impl Eq for lalia_proto::roster::DeviceProvenance
+impl Eq for lalia_proto::roster::DeviceRecord
+impl Eq for lalia_proto::roster::MemberRecord
+impl Eq for lalia_proto::roster::Role
+impl Eq for lalia_proto::roster::RosterActor
+impl Eq for lalia_proto::roster::RosterBody
+impl Eq for lalia_proto::roster::RosterEffect
+impl Eq for lalia_proto::roster::RosterError
+impl Eq for lalia_proto::roster::RosterEvent
+impl Eq for lalia_proto::roster::RosterIgnoreReason
+impl Eq for lalia_proto::roster::RosterState
+impl Eq for lalia_proto::roster::TypedRosterRequest
+impl Eq for lalia_proto::seal::HistorySealBody
+impl Eq for lalia_proto::sender_keys::CryptoError
+impl Eq for lalia_proto::sender_keys::KeyWrapBody
+impl Eq for lalia_proto::sender_keys::PersistedKeyBook
+impl Eq for lalia_proto::sender_keys::PersistedSenderKey
+impl Eq for lalia_proto::sender_keys::SenderKeyEffect
+impl Eq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl Eq for lalia_proto::sync::Ack
+impl Eq for lalia_proto::sync::Credit
+impl Eq for lalia_proto::sync::Fingerprint
+impl Eq for lalia_proto::sync::Head
+impl Eq for lalia_proto::sync::Hour
+impl Eq for lalia_proto::sync::Key
+impl Eq for lalia_proto::sync::ListPage
+impl Eq for lalia_proto::sync::Message
+impl Eq for lalia_proto::sync::Network
+impl Eq for lalia_proto::sync::Open
+impl Eq for lalia_proto::sync::Outcome
+impl Eq for lalia_proto::sync::Range
+impl Eq for lalia_proto::sync::RecordBatch
+impl Eq for lalia_proto::sync::Session
+impl Eq for lalia_proto::sync::Set
+impl Eq for lalia_proto::sync::discovery::Recovery
+impl Eq for lalia_proto::sync::discovery::Reply
+impl Eq for lalia_proto::sync::pair::Binding
+impl Eq for lalia_proto::sync::pair::Demand
+impl Eq for lalia_proto::sync::pair::Effect
+impl Eq for lalia_proto::sync::pair::Event
+impl Eq for lalia_proto::sync::pair::Reason
+impl Eq for lalia_proto::sync::pair::Stage
+impl Eq for lalia_proto::sync::pair::Start
+impl Eq for lalia_proto::sync::pair::State
+impl Eq for lalia_proto::sync_gate::EncryptedEntryBody
+impl Eq for lalia_proto::sync_gate::FeatureLabel
+impl Eq for lalia_proto::sync_gate::RejectReason
+impl Eq for lalia_proto::sync_gate::UnknownFeatureTag
+impl Eq for lalia_proto::trust::Change
+impl Eq for lalia_proto::trust::Charge
+impl Eq for lalia_proto::trust::Control
+impl Eq for lalia_proto::trust::Discovery
+impl Eq for lalia_proto::trust::DmBody
+impl Eq for lalia_proto::trust::Eligibility
+impl Eq for lalia_proto::trust::EntryFacts
+impl Eq for lalia_proto::trust::Event
+impl Eq for lalia_proto::trust::Hold
+impl Eq for lalia_proto::trust::Left
+impl Eq for lalia_proto::trust::Readers
+impl Eq for lalia_proto::trust::Retain
+impl Eq for lalia_proto::trust::Rights
+impl Eq for lalia_proto::trust::Source
+impl Eq for lalia_proto::trust::SyncScope
+impl Eq for lalia_proto::trust::Trust
+impl Eq for lalia_proto::trust::TrustError
+impl Eq for lalia_proto::trust::VerifiedControl
+impl Eq for lalia_proto::trust::VerifiedEntry
+impl Eq for lalia_proto::wire::EnvelopeFields
+impl Eq for lalia_proto::wire::RecordTooLarge
+impl Eq for lalia_proto::wire::Signatures
+impl Eq for lalia_proto::wire::SignedEnvelope
+impl Eq for lalia_proto::wire::WireError
+impl Error for lalia_proto::dm::DmError
+impl Error for lalia_proto::link::FrameError
+impl Error for lalia_proto::wire::WireError
+impl From<Error<Infallible>> for lalia_proto::link::FrameError
+impl From<Error> for lalia_proto::link::FrameError
+impl From<WireError> for lalia_proto::roster::RosterError
+impl From<WireError> for lalia_proto::sender_keys::CryptoError
+impl From<WireError> for lalia_proto::trust::TrustError
+impl From<WireError> for lalia_proto::wire::WireError
+impl From<[u8; 12]> for lalia_proto::ids::Nonce
+impl From<[u8; 16]> for lalia_proto::ids::EventId
+impl From<[u8; 16]> for lalia_proto::ids::KeyId
+impl From<[u8; 32]> for lalia_proto::ids::AudienceId
+impl From<[u8; 32]> for lalia_proto::ids::BlobHash
+impl From<[u8; 32]> for lalia_proto::ids::DeviceId
+impl From<[u8; 32]> for lalia_proto::ids::EntryHash
+impl From<[u8; 32]> for lalia_proto::ids::MemberId
+impl From<[u8; 32]> for lalia_proto::ids::NetworkId
+impl From<[u8; 32]> for lalia_proto::ids::X25519Public
+impl Hash for lalia_proto::chat::AuthorId
+impl Hash for lalia_proto::chat::MessageRef
+impl Hash for lalia_proto::chat::RawOrderKey
+impl Hash for lalia_proto::chat::TimelineOrderKey
+impl Hash for lalia_proto::ids::AudienceId
+impl Hash for lalia_proto::ids::BlobHash
+impl Hash for lalia_proto::ids::DeviceId
+impl Hash for lalia_proto::ids::EntryHash
+impl Hash for lalia_proto::ids::EventId
+impl Hash for lalia_proto::ids::KeyId
+impl Hash for lalia_proto::ids::MemberId
+impl Hash for lalia_proto::ids::NetworkId
+impl Hash for lalia_proto::ids::Nonce
+impl Hash for lalia_proto::ids::X25519Public
+impl Hash for lalia_proto::sync_gate::FeatureLabel
+impl Hash for lalia_proto::sync_gate::UnknownFeatureTag
+impl Ord for lalia_proto::chat::AuthorId
+impl Ord for lalia_proto::chat::MessageRef
+impl Ord for lalia_proto::chat::RawOrderKey
+impl Ord for lalia_proto::chat::TimelineOrderKey
+impl Ord for lalia_proto::ids::AudienceId
+impl Ord for lalia_proto::ids::BlobHash
+impl Ord for lalia_proto::ids::DeviceId
+impl Ord for lalia_proto::ids::EntryHash
+impl Ord for lalia_proto::ids::EventId
+impl Ord for lalia_proto::ids::KeyId
+impl Ord for lalia_proto::ids::MemberId
+impl Ord for lalia_proto::ids::NetworkId
+impl Ord for lalia_proto::ids::Nonce
+impl Ord for lalia_proto::ids::X25519Public
+impl Ord for lalia_proto::link::Handle
+impl Ord for lalia_proto::roster::AudienceKind
+impl Ord for lalia_proto::roster::Role
+impl Ord for lalia_proto::sync::Hour
+impl Ord for lalia_proto::sync::Key
+impl Ord for lalia_proto::sync::Session
+impl Ord for lalia_proto::sync::Set
+impl Ord for lalia_proto::sync_gate::FeatureLabel
+impl Ord for lalia_proto::sync_gate::UnknownFeatureTag
+impl Ord for lalia_proto::trust::SyncScope
+impl PartialEq for lalia_proto::chat::AttachmentRef
+impl PartialEq for lalia_proto::chat::AuthorId
+impl PartialEq for lalia_proto::chat::BlindBlobRef
+impl PartialEq for lalia_proto::chat::ChatPayload
+impl PartialEq for lalia_proto::chat::LinkPreview
+impl PartialEq for lalia_proto::chat::MessageRef
+impl PartialEq for lalia_proto::chat::RawOrderKey
+impl PartialEq for lalia_proto::chat::ReactionState
+impl PartialEq for lalia_proto::chat::TimelineOrderKey
+impl PartialEq for lalia_proto::chat::UnknownPayload
+impl PartialEq for lalia_proto::dm::DmError
+impl PartialEq for lalia_proto::dm::DmRecoveryError
+impl PartialEq for lalia_proto::dm::EnrollmentError
+impl PartialEq for lalia_proto::ids::AudienceId
+impl PartialEq for lalia_proto::ids::BlobHash
+impl PartialEq for lalia_proto::ids::DeviceId
+impl PartialEq for lalia_proto::ids::EntryHash
+impl PartialEq for lalia_proto::ids::EventId
+impl PartialEq for lalia_proto::ids::KeyId
+impl PartialEq for lalia_proto::ids::MemberId
+impl PartialEq for lalia_proto::ids::NetworkId
+impl PartialEq for lalia_proto::ids::Nonce
+impl PartialEq for lalia_proto::ids::X25519Public
+impl PartialEq for lalia_proto::link::Attempt
+impl PartialEq for lalia_proto::link::Failure
+impl PartialEq for lalia_proto::link::Frame
+impl PartialEq for lalia_proto::link::FrameError
+impl PartialEq for lalia_proto::link::Handle
+impl PartialEq for lalia_proto::link::State
+impl PartialEq for lalia_proto::personal::ItemRef
+impl PartialEq for lalia_proto::personal::PersonalPayload
+impl PartialEq for lalia_proto::personal::Setting
+impl PartialEq for lalia_proto::personal::UnknownSetting
+impl PartialEq for lalia_proto::roster::AudienceKind
+impl PartialEq for lalia_proto::roster::AudienceRecord
+impl PartialEq for lalia_proto::roster::DeviceEnrollmentProof
+impl PartialEq for lalia_proto::roster::DeviceKind
+impl PartialEq for lalia_proto::roster::DeviceLifecycle
+impl PartialEq for lalia_proto::roster::DeviceProvenance
+impl PartialEq for lalia_proto::roster::DeviceRecord
+impl PartialEq for lalia_proto::roster::MemberRecord
+impl PartialEq for lalia_proto::roster::Role
+impl PartialEq for lalia_proto::roster::RosterActor
+impl PartialEq for lalia_proto::roster::RosterBody
+impl PartialEq for lalia_proto::roster::RosterEffect
+impl PartialEq for lalia_proto::roster::RosterError
+impl PartialEq for lalia_proto::roster::RosterEvent
+impl PartialEq for lalia_proto::roster::RosterIgnoreReason
+impl PartialEq for lalia_proto::roster::RosterState
+impl PartialEq for lalia_proto::roster::TypedRosterRequest
+impl PartialEq for lalia_proto::seal::HistorySealBody
+impl PartialEq for lalia_proto::sender_keys::CryptoError
+impl PartialEq for lalia_proto::sender_keys::KeyWrapBody
+impl PartialEq for lalia_proto::sender_keys::PersistedKeyBook
+impl PartialEq for lalia_proto::sender_keys::PersistedSenderKey
+impl PartialEq for lalia_proto::sender_keys::SenderKeyEffect
+impl PartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl PartialEq for lalia_proto::sync::Ack
+impl PartialEq for lalia_proto::sync::Credit
+impl PartialEq for lalia_proto::sync::Fingerprint
+impl PartialEq for lalia_proto::sync::Head
+impl PartialEq for lalia_proto::sync::Hour
+impl PartialEq for lalia_proto::sync::Key
+impl PartialEq for lalia_proto::sync::ListPage
+impl PartialEq for lalia_proto::sync::Message
+impl PartialEq for lalia_proto::sync::Network
+impl PartialEq for lalia_proto::sync::Open
+impl PartialEq for lalia_proto::sync::Outcome
+impl PartialEq for lalia_proto::sync::Range
+impl PartialEq for lalia_proto::sync::RecordBatch
+impl PartialEq for lalia_proto::sync::Session
+impl PartialEq for lalia_proto::sync::Set
+impl PartialEq for lalia_proto::sync::discovery::Recovery
+impl PartialEq for lalia_proto::sync::discovery::Reply
+impl PartialEq for lalia_proto::sync::pair::Binding
+impl PartialEq for lalia_proto::sync::pair::Demand
+impl PartialEq for lalia_proto::sync::pair::Effect
+impl PartialEq for lalia_proto::sync::pair::Event
+impl PartialEq for lalia_proto::sync::pair::Reason
+impl PartialEq for lalia_proto::sync::pair::Stage
+impl PartialEq for lalia_proto::sync::pair::Start
+impl PartialEq for lalia_proto::sync::pair::State
+impl PartialEq for lalia_proto::sync_gate::EncryptedEntryBody
+impl PartialEq for lalia_proto::sync_gate::FeatureLabel
+impl PartialEq for lalia_proto::sync_gate::RejectReason
+impl PartialEq for lalia_proto::sync_gate::UnknownFeatureTag
+impl PartialEq for lalia_proto::trust::Change
+impl PartialEq for lalia_proto::trust::Charge
+impl PartialEq for lalia_proto::trust::Control
+impl PartialEq for lalia_proto::trust::Discovery
+impl PartialEq for lalia_proto::trust::DmBody
+impl PartialEq for lalia_proto::trust::Eligibility
+impl PartialEq for lalia_proto::trust::EntryFacts
+impl PartialEq for lalia_proto::trust::Event
+impl PartialEq for lalia_proto::trust::Hold
+impl PartialEq for lalia_proto::trust::Left
+impl PartialEq for lalia_proto::trust::Readers
+impl PartialEq for lalia_proto::trust::Retain
+impl PartialEq for lalia_proto::trust::Rights
+impl PartialEq for lalia_proto::trust::Source
+impl PartialEq for lalia_proto::trust::SyncScope
+impl PartialEq for lalia_proto::trust::Trust
+impl PartialEq for lalia_proto::trust::TrustError
+impl PartialEq for lalia_proto::trust::VerifiedControl
+impl PartialEq for lalia_proto::trust::VerifiedEntry
+impl PartialEq for lalia_proto::wire::EnvelopeFields
+impl PartialEq for lalia_proto::wire::RecordTooLarge
+impl PartialEq for lalia_proto::wire::Signatures
+impl PartialEq for lalia_proto::wire::SignedEnvelope
+impl PartialEq for lalia_proto::wire::WireError
+impl PartialOrd for lalia_proto::chat::AuthorId
+impl PartialOrd for lalia_proto::chat::MessageRef
+impl PartialOrd for lalia_proto::chat::RawOrderKey
+impl PartialOrd for lalia_proto::chat::TimelineOrderKey
+impl PartialOrd for lalia_proto::ids::AudienceId
+impl PartialOrd for lalia_proto::ids::BlobHash
+impl PartialOrd for lalia_proto::ids::DeviceId
+impl PartialOrd for lalia_proto::ids::EntryHash
+impl PartialOrd for lalia_proto::ids::EventId
+impl PartialOrd for lalia_proto::ids::KeyId
+impl PartialOrd for lalia_proto::ids::MemberId
+impl PartialOrd for lalia_proto::ids::NetworkId
+impl PartialOrd for lalia_proto::ids::Nonce
+impl PartialOrd for lalia_proto::ids::X25519Public
+impl PartialOrd for lalia_proto::link::Handle
+impl PartialOrd for lalia_proto::roster::AudienceKind
+impl PartialOrd for lalia_proto::roster::Role
+impl PartialOrd for lalia_proto::sync::Hour
+impl PartialOrd for lalia_proto::sync::Key
+impl PartialOrd for lalia_proto::sync::Session
+impl PartialOrd for lalia_proto::sync::Set
+impl PartialOrd for lalia_proto::sync_gate::FeatureLabel
+impl PartialOrd for lalia_proto::sync_gate::UnknownFeatureTag
+impl PartialOrd for lalia_proto::trust::SyncScope
+impl StructuralPartialEq for lalia_proto::chat::AttachmentRef
+impl StructuralPartialEq for lalia_proto::chat::AuthorId
+impl StructuralPartialEq for lalia_proto::chat::BlindBlobRef
+impl StructuralPartialEq for lalia_proto::chat::ChatPayload
+impl StructuralPartialEq for lalia_proto::chat::LinkPreview
+impl StructuralPartialEq for lalia_proto::chat::MessageRef
+impl StructuralPartialEq for lalia_proto::chat::RawOrderKey
+impl StructuralPartialEq for lalia_proto::chat::ReactionState
+impl StructuralPartialEq for lalia_proto::chat::TimelineOrderKey
+impl StructuralPartialEq for lalia_proto::chat::UnknownPayload
+impl StructuralPartialEq for lalia_proto::dm::DmError
+impl StructuralPartialEq for lalia_proto::dm::DmRecoveryError
+impl StructuralPartialEq for lalia_proto::dm::EnrollmentError
+impl StructuralPartialEq for lalia_proto::ids::AudienceId
+impl StructuralPartialEq for lalia_proto::ids::BlobHash
+impl StructuralPartialEq for lalia_proto::ids::DeviceId
+impl StructuralPartialEq for lalia_proto::ids::EntryHash
+impl StructuralPartialEq for lalia_proto::ids::EventId
+impl StructuralPartialEq for lalia_proto::ids::KeyId
+impl StructuralPartialEq for lalia_proto::ids::MemberId
+impl StructuralPartialEq for lalia_proto::ids::NetworkId
+impl StructuralPartialEq for lalia_proto::ids::Nonce
+impl StructuralPartialEq for lalia_proto::ids::X25519Public
+impl StructuralPartialEq for lalia_proto::link::Attempt
+impl StructuralPartialEq for lalia_proto::link::Failure
+impl StructuralPartialEq for lalia_proto::link::Frame
+impl StructuralPartialEq for lalia_proto::link::FrameError
+impl StructuralPartialEq for lalia_proto::link::Handle
+impl StructuralPartialEq for lalia_proto::link::State
+impl StructuralPartialEq for lalia_proto::personal::ItemRef
+impl StructuralPartialEq for lalia_proto::personal::PersonalPayload
+impl StructuralPartialEq for lalia_proto::personal::Setting
+impl StructuralPartialEq for lalia_proto::personal::UnknownSetting
+impl StructuralPartialEq for lalia_proto::roster::AudienceKind
+impl StructuralPartialEq for lalia_proto::roster::AudienceRecord
+impl StructuralPartialEq for lalia_proto::roster::DeviceEnrollmentProof
+impl StructuralPartialEq for lalia_proto::roster::DeviceKind
+impl StructuralPartialEq for lalia_proto::roster::DeviceLifecycle
+impl StructuralPartialEq for lalia_proto::roster::DeviceProvenance
+impl StructuralPartialEq for lalia_proto::roster::DeviceRecord
+impl StructuralPartialEq for lalia_proto::roster::MemberRecord
+impl StructuralPartialEq for lalia_proto::roster::Role
+impl StructuralPartialEq for lalia_proto::roster::RosterActor
+impl StructuralPartialEq for lalia_proto::roster::RosterBody
+impl StructuralPartialEq for lalia_proto::roster::RosterEffect
+impl StructuralPartialEq for lalia_proto::roster::RosterError
+impl StructuralPartialEq for lalia_proto::roster::RosterEvent
+impl StructuralPartialEq for lalia_proto::roster::RosterIgnoreReason
+impl StructuralPartialEq for lalia_proto::roster::RosterState
+impl StructuralPartialEq for lalia_proto::roster::TypedRosterRequest
+impl StructuralPartialEq for lalia_proto::seal::HistorySealBody
+impl StructuralPartialEq for lalia_proto::sender_keys::CryptoError
+impl StructuralPartialEq for lalia_proto::sender_keys::KeyWrapBody
+impl StructuralPartialEq for lalia_proto::sender_keys::PersistedKeyBook
+impl StructuralPartialEq for lalia_proto::sender_keys::PersistedSenderKey
+impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyEffect
+impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl StructuralPartialEq for lalia_proto::sync::Ack
+impl StructuralPartialEq for lalia_proto::sync::Credit
+impl StructuralPartialEq for lalia_proto::sync::Fingerprint
+impl StructuralPartialEq for lalia_proto::sync::Head
+impl StructuralPartialEq for lalia_proto::sync::Hour
+impl StructuralPartialEq for lalia_proto::sync::Key
+impl StructuralPartialEq for lalia_proto::sync::ListPage
+impl StructuralPartialEq for lalia_proto::sync::Message
+impl StructuralPartialEq for lalia_proto::sync::Network
+impl StructuralPartialEq for lalia_proto::sync::Open
+impl StructuralPartialEq for lalia_proto::sync::Outcome
+impl StructuralPartialEq for lalia_proto::sync::Range
+impl StructuralPartialEq for lalia_proto::sync::RecordBatch
+impl StructuralPartialEq for lalia_proto::sync::Session
+impl StructuralPartialEq for lalia_proto::sync::Set
+impl StructuralPartialEq for lalia_proto::sync::discovery::Recovery
+impl StructuralPartialEq for lalia_proto::sync::discovery::Reply
+impl StructuralPartialEq for lalia_proto::sync::pair::Binding
+impl StructuralPartialEq for lalia_proto::sync::pair::Demand
+impl StructuralPartialEq for lalia_proto::sync::pair::Effect
+impl StructuralPartialEq for lalia_proto::sync::pair::Event
+impl StructuralPartialEq for lalia_proto::sync::pair::Reason
+impl StructuralPartialEq for lalia_proto::sync::pair::Stage
+impl StructuralPartialEq for lalia_proto::sync::pair::Start
+impl StructuralPartialEq for lalia_proto::sync::pair::State
+impl StructuralPartialEq for lalia_proto::sync_gate::EncryptedEntryBody
+impl StructuralPartialEq for lalia_proto::sync_gate::FeatureLabel
+impl StructuralPartialEq for lalia_proto::sync_gate::RejectReason
+impl StructuralPartialEq for lalia_proto::sync_gate::UnknownFeatureTag
+impl StructuralPartialEq for lalia_proto::trust::Change
+impl StructuralPartialEq for lalia_proto::trust::Charge
+impl StructuralPartialEq for lalia_proto::trust::Control
+impl StructuralPartialEq for lalia_proto::trust::Discovery
+impl StructuralPartialEq for lalia_proto::trust::DmBody
+impl StructuralPartialEq for lalia_proto::trust::Eligibility
+impl StructuralPartialEq for lalia_proto::trust::EntryFacts
+impl StructuralPartialEq for lalia_proto::trust::Event
+impl StructuralPartialEq for lalia_proto::trust::Hold
+impl StructuralPartialEq for lalia_proto::trust::Left
+impl StructuralPartialEq for lalia_proto::trust::Readers
+impl StructuralPartialEq for lalia_proto::trust::Retain
+impl StructuralPartialEq for lalia_proto::trust::Rights
+impl StructuralPartialEq for lalia_proto::trust::Source
+impl StructuralPartialEq for lalia_proto::trust::SyncScope
+impl StructuralPartialEq for lalia_proto::trust::Trust
+impl StructuralPartialEq for lalia_proto::trust::TrustError
+impl StructuralPartialEq for lalia_proto::trust::VerifiedControl
+impl StructuralPartialEq for lalia_proto::trust::VerifiedEntry
+impl StructuralPartialEq for lalia_proto::wire::EnvelopeFields
+impl StructuralPartialEq for lalia_proto::wire::RecordTooLarge
+impl StructuralPartialEq for lalia_proto::wire::SignedEnvelope
+impl StructuralPartialEq for lalia_proto::wire::WireError
+impl Zeroize for lalia_proto::sender_keys::SymmetricKey
+impl Zeroize for lalia_proto::sender_keys::X25519Secret
+pub const lalia_proto::chat::MAX_ORDER_TIMESTAMP_MS: i64
+pub const lalia_proto::dm::DEFAULT_FIDO2_RP_ID: &str
+pub const lalia_proto::ids::AUDIENCE_TAG_CHANNEL: u8
+pub const lalia_proto::ids::AUDIENCE_TAG_DIRECT_DM: u8
+pub const lalia_proto::ids::AUDIENCE_TAG_GROUP_DM: u8
+pub const lalia_proto::ids::AUDIENCE_TAG_PERSONAL: u8
+pub const lalia_proto::ids::AudienceId::LEN: usize
+pub const lalia_proto::ids::BlobHash::LEN: usize
+pub const lalia_proto::ids::DeviceId::LEN: usize
+pub const lalia_proto::ids::EntryHash::LEN: usize
+pub const lalia_proto::ids::EventId::LEN: usize
+pub const lalia_proto::ids::KeyId::LEN: usize
+pub const lalia_proto::ids::MemberId::LEN: usize
+pub const lalia_proto::ids::NetworkId::LEN: usize
+pub const lalia_proto::ids::Nonce::LEN: usize
+pub const lalia_proto::ids::X25519Public::LEN: usize
+pub const lalia_proto::link::MAX_FRAME_BYTES: usize
+pub const lalia_proto::link::MAX_SENT_FRAME_BYTES: usize
+pub const lalia_proto::roster::DOMAIN_DEVICE_ENROLL: &str
+pub const lalia_proto::roster::DOMAIN_PRINCIPAL_APPROVE: &str
+pub const lalia_proto::roster::DOMAIN_ROSTER: &str
+pub const lalia_proto::roster::MAX_AUDIENCES: usize
+pub const lalia_proto::roster::MAX_DEVICES: usize
+pub const lalia_proto::roster::MAX_MEMBERS: usize
+pub const lalia_proto::roster::MAX_NAME_BYTES: usize
+pub const lalia_proto::seal::DOMAIN_HISTORY_SEAL: &str
+pub const lalia_proto::sender_keys::DOMAIN_KEY_WRAP: &str
+pub const lalia_proto::sync::Hour::MAX: Self
+pub const lalia_proto::sync::Hour::MIN: Self
+pub const lalia_proto::sync::T: usize
+pub const lalia_proto::sync_gate::DOMAIN_ENTRY: &str
+pub const lalia_proto::sync_gate::FeatureLabel::ALL_KNOWN: &[Self]
+pub const lalia_proto::trust::DOMAIN_ATTESTATION: &str
+pub const lalia_proto::trust::DOMAIN_LEFT: &str
+pub const lalia_proto::wire::MAX_RECORD_BYTES: usize
+pub enum lalia_proto::chat::AuthorId
+pub enum lalia_proto::chat::ChatPayload
+pub enum lalia_proto::chat::ReactionState
+pub enum lalia_proto::dm::DmError
+pub enum lalia_proto::dm::DmRecoveryError
+pub enum lalia_proto::dm::EnrollmentError
+pub enum lalia_proto::link::Action
+pub enum lalia_proto::link::Failure
+pub enum lalia_proto::link::Frame
+pub enum lalia_proto::link::FrameError
+pub enum lalia_proto::link::State
+pub enum lalia_proto::personal::Setting
+pub enum lalia_proto::roster::AudienceKind
+pub enum lalia_proto::roster::DeviceKind
+pub enum lalia_proto::roster::DeviceLifecycle
+pub enum lalia_proto::roster::DeviceProvenance
+pub enum lalia_proto::roster::Role
+pub enum lalia_proto::roster::RosterActor
+pub enum lalia_proto::roster::RosterEffect
+pub enum lalia_proto::roster::RosterError
+pub enum lalia_proto::roster::RosterEvent
+pub enum lalia_proto::roster::RosterIgnoreReason
+pub enum lalia_proto::roster::TypedRosterRequest
+pub enum lalia_proto::sender_keys::CryptoError
+pub enum lalia_proto::sender_keys::SenderKeyEffect
+pub enum lalia_proto::sender_keys::SenderKeyIgnoreReason
+pub enum lalia_proto::sync::Key
+pub enum lalia_proto::sync::Message
+pub enum lalia_proto::sync::Network
+pub enum lalia_proto::sync::Outcome
+pub enum lalia_proto::sync::Set
+pub enum lalia_proto::sync::discovery::AnswerFrame
+pub enum lalia_proto::sync::discovery::Recovery
+pub enum lalia_proto::sync::discovery::Reply
+pub enum lalia_proto::sync::pair::Demand
+pub enum lalia_proto::sync::pair::Effect
+pub enum lalia_proto::sync::pair::Event
+pub enum lalia_proto::sync::pair::Reason
+pub enum lalia_proto::sync::pair::Stage
+pub enum lalia_proto::sync::pair::State
+pub enum lalia_proto::sync::walk::Effect
+pub enum lalia_proto::sync::walk::Event
+pub enum lalia_proto::sync_gate::FeatureLabel
+pub enum lalia_proto::sync_gate::RejectReason
+pub enum lalia_proto::trust::Change
+pub enum lalia_proto::trust::Charge
+pub enum lalia_proto::trust::Control
+pub enum lalia_proto::trust::Discovery
+pub enum lalia_proto::trust::Eligibility
+pub enum lalia_proto::trust::Event
+pub enum lalia_proto::trust::Hold
+pub enum lalia_proto::trust::Retain
+pub enum lalia_proto::trust::Source
+pub enum lalia_proto::trust::SyncScope
+pub enum lalia_proto::trust::TrustError
+pub enum lalia_proto::wire::WireError
+pub fn lalia_proto::chat::author_of(roster: &crate::roster::RosterState, device_id: crate::ids::DeviceId) -> AuthorId
+pub fn lalia_proto::chat::derive_personal_replica_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> crate::ids::AudienceId
+pub fn lalia_proto::chat::payload_posted_ms(payload: &ChatPayload) -> i64
+pub fn lalia_proto::chat::payload_target(author_device: crate::ids::DeviceId, event_id: crate::ids::EventId, payload: &ChatPayload) -> Option<MessageRef>
+pub fn lalia_proto::dm::check_fido2_enroll_eligibility(device_active: bool, signer_available: bool, has_pin: bool) -> Result<(), EnrollmentError>
+pub fn lalia_proto::dm::derive_direct_dm_id(network_id: crate::ids::NetworkId, a: crate::ids::MemberId, b: crate::ids::MemberId) -> crate::ids::AudienceId
+pub fn lalia_proto::dm::derive_fido2_reader_device_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, reader_pub: crate::ids::X25519Public) -> crate::ids::DeviceId
+pub fn lalia_proto::dm::derive_fido2_reader_secret(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, hmac_output: &HmacSecretOutput) -> crate::sender_keys::X25519Secret
+pub fn lalia_proto::dm::derive_fido2_salt(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> [u8; 32]
+pub fn lalia_proto::dm::derive_group_dm_id(network_id: crate::ids::NetworkId, nonce: [u8; 32], original_members: &[crate::ids::MemberId]) -> crate::ids::AudienceId
+pub fn lalia_proto::dm::verify_fido2_reader(roster: &crate::roster::RosterState, local_device: crate::ids::DeviceId, hmac_output: HmacSecretOutput) -> Result<(crate::ids::DeviceId, crate::sender_keys::X25519Secret), DmRecoveryError>
+pub fn lalia_proto::ids::derive_channel_id(network_id: NetworkId, seed: [u8; 32]) -> AudienceId
+pub fn lalia_proto::link::spread(delay: u64, jitter: u8) -> u64
+pub fn lalia_proto::roster::audience_kind_of(audience_id: crate::ids::AudienceId) -> AudienceKind
+pub fn lalia_proto::roster::create_initial_roster(network_id: crate::ids::NetworkId, founder_member: crate::ids::MemberId, founder_display_name: Option<String>, founder_device: DeviceRecord, enrollment_proof: DeviceEnrollmentProof, initial_channels: Vec<AudienceRecord>) -> Result<RosterBody, RosterError>
+pub fn lalia_proto::roster::is_low_order_x25519(key: crate::ids::X25519Public) -> bool
+pub fn lalia_proto::roster::propose_request(current: &RosterBody, actor: RosterActor, req: TypedRosterRequest) -> Result<RosterBody, RosterError>
+pub fn lalia_proto::roster::restore_roster(state: &mut RosterState, envelope: &crate::wire::SignedEnvelope) -> Result<(RosterBody, Vec<RosterEffect>), RosterError>
+pub fn lalia_proto::roster::sign_device_enrollment(device_key: &ed25519_dalek::SigningKey, network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, enc_key: crate::ids::X25519Public) -> Result<DeviceEnrollmentProof, crate::wire::WireError>
+pub fn lalia_proto::roster::sign_device_enrollment_with_approver(device_key: &ed25519_dalek::SigningKey, network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, enc_key: crate::ids::X25519Public, approver: Option<crate::ids::DeviceId>) -> Result<DeviceEnrollmentProof, crate::wire::WireError>
+pub fn lalia_proto::roster::sign_principal_approval(approver_key: &ed25519_dalek::SigningKey, network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, new_device_id: crate::ids::DeviceId, enc_key: crate::ids::X25519Public) -> Result<DeviceProvenance, crate::wire::WireError>
+pub fn lalia_proto::roster::sign_roster(service_key: &ed25519_dalek::SigningKey, body: &RosterBody) -> Result<crate::wire::SignedEnvelope, crate::wire::WireError>
+pub fn lalia_proto::roster::step(state: RosterState, event: RosterEvent) -> (RosterState, Vec<RosterEffect>)
+pub fn lalia_proto::roster::step_mut(state: &mut RosterState, event: RosterEvent) -> Vec<RosterEffect>
+pub fn lalia_proto::seal::can_seal(roster: &crate::roster::RosterState, sealer_device: crate::ids::DeviceId, revoked_device: crate::ids::DeviceId, audience_id: crate::ids::AudienceId) -> bool
+pub fn lalia_proto::seal::entry_envelope_hash(envelope: &crate::wire::SignedEnvelope) -> crate::ids::EntryHash
+pub fn lalia_proto::seal::sign_history_seal(sealer_key: &ed25519_dalek::SigningKey, body: &HistorySealBody) -> Result<crate::wire::SignedEnvelope, crate::wire::WireError>
+pub fn lalia_proto::seal::signed_content_len(envelope: &crate::wire::SignedEnvelope) -> usize
+pub fn lalia_proto::sender_keys::decrypt_with_key(key: &SymmetricKey, network_id: crate::ids::NetworkId, audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId, event_id: crate::ids::EventId, nonce: crate::ids::Nonce, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError>
+pub fn lalia_proto::sender_keys::encrypt_with_key(key: &SymmetricKey, network_id: crate::ids::NetworkId, audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId, event_id: crate::ids::EventId, nonce: crate::ids::Nonce, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError>
+pub fn lalia_proto::sender_keys::open_key_wrap(recipient_secret: &X25519Secret, recipient_device: crate::ids::DeviceId, envelope: &crate::wire::SignedEnvelope) -> Result<(KeyWrapBody, SymmetricKey), CryptoError>
+pub fn lalia_proto::sender_keys::seal_key_wrap(wrapper_signing_key: &ed25519_dalek::SigningKey, network_id: crate::ids::NetworkId, audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId, key: &SymmetricKey, recipient_device: crate::ids::DeviceId, recipient_pub: crate::ids::X25519Public, ephemeral_seed: [u8; 32]) -> Result<crate::wire::SignedEnvelope, CryptoError>
+pub fn lalia_proto::sync::advance(counter: u64) -> Option<u64>
+pub fn lalia_proto::sync_gate::sign_encrypted_entry(author_key: &ed25519_dalek::SigningKey, body: &EncryptedEntryBody) -> Result<crate::wire::SignedEnvelope, crate::wire::WireError>
+pub fn lalia_proto::sync_gate::verify_stored_envelope_once(signatures: &crate::wire::Signatures, envelope: &crate::wire::SignedEnvelope, expected_network: crate::ids::NetworkId, expected_audience: crate::ids::AudienceId, expected_author: crate::ids::DeviceId, expected_event_id: crate::ids::EventId) -> Result<EncryptedEntryBody, RejectReason>
+pub fn lalia_proto::trust::sign_attestation(key: &ed25519_dalek::SigningKey, audience: crate::ids::AudienceId) -> Result<crate::wire::SignedEnvelope, super::TrustError>
+pub fn lalia_proto::trust::step(state: Trust, event: Event) -> (Trust, Result<Change, TrustError>)
+pub fn lalia_proto::trust::step_mut(state: &mut Trust, event: Event) -> Result<Change, TrustError>
+pub fn lalia_proto::wire::decode<'a, T: Decode<'a, ()>>(bytes: &'a [u8]) -> Result<T, WireError>
+pub fn lalia_proto::wire::encode<T: Encode<()>>(value: &T) -> Result<Vec<u8>, WireError>
+pub fn lalia_proto::wire::sign_domain(signing_key: &ed25519_dalek::SigningKey, domain: &str, payload: &[u8]) -> [u8; 64]
+pub fn lalia_proto::wire::verify_domain(signer: &crate::ids::DeviceId, domain: &str, payload: &[u8], sig: &[u8; 64]) -> Result<(), WireError>
+pub lalia_proto::chat::UnknownPayload::fn raw_body(self: &Self) -> &[u8]
+pub lalia_proto::chat::UnknownPayload::fn tag(self: &Self) -> u32
+pub lalia_proto::dm::HmacSecretOutput::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::dm::HmacSecretOutput::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::dm::HmacSecretOutput::fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self
+pub lalia_proto::ids::AudienceId::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::AudienceId::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::AudienceId::fn is_channel_id(self: &Self) -> bool
+pub lalia_proto::ids::AudienceId::fn is_direct_dm_id(self: &Self) -> bool
+pub lalia_proto::ids::AudienceId::fn is_dm_or_personal(self: &Self) -> bool
+pub lalia_proto::ids::AudienceId::fn is_group_dm_id(self: &Self) -> bool
+pub lalia_proto::ids::AudienceId::fn is_personal_id(self: &Self) -> bool
+pub lalia_proto::ids::AudienceId::fn kind_byte(self: &Self) -> u8
+pub lalia_proto::ids::BlobHash::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::BlobHash::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::DeviceId::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::DeviceId::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::EntryHash::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::EntryHash::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::EventId::fn as_bytes(self: &Self) -> &[u8; 16]
+pub lalia_proto::ids::EventId::fn from_bytes(bytes: [u8; 16]) -> Self
+pub lalia_proto::ids::KeyId::fn as_bytes(self: &Self) -> &[u8; 16]
+pub lalia_proto::ids::KeyId::fn from_bytes(bytes: [u8; 16]) -> Self
+pub lalia_proto::ids::MemberId::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::MemberId::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::NetworkId::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::NetworkId::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::ids::Nonce::fn as_bytes(self: &Self) -> &[u8; 12]
+pub lalia_proto::ids::Nonce::fn from_bytes(bytes: [u8; 12]) -> Self
+pub lalia_proto::ids::X25519Public::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::ids::X25519Public::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::link::Frame::fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError>
+pub lalia_proto::link::Frame::fn decode(raw: &[u8]) -> Result<Self, FrameError>
+pub lalia_proto::link::Frame::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
+pub lalia_proto::link::Keeper::fn admit(self: &mut Self, device: DeviceId, now: u64) -> Option<Handle>
+pub lalia_proto::link::Keeper::fn agreed(self: &Self, handle: Handle) -> bool
+pub lalia_proto::link::Keeper::fn candidate_frame(self: &mut Self, handle: Handle, frame: Network, now: u64, clock_ms: i64) -> Result<Action, Failure>
+pub lalia_proto::link::Keeper::fn configure(self: &mut Self, roster: &RosterState, usable: impl Fn(DeviceId) -> bool) -> Vec<Handle>
+pub lalia_proto::link::Keeper::fn connected(self: &mut Self, handle: Handle, hello: &Frame, now: u64) -> Result<Vec<Handle>, Failure>
+pub lalia_proto::link::Keeper::fn ended(self: &mut Self, handle: Handle, now: u64, jitter: u8, failure: Failure)
+pub lalia_proto::link::Keeper::fn expire(self: &mut Self, now: u64, jitter: impl FnMut() -> u8) -> Vec<Handle>
+pub lalia_proto::link::Keeper::fn hello(self: &Self, handle: Handle, clock_ms: i64) -> Result<Frame, Failure>
+pub lalia_proto::link::Keeper::fn incoming(self: &mut Self, device: DeviceId) -> Option<Handle>
+pub lalia_proto::link::Keeper::fn is_candidate(self: &Self, handle: Handle) -> bool
+pub lalia_proto::link::Keeper::fn new(local: DeviceId, network: NetworkId, start: [u8; 16]) -> Self
+pub lalia_proto::link::Keeper::fn news(self: &mut Self, device: DeviceId)
+pub lalia_proto::link::Keeper::fn news_for_all(self: &mut Self)
+pub lalia_proto::link::Keeper::fn next_due(self: &Self) -> Option<u64>
+pub lalia_proto::link::Keeper::fn offer_roster(self: &Self, handle: Handle) -> bool
+pub lalia_proto::link::Keeper::fn presence(self: &Self) -> Option<Frame>
+pub lalia_proto::link::Keeper::fn presence_number(self: &Self) -> u64
+pub lalia_proto::link::Keeper::fn quic_up(self: &mut Self, handle: Handle, now: u64) -> Result<(), Failure>
+pub lalia_proto::link::Keeper::fn reply(self: &Self, handle: Handle, hello: &Frame, now: u64, clock_ms: i64) -> Result<Frame, Failure>
+pub lalia_proto::link::Keeper::fn report(self: &mut Self, handle: Handle, frame: &Frame) -> bool
+pub lalia_proto::link::Keeper::fn routes(self: &Self) -> BTreeMap<DeviceId, bool>
+pub lalia_proto::link::Keeper::fn snapshot(self: &Self, device: DeviceId, now: u64) -> Option<Snapshot<'_>>
+pub lalia_proto::link::Keeper::fn state(self: &Self, device: DeviceId, now: u64) -> State
+pub lalia_proto::link::Keeper::fn stop(self: &mut Self) -> Vec<Handle>
+pub lalia_proto::link::Keeper::fn take_ready(self: &mut Self, now: u64) -> Vec<Handle>
+pub lalia_proto::personal::PersonalPayload::fn readable_stamp(bytes: &[u8]) -> Option<i64>
+pub lalia_proto::roster::AudienceKind::fn chat_screen(self: Self) -> Option<&'static str>
+pub lalia_proto::roster::AudienceRecord::fn is_archived(self: &Self) -> bool
+pub lalia_proto::roster::AudienceRecord::fn is_bridged(self: &Self) -> bool
+pub lalia_proto::roster::AudienceRecord::fn kind(self: &Self) -> AudienceKind
+pub lalia_proto::roster::RosterState::fn active_principal(self: &Self, device: DeviceId) -> Result<MemberId, DmRecoveryError>
+pub lalia_proto::roster::RosterState::fn active_readers(self: &Self, audience_id: AudienceId) -> BTreeSet<DeviceId>
+pub lalia_proto::roster::RosterState::fn audience_archived(self: &Self, audience_id: AudienceId) -> bool
+pub lalia_proto::roster::RosterState::fn audience_ids(self: &Self) -> Vec<AudienceId>
+pub lalia_proto::roster::RosterState::fn audience_initial_name(self: &Self, audience_id: AudienceId) -> Option<&str>
+pub lalia_proto::roster::RosterState::fn audience_kind(self: &Self, audience_id: AudienceId) -> Option<AudienceKind>
+pub lalia_proto::roster::RosterState::fn audience_members(self: &Self, audience_id: AudienceId) -> Option<&[MemberId]>
+pub lalia_proto::roster::RosterState::fn audience_original_members(self: &Self, audience_id: AudienceId) -> Option<Vec<MemberId>>
+pub lalia_proto::roster::RosterState::fn body_hash(self: &Self) -> Option<[u8; 32]>
+pub lalia_proto::roster::RosterState::fn can_author(self: &Self, device_id: DeviceId, audience_id: AudienceId) -> bool
+pub lalia_proto::roster::RosterState::fn can_read(self: &Self, device_id: DeviceId, audience_id: AudienceId) -> bool
+pub lalia_proto::roster::RosterState::fn check_reader(self: &Self, member: MemberId, reader: DeviceId, public: X25519Public) -> Result<(), DmRecoveryError>
+pub lalia_proto::roster::RosterState::fn device_enc_key(self: &Self, device_id: DeviceId) -> Option<X25519Public>
+pub lalia_proto::roster::RosterState::fn device_lifecycle(self: &Self, device_id: DeviceId) -> DeviceLifecycle
+pub lalia_proto::roster::RosterState::fn device_owner(self: &Self, device_id: DeviceId) -> Option<MemberId>
+pub lalia_proto::roster::RosterState::fn device_provenance(self: &Self, device_id: DeviceId) -> Option<&DeviceProvenance>
+pub lalia_proto::roster::RosterState::fn is_admin(self: &Self, member_id: MemberId) -> bool
+pub lalia_proto::roster::RosterState::fn is_blind_peer(self: &Self, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn is_device_active(self: &Self, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn is_known_device(self: &Self, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn is_member_active(self: &Self, member_id: MemberId) -> bool
+pub lalia_proto::roster::RosterState::fn is_sole_initial_member_device(self: &Self, member_id: MemberId, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn known_devices(self: &Self) -> Vec<DeviceId>
+pub lalia_proto::roster::RosterState::fn member_display_name(self: &Self, member_id: MemberId) -> Option<&str>
+pub lalia_proto::roster::RosterState::fn network_id(self: &Self) -> NetworkId
+pub lalia_proto::roster::RosterState::fn new(network_id: NetworkId, service_signer: DeviceId) -> Self
+pub lalia_proto::roster::RosterState::fn peer_allowed_for_audience(self: &Self, peer: DeviceId, audience: AudienceId) -> bool
+pub lalia_proto::roster::RosterState::fn pinned_fido2_reader(self: &Self, device_id: DeviceId) -> Option<(MemberId, X25519Public)>
+pub lalia_proto::roster::RosterState::fn revoked_devices(self: &Self) -> Vec<DeviceId>
+pub lalia_proto::roster::RosterState::fn service_signer(self: &Self) -> DeviceId
+pub lalia_proto::roster::RosterState::fn version(self: &Self) -> u64
+pub lalia_proto::sender_keys::SenderKeyState::fn current_outbound_key_id(self: &Self, audience_id: AudienceId) -> Option<KeyId>
+pub lalia_proto::sender_keys::SenderKeyState::fn decrypt_payload(self: &Self, network_id: NetworkId, audience_id: AudienceId, sender_device: DeviceId, key_id: KeyId, event_id: EventId, nonce: Nonce, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError>
+pub lalia_proto::sender_keys::SenderKeyState::fn device_id(self: &Self) -> DeviceId
+pub lalia_proto::sender_keys::SenderKeyState::fn encrypt_payload(self: &Self, network_id: NetworkId, audience_id: AudienceId, event_id: EventId, nonce: Nonce, plaintext: &[u8]) -> Result<(KeyId, Vec<u8>), CryptoError>
+pub lalia_proto::sender_keys::SenderKeyState::fn ensure_sync_key(self: &mut Self, trust: &Trust, audience: AudienceId, readers: &Readers, entropy: [u8; 32]) -> Vec<SenderKeyEffect>
+pub lalia_proto::sender_keys::SenderKeyState::fn export_persisted_key_book(self: &Self) -> PersistedKeyBook
+pub lalia_proto::sender_keys::SenderKeyState::fn export_persisted_keys(self: &Self) -> Vec<PersistedSenderKey>
+pub lalia_proto::sender_keys::SenderKeyState::fn has_key(self: &Self, audience_id: AudienceId, sender_device: DeviceId, key_id: KeyId) -> bool
+pub lalia_proto::sender_keys::SenderKeyState::fn new_device(signing_key: SigningKey, enc_secret: X25519Secret) -> Self
+pub lalia_proto::sender_keys::SenderKeyState::fn open_for(self: &mut Self, trust: &Trust, audience: AudienceId, envelope: &SignedEnvelope, reader: Option<(DeviceId, &X25519Secret)>) -> SenderKeyEffect
+pub lalia_proto::sender_keys::SenderKeyState::fn open_sync_wrap(self: &mut Self, trust: &Trust, audience: AudienceId, envelope: &SignedEnvelope) -> SenderKeyEffect
+pub lalia_proto::sender_keys::SenderKeyState::fn restore_persisted_key_book(self: &mut Self, book: PersistedKeyBook)
+pub lalia_proto::sender_keys::SenderKeyState::fn restore_persisted_keys(self: &mut Self, records: Vec<PersistedSenderKey>)
+pub lalia_proto::sender_keys::SenderKeyState::fn share_wrap(self: &Self, trust: &Trust, audience: AudienceId, (reader, sender, id): (DeviceId, DeviceId, KeyId), entropy: [u8; 32]) -> Result<SignedEnvelope, CryptoError>
+pub lalia_proto::sender_keys::SymmetricKey::fn as_bytes(self: &Self) -> &[u8; 32]
+pub lalia_proto::sender_keys::SymmetricKey::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::sender_keys::SymmetricKey::fn key_id(self: &Self) -> KeyId
+pub lalia_proto::sender_keys::X25519Secret::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::sender_keys::X25519Secret::fn public_key(self: &Self) -> X25519Public
+pub lalia_proto::sync::Head::fn current(trust: &Trust) -> Option<Self>
+pub lalia_proto::sync::Hour::fn from_stamp(ms: i64) -> Option<Self>
+pub lalia_proto::sync::Hour::fn new(hour: i64) -> Option<Self>
+pub lalia_proto::sync::Hour::fn placement(self: Self) -> i64
+pub lalia_proto::sync::Hour::fn value(self: Self) -> i64
+pub lalia_proto::sync::Key::fn bytes(self: Self) -> Vec<u8>
+pub lalia_proto::sync::Key::fn id(self: Self) -> EntryHash
+pub lalia_proto::sync::Key::fn parse(set: Set, bytes: &[u8]) -> Option<Self>
+pub lalia_proto::sync::Message::fn decode(raw: &[u8]) -> std::result::Result<Self, crate::link::FrameError>
+pub lalia_proto::sync::Message::fn encode(self: &Self) -> std::result::Result<Vec<u8>, crate::link::FrameError>
+pub lalia_proto::sync::Network::fn decode(raw: &[u8]) -> std::result::Result<Self, crate::link::FrameError>
+pub lalia_proto::sync::Network::fn encode(self: &Self) -> std::result::Result<Vec<u8>, crate::link::FrameError>
+pub lalia_proto::sync::Push::fn acknowledge(self: &mut Self, keeper: &Keeper, trust: &Trust, acks: &[Ack]) -> std::result::Result<Credit, super::pair::Reason>
+pub lalia_proto::sync::Push::fn answered(self: &mut Self)
+pub lalia_proto::sync::Push::fn committed(self: &mut Self, outcomes: &[Outcome]) -> std::result::Result<Message, super::pair::Reason>
+pub lalia_proto::sync::Push::fn cursor(self: &Self) -> i64
+pub lalia_proto::sync::Push::fn due(self: &Self, origin: Option<Session>, set: Set) -> bool
+pub lalia_proto::sync::Push::fn flush(self: &mut Self, end: Option<i64>) -> std::result::Result<Option<Message>, super::pair::Reason>
+pub lalia_proto::sync::Push::fn include(self: &mut Self, seq: i64, origin: Option<Session>, set: Set, key: Key, env: Option<&SignedEnvelope>) -> std::result::Result<bool, super::pair::Reason>
+pub lalia_proto::sync::Push::fn ready(self: &Self) -> bool
+pub lalia_proto::sync::Push::fn receive(self: &mut Self, trust: &Trust, batch: RecordBatch) -> std::result::Result<Receive, super::pair::Reason>
+pub lalia_proto::sync::Range::fn contains(self: Self, key: Key) -> bool
+pub lalia_proto::sync::Range::fn lower(self: Self) -> Option<Key>
+pub lalia_proto::sync::Range::fn new(set: Set, lower: Option<Key>, upper: Option<Key>) -> Option<Self>
+pub lalia_proto::sync::Range::fn set(self: Self) -> Set
+pub lalia_proto::sync::Range::fn split(self: Self) -> Option<[Self; 2]>
+pub lalia_proto::sync::Range::fn upper(self: Self) -> Option<Key>
+pub lalia_proto::sync::Range::fn whole(set: Set) -> Self
+pub lalia_proto::sync::RecordBatch::fn push(self: &mut Self, env: &SignedEnvelope) -> std::result::Result<bool, crate::link::FrameError>
+pub lalia_proto::sync::RecordBatch::fn records(self: &Self) -> &[SignedEnvelope]
+pub lalia_proto::sync::Set::fn contains(self: Self, key: Key) -> bool
+pub lalia_proto::sync::Set::fn minimum(self: Self) -> Key
+pub lalia_proto::sync::discovery::Lists::fn answer(self: &Self, keeper: &Keeper, trust: &Trust, h: Handle) -> Option<AnswerFrame>
+pub lalia_proto::sync::discovery::Lists::fn earlier(self: &Self) -> &BTreeMap<DeviceId, BTreeSet<AudienceId>>
+pub lalia_proto::sync::discovery::Lists::fn incoming(self: &Self, peer: DeviceId) -> Option<(u64, Handle)>
+pub lalia_proto::sync::discovery::Lists::fn offers(self: &Self, peer: DeviceId) -> Option<(&BTreeSet<AudienceId>, bool, bool)>
+pub lalia_proto::sync::discovery::Lists::fn outgoing(self: &Self, peer: DeviceId) -> Option<(u64, Handle)>
+pub lalia_proto::sync::discovery::Lists::fn page(self: &Self, h: Handle) -> Option<ListPage>
+pub lalia_proto::sync::discovery::Lists::fn pending_request(self: &Self, peer: DeviceId) -> Option<(AudienceId, Handle)>
+pub lalia_proto::sync::discovery::Lists::fn receive_page(self: &mut Self, keeper: &Keeper, h: Handle, p: ListPage) -> Result<(), Reason>
+pub lalia_proto::sync::discovery::Lists::fn recovery(self: &Self, keeper: &Keeper, trust: &Trust, pairs: &BTreeMap<(DeviceId, AudienceId), Pair>) -> Recovery
+pub lalia_proto::sync::discovery::Lists::fn refresh(self: &mut Self, keeper: &Keeper, trust: &Trust, peer: DeviceId) -> Result<(), Reason>
+pub lalia_proto::sync::discovery::Lists::fn rejected(self: &mut Self, h: Handle, generation: u64, a: AudienceId, reason: Reason)
+pub lalia_proto::sync::discovery::Lists::fn reply(self: &mut Self, keeper: &Keeper, trust: &Trust, h: Handle, frame: Network) -> Result<Reply, Reason>
+pub lalia_proto::sync::discovery::Lists::fn request(self: &Self, keeper: &Keeper, trust: &Trust, h: Handle) -> Option<Network>
+pub lalia_proto::sync::discovery::Lists::fn requested(self: &mut Self, keeper: &Keeper, h: Handle, a: AudienceId, generation: u64) -> Result<(), Reason>
+pub lalia_proto::sync::discovery::Lists::fn sent_answer(self: &mut Self, h: Handle, frame: &Network)
+pub lalia_proto::sync::discovery::Lists::fn sent_page(self: &mut Self, h: Handle, page: &ListPage)
+pub lalia_proto::sync::discovery::Lists::fn started_request(self: &mut Self, h: Handle, a: AudienceId, generation: u64) -> Result<(), Reason>
+pub lalia_proto::sync::discovery::Lists::fn suppressed(self: &Self, peer: DeviceId, a: AudienceId) -> Option<Reason>
+pub lalia_proto::sync::pair::Pair::fn current(self: &Self, b: Binding) -> bool
+pub lalia_proto::sync::pair::Pair::fn demand(self: &Self) -> &Demand
+pub lalia_proto::sync::pair::Pair::fn in_sync(self: &Self, keeper: &Keeper, trust: &Trust) -> bool
+pub lalia_proto::sync::pair::Pair::fn new(keeper: &Keeper, peer: DeviceId, audience: AudienceId) -> Self
+pub lalia_proto::sync::pair::Pair::fn newest(self: &Self) -> Option<Session>
+pub lalia_proto::sync::pair::Pair::fn state(self: &Self) -> State
+pub lalia_proto::sync::pair::Pair::fn step(self: &mut Self, f: &Facts<'_>, event: Event) -> Vec<Effect>
+pub lalia_proto::sync::pair::Pair::fn want(self: &Self, h: Handle, f: &Facts<'_>) -> Option<Network>
+pub lalia_proto::sync::walk::Walk::fn begin(start: Start, keeper: &Keeper, trust: &Trust) -> std::result::Result<(Self, Effect), super::pair::Reason>
+pub lalia_proto::sync::walk::Walk::fn ranges(self: &Self) -> &[Range]
+pub lalia_proto::sync::walk::Walk::fn step(self: &mut Self, trust: &Trust, event: Event) -> std::result::Result<Effect, super::pair::Reason>
+pub lalia_proto::sync_gate::FeatureLabel::const fn from_tag(tag: u32) -> Self
+pub lalia_proto::sync_gate::FeatureLabel::const fn to_tag(self: Self) -> u32
+pub lalia_proto::trust::DmBody::fn direct(network: NetworkId, pair: [MemberId; 2]) -> Result<Self, TrustError>
+pub lalia_proto::trust::DmBody::fn from_bytes(raw: &[u8]) -> Result<Self, TrustError>
+pub lalia_proto::trust::DmBody::fn group(network: NetworkId, persons: Vec<MemberId>, nonce: [u8; 32]) -> Result<Self, TrustError>
+pub lalia_proto::trust::DmBody::fn id(self: &Self) -> AudienceId
+pub lalia_proto::trust::DmBody::fn persons(self: &Self) -> &[MemberId]
+pub lalia_proto::trust::DmBody::fn to_bytes(self: &Self) -> Result<Vec<u8>, TrustError>
+pub lalia_proto::trust::Trust::fn body(self: &Self, audience: AudienceId) -> Option<&DmBody>
+pub lalia_proto::trust::Trust::fn can_seal(self: &Self, sealer: DeviceId, audience: AudienceId, target: DeviceId) -> bool
+pub lalia_proto::trust::Trust::fn charge(self: &Self, record: &VerifiedControl) -> Result<Option<Charge>, TrustError>
+pub lalia_proto::trust::Trust::fn classify(self: &Self, entry: &VerifiedEntry, facts: EntryFacts) -> Eligibility
+pub lalia_proto::trust::Trust::fn control(self: &Self, audience: AudienceId, envelope: &SignedEnvelope) -> Result<VerifiedControl, TrustError>
+pub lalia_proto::trust::Trust::fn discovery(self: &Self, peer: DeviceId, audience: AudienceId) -> Discovery
+pub lalia_proto::trust::Trust::fn dm_ids(self: &Self) -> impl Iterator<Item = AudienceId> + '_
+pub lalia_proto::trust::Trust::fn effective(self: &Self, record: &VerifiedControl) -> bool
+pub lalia_proto::trust::Trust::fn entry(self: &Self, audience: AudienceId, envelope: &SignedEnvelope) -> Result<VerifiedEntry, TrustError>
+pub lalia_proto::trust::Trust::fn first_devices(self: &Self, a: AudienceId) -> impl Iterator<Item = DeviceId> + '_
+pub lalia_proto::trust::Trust::fn lose_body(self: &mut Self, audience: AudienceId)
+pub lalia_proto::trust::Trust::fn membership_winner(self: &Self, audience: AudienceId, signer: DeviceId, person: Option<MemberId>) -> Option<EntryHash>
+pub lalia_proto::trust::Trust::fn needs_attestation(self: &Self, audience: AudienceId) -> bool
+pub lalia_proto::trust::Trust::fn needs_seal(self: &Self, audience: AudienceId, signer: DeviceId) -> bool
+pub lalia_proto::trust::Trust::fn new(network: NetworkId, service: DeviceId, local: DeviceId) -> Self
+pub lalia_proto::trust::Trust::fn readers<E>(self: &Self, a: AudienceId, confirmed: &BTreeSet<(AudienceId, DeviceId)>, spent: &BTreeSet<DeviceId>, wrapped: impl FnMut(DeviceId, DeviceId) -> Result<bool, E>) -> Result<Readers, E>
+pub lalia_proto::trust::Trust::fn restore_dm(self: &mut Self, audience: AudienceId, body: DmBody, controls: impl IntoIterator<Item = SignedEnvelope>, missing_lefts: impl IntoIterator<Item = (DeviceId, MemberId)>) -> Result<(), TrustError>
+pub lalia_proto::trust::Trust::fn rights(self: &Self, device: DeviceId, audience: AudienceId) -> Rights
+pub lalia_proto::trust::Trust::fn roster(self: &Self) -> &RosterState
+pub lalia_proto::trust::Trust::fn session(self: &Self, peer: DeviceId, audience: AudienceId) -> SyncScope
+pub lalia_proto::trust::Trust::fn sign_left(self: &Self, key: &SigningKey, audience: AudienceId) -> Result<SignedEnvelope, TrustError>
+pub lalia_proto::trust::Trust::fn signatures(self: &Self) -> &Signatures
+pub lalia_proto::trust::Trust::fn verify_control(self: &Self, audience: AudienceId, envelope: &SignedEnvelope, dm: Option<&DmBody>) -> Result<VerifiedControl, TrustError>
+pub lalia_proto::trust::Trust::fn witness(self: &Self, audience: AudienceId) -> Option<EntryHash>
+pub lalia_proto::trust::Trust::fn wrap_roles(self: &Self, audience: AudienceId, signer: DeviceId, sender: DeviceId, recipient: DeviceId) -> bool
+pub lalia_proto::trust::VerifiedControl::fn audience(self: &Self) -> AudienceId
+pub lalia_proto::trust::VerifiedControl::fn body(self: &Self) -> &Control
+pub lalia_proto::trust::VerifiedControl::fn id(self: &Self) -> EntryHash
+pub lalia_proto::trust::VerifiedControl::fn signer(self: &Self) -> DeviceId
+pub lalia_proto::trust::VerifiedEntry::fn audience(self: &Self) -> AudienceId
+pub lalia_proto::trust::VerifiedEntry::fn event(self: &Self) -> EventId
+pub lalia_proto::trust::VerifiedEntry::fn feature(self: &Self) -> FeatureLabel
+pub lalia_proto::trust::VerifiedEntry::fn hour(self: &Self) -> Hour
+pub lalia_proto::trust::VerifiedEntry::fn id(self: &Self) -> EntryHash
+pub lalia_proto::trust::VerifiedEntry::fn key_id(self: &Self) -> KeyId
+pub lalia_proto::trust::VerifiedEntry::fn sequence(self: &Self) -> u64
+pub lalia_proto::trust::VerifiedEntry::fn signer(self: &Self) -> DeviceId
+pub lalia_proto::wire::Signatures::fn verify(self: &Self, signer: &DeviceId, domain: &str, payload: &[u8], sig: &[u8; 64]) -> Result<(), WireError>
+pub lalia_proto::wire::SignedEnvelope::fn as_bytes(self: &Self) -> &[u8]
+pub lalia_proto::wire::SignedEnvelope::fn check_length(actual: usize) -> Result<(), WireError>
+pub lalia_proto::wire::SignedEnvelope::fn check_size(self: &Self) -> Result<(), WireError>
+pub lalia_proto::wire::SignedEnvelope::fn from_bytes(raw: &[u8]) -> Result<Self, WireError>
+pub lalia_proto::wire::SignedEnvelope::fn from_fields(fields: EnvelopeFields) -> Result<Self, WireError>
+pub lalia_proto::wire::SignedEnvelope::fn sign<T: Encode<()>>(signing_key: &SigningKey, domain: &str, body: &T) -> Result<Self, WireError>
+pub lalia_proto::wire::SignedEnvelope::fn verify_and_decode<T>(self: &Self, expected_domain: &str) -> Result<T, WireError>
+pub lalia_proto::wire::SignedEnvelope::fn verify_once<T>(self: &Self, signatures: &Signatures, expected_domain: &str) -> Result<T, WireError>
+pub mod lalia_proto
+pub mod lalia_proto::chat
+pub mod lalia_proto::dm
+pub mod lalia_proto::ids
+pub mod lalia_proto::link
+pub mod lalia_proto::personal
+pub mod lalia_proto::roster
+pub mod lalia_proto::seal
+pub mod lalia_proto::sender_keys
+pub mod lalia_proto::sync
+pub mod lalia_proto::sync::discovery
+pub mod lalia_proto::sync::pair
+pub mod lalia_proto::sync::walk
+pub mod lalia_proto::sync_gate
+pub mod lalia_proto::trust
+pub mod lalia_proto::wire
+pub struct lalia_proto::chat::AttachmentRef
+pub struct lalia_proto::chat::BlindBlobRef
+pub struct lalia_proto::chat::LinkPreview
+pub struct lalia_proto::chat::MessageRef
+pub struct lalia_proto::chat::RawOrderKey
+pub struct lalia_proto::chat::TimelineOrderKey
+pub struct lalia_proto::chat::UnknownPayload
+pub struct lalia_proto::dm::HmacSecretOutput
+pub struct lalia_proto::ids::AudienceId
+pub struct lalia_proto::ids::BlobHash
+pub struct lalia_proto::ids::DeviceId
+pub struct lalia_proto::ids::EntryHash
+pub struct lalia_proto::ids::EventId
+pub struct lalia_proto::ids::KeyId
+pub struct lalia_proto::ids::MemberId
+pub struct lalia_proto::ids::NetworkId
+pub struct lalia_proto::ids::Nonce
+pub struct lalia_proto::ids::X25519Public
+pub struct lalia_proto::link::Attempt
+pub struct lalia_proto::link::Handle
+pub struct lalia_proto::link::Keeper
+pub struct lalia_proto::link::Snapshot<'a>
+pub struct lalia_proto::personal::ItemRef
+pub struct lalia_proto::personal::PersonalPayload
+pub struct lalia_proto::personal::UnknownSetting
+pub struct lalia_proto::roster::AudienceRecord
+pub struct lalia_proto::roster::DeviceEnrollmentProof
+pub struct lalia_proto::roster::DeviceRecord
+pub struct lalia_proto::roster::MemberRecord
+pub struct lalia_proto::roster::RosterBody
+pub struct lalia_proto::roster::RosterState
+pub struct lalia_proto::seal::HistorySealBody
+pub struct lalia_proto::sender_keys::KeyWrapBody
+pub struct lalia_proto::sender_keys::PersistedKeyBook
+pub struct lalia_proto::sender_keys::PersistedSenderKey
+pub struct lalia_proto::sender_keys::SenderKeyState
+pub struct lalia_proto::sender_keys::SymmetricKey
+pub struct lalia_proto::sender_keys::X25519Secret
+pub struct lalia_proto::sync::Ack
+pub struct lalia_proto::sync::Credit
+pub struct lalia_proto::sync::Fingerprint
+pub struct lalia_proto::sync::Head
+pub struct lalia_proto::sync::Hour
+pub struct lalia_proto::sync::ListPage
+pub struct lalia_proto::sync::Open
+pub struct lalia_proto::sync::Push
+pub struct lalia_proto::sync::Range
+pub struct lalia_proto::sync::Receive
+pub struct lalia_proto::sync::RecordBatch
+pub struct lalia_proto::sync::Session
+pub struct lalia_proto::sync::discovery::Lists
+pub struct lalia_proto::sync::pair::Binding
+pub struct lalia_proto::sync::pair::Facts<'a>
+pub struct lalia_proto::sync::pair::Pair
+pub struct lalia_proto::sync::pair::Start
+pub struct lalia_proto::sync::walk::Completion
+pub struct lalia_proto::sync::walk::Walk
+pub struct lalia_proto::sync_gate::EncryptedEntryBody
+pub struct lalia_proto::sync_gate::UnknownFeatureTag
+pub struct lalia_proto::trust::DmBody
+pub struct lalia_proto::trust::EntryFacts
+pub struct lalia_proto::trust::Left
+pub struct lalia_proto::trust::Readers
+pub struct lalia_proto::trust::Rights
+pub struct lalia_proto::trust::Trust
+pub struct lalia_proto::trust::VerifiedControl
+pub struct lalia_proto::trust::VerifiedEntry
+pub struct lalia_proto::wire::EnvelopeFields
+pub struct lalia_proto::wire::RecordTooLarge
+pub struct lalia_proto::wire::Signatures
+pub struct lalia_proto::wire::SignedEnvelope
+pub use lalia_proto::link::Action (= candidate::Action)
+pub use lalia_proto::link::Attempt (= keeper::Attempt)
+pub use lalia_proto::link::Failure (= keeper::Failure)
+pub use lalia_proto::link::Handle (= keeper::Handle)
+pub use lalia_proto::link::Keeper (= keeper::Keeper)
+pub use lalia_proto::link::Snapshot (= keeper::Snapshot)
+pub use lalia_proto::link::State (= keeper::State)
+pub use lalia_proto::link::spread (= keeper::spread)
+pub use lalia_proto::sync::Ack (= frame::Ack)
+pub use lalia_proto::sync::Credit (= transfer::Credit)
+pub use lalia_proto::sync::Head (= frame::Head)
+pub use lalia_proto::sync::ListPage (= frame::ListPage)
+pub use lalia_proto::sync::Message (= frame::Message)
+pub use lalia_proto::sync::Network (= frame::Network)
+pub use lalia_proto::sync::Open (= frame::Open)
+pub use lalia_proto::sync::Push (= transfer::Push)
+pub use lalia_proto::sync::Receive (= transfer::Receive)
+pub use lalia_proto::sync::RecordBatch (= frame::RecordBatch)
+pub use lalia_proto::trust::Control (= records::Control)
+pub use lalia_proto::trust::DOMAIN_ATTESTATION (= membership::DOMAIN_ATTESTATION)
+pub use lalia_proto::trust::DOMAIN_LEFT (= membership::DOMAIN_LEFT)
+pub use lalia_proto::trust::Discovery (= rights::Discovery)
+pub use lalia_proto::trust::DmBody (= membership::DmBody)
+pub use lalia_proto::trust::Eligibility (= records::Eligibility)
+pub use lalia_proto::trust::EntryFacts (= records::EntryFacts)
+pub use lalia_proto::trust::Hold (= records::Hold)
+pub use lalia_proto::trust::Left (= membership::Left)
+pub use lalia_proto::trust::Readers (= sharing::Readers)
+pub use lalia_proto::trust::Retain (= records::Retain)
+pub use lalia_proto::trust::Rights (= rights::Rights)
+pub use lalia_proto::trust::SyncScope (= rights::SyncScope)
+pub use lalia_proto::trust::VerifiedControl (= records::VerifiedControl)
+pub use lalia_proto::trust::VerifiedEntry (= records::VerifiedEntry)
+pub use lalia_proto::trust::sign_attestation (= membership::sign_attestation)

@@ -87,6 +87,8 @@ bool _https(String value, {bool origin = false}) {
       (!origin || uri.origin == value);
 }
 
+final deviceManagementPage = Uri.parse('https://auth.wilk.dev/account#devices');
+
 final _hidden = RegExp(
   r'[\p{C}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Z}|(?:^| )\p{M}',
   unicode: true,

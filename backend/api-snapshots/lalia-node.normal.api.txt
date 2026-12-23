@@ -1,0 +1,355 @@
+  lalia_node::LinkClock::fn jitter(self: &Self) -> u8
+  lalia_node::LinkClock::fn now(self: &Self) -> u64
+  lalia_node::LinkClock::fn until(self: &Self, due_ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
+  lalia_node::fido2::Fido2Provider::fn assert_resident_hmac_secrets(self: &Self, rp_id: &str, salt: &[u8; 32], pin: &str) -> std::result::Result<Vec<HmacSecretOutput>, ProviderError>
+  lalia_node::fido2::Fido2Provider::fn enroll_resident_hmac_secret(self: &Self, rp_id: &str, user_id: &[u8; 32], salt: &[u8; 32], pin: &str) -> std::result::Result<HmacSecretOutput, ProviderError>
+  lalia_node::link_io::RecvHalf::fn poll_read(self: &mut Self, cx: &mut Context<'_>, buf: &mut [u8]) -> std::task::Poll<std::result::Result<usize, Option<lalia_proto::sync::pair::Reason>>>
+  lalia_node::link_io::RecvHalf::fn stop(self: &mut Self, reason: Reason)
+  lalia_node::link_io::SendHalf::fn poll_write(self: &mut Self, cx: &mut Context<'_>, bytes: &[u8]) -> std::task::Poll<std::result::Result<usize, Option<lalia_proto::sync::pair::Reason>>>
+  lalia_node::link_io::SendHalf::fn reset(self: &mut Self, reason: Reason)
+  lalia_node::link_io::Socket::fn audience_stream(self: &Self, _outgoing: bool) -> IoFuture<'_, AudienceStream>
+  lalia_node::link_io::Socket::fn close(self: &Self)
+  lalia_node::link_io::Socket::fn network_stream(self: &Self, outgoing: bool) -> IoFuture<'_, Streams>
+  lalia_node::link_io::Socket::fn relay(self: &Self) -> Option<RelayUrl>
+  lalia_node::link_io::Socket::fn remote(self: &Self) -> DeviceId
+  lalia_node::link_io::Socket::fn route(self: &Self) -> Route
+  lalia_node::link_io::Socket::fn routes(self: &Self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>>
+  lalia_node::link_io::Transport::fn check(self: &Self, _relay: RelayUrl) -> IoFuture<'_, ()>
+  lalia_node::link_io::Transport::fn dial(self: &Self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>>
+  pub field lalia_node::link_io::AudienceStream.recv: Box<dyn RecvHalf>
+  pub field lalia_node::link_io::AudienceStream.send: Box<dyn SendHalf>
+  pub field lalia_node::sync::ReaderReport.chats: std::collections::BTreeMap<lalia_proto::ids::AudienceId, RecoveredDm>
+  pub field lalia_node::sync::ReaderReport.recovery: Recovery
+  pub field lalia_node::sync::ReaderReport.stopped: Option<lalia_proto::dm::DmRecoveryError>
+  pub field lalia_node::sync::RecoveredDm.already_present: usize
+  pub field lalia_node::sync::RecoveredDm.installed: usize
+  pub field lalia_node::sync::RecoveredDm.unreadable_wrap: bool
+  pub field lalia_node::sync::Setup.clock: std::sync::Arc<dyn Clock>
+  pub field lalia_node::sync::Setup.deadlines: std::sync::Arc<dyn LinkClock>
+  pub field lalia_node::sync::Setup.encryption: Option<lalia_proto::sender_keys::X25519Secret>
+  pub field lalia_node::sync::Setup.endpoint: iroh::Endpoint
+  pub field lalia_node::sync::Setup.limits: lalia_core::sync::Limits
+  pub field lalia_node::sync::Setup.network: lalia_proto::ids::NetworkId
+  pub field lalia_node::sync::Setup.service: lalia_proto::ids::DeviceId
+  pub field lalia_node::sync::Setup.signing: crate::SigningKey
+  pub field lalia_node::sync::Setup.store: lalia_core::CoreConfig
+  pub field lalia_node::sync::Setup.transport: std::sync::Arc<dyn link_io::Transport>
+  pub field lalia_node::sync::app::Channel.archived: bool
+  pub field lalia_node::sync::app::Channel.audience_id: lalia_proto::ids::AudienceId
+  pub field lalia_node::sync::app::Channel.kind: &'static str
+  pub field lalia_node::sync::app::Channel.name: String
+  pub field lalia_node::sync::app::Channel.status: lalia_contract::ChatStatus
+  pub field lalia_node::sync::app::Channel.summary: lalia_core::Summary
+  pub field lalia_node::sync::app::Channel.unconfirmed: u64
+  pub field lalia_node::sync::app::Channel.unconfirmed_at_leave: Option<u64>
+  pub field lalia_node::sync::app::Channels.clock_skew_seconds: Option<u64>
+  pub field lalia_node::sync::app::Channels.directory: Directory
+  pub field lalia_node::sync::app::Channels.list: ChatList
+  pub field lalia_node::sync::app::Channels.problem: Option<String>
+  pub field lalia_node::sync::app::Channels.revision: u64
+  pub field lalia_node::sync::app::Channels.routes: std::collections::BTreeMap<lalia_proto::ids::DeviceId, crate::link_io::Route>
+  pub field lalia_node::sync::app::Channels.tokens: std::collections::BTreeMap<lalia_proto::ids::AudienceId, TimelineToken>
+  pub field lalia_node::sync::app::ChatList.channels: Vec<Channel>
+  pub field lalia_node::sync::app::ChatList.pending_readers: std::collections::BTreeSet<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId)>
+  pub field lalia_node::sync::app::ChatList.waiting: std::collections::BTreeSet<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId)>
+  pub field lalia_node::sync::app::Directory.local: lalia_proto::ids::DeviceId
+  pub field lalia_node::sync::app::TimelineToken.chat: u64
+  pub field lalia_node::sync::app::TimelineToken.clock_bad: bool
+  pub field lalia_node::sync::app::Window.clock_bad: bool
+  pub field lalia_node::sync::app::Window.directory: Directory
+  pub field lalia_node::sync::app::Window.page: lalia_contract::WindowPage
+  pub field lalia_node::sync::profile::Member.encryption: lalia_proto::sender_keys::X25519Secret
+  pub field lalia_node::sync::profile::Member.network: lalia_proto::ids::NetworkId
+  pub field lalia_node::sync::profile::Member.service: lalia_proto::ids::DeviceId
+  pub field lalia_node::sync::profile::Member.signing: crate::SigningKey
+  variant lalia_node::fido2::ProviderError::Allocation(&'static str)
+  variant lalia_node::fido2::ProviderError::Cancelled
+  variant lalia_node::fido2::ProviderError::Created { user: [u8; 32], reason: Box<ProviderError> }
+  variant lalia_node::fido2::ProviderError::CredentialExcluded
+  variant lalia_node::fido2::ProviderError::InvalidInput
+  variant lalia_node::fido2::ProviderError::Library { operation: &'static str, code: i32 }
+  variant lalia_node::fido2::ProviderError::MissingCredentialId
+  variant lalia_node::fido2::ProviderError::MissingOutput
+  variant lalia_node::fido2::ProviderError::MultipleKeys
+  variant lalia_node::fido2::ProviderError::NoCredentials
+  variant lalia_node::fido2::ProviderError::NoKey
+  variant lalia_node::fido2::ProviderError::PinAuthBlocked
+  variant lalia_node::fido2::ProviderError::PinBlocked
+  variant lalia_node::fido2::ProviderError::PinNotSet
+  variant lalia_node::fido2::ProviderError::PinRequired
+  variant lalia_node::fido2::ProviderError::TimedOut
+  variant lalia_node::fido2::ProviderError::WrongPin
+  variant lalia_node::link_io::Route::Direct
+  variant lalia_node::link_io::Route::Relay
+  variant lalia_node::link_io::Route::Unknown
+  variant lalia_node::sync::Class::Attest
+  variant lalia_node::sync::Class::Job
+  variant lalia_node::sync::Class::Rebuild
+  variant lalia_node::sync::WorkItem::Access(lalia_proto::ids::AudienceId)
+  variant lalia_node::sync::WorkItem::Attest(lalia_proto::ids::AudienceId)
+  variant lalia_node::sync::WorkItem::Job(i64)
+  variant lalia_node::sync::WorkItem::Rebuild(lalia_proto::ids::AudienceId)
+  variant lalia_node::sync::WorkItem::SeekAfter(i64)
+  variant lalia_node::sync::profile::Admin::Admit { member: lalia_proto::ids::MemberId, name: Option<String>, device: lalia_proto::ids::DeviceId, key: lalia_proto::ids::X25519Public, proof: lalia_proto::roster::DeviceEnrollmentProof }
+  variant lalia_node::sync::profile::Admin::Reader(lalia_proto::ids::MemberId, lalia_proto::ids::X25519Public)
+  variant lalia_node::sync::profile::Admin::Request(lalia_proto::roster::TypedRosterRequest)
+  variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<u16> }
+  variant lalia_node::sync::profile::Reach::Relays(Relays)
+  variant lalia_node::sync::profile::Refusal::Audience(lalia_proto::ids::AudienceId, lalia_proto::roster::RosterError)
+  variant lalia_node::sync::profile::Refusal::Failed(anyhow::Error)
+  variant lalia_node::sync::profile::Refusal::Ignored(lalia_proto::roster::RosterIgnoreReason)
+  variant lalia_node::sync::profile::Refusal::MissingRoster
+  variant lalia_node::sync::profile::Refusal::NoSigner
+  variant lalia_node::sync::profile::Refusal::Rejected(lalia_proto::roster::RosterError)
+  variant lalia_node::sync::profile::Refusal::Wire(lalia_proto::wire::WireError)
+impl Clone for lalia_node::fido2::ProviderError
+impl Clone for lalia_node::link_io::Route
+impl Clone for lalia_node::sync::Class
+impl Clone for lalia_node::sync::WorkItem
+impl Clone for lalia_node::sync::app::TimelineToken
+impl Copy for lalia_node::link_io::Route
+impl Copy for lalia_node::sync::Class
+impl Copy for lalia_node::sync::WorkItem
+impl Copy for lalia_node::sync::app::TimelineToken
+impl Debug for lalia_node::fido2::ProviderError
+impl Debug for lalia_node::link_io::Route
+impl Debug for lalia_node::sync::Class
+impl Debug for lalia_node::sync::ReaderReport
+impl Debug for lalia_node::sync::RecoveredDm
+impl Debug for lalia_node::sync::WorkItem
+impl Debug for lalia_node::sync::app::TimelineToken
+impl Debug for lalia_node::sync::profile::Refusal
+impl Default for lalia_node::link_io::Route
+impl Default for lalia_node::sync::RecoveredDm
+impl Default for lalia_node::sync::app::ChatList
+impl Default for lalia_node::sync::profile::Relays
+impl Display for lalia_node::fido2::ProviderError
+impl Eq for lalia_node::fido2::ProviderError
+impl Eq for lalia_node::link_io::Route
+impl Eq for lalia_node::sync::Class
+impl Eq for lalia_node::sync::WorkItem
+impl Eq for lalia_node::sync::app::TimelineToken
+impl Error for lalia_node::fido2::ProviderError
+impl Fido2Provider for lalia_node::fido2::LibFido2Provider
+impl From<Error> for lalia_node::sync::profile::Refusal
+impl From<RosterError> for lalia_node::sync::profile::Refusal
+impl From<WireError> for lalia_node::sync::profile::Refusal
+impl Ord for lalia_node::link_io::Route
+impl Ord for lalia_node::sync::Class
+impl Ord for lalia_node::sync::WorkItem
+impl PartialEq for lalia_node::fido2::ProviderError
+impl PartialEq for lalia_node::link_io::Route
+impl PartialEq for lalia_node::sync::Class
+impl PartialEq for lalia_node::sync::WorkItem
+impl PartialEq for lalia_node::sync::app::TimelineToken
+impl PartialOrd for lalia_node::link_io::Route
+impl PartialOrd for lalia_node::sync::Class
+impl PartialOrd for lalia_node::sync::WorkItem
+impl StructuralPartialEq for lalia_node::fido2::ProviderError
+impl StructuralPartialEq for lalia_node::link_io::Route
+impl StructuralPartialEq for lalia_node::sync::Class
+impl StructuralPartialEq for lalia_node::sync::WorkItem
+impl StructuralPartialEq for lalia_node::sync::app::TimelineToken
+pub const lalia_node::link_io::ALPN: &[u8]
+pub enum lalia_node::fido2::ProviderError
+pub enum lalia_node::link_io::Route
+pub enum lalia_node::sync::Class
+pub enum lalia_node::sync::WorkItem
+pub enum lalia_node::sync::profile::Admin
+pub enum lalia_node::sync::profile::Reach
+pub enum lalia_node::sync::profile::Refusal
+pub fn lalia_node::blake3_hash(data: &[u8]) -> [u8; 32]
+pub fn lalia_node::decode_cbor<'a, T: minicbor::Decode<'a, ()>>(bytes: &'a [u8]) -> anyhow::Result<T>
+pub fn lalia_node::encode_cbor<T: minicbor::Encode<()>>(val: &T) -> anyhow::Result<Vec<u8>>
+pub fn lalia_node::os_bytes<const N: usize>() -> anyhow::Result<[u8; N]>
+pub fn lalia_node::sync::app::leave_request(a: lalia_proto::ids::AudienceId, member: lalia_proto::ids::MemberId) -> lalia_core::sync::Leave
+pub fn lalia_node::sync::profile::endpoint_builder(relays: Option<&Relays>) -> iroh::endpoint::Builder
+pub lalia_node::sync::Node::async fn administer(self: &Self, signer: Option<SigningKey>, request: Admin) -> Result<Vec<u8>, Refusal>
+pub lalia_node::sync::Node::async fn apply_roster(self: &Self, envelope: SignedEnvelope) -> Result<Change>
+pub lalia_node::sync::Node::async fn barrier(self: &Self) -> Result<()>
+pub lalia_node::sync::Node::async fn command<F: FeatureDef>(self: &Self, request: CommandRequest<<F>::Command>) -> Result<CommandOutcome<<F>::Refuse>>
+pub lalia_node::sync::Node::async fn confirm_reader(self: &Self, audience: AudienceId, reader: DeviceId) -> Result<Confirmation>
+pub lalia_node::sync::Node::async fn create_dm(self: &Self, body: DmBody) -> Result<Change>
+pub lalia_node::sync::Node::async fn leave(self: &Self, audience: AudienceId, request: Leave) -> Result<Receipt>
+pub lalia_node::sync::Node::async fn open(setup: Setup) -> Result<Arc<Self>>
+pub lalia_node::sync::Node::async fn preflight_reader(self: &Self, signer: Option<SigningKey>, member: MemberId) -> Result<(), Refusal>
+pub lalia_node::sync::Node::async fn save_draft(self: &Self, draft: DraftRecord) -> Result<()>
+pub lalia_node::sync::Node::async fn shutdown(self: &Self) -> Result<()>
+pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
+pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
+pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId]) -> Channels
+pub lalia_node::sync::Node::fn clock_skew_seconds(self: &Self) -> Option<u64>
+pub lalia_node::sync::Node::fn device_id(self: &Self) -> DeviceId
+pub lalia_node::sync::Node::fn device_registered(self: &Self)
+pub lalia_node::sync::Node::fn directory(self: &Self) -> Directory
+pub lalia_node::sync::Node::fn endpoint(self: &Self) -> &Endpoint
+pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Refusal>
+pub lalia_node::sync::Node::fn load_draft(self: &Self, feature: FeatureLabel, chat: AudienceId, item: &[u8], action: &str) -> Result<Option<DraftRecord>>
+pub lalia_node::sync::Node::fn now_ms(self: &Self) -> i64
+pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
+pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>
+pub lalia_node::sync::Node::fn set_priority_rebuild_chat(self: &Self, chat: Option<AudienceId>)
+pub lalia_node::sync::Node::fn stalled_work(self: &Self) -> BTreeMap<WorkItem, String>
+pub lalia_node::sync::Node::fn timeline_token(self: &Self, a: AudienceId) -> Result<app::TimelineToken>
+pub lalia_node::sync::Node::fn trust(self: &Self) -> Result<Trust>
+pub lalia_node::sync::Node::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
+pub lalia_node::sync::Node::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_node::sync::Node::fn watch_state(self: &Self) -> watch::Receiver<u64>
+pub lalia_node::sync::Node::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> Result<WindowPage, WindowReadError>
+pub lalia_node::sync::Node::fn window_with_names<F: FeatureDef>(self: &Self, chat: AudienceId, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize) -> Result<app::Window, WindowReadError>
+pub lalia_node::sync::RecoveryRun::async fn recover(self: Self, assertions: Vec<HmacSecretOutput>) -> Result<ReaderReport, DmRecoveryError>
+pub lalia_node::sync::app::Directory::fn default_channel(self: &Self, preferred: Option<AudienceId>) -> Option<AudienceId>
+pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: DeviceId) -> String
+pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_
+pub lalia_node::sync::app::Directory::fn member_name(self: &Self, member: MemberId) -> Option<&str>
+pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer, reach: Reach, offer: Option<SignedEnvelope>) -> Result<Arc<Node>>
+pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
+pub lalia_node::sync::profile::Relays::fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self
+pub mod lalia_node
+pub mod lalia_node::fido2
+pub mod lalia_node::link_io
+pub mod lalia_node::sync
+pub mod lalia_node::sync::app
+pub mod lalia_node::sync::profile
+pub struct lalia_node::fido2::LibFido2Provider
+pub struct lalia_node::link_io::AudienceStream
+pub struct lalia_node::sync::Node
+pub struct lalia_node::sync::ReaderReport
+pub struct lalia_node::sync::RecoveredDm
+pub struct lalia_node::sync::RecoveryRun<'a>
+pub struct lalia_node::sync::Setup
+pub struct lalia_node::sync::app::Channel
+pub struct lalia_node::sync::app::Channels
+pub struct lalia_node::sync::app::ChatList
+pub struct lalia_node::sync::app::Directory
+pub struct lalia_node::sync::app::TimelineToken
+pub struct lalia_node::sync::app::Window
+pub struct lalia_node::sync::profile::Member
+pub struct lalia_node::sync::profile::Relays
+pub trait lalia_node::LinkClock
+pub trait lalia_node::fido2::Fido2Provider
+pub trait lalia_node::link_io::RecvHalf
+pub trait lalia_node::link_io::SendHalf
+pub trait lalia_node::link_io::Socket
+pub trait lalia_node::link_io::Transport
+pub type lalia_node::link_io::IoFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>
+pub type lalia_node::link_io::Streams = (Box<dyn AsyncWrite + Unpin + Send>, Box<dyn AsyncRead + Unpin + Send>)
+pub use lalia_node::AcceptedInput (= lalia_contract::AcceptedInput)
+pub use lalia_node::AimOutcome (= lalia_contract::AimOutcome)
+pub use lalia_node::AudienceId (= lalia_proto::ids::AudienceId)
+pub use lalia_node::AudienceKind (= lalia_proto::roster::AudienceKind)
+pub use lalia_node::AudienceRecord (= lalia_proto::roster::AudienceRecord)
+pub use lalia_node::BlobHash (= lalia_proto::ids::BlobHash)
+pub use lalia_node::CURRENT_VIEW_VERSION (= lalia_core::CURRENT_VIEW_VERSION)
+pub use lalia_node::Change (= lalia_proto::trust::Change)
+pub use lalia_node::ChatAuthorId (= lalia_proto::chat::AuthorId)
+pub use lalia_node::ChatCommand (= lalia_features::ChatCommand)
+pub use lalia_node::ChatFeature (= lalia_features::ChatFeature)
+pub use lalia_node::ChatItemData (= lalia_features::ChatItemData)
+pub use lalia_node::ChatItemState (= lalia_features::ChatItemState)
+pub use lalia_node::ChatRefuse (= lalia_features::ChatRefuse)
+pub use lalia_node::ChatRunState (= lalia_core::ChatRunState)
+pub use lalia_node::ChatStatus (= lalia_contract::ChatStatus)
+pub use lalia_node::Clock (= lalia_core::Clock)
+pub use lalia_node::CommandActor (= lalia_contract::CommandActor)
+pub use lalia_node::CommandContext (= lalia_contract::CommandContext)
+pub use lalia_node::CommandOutcome (= lalia_contract::CommandOutcome)
+pub use lalia_node::CommandRefusal (= lalia_contract::CommandRefusal)
+pub use lalia_node::CommandRequest (= lalia_contract::CommandRequest)
+pub use lalia_node::CommandTarget (= lalia_contract::CommandTarget)
+pub use lalia_node::CoreConfig (= lalia_core::CoreConfig)
+pub use lalia_node::CoreStore (= lalia_core::CoreStore)
+pub use lalia_node::DEFAULT_FIDO2_RP_ID (= lalia_proto::dm::DEFAULT_FIDO2_RP_ID)
+pub use lalia_node::DeviceEnrollmentProof (= lalia_proto::roster::DeviceEnrollmentProof)
+pub use lalia_node::DeviceId (= lalia_proto::ids::DeviceId)
+pub use lalia_node::DeviceKind (= lalia_proto::roster::DeviceKind)
+pub use lalia_node::DeviceProvenance (= lalia_proto::roster::DeviceProvenance)
+pub use lalia_node::DeviceRecord (= lalia_proto::roster::DeviceRecord)
+pub use lalia_node::DmBody (= lalia_proto::trust::DmBody)
+pub use lalia_node::DmError (= lalia_proto::dm::DmError)
+pub use lalia_node::DmRecoveryError (= lalia_proto::dm::DmRecoveryError)
+pub use lalia_node::DraftRecord (= lalia_contract::DraftRecord)
+pub use lalia_node::EnrollmentError (= lalia_proto::dm::EnrollmentError)
+pub use lalia_node::EntryHash (= lalia_proto::ids::EntryHash)
+pub use lalia_node::EventId (= lalia_proto::ids::EventId)
+pub use lalia_node::FeatureDef (= lalia_contract::FeatureDef)
+pub use lalia_node::FeatureLabel (= lalia_proto::sync_gate::FeatureLabel)
+pub use lalia_node::FeatureOps (= lalia_contract::FeatureOps)
+pub use lalia_node::FeatureRegistry (= lalia_core::FeatureRegistry)
+pub use lalia_node::HmacSecretOutput (= lalia_proto::dm::HmacSecretOutput)
+pub use lalia_node::ItemAim (= lalia_contract::ItemAim)
+pub use lalia_node::ItemRef (= lalia_proto::personal::ItemRef)
+pub use lalia_node::ItemRowView (= lalia_contract::ItemRowView)
+pub use lalia_node::ItemStatus (= lalia_contract::ItemStatus)
+pub use lalia_node::LinkClock (= link_timer::LinkClock)
+pub use lalia_node::MAX_RECORD_BYTES (= lalia_proto::wire::MAX_RECORD_BYTES)
+pub use lalia_node::MAX_WINDOW_PAGE_SIZE (= lalia_core::MAX_WINDOW_PAGE_SIZE)
+pub use lalia_node::MaintenanceProblem (= lalia_core::MaintenanceProblem)
+pub use lalia_node::MemberId (= lalia_proto::ids::MemberId)
+pub use lalia_node::MemberRecord (= lalia_proto::roster::MemberRecord)
+pub use lalia_node::MessageRef (= lalia_proto::chat::MessageRef)
+pub use lalia_node::NetworkId (= lalia_proto::ids::NetworkId)
+pub use lalia_node::PersonalCommand (= lalia_features::PersonalCommand)
+pub use lalia_node::PersonalFeature (= lalia_features::PersonalFeature)
+pub use lalia_node::PersonalPayload (= lalia_proto::personal::PersonalPayload)
+pub use lalia_node::PersonalRefuse (= lalia_features::PersonalRefuse)
+pub use lalia_node::REBUILD_BACKOFF_INITIAL_MS (= lalia_core::REBUILD_BACKOFF_INITIAL_MS)
+pub use lalia_node::REBUILD_BACKOFF_MAX_MS (= lalia_core::REBUILD_BACKOFF_MAX_MS)
+pub use lalia_node::REBUILD_CHUNK_SIZE (= lalia_core::REBUILD_CHUNK_SIZE)
+pub use lalia_node::ReactionState (= lalia_proto::chat::ReactionState)
+pub use lalia_node::RebuildWorker (= lalia_core::RebuildWorker)
+pub use lalia_node::RecordTooLarge (= lalia_proto::wire::RecordTooLarge)
+pub use lalia_node::Role (= lalia_proto::roster::Role)
+pub use lalia_node::RosterActor (= lalia_proto::roster::RosterActor)
+pub use lalia_node::RosterBody (= lalia_proto::roster::RosterBody)
+pub use lalia_node::RosterEffect (= lalia_proto::roster::RosterEffect)
+pub use lalia_node::RosterEvent (= lalia_proto::roster::RosterEvent)
+pub use lalia_node::RosterState (= lalia_proto::roster::RosterState)
+pub use lalia_node::Setting (= lalia_proto::personal::Setting)
+pub use lalia_node::SignedEnvelope (= lalia_proto::wire::SignedEnvelope)
+pub use lalia_node::SigningKey (= ed25519_dalek::SigningKey)
+pub use lalia_node::StageError (= lalia_contract::StageError)
+pub use lalia_node::StalledRun (= lalia_core::StalledRun)
+pub use lalia_node::StepWorkerOutcome (= lalia_core::StepWorkerOutcome)
+pub use lalia_node::StoreDamageRow (= lalia_contract::StoreDamageRow)
+pub use lalia_node::SystemClock (= lalia_core::SystemClock)
+pub use lalia_node::TrustError (= lalia_proto::trust::TrustError)
+pub use lalia_node::TypedRosterRequest (= lalia_proto::roster::TypedRosterRequest)
+pub use lalia_node::UnreadCount (= lalia_contract::UnreadCount)
+pub use lalia_node::WindowCursor (= lalia_contract::WindowCursor)
+pub use lalia_node::WindowPage (= lalia_contract::WindowPage)
+pub use lalia_node::WindowReadError (= lalia_contract::WindowReadError)
+pub use lalia_node::WindowRow (= lalia_contract::WindowRow)
+pub use lalia_node::WireError (= lalia_proto::wire::WireError)
+pub use lalia_node::X25519Public (= lalia_proto::ids::X25519Public)
+pub use lalia_node::X25519Secret (= lalia_proto::sender_keys::X25519Secret)
+pub use lalia_node::blake3_hash (= api_support::blake3_hash)
+pub use lalia_node::builtin_features (= lalia_features::builtin_features)
+pub use lalia_node::chat_item_key (= lalia_features::chat_item_key)
+pub use lalia_node::check_fido2_enroll_eligibility (= lalia_proto::dm::check_fido2_enroll_eligibility)
+pub use lalia_node::create_initial_roster (= lalia_proto::roster::create_initial_roster)
+pub use lalia_node::decode_cbor (= api_support::decode_cbor)
+pub use lalia_node::decode_chat_item_key (= lalia_features::decode_chat_item_key)
+pub use lalia_node::derive_channel_id (= lalia_proto::ids::derive_channel_id)
+pub use lalia_node::derive_command_event_id (= lalia_contract::derive_command_event_id)
+pub use lalia_node::derive_fido2_reader_device_id (= lalia_proto::dm::derive_fido2_reader_device_id)
+pub use lalia_node::derive_fido2_reader_secret (= lalia_proto::dm::derive_fido2_reader_secret)
+pub use lalia_node::derive_fido2_salt (= lalia_proto::dm::derive_fido2_salt)
+pub use lalia_node::derive_personal_replica_id (= lalia_proto::chat::derive_personal_replica_id)
+pub use lalia_node::encode_cbor (= api_support::encode_cbor)
+pub use lalia_node::propose_roster_request (= lalia_proto::roster::propose_request)
+pub use lalia_node::roster (= lalia_proto::roster)
+pub use lalia_node::roster_step (= lalia_proto::roster::step)
+pub use lalia_node::roster_step_mut (= lalia_proto::roster::step_mut)
+pub use lalia_node::sign_device_enrollment (= lalia_proto::roster::sign_device_enrollment)
+pub use lalia_node::sign_roster (= lalia_proto::roster::sign_roster)
+pub use lalia_node::sync::Class (= work::Class)
+pub use lalia_node::sync::Confirmation (= lalia_core::sync::Confirmation)
+pub use lalia_node::sync::ReaderReport (= recovery::ReaderReport)
+pub use lalia_node::sync::RecoveredDm (= recovery::RecoveredDm)
+pub use lalia_node::sync::Recovery (= lalia_proto::sync::discovery::Recovery)
+pub use lalia_node::sync::RecoveryRun (= recovery::RecoveryRun)
+pub use lalia_node::sync::WorkItem (= work::WorkItem)
+pub use lalia_node::sync::profile::StoreInUse (= lalia_core::StoreInUse)
+pub use lalia_node::sync::profile::Writer (= lalia_core::Writer)
+pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)

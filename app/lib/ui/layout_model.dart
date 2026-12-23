@@ -40,22 +40,28 @@ class Item {
   };
 }
 
+/// The width to use when this column has focus. Automatic shares the
+/// available space evenly; a narrow screen always shows one whole pane.
+enum ColumnWidth { automatic, half, wide, full }
+
 /// A column of the strip: one to [maxStack] items, one above the other.
 class Col {
   Col(Item item) : items = [item];
   Col._(this.items, this.focus);
 
   final List<Item> items;
+  ColumnWidth width = ColumnWidth.automatic;
 
   /// The position in [items] of the item that has, or last had, focus.
   int focus = 0;
 
   Item get item => items[focus];
 
-  Col copy() => Col._([for (final i in items) i.copy()], focus);
+  Col copy() => Col._([for (final i in items) i.copy()], focus)..width = width;
 
   Map<String, Object?> toJson() => {
     'items': [for (final i in items) i.toJson()],
+    if (width != ColumnWidth.automatic) 'width': width.name,
     'focus': focus,
   };
 }
@@ -79,6 +85,12 @@ class Space {
   /// The focused column, or null in an empty space.
   Col? get column => columns.isEmpty ? null : columns[focus];
 
+  int capacity(int fit) => switch (column?.width) {
+    ColumnWidth.full => 1,
+    ColumnWidth.half || ColumnWidth.wide => min(fit, 2),
+    _ => fit,
+  };
+
   Space copy() =>
       Space._(name, [for (final c in columns) c.copy()], focus, first);
 
@@ -93,6 +105,112 @@ class Space {
 /// Where a conversation is open: positions in [UiState.spaces],
 /// [Space.columns] and [Col.items].
 typedef Place = ({int space, int column, int item});
+
+extension RestartPanes on UiState {
+  String? get initialPane {
+    final layout = core.paneLayout;
+    if (layout == null) return null;
+    if (listed(layout.focus)) return layout.focus;
+    return layout.panes.map((p) => p.chat).where(listed).firstOrNull;
+  }
+
+  PaneLayout? checkpointPanes(Map<String, PaneAnchor> anchors) {
+    if (coreStopped != null ||
+        core.layoutDatabase == null ||
+        _restoring != null) {
+      return null;
+    }
+    final visible = visibleItems.toSet();
+    final panes = <SavedPane>[];
+    var column = 0;
+    for (final col in visibleColumns) {
+      final items = col.items
+          .where((i) => visible.contains(i) && listed(i.chat))
+          .toList();
+      if (items.isEmpty) continue;
+      final selected = items.contains(col.item) ? col.item : items.first;
+      for (final item in items) {
+        final chat = item.chat;
+        panes.add((
+          chat: chat,
+          column: column,
+          weight: item.weight,
+          selected: item == selected,
+          anchor: conv(chat).atEnd
+              ? null
+              : anchors[chat] ?? conv(chat).restoreAnchor,
+        ));
+      }
+      column++;
+    }
+    if (panes.isEmpty || panes.length > 32) return null;
+    final active = activeChat;
+    return PaneLayout(
+      active != null && panes.any((p) => p.chat == active)
+          ? active
+          : panes.firstWhere((p) => p.selected).chat,
+      panes,
+    );
+  }
+}
+
+void _restorePanes(UiState s, {String? keepFocus}) {
+  final layout = s.core.paneLayout;
+  final focus = keepFocus != null && s.listed(keepFocus)
+      ? keepFocus
+      : s.initialPane;
+  if (layout == null || focus == null) return;
+  final strip = Space();
+  int? previous;
+  final waiting = <String>{};
+  for (final pane in layout.panes) {
+    if (!s.listed(pane.chat)) {
+      if ((s.isDiscord(pane.chat) && s.core.discordPreparing) ||
+          (s.isDirect(pane.chat) && s.core.checkingBlocks)) {
+        waiting.add(pane.chat);
+      }
+      continue;
+    }
+    final item = Item(pane.chat)..weight = pane.weight;
+    if (previous != pane.column) {
+      strip.columns.add(Col(item));
+      previous = pane.column;
+    } else {
+      strip.columns.last.items.add(item);
+    }
+    final col = strip.columns.last;
+    if (pane.selected) col.focus = col.items.length - 1;
+    if (!s.isOpen(pane.chat)) {
+      final conv = s.conv(pane.chat);
+      if (pane.anchor != null) {
+        conv
+          ..atEnd = false
+          ..restoreAnchor = pane.anchor;
+      } else if (!s.isDiscord(pane.chat)) {
+        final rows = s.rowsOf(pane.chat);
+        final last = rows.lastIndexWhere(
+          (r) => r.alreadyDisplayed && r.eventId != null,
+        );
+        if (last >= 0 && last + 1 < rows.length) {
+          final newer = rows
+              .skip(last + 1)
+              .where((r) => r.gap == null && !r.outgoing);
+          conv
+            ..atEnd = false
+            ..catchUp = rows[last].eventId
+            ..unread = max(conv.unread, newer.length);
+        }
+      }
+    }
+  }
+  s.spaces = [strip];
+  s.space = 0;
+  _focus(s, focus);
+  if (s.isMore(focus)) s.moreExpanded = true;
+  s._restoring = waiting.isEmpty
+      ? null
+      : (waiting: waiting, keepFocus: keepFocus);
+}
 
 void _select(UiState s, String id, {required bool beside}) {
   if (s.isDirect(id) &&
@@ -114,9 +232,12 @@ void _select(UiState s, String id, {required bool beside}) {
     item.visit(id);
   } else {
     sp.columns.insert(sp.focus + 1, Col(Item(id)));
+    if (sp.column!.width == ColumnWidth.full) {
+      sp.column!.width = ColumnWidth.half;
+    }
     // What was just opened is shown, beside the column it was opened
     // from, wherever a strip of two or more had been scrolled to.
-    sp.first = max(sp.first, sp.focus + 2 - s.fit);
+    sp.first = max(sp.first, sp.focus + 2 - sp.capacity(s.fit));
   }
 }
 
@@ -202,7 +323,7 @@ void _settle(UiState s) {
   }
   s.spaces.add(Space());
   for (final sp in s.spaces) {
-    sp.first = _first(sp, s.fit);
+    sp.first = _first(sp, sp.capacity(s.fit));
   }
 }
 
@@ -259,6 +380,10 @@ sealed class LayoutEvent extends UiEvent {
   const LayoutEvent();
 }
 
+class RestorePanes extends LayoutEvent {
+  const RestorePanes();
+}
+
 /// A sidebar row, a number shortcut or a picker result was chosen.
 class SelectChat extends LayoutEvent {
   const SelectChat(this.chat, {this.beside = false});
@@ -295,6 +420,18 @@ class FocusInStack extends LayoutEvent {
 class FocusColumn extends LayoutEvent {
   const FocusColumn(this.delta);
   final int delta;
+}
+
+class CycleWidth extends LayoutEvent {
+  const CycleWidth(this.chat);
+  final String chat;
+}
+
+/// Drop a column at the position of another in the same Overview row.
+class ReorderColumn extends LayoutEvent {
+  const ReorderColumn(this.chat, this.target);
+  final String chat;
+  final String target;
 }
 
 /// The strip of the space on screen was scrolled [columns] columns to
@@ -363,6 +500,8 @@ class RenameSpace extends LayoutEvent {
 
 void _layoutEvent(UiState s, LayoutEvent event) {
   switch (event) {
+    case RestorePanes():
+      if (s.activeItem == null && s.dialog == null) _restorePanes(s);
     case SelectChat(:final chat, :final beside):
       _select(s, chat, beside: beside);
     case GoToNumber(:final number, :final beside):
@@ -394,13 +533,39 @@ void _layoutEvent(UiState s, LayoutEvent event) {
       final sp = s.activeSpace;
       final to = sp.focus + delta;
       if (to >= 0 && to < sp.columns.length) sp.focus = to;
+    case CycleWidth(:final chat):
+      if (s.dialog != null || chat != s.activeChat || s.narrow) return;
+      final column = s.activeSpace.column!;
+      column.width = switch (column.width) {
+        ColumnWidth.automatic when s.visibleColumns.length == 2 =>
+          ColumnWidth.wide,
+        ColumnWidth.automatic => ColumnWidth.half,
+        ColumnWidth.half => ColumnWidth.wide,
+        ColumnWidth.wide => ColumnWidth.full,
+        ColumnWidth.full => ColumnWidth.automatic,
+      };
+    case ReorderColumn(:final chat, :final target):
+      if (s.dialog is! OverviewDialog) return;
+      final from = s.place(chat);
+      final to = s.place(target);
+      if (from == null ||
+          to == null ||
+          from.space != to.space ||
+          from.column == to.column) {
+        return;
+      }
+      final sp = s.spaces[from.space];
+      final focused = sp.column!;
+      sp.columns.insert(to.column, sp.columns.removeAt(from.column));
+      sp.focus = sp.columns.indexOf(focused);
     case ScrollStrip(:final columns):
       final sp = s.activeSpace;
+      final count = sp.capacity(s.fit);
       sp.first = (sp.first + columns).clamp(
         0,
-        max(0, sp.columns.length - s.fit),
+        max(0, sp.columns.length - count),
       );
-      sp.focus = sp.focus.clamp(sp.first, sp.first + s.fit - 1);
+      sp.focus = sp.focus.clamp(sp.first, sp.first + count - 1);
     case Consume():
       final sp = s.activeSpace;
       final active = s.activeChat;

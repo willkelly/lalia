@@ -38,16 +38,22 @@ class LinkCard extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           child: Material(
             color: Lalia.quote,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: Lalia.tileCorners,
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: () => store.dispatch(OpenLink(link.text)),
-              child: Padding(
+              child: Container(
+                decoration: const BoxDecoration(
+                  border: BorderDirectional(
+                    start: BorderSide(color: Lalia.accent, width: 3),
+                  ),
+                ),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
-                  vertical: 8,
+                  vertical: 10,
                 ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: Column(
@@ -55,6 +61,7 @@ class LinkCard extends StatelessWidget {
                         children: [
                           Text(
                             link.uri.host,
+                            textDirection: TextDirection.ltr,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -62,6 +69,7 @@ class LinkCard extends StatelessWidget {
                               color: Lalia.aqua,
                             ),
                           ),
+                          const SizedBox(height: 3),
                           Text(
                             preview.title,
                             maxLines: 2,
@@ -72,7 +80,8 @@ class LinkCard extends StatelessWidget {
                               color: Lalia.chrome,
                             ),
                           ),
-                          if (preview.description.isNotEmpty)
+                          if (preview.description.isNotEmpty) ...[
+                            const SizedBox(height: 3),
                             Text(
                               preview.description,
                               maxLines: 2,
@@ -82,11 +91,12 @@ class LinkCard extends StatelessWidget {
                                 color: Lalia.soft,
                               ),
                             ),
+                          ],
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
-                    const Glyph(Icons.open_in_new, size: 16, color: Lalia.aqua),
+                    const Glyph(Icons.open_in_new, size: 15, color: Lalia.dim),
                   ],
                 ),
               ),

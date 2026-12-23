@@ -116,6 +116,7 @@ class _Driver extends Wire implements LocalCore {
   String? warning;
   String? voice;
   Map<String, Object?>? replacement;
+  bool replaceAccountKey = false;
   Map<String, Object?>? signIn;
   int? memberCount;
   Map<String, Map<String, String>>? names;
@@ -125,6 +126,7 @@ class _Driver extends Wire implements LocalCore {
   bool? reactions;
   bool? replies;
   bool canRename = false;
+  bool discordPreparing = false;
   List<Map<String, Object?>>? files;
   List<Doc>? docs;
   String? displayError;
@@ -156,8 +158,10 @@ class _Driver extends Wire implements LocalCore {
         if (receiveOnly) 'network_receive_only': true,
         if (safeSend) 'network_safe_send': true,
         'network_warning': ?warning,
+        if (discordPreparing) 'discord_preparing': true,
         'voice_runner': ?voice,
         'network_replacement': ?replacement,
+        if (replaceAccountKey) 'network_replace_account_key': true,
         'network_sign_in': ?signIn,
         'network_member_count': ?memberCount,
         'network_names': ?names,
@@ -265,7 +269,7 @@ Future<void> _copyAuthor(WidgetTester tester, Row row) async {
   );
   await tester.tap(byId(ident('actions', row.chat, row.id)));
   await tester.pumpAndSettle();
-  expect(find.text(row.author), findsOneWidget);
+  expect(find.text(row.author), findsNothing);
   final copy = find.text('Copy author ID');
   await tester.ensureVisible(copy);
   await tester.pumpAndSettle();
@@ -402,13 +406,13 @@ void main() {
       await tester.tap(byId('presence'));
       await tester.pumpAndSettle();
       expect(find.text('Device connections · 1 of 3'), findsOneWidget);
-      expect(find.text('Your other device'), findsOneWidget);
+      expect(find.text('Other device'), findsOneWidget);
       expect(textIn('dialog', '\u2068Sam\u2069'), findsOneWidget);
-      expect(textIn('dialog', '99999999'), findsOneWidget);
-      expect(find.text('No link · eeeeeeee'), findsOneWidget);
-      expect(find.text('Relayed · dddddddd'), findsOneWidget);
-      expect(find.text('No link · cccccccc'), findsOneWidget);
-      await tester.tap(find.text('Your other device'));
+      expect(find.textContaining('Unnamed member'), findsOneWidget);
+      expect(find.text('Relayed'), findsOneWidget);
+      expect(find.text('No link'), findsNWidgets(2));
+      expect(find.text(_relay), findsNothing);
+      await tester.tap(find.text('Other device'));
       await tester.pumpAndSettle();
       expect(find.text(_relay), findsOneWidget);
       driver.routes[_relay]!['path'] = 'direct';
@@ -416,8 +420,8 @@ void main() {
       driver.push();
       await tester.pumpAndSettle();
       expect(find.text('Device connections · 2 of 3'), findsOneWidget);
-      expect(find.text('Connected · cccccccc · Safe mode'), findsOneWidget);
-      expect(find.text('Direct · dddddddd'), findsOneWidget);
+      expect(find.text('Connected · Safe mode'), findsOneWidget);
+      expect(find.text('Direct'), findsOneWidget);
       expect(find.text(_relay), findsOneWidget);
       driver.routes.remove(_relay);
       driver.push();
@@ -492,7 +496,7 @@ void main() {
       ..push();
     await tester.pumpAndSettle();
     expect(find.text('CONNECTED'), findsNothing);
-    expect(find.text('Encrypted channel'), findsOneWidget);
+    expect(find.text('Encrypted channel'), findsNothing);
     expect(textIn('pane:$_general', 'Members · 8'), findsOneWidget);
     store.dispatch(const SelectChat(_chat));
     await tester.pumpAndSettle();
@@ -551,7 +555,9 @@ void main() {
       store.dispatch(const FocusItem(_general));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Close $label'), findsOneWidget);
-      await tester.tap(find.byTooltip('Stack under $label'));
+      await tester.tap(byId('pane-actions:$_general'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stack under $label'));
       await tester.pumpAndSettle();
       expect(
         tester.getSemantics(byId('divider:$id')).label,
@@ -654,7 +660,7 @@ void main() {
             _author: {'self_name': invalid, 'future': 'kept'},
           }
           ..push();
-        expect(store.state.memberName(_author), 'cccccccc');
+        expect(store.state.memberName(_author), 'Unnamed member');
         expect(store.state.core.rows.single.author, _author);
         expect(
           store.state.core.unprompted.toJson()['network_names'],
@@ -723,9 +729,33 @@ void main() {
       'account': '55555555${'6' * 56}',
     };
     driver.push();
-    expect(store.state.networkCode(_author), '555555555');
-    expect(store.state.networkCode(_relay), '555555555');
-    expect(store.state.networkCode(_local), '555555556');
+    expect(store.state.networkCode(_author), '#1');
+    expect(store.state.networkCode(_relay), '#1');
+    expect(store.state.networkCode(_local), '#2');
+  });
+
+  test('each alias is numbered among its own namesakes', () async {
+    final account = '5' * 64;
+    final other = 'e' * 64;
+    final driver = _Driver()
+      ..names = {
+        _author: {'self_name': 'Sam', 'account': account},
+        _relay: {'local_label': 'River', 'account': account},
+        _local: {'self_name': 'Sam', 'account': '6' * 64},
+        other: {'self_name': 'River', 'account': '4' * 64},
+      };
+    final store = await _open(driver);
+    for (final reversed in [false, true]) {
+      if (reversed) {
+        driver.names = Map.fromEntries(driver.names!.entries.toList().reversed);
+      }
+      driver.push();
+      expect(store.state.networkCode(_author), '#1');
+      expect(store.state.networkCode(_local), '#2');
+      expect(store.state.networkCode(_relay), '#2');
+      expect(store.state.networkCode(other), '#1');
+      expect(store.state.networkAccountName(account), '\u2068River\u2069 · #2');
+    }
   });
 
   test(
@@ -739,9 +769,9 @@ void main() {
         };
       final store = await _open(driver);
       driver.push();
-      expect(store.state.memberName(_author), '\u2068Ｍira\u2069 · cccccccc');
-      expect(store.state.memberName(_local), '\u2068Mira\u2069 · aaaaaaaa');
-      expect(store.state.networkCode(_relay), 'dddddddd');
+      expect(store.state.memberName(_author), '\u2068Ｍira\u2069 · #2');
+      expect(store.state.memberName(_local), '\u2068Mira\u2069 · #1');
+      expect(store.state.networkCode(_relay), '#1');
       expect(
         store.state.core.unprompted.toJson()['network_names'],
         driver.names,
@@ -790,7 +820,7 @@ void main() {
       expect(find.textContaining('Hidden'), findsNothing);
       expect(find.text('Self-set name:'), findsNothing);
       expect(find.text('Local label:'), findsNothing);
-      for (final (row, code) in [(first, 'cccccccc'), (second, 'dddddddd')]) {
+      for (final (row, code) in [(first, '#1'), (second, '#2')]) {
         final line = byId(ident('msg', _chat, row.id));
         expect(
           tester
@@ -801,13 +831,13 @@ void main() {
         for (final target in [
           find.text('<Sam>'),
           find.text(code),
-          find.byTooltip(row.author),
+          find.byTooltip('\u2068Sam\u2069 · $code'),
         ]) {
           expect(find.descendant(of: line, matching: target), findsOneWidget);
         }
       }
       final notice = tester.getSemantics(byId('safe-mode')).label;
-      expect(notice, contains('\u2068Sam\u2069 · dddddddd'));
+      expect(notice, contains('\u2068Sam\u2069 · #2'));
       expect(notice, isNot(contains('cccccccc')));
       await _copyAuthor(tester, first);
       driver
@@ -818,70 +848,69 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('<Sam>'), findsNothing);
       expect(find.text('<Arrived late>'), findsOneWidget);
-      expect(find.text('dddddddd'), findsOneWidget);
+      expect(find.text('<Unnamed member>'), findsOneWidget);
       expect(find.text('cccccccc'), findsNothing);
       expect(driver.ops('submit'), isEmpty);
     },
   );
 
-  testWidgets(
-    'read and copy the ID with long RTL namesakes at 320 × 480 and 3×',
-    (tester) async {
-      tester.platformDispatcher.textScaleFactorTestValue = 3;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final name = 'غرفة' * 16;
-      final post = _post('one');
-      final driver = _Driver()
-        ..history = [post]
-        ..names = {
-          _author: {'self_name': name},
-          _relay: {'local_label': name},
-        };
-      final store = await pumpApp(
-        tester,
-        core: driver,
-        size: const Size(320, 480),
-      );
-      store.dispatch(const SelectChat(_chat));
-      await tester.pumpAndSettle();
-      final nick = find.text('<$name>');
-      await tester.ensureVisible(nick);
-      await tester.pumpAndSettle();
-      final paragraph = tester.renderObject<RenderParagraph>(
-        find.descendant(of: nick, matching: find.byType(RichText)),
-      );
-      expect(paragraph.maxLines, 2);
-      expect(paragraph.didExceedMaxLines, isTrue);
-      expect(paragraph.overflow, TextOverflow.ellipsis);
-      expect(tester.getSemantics(nick).label, contains(name));
-      final code = find.text('cccccccc');
-      await tester.ensureVisible(code);
-      await tester.pumpAndSettle();
-      checkFit(tester, 'long right-to-left author');
-      expect(tester.getSemantics(code).label, contains('cccccccc'));
-      final text = tester.renderObject<RenderParagraph>(code);
-      expect(text.didExceedMaxLines, isFalse);
-      final transform = text.getTransformTo(null);
-      final bounds = MatrixUtils.transformRect(
+  testWidgets('distinguish and copy long RTL namesakes at 320 × 480 and 3×', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final name = 'غرفة' * 16;
+    final post = _post('one');
+    final driver = _Driver()
+      ..history = [post]
+      ..names = {
+        _author: {'self_name': name},
+        _relay: {'local_label': name},
+      };
+    final store = await pumpApp(
+      tester,
+      core: driver,
+      size: const Size(320, 480),
+    );
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final nick = find.text('<$name>');
+    await tester.ensureVisible(nick);
+    await tester.pumpAndSettle();
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(of: nick, matching: find.byType(RichText)),
+    );
+    expect(paragraph.maxLines, 2);
+    expect(paragraph.didExceedMaxLines, isTrue);
+    expect(paragraph.overflow, TextOverflow.ellipsis);
+    expect(tester.getSemantics(nick).label, contains(name));
+    final code = find.text('#1');
+    await tester.ensureVisible(code);
+    await tester.pumpAndSettle();
+    checkFit(tester, 'long right-to-left author');
+    expect(tester.getSemantics(code).label, contains('#1'));
+    final text = tester.renderObject<RenderParagraph>(code);
+    expect(text.didExceedMaxLines, isFalse);
+    final transform = text.getTransformTo(null);
+    final bounds = MatrixUtils.transformRect(
+      transform,
+      Offset.zero & text.size,
+    );
+    expect(bounds.intersect(tester.getRect(find.byType(Log))), bounds);
+    // A wide fallback font may need to fit, but keep at least 2× type.
+    final em = text.textScaler.scale(text.text.style!.fontSize!);
+    expect(
+      MatrixUtils.transformRect(
         transform,
-        Offset.zero & text.size,
-      );
-      expect(bounds.intersect(tester.getRect(find.byType(Log))), bounds);
-      // A wide fallback font may need to fit, but keep at least 2× type.
-      final em = text.textScaler.scale(text.text.style!.fontSize!);
-      expect(
-        MatrixUtils.transformRect(
-          transform,
-          Offset.zero & Size.square(em),
-        ).shortestSide,
-        greaterThanOrEqualTo(12 * 2),
-      );
-      expect(find.byTooltip(_author), findsOneWidget);
-      expect(find.text('Self-set name:'), findsNothing);
-      await _copyAuthor(tester, post);
-      expect(driver.ops('submit'), isEmpty);
-    },
-  );
+        Offset.zero & Size.square(em),
+      ).shortestSide,
+      greaterThanOrEqualTo(12 * 2),
+    );
+    expect(find.byTooltip('\u2068$name\u2069 · #1'), findsOneWidget);
+    expect(find.text('Self-set name:'), findsNothing);
+    await _copyAuthor(tester, post);
+    expect(driver.ops('submit'), isEmpty);
+  });
 
   testWidgets(
     'General keeps the time, name and first word together without a name column',
@@ -942,7 +971,7 @@ void main() {
     expect(find.text('cccccccc'), findsNothing);
     expect(find.text('Self-set name:'), findsNothing);
     expect(find.text('<Mira>'), findsOneWidget);
-    expect(find.byTooltip(_author), findsOneWidget);
+    expect(find.byTooltip('\u2068Mira\u2069'), findsOneWidget);
     driver
       ..names = {
         _author: {'self_name': 'Mira'},
@@ -950,8 +979,25 @@ void main() {
       }
       ..push();
     await tester.pumpAndSettle();
-    expect(find.text('ccccccccc'), findsOneWidget);
+    expect(find.text('#1'), findsOneWidget);
     expect(find.text('<Mira>'), findsOneWidget);
+  });
+
+  testWidgets('Discord preparation leaves General available', (tester) async {
+    final driver = _Driver()
+      ..chats = _both
+      ..defaultChat = _general
+      ..discordPreparing = true;
+    await pumpApp(tester, core: driver);
+    await tester.pumpAndSettle();
+    expect(find.text('Preparing Discord history'), findsOneWidget);
+    await tester.enterText(composer(_general), 'draft during preparation');
+    driver
+      ..discordPreparing = false
+      ..push();
+    await tester.pumpAndSettle();
+    expect(find.text('Preparing Discord history'), findsNothing);
+    expect(find.text('draft during preparation'), findsOneWidget);
   });
 
   test('network notices and compatible extensions survive snapshot copies', () {
@@ -987,9 +1033,7 @@ void main() {
     final label = tester.getSemantics(byId('safe-mode')).label;
     expect(
       label,
-      contains(
-        'New device added via sign-in · cccccccc… · 1970-01-01 00:00:00 UTC',
-      ),
+      contains('New device added via sign-in · 1970-01-01 00:00:00 UTC'),
     );
     expect(label, isNot(contains(_author)));
     expect(find.byTooltip(_author), findsOneWidget);
@@ -1016,7 +1060,7 @@ void main() {
     );
   });
 
-  testWidgets('Remove targets just the reviewed sign-in and roster', (
+  testWidgets('device management opens only the fixed account page', (
     tester,
   ) async {
     final driver = _Driver()
@@ -1026,38 +1070,64 @@ void main() {
         'issued_ms': 0,
         'remove_at': _local,
       };
+    final opened = <Uri>[];
     final store = await pumpApp(
       tester,
       core: driver,
+      launch: (uri) async {
+        opened.add(uri);
+        return true;
+      },
       size: const Size(320, 480),
     );
     await tester.pumpAndSettle();
-    checkFit(tester, 'sign-in removal');
-    store.dispatch(RemoveSignIn(_author, _local));
-    store.dispatch(RemoveSignIn(_network, _author));
+    checkFit(tester, 'device management');
+    expect(find.text('Remove'), findsNothing);
+    await tester.ensureVisible(find.text('Manage devices'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage devices'));
+    await tester.pumpAndSettle();
+    final page = Uri.parse('https://auth.wilk.dev/account#devices');
+    expect(opened, [page]);
     expect(driver.ops('remove_sign_in'), isEmpty);
-    await tester.ensureVisible(find.text('Remove'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove'));
-    await tester.pumpAndSettle();
-    final command = driver.ops('remove_sign_in').single;
-    expect(command['grant'], _network);
-    expect(command['remove_at'], _local);
     expect(driver.ops('recognize_sign_in'), isEmpty);
-    // The reference driver refuses the request; no optimistic dismissal.
-    expect(find.text('Remove'), findsOneWidget);
+    expect(find.text('Recognize'), findsOneWidget);
     driver
       ..readOnly = 'Update needed'
-      ..push();
-    await tester.pumpAndSettle();
-    expect(find.text('Remove'), findsNothing);
-    store.dispatch(RemoveSignIn(_network, _local));
-    expect(driver.ops('remove_sign_in'), hasLength(1));
-    driver
       ..signIn = null
       ..push();
     await tester.pumpAndSettle();
-    expect(find.text('Recognize'), findsNothing);
+    store.dispatch(const OpenNetworkSetup());
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Manage devices'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage devices'));
+    await tester.pumpAndSettle();
+    expect(opened, [page, page]);
+  });
+
+  testWidgets('the account key warning is independent of code replacement', (
+    tester,
+  ) async {
+    final driver = _Driver()
+      ..chats = _both
+      ..defaultChat = _general
+      ..replaceAccountKey = true
+      ..replacement = replacementAlertRow('cancelled');
+    await pumpApp(tester, core: driver);
+    await tester.pumpAndSettle();
+    const warning = 'Replace your account key with your recovery code';
+    expect(tester.getSemantics(byId('safe-mode')).label, contains(warning));
+    driver
+      ..replacement = null
+      ..push();
+    await tester.pumpAndSettle();
+    expect(find.textContaining(warning), findsOneWidget);
+    driver
+      ..replaceAccountKey = false
+      ..push();
+    await tester.pumpAndSettle();
+    expect(find.textContaining(warning), findsNothing);
   });
 
   testWidgets('replacement alerts lead the standing warnings until cancelled', (
@@ -1070,7 +1140,7 @@ void main() {
     await pumpApp(tester, core: driver);
     await tester.pumpAndSettle();
     String notice() => tester.getSemantics(byId('safe-mode')).label;
-    expect(notice(), startsWith('Alert: unknown device (aaaaaaaa…)'));
+    expect(notice(), startsWith('Alert: unknown device started'));
     expect(notice(), contains('pending'));
     expect(notice(), contains('Started: 2027-01-01 08:00:00 UTC'));
     expect(notice(), contains('Earliest completion: 2027-01-15 08:00:00 UTC'));
@@ -1090,16 +1160,14 @@ void main() {
       expect(
         notice(),
         contains(
-          here
-              ? 'started on this device (aaaaaaaa…)'
-              : 'started on another known device (cccccccc…)',
+          here ? 'started on this device.' : 'started on another known device.',
         ),
       );
       expect(notice(), isNot(contains('unknown device')));
       expect(notice(), isNot(contains('You requested')));
       expect(notice(), contains('Earliest completion:'));
       if (here) {
-        expect(notice(), contains('keep the new paper code'));
+        expect(notice(), contains('keep the new code'));
         expect(notice(), contains('cancel there'));
         expect(notice(), isNot(contains('cancellation now')));
       } else {
@@ -1176,66 +1244,67 @@ void main() {
     },
   );
 
-  testWidgets('empty General guides pairing, then follows live membership', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(340, 460);
-    addTearDown(tester.view.reset);
-    final driver = _Driver()
-      ..chats = [_sealed, safeChannel]
-      ..defaultChat = _general
-      ..memberCount = 1;
-    final store = Store(driver, clientId: 'test');
-    addTearDown(store.close);
-    await tester.pumpWidget(
-      LaliaApp(
-        store: store,
-        onOpenSetup: ({required showAlerts}) =>
-            fail('must ask before closing chat'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final invite = find.text('Invite someone or pair a device');
-    expect(find.textContaining('people who join later'), findsOneWidget);
-    expect(typingGoesTo(tester, _general), isTrue);
-    await tester.ensureVisible(invite);
-    await tester.tap(invite);
-    await tester.pumpAndSettle();
-    expect(find.text('Close chat and open setup'), findsOneWidget);
-    await pressKey(tester, LogicalKeyboardKey.escape);
-    driver
-      ..memberCount = 2
-      ..push();
-    await tester.pumpAndSettle();
-    expect(invite, findsNothing);
-    expect(find.text('View connections'), findsOneWidget);
-    await tester.ensureVisible(find.text('View connections'));
-    await tester.tap(find.text('View connections'));
-    await tester.pumpAndSettle();
-    expect(find.text('Device connections · 0 of 0'), findsOneWidget);
-    await pressKey(tester, LogicalKeyboardKey.escape);
-    driver.routes[_author] = {'status': 'online'};
-    driver.push();
-    await tester.pumpAndSettle();
-    expect(find.text('View connections'), findsNothing);
-    expect(find.text('Waiting for a connection'), findsNothing);
-    expect(find.text('Start the conversation'), findsOneWidget);
-    driver
-      ..routes.clear()
-      ..readOnly = _upgrade
-      ..receiveOnly = true
-      ..push();
-    await tester.pumpAndSettle();
-    expect(find.textContaining('post now'), findsNothing);
-    expect(find.text('View connections'), findsNothing);
-    driver.history.add(_post('first', chat: _general));
-    driver.push();
-    await tester.pumpAndSettle();
-    expect(find.text('No messages on this device'), findsNothing);
-    expect(store.state.rowsOf(_general), hasLength(1));
-    await tester.pumpWidget(const SizedBox());
-  });
+  testWidgets(
+    'empty General offers invitations, then follows live membership',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 460);
+      addTearDown(tester.view.reset);
+      final driver = _Driver()
+        ..chats = [_sealed, safeChannel]
+        ..defaultChat = _general
+        ..memberCount = 1;
+      final store = Store(driver, clientId: 'test');
+      addTearDown(store.close);
+      await tester.pumpWidget(
+        LaliaApp(
+          store: store,
+          onOpenSetup: ({required showAlerts}) =>
+              fail('must ask before closing chat'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final invite = find.text('Invite a member');
+      expect(find.textContaining('people who join later'), findsOneWidget);
+      expect(typingGoesTo(tester, _general), isTrue);
+      await tester.ensureVisible(invite);
+      await tester.tap(invite);
+      await tester.pumpAndSettle();
+      expect(find.text('Open account setup'), findsOneWidget);
+      await pressKey(tester, LogicalKeyboardKey.escape);
+      driver
+        ..memberCount = 2
+        ..push();
+      await tester.pumpAndSettle();
+      expect(invite, findsNothing);
+      expect(find.text('View connections'), findsOneWidget);
+      await tester.ensureVisible(find.text('View connections'));
+      await tester.tap(find.text('View connections'));
+      await tester.pumpAndSettle();
+      expect(find.text('Device connections · 0 of 0'), findsOneWidget);
+      await pressKey(tester, LogicalKeyboardKey.escape);
+      driver.routes[_author] = {'status': 'online'};
+      driver.push();
+      await tester.pumpAndSettle();
+      expect(find.text('View connections'), findsNothing);
+      expect(find.text('Waiting for a connection'), findsNothing);
+      expect(find.text('Start the conversation'), findsOneWidget);
+      driver
+        ..routes.clear()
+        ..readOnly = _upgrade
+        ..receiveOnly = true
+        ..push();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('post now'), findsNothing);
+      expect(find.text('View connections'), findsNothing);
+      driver.history.add(_post('first', chat: _general));
+      driver.push();
+      await tester.pumpAndSettle();
+      expect(find.text('No messages on this device'), findsNothing);
+      expect(store.state.rowsOf(_general), hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('a solo account without setup does not wait for a peer', (
     tester,
@@ -1248,7 +1317,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Start the conversation'), findsOneWidget);
     expect(find.textContaining('when a peer connects'), findsNothing);
-    expect(find.text('Invite someone or pair a device'), findsNothing);
+    expect(find.text('Invite a member'), findsNothing);
   });
 
   testWidgets('link updates alone never start voice or relaunch the profile', (
@@ -1405,12 +1474,19 @@ void main() {
       await tester.pumpAndSettle();
       store.dispatch(const DrawerChanged(true));
       await tester.pumpAndSettle();
+      await tester.tap(byId('settings'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(byId('network-setup'));
       await tester.tap(byId('network-setup'));
       await tester.pumpAndSettle();
       expect(store.state.drawerOpen, isFalse);
       expect(events, isEmpty);
-      final confirm = find.text('Close chat and open setup');
+      expect(
+        find.textContaining('saves your drafts and closes chat'),
+        findsOneWidget,
+      );
+      expect(find.text('Manage devices'), findsNothing);
+      final confirm = find.text('Open account setup');
       await tester.ensureVisible(confirm);
       await tester.tap(confirm);
       await tester.pump();
@@ -1719,7 +1795,7 @@ void main() {
     expect(notice, contains('about a week after first receipt'));
     expect(
       tester.getSemantics(byId('safe-mode')).label,
-      contains('dddddddd · text only'),
+      contains('Unnamed member · text only'),
     );
     expect(typingGoesTo(tester, _chat), isTrue);
     expect(composer(_chat).hitTestable(), findsOneWidget);
@@ -2001,7 +2077,7 @@ void main() {
       ..defaultChat = _general;
     final store = await pumpApp(tester, core: driver);
     await tester.pumpAndSettle();
-    expect(find.text('Channel'), findsOneWidget);
+    expect(find.text('Channel'), findsNothing);
     for (final encrypted in [true, false, true, null, true, 'true', 1]) {
       final snapshot = Snapshot.fromJson({
         ...wire,
@@ -2018,13 +2094,10 @@ void main() {
       store.dispatch(CoreSnapshot(snapshot));
       await tester.pumpAndSettle();
       expect(
-        find.text('Encrypted channel'),
+        find.bySemanticsLabel('General, Encrypted channel'),
         encrypted == true ? findsOneWidget : findsNothing,
       );
-      expect(
-        find.text('Channel'),
-        encrypted == true ? findsNothing : findsOneWidget,
-      );
+      expect(find.text('Channel'), findsNothing);
       expect(find.textContaining('No conversation encryption'), findsNothing);
     }
   });
@@ -2251,10 +2324,7 @@ void main() {
     await tester.pumpAndSettle();
     final quote = byId(ident('quote', _general));
     expect(store.state.conv(_general).quote, event);
-    expect(
-      tester.getSemantics(quote).label,
-      contains('\u2068שלום\u2069 · bbbbbbbb'),
-    );
+    expect(tester.getSemantics(quote).label, contains('\u2068שלום\u2069 · #1'));
     expect(tester.getSemantics(quote).label, contains('report.zip'));
     expect(store.state.canShare(_general), isFalse);
     expect(store.state.canAttachIn(_general), isFalse);
@@ -2339,7 +2409,7 @@ void main() {
       ..push();
     await tester.pumpAndSettle();
     expect(
-      textIn(excerpt, '↳ \u2066cccccccc\u2069: \u2068hello  world\u2069'),
+      textIn(excerpt, '↳ \u2066Unnamed member\u2069: \u2068hello  world\u2069'),
       findsOneWidget,
     );
     expect(focusActions(tester, excerpt), 1);
@@ -2354,7 +2424,7 @@ void main() {
       ..push();
     await tester.pumpAndSettle();
     expect(
-      textIn(excerpt, '↳ \u2066cccccccc\u2069: \u2068$prefix…\u2069'),
+      textIn(excerpt, '↳ \u2066Unnamed member\u2069: \u2068$prefix…\u2069'),
       findsOneWidget,
     );
     driver
@@ -2363,7 +2433,7 @@ void main() {
       ..push();
     await tester.pumpAndSettle();
     const cited =
-        'Disputed order · \u2066cccccccc\u2069: \u2068hello  world\u2069';
+        'Disputed order · \u2066Unnamed member\u2069: \u2068hello  world\u2069';
     expect(textIn(excerpt, '↳ $cited'), findsOneWidget);
     expect(store.state.canReply(driver.history[1]), isTrue);
     final menu = tester.getSemantics(
@@ -2471,7 +2541,7 @@ void main() {
         final body =
             '${prefix.replaceFirst(controls, ' ' * controls.length)}$end$ellipsis';
         final cited =
-            'Disputed order · \u2066\u2068$name\u2069 · bbbbbbbb\u2069: \u2068$body\u2069';
+            'Disputed order · \u2066\u2068$name\u2069 · #2\u2069: \u2068$body\u2069';
         void checkParent(String id) {
           expect(store.state.conv(_general).quote, event);
           expect(textIn(excerpt, '↳ $cited'), findsOneWidget);
@@ -3835,7 +3905,7 @@ void main() {
           expect(notice, isNot(contains('cccccccc')));
           expect(notice, isNot(contains('bbbbbbbb')));
           expect(notice, isNot(contains('Sending is paused')));
-          expect(notice, contains('dddddddd'));
+          expect(notice, contains('Unnamed member #3'));
           expect(notice.contains('offline'), status == 'offline');
           expect(notice.split('\n').last.contains('text only'), restricted);
           if (side == null) {
@@ -3952,8 +4022,10 @@ void main() {
     expect(store.state.conv(_chat).unread, 2);
     expect(find.byType(MessageLine), findsNWidgets(2));
     expect(find.text('Arrived late'), findsOneWidget);
-    expect(find.text('cccccccc'), findsNWidgets(2));
-    expect(find.byTooltip(_author), findsNWidgets(2));
+    // The historical author has no route, but is not the unnamed relay.
+    expect(find.text('<Unnamed member #1>'), findsNWidgets(2));
+    expect(store.state.memberName(_relay), 'Unnamed member #2');
+    expect(find.byTooltip(_author), findsNothing);
     expect(find.byTooltip(_relay), findsNothing);
     expect(store.state.memberName(''), 'Unknown');
     expect(store.state.memberName('You'), 'Unknown');
@@ -3965,7 +4037,7 @@ void main() {
   });
 
   testWidgets(
-    'touch can read and copy the full signing ID despite matching prefixes',
+    'touch copies the full signing ID despite matching prefixes',
     (tester) async {
       final relay = '${_author.substring(0, 8)}${'d' * 56}';
       final post = _post('one');
@@ -3991,7 +4063,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(byId(ident('actions', _chat, post.id)));
       await tester.pumpAndSettle();
-      expect(find.text(_author).hitTestable(), findsOneWidget);
+      expect(find.text(_author), findsNothing);
       expect(find.text(relay), findsNothing);
       expect(find.textContaining('Reply'), findsNothing);
       await tester.tap(find.text('Copy author ID'));

@@ -25,7 +25,7 @@ It creates a confirmed synthetic deposit with the earlier binary.
 A designated, always-on endpoint can keep an opaque
 copy of General while readers are offline. Use the existing signed
 sender-epoch manifests and deposits. This is an automatic exchange
-policy, not a restriction on [voluntary copying](history.md#decisions)
+policy, not a restriction on voluntary copying
 or a new membership class.
 
 ## Authority
@@ -386,7 +386,7 @@ The operator and every reader can reconstruct the same two trees without
 any sealed body. This authenticates the listing only; object verification
 and current authorization are separate checks.
 
-Use the [signed Merkle inventory](history.md#history-transport) and the
+Use the signed Merkle inventory and the
 `index` and `receipt` fields in history.md. Pin `(genesis, holder,
 handle, index ID, size, entriesRoot)` durably. Verify the holder signature,
 previous-index chain, monotone size, log prefix extension and ordered
@@ -454,7 +454,7 @@ Blob storage cannot settle a post; courier custody has no signed receipt.
 General deposits have no time-based expiry. A local hide or removal
 from the display is not erasure. For author deletion require an
 authenticated `prune` naming the exact deposit, part and tombstone
-commitment per [history](history.md#signed-records). For existing
+commitment per history. For existing
 `generalDeposit` headers without a separate body erasure key use the
 original certified deposit signing key. Reject other members' requests.
 Record the retirement and tombstone durably before unlinking, reject
@@ -463,7 +463,7 @@ Pruning the post does not erase independent blob references.
 
 ## Session and bounded work
 
-Use the independent [history ALPN and framing](history.md#history-transport).
+Use the independent history ALPN and framing.
 Negotiate `history.sealed` and `generalEpoch` on `lalia/history`. Never
 probe on a chat connection. Pin the network and genesis, ordered
 endpoint identities and fresh challenges in both proofs. Only the

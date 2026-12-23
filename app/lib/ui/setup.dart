@@ -1,4 +1,5 @@
-import '../core/core.dart' show EarlierTrial, ProfileBusy;
+import '../core/core.dart'
+    show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
 import '../core/setup.dart';
 
 enum Stage { opening, unpaired, accepted, paired, stopped }
@@ -105,6 +106,8 @@ SetupStep setupStep(SetupUi s, SetupEvent event) {
     return switch (event.error) {
       ProfileBusy() => stop('profile_busy'),
       EarlierTrial() => stop('earlier_trial'),
+      DiskFull() => stop('disk_full'),
+      DiskIoFailure() => stop('disk_io'),
       _ => stop(),
     };
   }
@@ -291,6 +294,8 @@ const recoveries = {
       'Check profile permissions and free space. Reopen to check whether pairing was saved.',
   'profile_busy': ProfileBusy.message,
   'earlier_trial': EarlierTrial.message,
+  'disk_full': DiskFull.message,
+  'disk_io': DiskIoFailure.message,
   'stopped':
       'The peer stopped or returned an unexpected reply. Reopen the profile to check its pairing.',
 };

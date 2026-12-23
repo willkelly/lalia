@@ -1,0 +1,14 @@
+[package]
+name = "lalia-test-fixtures"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+lalia-proto = { path = "../proto" }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["modern_sqlite"] }
+
+[lints]
+workspace = true

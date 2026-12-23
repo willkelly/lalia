@@ -16,3 +16,6 @@ opus = []
 
 [dev-dependencies]
 hegeltest = "0.54.5"
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart' show Size, TextField;
+import 'package:flutter/material.dart' show Icons, Size, TextField;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -74,12 +74,13 @@ class _Network extends Staged {
   final bool streaming;
   final Future<bool> Function(Uri)? launch;
   int rev = 0;
-  final device = FakePlayer(Pipeline(() => 1000));
+  int now = 1000;
+  late final device = FakePlayer(Pipeline(() => now));
   late final store = Store(
     this,
     clientId: 'test',
     player: device,
-    clock: () => 1000,
+    clock: () => now,
     launch: launch ?? (_) async => fail('Player opens must stay in the app'),
   );
 
@@ -976,19 +977,49 @@ void main() {
     expect(core.asked('watch'), isEmpty);
   });
 
-  testWidgets('private pause stops only this player until Rejoin', (
+  testWidgets('a speed menu cannot change a newer playback revision', (
+    tester,
+  ) async {
+    final core = _Network();
+    void show(int rev) => core.push(
+      room: _room(
+        revision: rev,
+        status: 'in_sync',
+        host: _me,
+        controls: ['set_rate', 'play', 'leave'],
+      ),
+    );
+    show(4);
+    core.store.watching(const PanelOpened(_chat));
+    await tester.pumpWidget(LaliaApp(store: core.store));
+    await tester.pumpAndSettle();
+    for (final stale in [true, false]) {
+      await clickButton(tester, 'watch-action:set_rate');
+      await tester.pumpAndSettle();
+      if (stale) show(5);
+      await tester.tap(find.text('0.75×'));
+      await tester.pumpAndSettle();
+      if (stale) expect(core.asked('watch'), isEmpty);
+    }
+    expect(core.asked('watch').single.$1.args, {
+      'session': 's1',
+      'revision': 5,
+      'action': {'op': 'set_rate', 'rate_milli': 750},
+    });
+  });
+
+  testWidgets('viewer pause becomes play at the group’s current position', (
     tester,
   ) async {
     final core = _Network();
     await core.watchAsGuest(tester);
     expect(
-      find.text(
-        'Only \u2068Mira\u2069 · 11111111 / bbbbbbbbb can change playback for everyone.',
-      ),
+      find.text('\u2068Mira\u2069 · Device 1 controls playback'),
       findsOneWidget,
     );
     expect(byId('watch-action:request'), findsOneWidget);
     expect(byId('watch-action:pause'), findsNothing);
+    final pauseX = tester.getCenter(find.byIcon(Icons.pause)).dx;
     final before = core.asked('watch').length;
     await clickButton(tester, 'watch-action:pause_for_me');
     final (pause, seq) = core.asked('watch').skip(before).single;
@@ -1010,10 +1041,20 @@ void main() {
     expect(target['playing'], isFalse);
     expect(target['position_ms'], 12000);
     core.device.say(core.device.pipe.align());
-    await tester.pumpAndSettle();
-    expect(find.text('Paused here. The group continues.'), findsOneWidget);
+    await tester.pump();
+    final marker = byId('watch-group');
+    final start = tester.getCenter(marker);
+    expect(tester.getSemantics(marker).value, '00:18');
+    core.now += 5000;
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.getCenter(marker).dx, greaterThan(start.dx));
+    expect(tester.getSemantics(marker).value, '00:23');
+    expect(find.text('00:12 / 01:00'), findsOneWidget);
     expect(core.store.watch.room!.playing, isTrue);
     expect(core.asked('watch'), hasLength(before + 1));
+    expect(find.text('Rejoin'), findsNothing);
+    expect(find.byIcon(Icons.pause), findsNothing);
+    expect(tester.getCenter(find.byIcon(Icons.play_arrow)).dx, pauseX);
     await clickButton(tester, 'watch-action:rejoin');
     final (rejoin, request) = core.asked('watch').skip(before + 1).single;
     expect(rejoin.args['action'], {'op': 'rejoin'});
@@ -1189,7 +1230,7 @@ void main() {
         expect(pipe.calls.last.$2['position_ms'], 23456);
         expect(find.textContaining('Watching on your own'), findsWidgets);
         expect(find.textContaining('You are hosting'), findsNothing);
-        expect(find.text('Pause'), findsOneWidget);
+        expect(find.byTooltip('Pause'), findsOneWidget);
         expect(find.textContaining('for everyone'), findsNothing);
         expect(watchView(core.store.watch, nowMs: 1000).canSeek, isTrue);
         final detached = {
@@ -1232,7 +1273,7 @@ void main() {
           find.textContaining('Playback stopped. This part'),
           findsOneWidget,
         );
-        expect(find.text('Play'), findsNothing);
+        expect(find.byTooltip('Play'), findsNothing);
         expect(core.store.watching(TogglePressed(nowMs: 1100)), isFalse);
         expect(core.store.watching(SeekBy(1000, nowMs: 1100)), isFalse);
         expect(core.asked('file'), hasLength(1));
@@ -1327,7 +1368,10 @@ void main() {
       await tester.pumpWidget(LaliaApp(store: store));
       await tester.pumpAndSettle();
       expect(byId('watch-invite:$_chat'), findsOneWidget);
-      expect(find.textContaining('bbbbbbbbb is hosting'), findsOneWidget);
+      expect(
+        find.textContaining('Mira\u2069 · Device 1 is hosting'),
+        findsOneWidget,
+      );
       expect(find.textContaining('Untrusted name'), findsNothing);
       expect(core.asked('watch'), isEmpty);
       expect(core.asked('file'), isEmpty);
@@ -1402,10 +1446,11 @@ void main() {
       await tester.pumpWidget(LaliaApp(store: core.store));
       await tester.pumpAndSettle();
 
+      await clickButton(tester, 'watch-viewers');
       for (final (id, label) in [
-        (_first, '\u2068Mira\u2069 · 111111111 / bbbbbbbbb'),
-        (_second, '\u2068Mira\u2069 · 111111112 / bbbbbbbbc'),
-        (third, '\u2068Noor\u2069 · 333333333'),
+        (_first, '\u2068Mira\u2069 · Device 1'),
+        (_second, '\u2068Mira\u2069 · Device 2'),
+        (third, '\u2068Noor\u2069'),
       ]) {
         expect(
           find.descendant(
@@ -1446,11 +1491,9 @@ void main() {
       await tester.pumpWidget(LaliaApp(store: store));
       await tester.pumpAndSettle();
       expect(find.textContaining('3 watching'), findsOneWidget);
-      expect(find.textContaining('You are hosting'), findsOneWidget);
+      expect(find.text('You control playback'), findsOneWidget);
       expect(
-        find.textContaining(
-          'Give control to \u2068Mira\u2069 · 11111111 / bbbbbbbbc',
-        ),
+        find.textContaining('Give control to \u2068Mira\u2069 · Device 2'),
         findsOneWidget,
       );
       for (final op in ['grant', 'decline']) {
@@ -1555,7 +1598,6 @@ void main() {
           'watch-seek',
           'watch-action:play',
           'watch-action:set_rate',
-          'watch-action:pause_for_me',
         ]),
       );
       for (final id in buttons) {

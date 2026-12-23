@@ -59,10 +59,18 @@ UiEvent? eventForKey(
   if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyK) {
     return const OpenPicker();
   }
+  if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyF) {
+    final chat = state.activeChat;
+    if (chat != null && state.chat(chat) != null) return FindInChat(chat);
+  }
   if (control && !alt && logical == LogicalKeyboardKey.space) {
     return const OpenOverview();
   }
   if (!alt || control || meta) return null;
+  if (!shift && logical == LogicalKeyboardKey.keyW && !state.narrow) {
+    final chat = state.activeChat;
+    if (chat != null) return CycleWidth(chat);
+  }
   if (logical == LogicalKeyboardKey.keyJ) return const JumpStart();
   if (logical == LogicalKeyboardKey.keyA) {
     return const Navigate(Nav.nextUnread);

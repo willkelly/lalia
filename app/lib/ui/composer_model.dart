@@ -79,9 +79,20 @@ class Conv {
     );
   }
 
+  /// The ID of a send of an earlier text of this draft that did not
+  /// succeed as far as we know. The next text goes out with it, so that
+  /// only one of the two can be posted. See [Snapshot.answersActions].
+  String? _earlier;
+
+  /// The message that the earlier text became, once the core has said so.
+  /// The person then chooses what the new text is.
+  String? sentAs;
+
   void _endRecall() {
     if (_recall case final saved?) {
+      final earlier = _earlier;
       composer = draftToSave;
+      _earlier = earlier;
       _commandTarget = saved.target;
     }
   }
@@ -93,6 +104,8 @@ class Conv {
     _composer = copy;
     _commandTarget = null;
     commandError = null;
+    _earlier = null;
+    sentAs = null;
   }
 
   final copies = <DraftCopy>[];
@@ -122,7 +135,14 @@ class Conv {
         draft == next.text &&
         quote == next.quote &&
         legacy == composer.legacyQuote;
-    if (!unchanged) commandError = null;
+    if (!unchanged) {
+      commandError = null;
+      _earlier ??= composer.postId;
+      if (next.text.isEmpty && sentAs != null) {
+        _earlier = null;
+        sentAs = null;
+      }
+    }
     // Replacing the leading slash of a recovered literal starts a fresh
     // draft. Escaping a pasted /msg here would publish it as channel text.
     final replacesSlash =
@@ -165,6 +185,8 @@ class Conv {
 
   /// The log's scroll offset when it is not following.
   double scroll = 0;
+  PaneAnchor? restoreAnchor;
+  String? catchUp;
   int unread = 0;
 
   // Furthest event reported in this log, even before its receipt. Wait
@@ -177,15 +199,21 @@ class Conv {
     .._commandTarget = _commandTarget
     ..commandError = commandError
     .._recall = _recall
+    .._earlier = _earlier
+    ..sentAs = sentAs
     ..copies.addAll(copies)
     ..atEnd = atEnd
     ..scroll = scroll
+    ..restoreAnchor = restoreAnchor
+    ..catchUp = catchUp
     ..displayed = displayed
     ..displayFailedAt = displayFailedAt
     ..unread = unread;
 
   Map<String, Object?> toJson() => {
     'draft': draftToSave.draft.text,
+    'earlier': ?_earlier,
+    'sentAs': ?sentAs,
     'commandTarget': ?(_recall == null ? _commandTarget : _recall?.target),
     'nickSeq': ?composer.rename?.seq,
     for (final (index, copy) in copies.indexed)
@@ -205,6 +233,18 @@ class Conv {
 
 sealed class ComposerEvent extends UiEvent {
   const ComposerEvent();
+}
+
+/// The answers to "an earlier text was already sent" ([Conv.sentAs]).
+class ChangeSent extends ComposerEvent {
+  const ChangeSent(this.chat);
+  final String chat;
+}
+
+class SendAsNew extends ComposerEvent {
+  const SendAsNew(this.chat, {this.nowMs});
+  final String chat;
+  final int? nowMs;
 }
 
 /// The input method has begun a replacement, but has not committed any
@@ -338,10 +378,45 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
         return;
       }
       c._endRecall();
-      if (c.hasDraft || c.composer.tail.isNotEmpty) c.copies.add(c.composer);
+      if (c.hasDraft || c.composer.tail.isNotEmpty) {
+        final (:draft, :legacyQuote, :postId, :tail, :rename) = c.composer;
+        c.copies.add((
+          draft: draft,
+          legacyQuote: legacyQuote,
+          postId: postId ?? (s.core.answersActions ? c._earlier : null),
+          tail: tail,
+          rename: rename,
+        ));
+      }
       c.composer = c.copies.removeAt(0);
       _focus(s, chat);
     case Submit(:final chat, :final nowMs):
+      _submitChat(s, effects, chat, nowMs);
+    case ChangeSent(:final chat):
+      final c = s.convs[chat];
+      final sent = c?.sentAs;
+      final row = sent == null ? null : s._message(chat, sent);
+      if (s.dialog != null || row == null || !s.canChange(row)) return;
+      // The text moves from the draft into the edit.
+      s.dialog = PostDialog(
+        chat,
+        sent!,
+        delete: false,
+        text: c!.draft,
+        base: row.text,
+      );
+      c.composer = Conv.empty;
+    case SendAsNew(:final chat, :final nowMs):
+      final c = s.convs[chat];
+      if (c == null || c.sentAs == null) return;
+      final (:draft, :legacyQuote, postId: _, :tail, :rename) = c.composer;
+      c.composer = (
+        draft: c.composer.postId == null ? draft : _unsentDraft(draft),
+        legacyQuote: legacyQuote,
+        postId: null,
+        tail: tail,
+        rename: rename,
+      );
       _submitChat(s, effects, chat, nowMs);
     case RetrySend():
       _retrySend(s, effects, event);

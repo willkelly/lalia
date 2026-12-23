@@ -12,9 +12,9 @@ import stat
 import sys
 
 if __package__:
-    from .delivery import DeliveryError, MAX_HEX, receipt, valid
+    from .delivery import CONFIRM, INTERRUPT, MAX_REQUEST, PREPARE, DeliveryError, decode, receipt, valid
 else:
-    from delivery import DeliveryError, MAX_HEX, receipt, valid
+    from delivery import CONFIRM, INTERRUPT, MAX_REQUEST, PREPARE, DeliveryError, decode, receipt, valid
 
 
 def notify(message):
@@ -31,7 +31,11 @@ class Writer:
         self.lock = asyncio.Lock()
         self.seq = 0
         self.pending = None
+        self.prepared = asyncio.Event()
         self.confirmed = asyncio.Event()
+        self.available = asyncio.Event()
+        self.available.set()
+        self.waiting = {}
         self.status = None
 
     def ready(self):
@@ -39,21 +43,32 @@ class Writer:
         notify(b"READY=1\nSTATUS=" + self.status)
 
     def current_status(self):
-        if not self.confirmed.is_set():
-            return b"Waiting for another General device to confirm storage; both outboxes retained."
+        if not self.prepared.is_set():
+            return b"Verifying Discord history; both outboxes retained."
+        if self.waiting:
+            pages = sum(self.waiting.values())
+            unit = "page" if pages == 1 else "pages"
+            return f"Waiting for another device to hold a copy ({pages} {unit}).".encode()
         return b"Listening for Discord pages."
+
+    def update_status(self):
+        if self.status is not None and self.status != self.current_status():
+            self.status = self.current_status()
+            notify(b"STATUS=" + self.status)
 
     async def drain(self):
         # Consume unsolicited updates even when both outboxes are idle.
         async for line in self.child.stdout:
             view = json.loads(line)
+            if view.get("discord_preparing") is True and not view.get("network_read_only"):
+                self.prepared.clear()
+            else:
+                self.prepared.set()
             if view.get("discord_pending") is True and not view.get("network_read_only"):
                 self.confirmed.clear()
             else:
                 self.confirmed.set()
-            if self.status is not None and self.status != self.current_status():
-                self.status = self.current_status()
-                notify(b"STATUS=" + self.status)
+            self.update_status()
             seq = view["seq"]
             if seq is None:
                 continue
@@ -64,31 +79,78 @@ class Writer:
         raise DeliveryError("Driver stopped")
 
     async def submit(self, scope, page):
-        if not valid(page):
-            raise DeliveryError("Malformed page")
-        async with self.lock:
-            view = await self.append(scope, page)
-            if (view.get("discord_pending") is True and view["error"] is None
-                    and view.get("error_kind") is None):
-                # A push wakes us on delivery, removal or loss of storage.
-                # Revalidate the actual revision: a lost carrier also stops
-                # being pending, but cannot justify a receipt.
-                await self.confirmed.wait()
-                view = await self.append(scope, page)
-            if (view["error"] is None and view.get("error_kind") is None
-                    and not view.get("network_read_only")
-                    and view.get("discord_pending") is False):
-                return receipt(page, b"stored")
+        prepare = page.startswith(PREPARE)
+        batch = decode(page.removeprefix(PREPARE))
+        if prepare and any(part is not None for part in batch["parts"]):
+            raise DeliveryError("Unexpected preparation body")
+        while True:
+            async with self.lock:
+                view = await self.append(scope, batch)
+            kind = view.get("error_kind")
+            if view.get("network_read_only"):
+                raise DeliveryError("Storage unavailable")
             if isinstance(view["error"], str) and view["error"]:
-                if view.get("error_kind") == "discord_split":
+                if prepare and kind == "discord_split":
                     return receipt(page, b"split")
-                if view.get("error_kind") == "discord_future_title":
+                if prepare and kind == "discord_future_title":
                     return receipt(page, b"future_title")
+                if kind == "discord_incomplete":
+                    if prepare:
+                        return receipt(page, b"prepared")
+                    if view.get("discord_preparing") is True:
+                        await self.prepared.wait()
+                        continue
+            elif view["error"] is None and kind is None:
+                if prepare:
+                    return receipt(page, b"prepared")
+                if view.get("discord_preparing") is False:
+                    if view.get("discord_pending") is False:
+                        return receipt(page, b"stored")
+                    if view.get("discord_pending") is True:
+                        return receipt(page, b"held")
             raise DeliveryError("Driver refused a page")
 
-    async def append(self, scope, page):
+    async def confirm(self, scope, request, interrupt):
+        # Only one peer claim is active. Serialize these waits, never local
+        # submissions. An interrupt must not cancel an in-flight pipe reply.
+        count, page = request.removeprefix(CONFIRM).split(b" ", 1)
+        if not re.fullmatch(b"[1-9][0-9]{0,18}", count):
+            raise DeliveryError("Invalid outstanding claim count")
+
+        async def ready(event):
+            while not interrupt.done() and not event.is_set():
+                async with asyncio.TaskGroup() as tasks:
+                    wake = tasks.create_task(event.wait())
+                    await asyncio.wait((interrupt, wake), return_when=asyncio.FIRST_COMPLETED)
+                    wake.cancel()
+            return not interrupt.done()
+
+        self.waiting[interrupt] = int(count)
+        self.update_status()
+        try:
+            if await ready(self.available):
+                self.available.clear()
+                try:
+                    while True:
+                        reply = await self.submit(scope, page)
+                        if reply == receipt(page, b"stored"):
+                            return receipt(request, b"stored")
+                        if reply != receipt(page, b"held"):
+                            raise DeliveryError("Unexpected confirmation response")
+                        # A push may mean withdrawal or another collector's
+                        # proof. Only another exact submission can release.
+                        if not await ready(self.confirmed):
+                            break
+                finally:
+                    self.available.set()
+            return receipt(request, b"interrupted")
+        finally:
+            del self.waiting[interrupt]
+            self.update_status()
+
+    async def append(self, scope, batch):
         return await self.request({"op": "discord", "chat": "#general",
-                                   "authorization": scope, "signed": page.decode("ascii")})
+                                   "authorization": scope, **batch})
 
     async def request(self, command):
         self.seq += 1
@@ -102,11 +164,22 @@ class Writer:
 
     async def receive(self, scope, reader, writer):
         try:
-            async for line in reader:
-                if not line.endswith(b"\n"):
-                    raise DeliveryError("Truncated page")
-                writer.write(await self.submit(scope, line[:-1]))
-                await writer.drain()
+            async with asyncio.TaskGroup() as tasks:
+                incoming = tasks.create_task(reader.readline())
+                while line := await incoming:
+                    incoming = tasks.create_task(reader.readline())
+                    if line == INTERRUPT:
+                        # May cross a stored receipt. No separate response.
+                        continue
+                    if not line.endswith(b"\n"):
+                        raise DeliveryError("Truncated page")
+                    if line.startswith(CONFIRM):
+                        reply = await self.confirm(scope, line[:-1], incoming)
+                    else:
+                        reply = await self.submit(scope, line[:-1])
+                    del line
+                    writer.write(reply)
+                    await writer.drain()
         except ConnectionError:
             pass
         except Exception:
@@ -178,7 +251,8 @@ async def serve(path):
                 raise DeliveryError("Invalid collector settings")
             async def receive(reader, writer, grant=scope):
                 await local.receive(grant, reader, writer)
-            server = await asyncio.start_unix_server(receive, root / name, limit=MAX_HEX + 1)
+            server = await asyncio.start_unix_server(receive, root / name,
+                                                     limit=MAX_REQUEST)
             await stack.enter_async_context(server)
         local.ready()
         await asyncio.Future()
@@ -209,7 +283,7 @@ async def pull(path, command):
     try:
         remote = await asyncio.create_subprocess_exec(
             *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=MAX_HEX + 1)
+            stderr=asyncio.subprocess.DEVNULL, limit=MAX_REQUEST)
         try:
             async with asyncio.TaskGroup() as tasks:
                 streams = [tasks.create_task(copy(remote.stdout, sink)),

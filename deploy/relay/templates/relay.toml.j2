@@ -1,7 +1,7 @@
 enable_relay = true
 relay_urls = ["https://{{ inventory_hostname }}/"]
 min_protocol_version = "iroh-relay-v3"
-access.allowlist = {{ relay_allowlist | sort | to_json }}
+access.http.url = "https://auth.wilk.dev/relay-auth"
 http_bind_addr = "127.0.0.1:0"
 enable_metrics = true
 metrics_bind_addr = "127.0.0.1:9090"

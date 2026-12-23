@@ -3,6 +3,9 @@ part of 'app.dart';
 class _NetworkNotices extends StatelessWidget {
   const _NetworkNotices({
     required this.store,
+    required this.chooseFolder,
+    required this.reopen,
+    required this.folderError,
     required this.demo,
     required this.reconnectVoice,
     required this.fit,
@@ -10,6 +13,9 @@ class _NetworkNotices extends StatelessWidget {
   });
 
   final Store store;
+  final VoidCallback? chooseFolder;
+  final VoidCallback? reopen;
+  final String? folderError;
   final bool demo, reconnectVoice;
   final int fit;
   final double height;
@@ -64,18 +70,44 @@ class _NetworkNotices extends StatelessWidget {
     final receiveOnly = state.core.networkReceiveOnly;
     final safeSend = state.core.networkSafeSend && state.hasSafeChannel;
     final messages = [
+      if (state.core.recoveryHold) ...[
+        if (state.core.recoveryReady)
+          'Caught up. Reopen chat to finish restoring your history.'
+        else if (state.core.recoverySignIn)
+          'This device lost its signing history. Sign in to a new folder to send again. You can still read and edit drafts here.'
+        else
+          'Restored from a damaged copy; waiting to catch up with your other devices before sending.',
+        'Only your unsent Safe messages are copied to a new folder. Other Safe messages sync from your devices. Keep this folder for older messages.',
+        'You may need to redo blocks or deletions that never synced from this device.',
+        ?folderError,
+      ],
+      if (state.core.homeRecovered)
+        'Some people you blocked on this device may need blocking again. You may also need to redo deletions that never synced.',
+      if (state.core.recoveryUnreadable)
+        'Lalia couldn’t read some recovered copies. They’re still saved. You can keep chatting.',
+      if (state.core.recoveryMissed)
+        'The original folder changed or was unavailable. Check it for drafts and messages that didn’t transfer.',
+      if (state.core.recoveredDevices.isNotEmpty)
+        'Remove the old device in Manage devices. Keep its original folder as a backup.',
+      if (store.historyRecovery?.backup case final path?)
+        'History rebuilt. Original saved in \u2068$path\u2069',
       if (demo)
         'Offline demo · No network. Changes disappear when you close Lalia.',
       ?replacement,
+      if (state.core.needsAccountReplacement)
+        'Replace your account key with your recovery code. A removed device may still have a copy.',
       if (safeSend)
         'Update Lalia to keep sending in other chats. Safe mode is available.'
       else if (receiveOnly)
         upgrade
-      else if (state.core.networkReadOnly case final reason?)
+      else if (state.core.networkReadOnly case final reason?
+          when !state.core.recoveryHold)
         'Read-only: $reason',
       if (state.core.networkWarning case final warning?
           when !receiveOnly || warning != upgrade)
         'Warning: $warning',
+      if (state.core.discordPreparing && state.core.networkReadOnly == null)
+        'Preparing Discord history',
       if (state.lastError == networkTextTooLong) networkTextTooLong,
       if (state.core.textOnly) 'Safe mode — text only. $update',
       if (state.core.safePending)
@@ -103,10 +135,7 @@ class _NetworkNotices extends StatelessWidget {
     final signIn = signInWarning(state.core);
     if (messages.isEmpty && signIn == null) return const SizedBox.shrink();
     final signInBusy =
-        _covered ||
-        state.jump != null ||
-        state.coreStopped != null ||
-        state.removingSignIn;
+        _covered || state.jump != null || state.coreStopped != null;
     final label = [?signIn, ...messages].join('\n');
     const review = 'Review replacement alert';
     final reviewAction = _covered || state.jump != null
@@ -134,6 +163,26 @@ class _NetworkNotices extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (state.core.recoveryHold &&
+                          !state.core.recoverySignIn &&
+                          reopen != null)
+                        TextButton(
+                          onPressed: _covered || state.jump != null
+                              ? null
+                              : reopen,
+                          child: Text(
+                            state.core.recoveryReady
+                                ? 'Resume chat'
+                                : 'Check again',
+                          ),
+                        ),
+                      if (state.core.recoveryHold && chooseFolder != null)
+                        TextButton(
+                          onPressed: _covered || state.jump != null
+                              ? null
+                              : chooseFolder,
+                          child: const Text('Sign in to a new folder…'),
+                        ),
                       if (signIn != null)
                         ExcludeSemantics(
                           child: Tooltip(
@@ -148,37 +197,37 @@ class _NetworkNotices extends StatelessWidget {
                             ),
                           ),
                         ),
-                      if (state.core.signInNotice case final notice?)
+                      if (state.core.homeNoticeDatabase case final database?)
+                        TextButton(
+                          onPressed: signInBusy
+                              ? null
+                              : () =>
+                                    store.dispatch(DismissHomeNotice(database)),
+                          child: const Text('Dismiss recovery warning'),
+                        ),
+                      if (state.core.signInNotice != null ||
+                          state.core.recoveredDevices.isNotEmpty)
                         Wrap(
-                          key: ValueKey(notice.grant),
+                          key: ValueKey(state.core.signInNotice?.grant),
                           children: [
-                            TextButton(
-                              onPressed: signInBusy
-                                  ? null
-                                  : () => store.dispatch(
-                                      RecognizeSignIn(notice.grant),
-                                    ),
-                              child: const Text(
-                                'Recognize',
-                                semanticsLabel: 'I recognize this device',
-                              ),
-                            ),
-                            if (notice.removeAt case final tip?)
+                            if (state.core.signInNotice case final notice?)
                               TextButton(
-                                key: ValueKey(tip),
                                 onPressed: signInBusy
                                     ? null
                                     : () => store.dispatch(
-                                        RemoveSignIn(notice.grant, tip),
+                                        RecognizeSignIn(notice.grant),
                                       ),
-                                child: state.removingSignIn
-                                    ? const Text('Removing…')
-                                    : const Text(
-                                        'Remove',
-                                        semanticsLabel:
-                                            'Remove this device from my account',
-                                      ),
+                                child: const Text(
+                                  'Recognize',
+                                  semanticsLabel: 'I recognize this device',
+                                ),
                               ),
+                            TextButton(
+                              onPressed: signInBusy
+                                  ? null
+                                  : () => store.dispatch(const ManageDevices()),
+                              child: const Text('Manage devices'),
+                            ),
                           ],
                         ),
                       for (final text in messages)

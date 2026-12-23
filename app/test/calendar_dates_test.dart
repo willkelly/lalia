@@ -11,7 +11,7 @@ import 'support/calendar.dart';
 import 'support/hegel.dart';
 
 class _Draft {
-  _Draft(String from, String to, {int shift = 0}) {
+  _Draft(int from, int to, {int shift = 0}) {
     _fire(CoreSnapshot(calendar(1, [])));
     _fire(ShowCalendar('#dev', time: (nowMs: 0, offset: (_) => shift)));
     final view = _state.dialog;
@@ -19,19 +19,21 @@ class _Draft {
     _view = view;
     _fire(CalendarEdit(view));
     _fire(CalendarTyped(view, CalendarField.title, 'Holiday'));
-    _fire(CalendarTyped(view, CalendarField.start, from));
-    _fire(CalendarTyped(view, CalendarField.end, to));
+    _pick(CalendarEdge.start, from);
+    _pick(CalendarEdge.end, to);
   }
 
   var _state = UiState(clientId: 'me');
   late final CalendarDialog _view;
   void _fire(UiEvent event) => _state = step(_state, event).state;
   CalendarAgenda get agenda => _state.agenda!;
-  String get start => agenda.fields[CalendarField.start]!;
-  String get end => agenda.fields[CalendarField.end]!;
+  void _pick(CalendarEdge edge, int wall) => _fire(
+    CalendarPicked(_view, agenda.draft!, edge, calendarWall(wall, utcOffset)),
+  );
+  int get start => agenda.wallTime(CalendarEdge.start).millisecondsSinceEpoch;
+  int get end => agenda.wallTime(CalendarEdge.end).millisecondsSinceEpoch;
   void toggle() => _fire(CalendarDecide(_view, CalendarChoice.toggleAllDay));
-  void lastDay(String day) =>
-      _fire(CalendarTyped(_view, CalendarField.end, day));
+  void lastDay(int day) => _pick(CalendarEdge.end, day);
   Map<String, Object?>? save() {
     final result = step(_state, CalendarSave(_view, agenda.draft!));
     _state = result.state;
@@ -51,6 +53,28 @@ class _Draft {
 
 void main() {
   const day = Duration.millisecondsPerDay;
+  test('a repeated hour distinguishes the two local times in the agenda', () {
+    final first = DateTime.utc(2030, 11, 3, 5, 30).millisecondsSinceEpoch;
+    final last = first + Duration.millisecondsPerHour;
+    int eastern(int ms) => (ms < last ? -4 : -5) * Duration.millisecondsPerHour;
+    final wall = DateTime.utc(2030, 11, 3, 1, 30);
+    expect(calendarInstants(wall, eastern), [first, last]);
+    expect(
+      eventRange(
+        (
+          title: 'Review',
+          description: null,
+          startMs: first,
+          endMs: last,
+          allDay: false,
+        ),
+        today: wall,
+        offset: eastern,
+        use24Hour: true,
+      ),
+      'Today, 3 Nov · 01:30 UTC-04:00 – 01:30 UTC-05:00',
+    );
+  });
   final dates = {
     ...event,
     'all_day': true,
@@ -60,41 +84,30 @@ void main() {
   }..removeWhere((key, _) => key == 'start_ms' || key == 'end_ms');
   final timed = {...event, 'start_ms': -day, 'end_ms': day};
 
-  property('all-day edits preserve written clocks and offsets', (tc) {
+  property('all-day edits preserve exact local clocks', (tc) {
     const limit = calendarLimitMs ~/ day;
     final start = tc.draw(integers(min: -limit, max: limit - 31)) * day;
-    final days = tc.draw(integers(min: 0, max: 30));
+    final days = tc.draw(integers(min: 1, max: 30));
     final shift = tc.draw(integers(min: -48, max: 56)) * 900000;
-    String zone() => tc.draw(sampled(['Z', '+05:45', '-03:30', '+14:00', '']));
-    final first = civilDate(start);
-    final startClock = tc.draw(sampled(['T00:00', ' 21:37:08.123']));
-    final from = '$first$startClock${zone()}';
-    final (clock, midnight) = tc.draw(
-      sampled([
-        ('T00:00', true),
-        (' 00:00:00.000', true),
-        ('T00:00:00.001', false),
-        (' 00:01', false),
-        ('T23:59:59.999', false),
-      ]),
-    );
-    final suffix = '$clock${zone()}';
-    final to = '${civilDate(start + days * day)}$suffix';
-    final last = start + (midnight && days > 0 ? days - 1 : days) * day;
+    final startClock = tc.draw(sampled([0, 77828123]));
+    final from = start + startClock;
+    final clock = tc.draw(sampled([0, 1, 60000, day - 1]));
+    final to = start + days * day + clock;
+    final last = start + (clock == 0 ? days - 1 : days) * day;
     final edited = start + tc.draw(integers(min: 0, max: 30)) * day;
     final draft = _Draft(from, to, shift: shift)..toggle();
     expect(draft.agenda.allDay, isTrue);
-    expect(draft.start, first);
-    expect(draft.end, last == start ? '' : civilDate(last));
+    expect(draft.start, start);
+    expect(draft.end, last);
     draft.toggle();
     expect(draft.start, from);
     expect(draft.end, to);
 
     draft.toggle();
-    draft.lastDay(civilDate(edited));
+    draft.lastDay(edited);
     draft.toggle();
     expect(draft.start, from);
-    expect(draft.end, '${civilDate(midnight ? edited + day : edited)}$suffix');
+    expect(draft.end, edited + (clock == 0 ? day : clock));
     draft.toggle();
     final wire = draft.save()!;
     expect(wire['all_day'], isTrue);
@@ -102,38 +115,21 @@ void main() {
     expect(wire['end_ms'], edited + day);
   });
 
-  test('only an explicit last day completes an unfinished interval', () {
-    const from = '2030-12-25T00:00-08:00';
-    for (final to in ['', from]) {
-      final draft = _Draft(from, to)..toggle();
-      expect(draft.end, '');
-      draft.toggle();
-      expect(draft.end, to);
-      draft.toggle();
-      draft.lastDay('2030-12-25');
-      draft.toggle();
-      expect(
-        draft.end,
-        to.isEmpty ? '2030-12-25 10:00' : '2030-12-26T00:00-08:00',
-      );
-    }
-  });
-
   test('the last day must leave room for the following midnight', () {
-    final draft = _Draft('-271821-04-20T00:00Z', '-271821-04-21T00:00+05:45');
+    final draft = _Draft(-calendarLimitMs, -calendarLimitMs + day);
     draft.toggle();
-    draft.lastDay('275760-09-13');
+    draft.lastDay(calendarLimitMs);
     draft.toggle();
     expect(draft.agenda.allDay, isTrue);
     expect(draft.agenda.problem, contains('following midnight'));
-    expect(draft.start, '-271821-04-20');
-    expect(draft.end, '275760-09-13');
+    expect(draft.start, -calendarLimitMs);
+    expect(draft.end, calendarLimitMs);
     expect(draft.save(), isNull);
 
-    draft.lastDay('275760-09-12');
+    draft.lastDay(calendarLimitMs - day);
     draft.toggle();
     expect(draft.agenda.problem, isNull);
-    expect(draft.end, '275760-09-13T00:00+05:45');
+    expect(draft.end, calendarLimitMs);
     draft.toggle();
     final wire = draft.save()!;
     expect(wire['start_ms'], -calendarLimitMs);

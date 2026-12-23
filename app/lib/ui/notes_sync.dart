@@ -124,6 +124,8 @@ class Change {
   final bool fresh;
 }
 
+enum NoteStatus { saving, waiting, saved, readOnly, notice }
+
 class NotesSync {
   NotesSync({required this.chat, required this.id});
 
@@ -275,44 +277,61 @@ class NotesSync {
 
   /// The status line, derived from the facts every time and never from
   /// anything this machine remembers of its own edits.
-  String get label {
+  String get label => status.$2;
+
+  (NoteStatus, String) get status {
     final facts = this.facts;
-    if (facts == null) return 'Opening…';
+    if (facts == null) return (NoteStatus.notice, 'Opening…');
     if (unavailable) {
-      return [
-        if (tooLong) 'Too long to share (16 KiB UTF-8)',
-        if (unsentDraft) canType ? 'Not shared' : 'Local copy',
-        'Note unavailable',
-        canType ? 'Editing locally' : 'Read only',
-        if (localCopy) 'Separate copy',
-      ].join(' · ');
+      return (
+        NoteStatus.notice,
+        [
+          if (tooLong) 'Too long to share (16 KiB UTF-8)',
+          if (unsentDraft) canType ? 'Not shared' : 'Local copy',
+          'Note unavailable',
+          canType ? 'Editing locally' : 'Read only',
+          if (localCopy) 'Separate copy',
+        ].join(' · '),
+      );
     }
     if (stopped && (sent != null || text != base)) {
-      return 'Not saved: Lalia\'s core has stopped';
+      return (NoteStatus.notice, 'Not saved: Lalia\'s core has stopped');
     }
     if (paused && (sent != null || text != base)) {
-      return 'Draft · Sharing paused in safe mode';
+      return (NoteStatus.notice, 'Draft · Sharing paused in safe mode');
     }
-    if (sent != null) return 'Saving…';
+    if (sent != null) return (NoteStatus.saving, 'Saving…');
     if (tooLong || problem?.kind == 'size') {
-      return 'Too long to share: shorten it';
+      return (NoteStatus.notice, 'Too long to share: shorten it');
     }
     if (!canType && text != base) {
-      return 'Not shared: you can no longer edit this note';
+      return (
+        NoteStatus.notice,
+        'Not shared: you can no longer edit this note',
+      );
     }
-    if (problem case Refusal(:final reason)) return 'Not shared: $reason';
-    if (!canType) return 'Read only';
+    if (problem case Refusal(:final reason)) {
+      return (NoteStatus.notice, 'Not shared: $reason');
+    }
+    if (!canType) return (NoteStatus.readOnly, 'Read only');
     if (localCopy || !facts.saved) {
-      return 'Not shared · Editing a separate copy';
+      return (NoteStatus.notice, 'Not shared · Editing a separate copy');
     }
-    if (facts.refused case final reason?) return 'Not shared: $reason';
-    if (text != base) return 'Saving…';
-    if (facts.pending) return 'Saved on this device · Waiting to sync';
-    return [
-      'Saved on this device',
-      if (facts.shared > 0) 'Shared with a peer',
-      if (facts.retained > 0 && facts.retained >= facts.shared) 'Retained',
-    ].join(' · ');
+    if (facts.refused case final reason?) {
+      return (NoteStatus.notice, 'Not shared: $reason');
+    }
+    if (text != base) return (NoteStatus.saving, 'Saving…');
+    if (facts.pending) {
+      return (NoteStatus.waiting, 'Saved on this device · Waiting to sync');
+    }
+    return (
+      NoteStatus.saved,
+      [
+        'Saved on this device',
+        if (facts.shared > 0) 'Shared with a peer',
+        if (facts.retained > 0 && facts.retained >= facts.shared) 'Retained',
+      ].join(' · '),
+    );
   }
 
   /// Where the other editors are in [text]: each of the core's

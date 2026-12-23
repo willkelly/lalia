@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/library.dart' show safeLibraryLabel;
-import '../core/protocol.dart' show FileRow;
+import '../core/protocol.dart' show FileRow, validFolderComponent;
+import 'file_browser.dart';
 import 'file_card.dart';
 import 'ident.dart';
-import 'inline_image.dart';
 import 'key_fence.dart' show usesGtk;
 import 'model.dart';
 import 'pane.dart' show Glyph, lineHeight, lineScale, logStrut;
@@ -20,8 +20,6 @@ import 'theme.dart';
 /// card's key after it, as in `file:#dev:mira:case`.
 String fileIdent(String kind, FileKey file) =>
     ident(kind, file.chat, file.sender, file.id);
-
-FileKey keyOf(FileRow f) => (chat: f.chat, sender: f.sender, id: f.id);
 
 Color _colour(FileTone tone) => switch (tone) {
   FileTone.idle || FileTone.closed => Lalia.soft,
@@ -107,222 +105,345 @@ class FileCard extends StatelessWidget {
     final kind = listed ? 'shared-file' : 'file';
     final canHost = store.canHostFile(file);
     final previewable = !listed && s.canPreviewImage(file);
-    final image = previewable ? s.imageFor(file) : null;
     final download =
         s.core.networkId != null &&
         !file.folder &&
         (file.controls.contains('download') ||
             file.controls.contains('cancel'));
     final free = s.core.fileFreeBytes;
+    final network = s.core.networkId != null && !s.core.simulated;
+    final compact = network && listed && !file.folder;
+    final tight = compact && MediaQuery.sizeOf(context).width < 440 * scale;
+    final saved = s.savedPath(file) != null;
+    final export = file.controls.contains('export');
+    final quick = network && !file.folder && s.canDownload(file);
+    void act(String op) => store.dispatch(
+      FileAct(
+        key,
+        op,
+        folderRevision: s.folderRevision(file),
+        folderDialog: switch (s.dialog) {
+          final FolderDialog d when file.folder => d,
+          _ => null,
+        },
+      ),
+    );
+    final menu = <PopupMenuEntry<void>>[
+      if (compact && (file.postId != null || s.filePost(file) != null))
+        PopupMenuItem(
+          onTap: () => store.dispatch(RevealFile(key)),
+          child: const Text('Show in chat'),
+        ),
+      if (saved)
+        PopupMenuItem(
+          onTap: () => store.dispatch(ShowSavedFolder(file)),
+          child: const Text('Show in folder'),
+        ),
+      if (network && export && !s.fileBusy(file) && !s.diskBusy)
+        PopupMenuItem(
+          onTap: () => act('export'),
+          child: Semantics(
+            identifier: fileIdent('$kind-action:export', key),
+            child: const Text('Save as…'),
+          ),
+        ),
+    ];
+    void showActions(Offset point) {
+      final overlay = Overlay.of(context).context.findRenderObject();
+      if (overlay is! RenderBox) return;
+      showMenu<void>(
+        context: context,
+        position: RelativeRect.fromSize(
+          overlay.globalToLocal(point) & Size.zero,
+          overlay.size,
+        ),
+        items: menu,
+      );
+    }
+
     // A line high, and as many as the words take on a narrow card.
     Widget button(
       String id,
       String label,
       VoidCallback? press, {
       bool watch = false,
-    }) => Semantics(
-      identifier: fileIdent(id, key),
-      container: true,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: line),
-        child: OffButton(
-          off: press == null,
-          label: label,
-          child: TextButton(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              textStyle: Theme.of(
-                context,
-              ).textTheme.labelMedium?.copyWith(fontSize: 13),
-              shape: watch
-                  ? RoundedRectangleBorder(
-                      side: BorderSide(
-                        color: press == null ? Lalia.line : Lalia.accent,
-                      ),
-                      borderRadius: BorderRadius.circular(Lalia.radius),
-                    )
-                  : null,
+    }) {
+      final symbol = switch (id.split(':').last) {
+        'download' => Icons.download_outlined,
+        'open' => Icons.open_in_new,
+        'cancel' => Icons.close,
+        'verify' => Icons.fact_check_outlined,
+        _ when watch => Icons.live_tv_outlined,
+        _ => null,
+      };
+      if (compact && symbol != null) {
+        return Semantics(
+          identifier: fileIdent(id, key),
+          container: true,
+          child: OffButton(
+            off: press == null,
+            label: label,
+            child: IconButton(
+              tooltip: label,
+              onPressed: press,
+              icon: Glyph(symbol, size: 18, color: watch ? Lalia.accent : null),
             ),
-            onPressed: press,
-            child: watch
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Glyph(Icons.play_arrow, size: 16),
-                      const SizedBox(width: 4),
-                      Flexible(child: Text(label, strutStyle: logStrut)),
-                    ],
-                  )
-                : Text(label, strutStyle: logStrut),
+          ),
+        );
+      }
+      return Semantics(
+        identifier: fileIdent(id, key),
+        container: true,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: line),
+          child: OffButton(
+            off: press == null,
+            label: label,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: Theme.of(
+                  context,
+                ).textTheme.labelMedium?.copyWith(fontSize: 13),
+                shape: watch
+                    ? RoundedRectangleBorder(
+                        side: BorderSide(
+                          color: press == null ? Lalia.line : Lalia.accent,
+                        ),
+                        borderRadius: BorderRadius.circular(Lalia.radius),
+                      )
+                    : null,
+              ),
+              onPressed: press,
+              child: watch
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Glyph(Icons.play_arrow, size: 16),
+                        const SizedBox(width: 4),
+                        Flexible(child: Text(label, strutStyle: logStrut)),
+                      ],
+                    )
+                  : Text(label, strutStyle: logStrut),
+            ),
           ),
         ),
-      ),
+      );
+    }
+
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // The size beside the name where both fit, and under it
+        // where they do not.
+        Wrap(
+          spacing: tight ? 5 : 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!tight) ...[
+                  Glyph(
+                    compact ? fileSymbol(file.filename) : _icon(view.tone),
+                    size: 16,
+                    color: colour,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Flexible(
+                  child: Text(
+                    file.folder
+                        ? '\u2068${relativePath ?? view.title}\u2069'
+                        : view.title,
+                    maxLines: file.folder ? null : 1,
+                    strutStyle: logStrut,
+                    overflow: file.folder
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: tight ? 14 : 15,
+                      fontWeight: FontWeight.w600,
+                      color: Lalia.chrome,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              view.size,
+              strutStyle: logStrut,
+              style: Lalia.tabular.copyWith(fontSize: 12, color: Lalia.dim),
+            ),
+            if (compact)
+              Text(
+                s.fileParty(file, file.sender),
+                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              ),
+            if (download &&
+                free != null &&
+                free >= 0 &&
+                free < file.blob.size - file.bytes)
+              Text(
+                'Only ${byteSize(free)} free for downloads',
+                strutStyle: logStrut,
+                style: const TextStyle(fontSize: 12, color: Lalia.amber),
+              ),
+          ],
+        ),
+        if (!compact ||
+            file.download != 'offered' ||
+            !file.senderOnline ||
+            file.access != 'open' ||
+            view.tone != FileTone.idle)
+          Text(
+            view.status,
+            strutStyle: logStrut,
+            style: TextStyle(fontSize: 13, color: colour),
+          ),
+        if (progress != null)
+          Semantics(
+            identifier: fileIdent('$kind-progress', key),
+            container: true,
+            label: 'Transferred',
+            value: '${(progress * 100).floor()}%',
+            child: SizedBox(
+              height: line,
+              child: Center(
+                child: ExcludeSemantics(
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4 * scale,
+                    color: colour,
+                    backgroundColor: Lalia.line,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
-    return Semantics(
+    final actions = Wrap(
+      spacing: tight ? 0 : 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (previewable)
+          button(
+            'file-action:preview',
+            'Show image',
+            s.fileBusy(file) || s.diskBusy || !s.imageSlotFree
+                ? null
+                : () => store.dispatch(ShowFileImage(file)),
+          ),
+        if (network && saved && file.controls.contains('open'))
+          button(
+            '$kind-action:open',
+            'Open',
+            s.fileBusy(file) || s.diskBusy ? null : () => act('open'),
+          )
+        else if (network &&
+            export &&
+            !file.folder &&
+            validFolderComponent(file.filename))
+          button(
+            '$kind-action:download',
+            'Save to Downloads',
+            !quick || s.downloads != null
+                ? null
+                : () => store.dispatch(DownloadFiles([file])),
+          ),
+        for (final action in view.actions)
+          if (!network || action.op != 'open' && action.op != 'export')
+            button(
+              '$kind-action:${action.op}',
+              action.label,
+              !action.enabled || !s.fileActionAllowed(key.chat, action.op)
+                  ? null
+                  : action.op == stopWork
+                  ? () => _stop(s)
+                  : action.op == 'download' && quick
+                  ? (s.downloads != null
+                        ? null
+                        : () => store.dispatch(DownloadFiles([file])))
+                  : () => act(action.op),
+            ),
+        if (canHost)
+          button(
+            listed ? 'shared-watch' : 'file-watch',
+            s.core.watchStreaming ? 'Stream together' : 'Watch together',
+            s.fileBusy(file) || s.diskBusy ? null : () => store.hostFile(key),
+            watch: true,
+          ),
+        if (menu.isNotEmpty)
+          Semantics(
+            identifier: fileIdent('$kind-actions', key),
+            container: true,
+            child: PopupMenuButton<void>(
+              tooltip: 'More actions for ${file.filename}',
+              itemBuilder: (_) => menu,
+              child: SizedBox(
+                width: 36,
+                height: line,
+                child: const Glyph(Icons.more_horiz, size: 17),
+              ),
+            ),
+          ),
+      ],
+    );
+    final card = Semantics(
       identifier: fileIdent(kind, key),
       container: true,
       explicitChildNodes: true,
       child: Container(
-        constraints: BoxConstraints(maxWidth: maxWidth * scale),
+        constraints: listed ? null : BoxConstraints(maxWidth: maxWidth * scale),
         margin: EdgeInsets.symmetric(vertical: _margin * scale),
         padding: EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: line / 2 - _margin * scale - _border,
+          horizontal: compact ? 0 : 10,
+          vertical: compact ? 2 : line / 2 - _margin * scale - _border,
         ),
         decoration: BoxDecoration(
-          color: Lalia.quote,
-          border: Border.all(color: Lalia.line, width: _border),
-          borderRadius: BorderRadius.circular(8),
+          color: compact ? null : Lalia.quote,
+          border: compact
+              ? const Border(bottom: BorderSide(color: Lalia.line))
+              : Border.all(color: Lalia.line, width: _border),
+          borderRadius: compact ? null : BorderRadius.circular(8),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // The size beside the name where both fit, and under it
-            // where they do not.
-            Wrap(
-              spacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+        child: compact
+            ? LayoutBuilder(
+                builder: (context, box) => Row(
                   children: [
-                    Glyph(_icon(view.tone), size: 16, color: colour),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        file.folder
-                            ? '\u2068${relativePath ?? view.title}\u2069'
-                            : view.title,
-                        maxLines: file.folder ? null : 1,
-                        strutStyle: logStrut,
-                        overflow: file.folder
-                            ? TextOverflow.visible
-                            : TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: Lalia.chrome,
-                        ),
-                      ),
+                    Expanded(child: details),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth * .45),
+                      child: actions,
                     ),
                   ],
                 ),
-                Text(
-                  view.size,
-                  strutStyle: logStrut,
-                  style: Lalia.tabular.copyWith(fontSize: 12, color: Lalia.dim),
-                ),
-                if (download)
-                  Text(
-                    free == null || free < 0
-                        ? 'Free space unknown'
-                        : '${byteSize(free)} free for downloads',
-                    strutStyle: logStrut,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color:
-                          free != null &&
-                              free >= 0 &&
-                              free < file.blob.size - file.bytes
-                          ? Lalia.amber
-                          : Lalia.soft,
-                    ),
-                  ),
-              ],
-            ),
-            Text(
-              view.status,
-              strutStyle: logStrut,
-              style: TextStyle(fontSize: 13, color: colour),
-            ),
-            if (progress != null)
-              Semantics(
-                identifier: fileIdent('$kind-progress', key),
-                container: true,
-                label: 'Transferred',
-                value: '${(progress * 100).floor()}%',
-                child: SizedBox(
-                  height: line,
-                  child: Center(
-                    child: ExcludeSemantics(
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 4 * scale,
-                        color: colour,
-                        backgroundColor: Lalia.line,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (view.actions.isNotEmpty || canHost || previewable)
-              Wrap(
-                spacing: 6,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (image != null)
-                    button(
-                      'file-action:hide-image',
-                      'Hide image',
-                      () => store.dispatch(HideFileImage(image.seq)),
-                    )
-                  else if (previewable)
-                    button(
-                      'file-action:preview',
-                      'Show image',
-                      s.fileBusy(file) || s.diskBusy
-                          ? null
-                          : () => store.dispatch(ShowFileImage(file)),
-                    ),
-                  for (final action in view.actions)
-                    button(
-                      '$kind-action:${action.op}',
-                      action.label,
-                      !action.enabled ||
-                              !s.fileActionAllowed(key.chat, action.op)
-                          ? null
-                          : action.op == stopWork
-                          ? () => _stop(s)
-                          : () => store.dispatch(
-                              FileAct(
-                                key,
-                                action.op,
-                                folderRevision: s.folderRevision(file),
-                                folderDialog: switch (s.dialog) {
-                                  final FolderDialog d when file.folder => d,
-                                  _ => null,
-                                },
-                              ),
-                            ),
-                    ),
-                  if (canHost)
-                    button(
-                      listed ? 'shared-watch' : 'file-watch',
-                      s.core.watchStreaming
-                          ? 'Stream together'
-                          : 'Watch together',
-                      s.fileBusy(file) || s.diskBusy
-                          ? null
-                          : () => store.hostFile(key),
-                      watch: true,
-                    ),
+                  details,
+                  actions,
+                  if (!listed && !file.folder && store.inviteFile == key)
+                    RoomInvite(store: store, chat: file.chat),
                 ],
               ),
-            if (image case (seq: final seq, hex: final hex?))
-              InlineImage(
-                key: ValueKey(seq),
-                identifier: fileIdent('file-image', key),
-                hex: hex,
-                name: file.filename,
-                height: line * 12,
-              ),
-            if (!listed && !file.folder && store.inviteFile == key)
-              RoomInvite(store: store, chat: file.chat),
-          ],
-        ),
       ),
+    );
+    if (menu.isEmpty) return card;
+    return GestureDetector(
+      excludeFromSemantics: true,
+      onSecondaryTapUp: (event) => showActions(event.globalPosition),
+      onLongPressStart: (event) => showActions(event.globalPosition),
+      onTap: network && saved && file.controls.contains('open')
+          ? () => act('open')
+          : null,
+      child: card,
     );
   }
 }
@@ -359,79 +480,89 @@ class FileList extends StatelessWidget {
     }
     final name = s.chat(chat)?.name ?? chat;
     final notice = s.fileNotice;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 360),
-      child: ListView(
-        shrinkWrap: true,
-        children: [
-          if (s.hasFolders(chat))
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Semantics(
-                identifier: 'folders-open',
-                container: true,
-                child: TextButton.icon(
-                  icon: const Glyph(Icons.folder_shared_outlined, size: 18),
-                  label: Text(
-                    'Shared folders · ${s.folderNotice(chat) ?? s.liveFolders.length}',
-                  ),
-                  onPressed: () => store.dispatch(ShowFolders(s.dialog)),
-                ),
-              ),
-            ),
-          if (s.catalogWaiting case final pending? when pending.chat != chat)
-            Text('Waiting for the catalog in ${pending.chat}…')
-          else if (s.hasCatalog && s.coreStopped == null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Semantics(
-                identifier: ident('catalog', chat),
-                container: true,
-                child: TextButton(
-                  onPressed: () => store.dispatch(ShowCatalog(chat)),
-                  child: Text(
-                    s.catalogDrafts.containsKey(chat)
-                        ? 'Catalog · Unpublished draft'
-                        : 'Browse catalog',
-                  ),
-                ),
-              ),
-            )
-          else if (s.core.catalogError case final code?
-              when s.core.networkId == null)
-            Text(
-              catalogErrorText(code),
-              style: const TextStyle(color: Lalia.amber),
-            ),
-          if (notice != null)
-            Semantics(
-              identifier: 'file-notice',
+    return FileBrowser<FileRow>(
+      key: ValueKey((chat, s.core.identity)),
+      entries: files,
+      id: (file) => fileIdent('file', keyOf(file)),
+      identity: (file) =>
+          (keyOf(file), file.blob.id, file.blob.size, file.filename),
+      name: (file) => file.filename,
+      row: (file) => s.core.networkId != null && !s.core.simulated
+          ? FileCard(store: store, file: file, listed: true)
+          : _entry(s, file, name),
+      selectable: (file) =>
+          s.downloads == null &&
+          s.canDownload(file) &&
+          s.savedPath(file) == null,
+      download: (chosen) => store.dispatch(DownloadFiles(chosen)),
+      header: [
+        if (s.downloadError case final error?)
+          Text(error, style: const TextStyle(color: Lalia.amber)),
+        if (s.hasFolders(chat))
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Semantics(
+              identifier: 'folders-open',
               container: true,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 8),
+              child: TextButton.icon(
+                icon: const Glyph(Icons.folder_shared_outlined, size: 18),
+                label: Text(
+                  'Shared folders · ${s.folderNotice(chat) ?? s.liveFolders.length}',
+                ),
+                onPressed: () => store.dispatch(ShowFolders(s.dialog)),
+              ),
+            ),
+          ),
+        if (s.catalogWaiting case final pending? when pending.chat != chat)
+          Text('Waiting for the catalog in ${pending.chat}…')
+        else if (s.hasCatalog && s.coreStopped == null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Semantics(
+              identifier: ident('catalog', chat),
+              container: true,
+              child: TextButton(
+                onPressed: () => store.dispatch(ShowCatalog(chat)),
                 child: Text(
-                  notice,
-                  style: const TextStyle(fontSize: 13, color: Lalia.amber),
+                  s.catalogDrafts.containsKey(chat)
+                      ? 'Catalog · Unpublished draft'
+                      : 'Browse catalog',
                 ),
               ),
             ),
-          if (files.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(12),
+          )
+        else if (s.core.catalogError case final code?
+            when s.core.networkId == null)
+          Text(
+            catalogErrorText(code),
+            style: const TextStyle(color: Lalia.amber),
+          ),
+        if (notice != null)
+          Semantics(
+            identifier: 'file-notice',
+            container: true,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                // With storage that cannot be read, none listed is not none.
-                s.core.fileError == 'storage'
-                    ? 'The files shared in $name cannot be listed just now.'
-                    : s.hasFolders(chat)
-                    ? 'No individual files in $name.'
-                    : 'No files have been shared in $name.',
-                style: const TextStyle(color: Lalia.soft),
+                notice,
+                style: const TextStyle(fontSize: 13, color: Lalia.amber),
               ),
-            )
-          else
-            for (final f in files) _entry(s, f, name),
-        ],
-      ),
+            ),
+          ),
+        if (files.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              // With storage that cannot be read, none listed is not none.
+              s.core.fileError == 'storage'
+                  ? 'The files shared in $name cannot be listed just now.'
+                  : s.hasFolders(chat)
+                  ? 'No individual files in $name.'
+                  : 'No files have been shared in $name.',
+              style: const TextStyle(color: Lalia.soft),
+            ),
+          ),
+      ],
     );
   }
 
@@ -950,39 +1081,17 @@ class FileOffer extends StatelessWidget {
           '$instruction${limit == null ? '' : ', of up to ${byteSize(limit)}'}. '
           '$audience Lalia reads the file into its own storage: what you '
           'change in it afterwards is not shared.',
-      alternative: d is FileOfferDialog && sent == null
+      alternative:
+          d is FileOfferDialog && sent == null && s.canChooseFolder(d.chat)
           ? Align(
               alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                children: [
-                  if (s.hasFolders(d.chat))
-                    Semantics(
-                      identifier: 'folders-attach',
-                      container: true,
-                      child: TextButton.icon(
-                        icon: const Glyph(
-                          Icons.folder_shared_outlined,
-                          size: 18,
-                        ),
-                        onPressed: () => store.dispatch(ShowFolders(d)),
-                        label: Text(
-                          s.myFolder == null && s.folderNotice(d.chat) == null
-                              ? 'Share a folder…'
-                              : 'Shared folders…',
-                        ),
-                      ),
-                    ),
-                  if (s.canChooseFolder(d.chat))
-                    Semantics(
-                      identifier: 'library-open',
-                      container: true,
-                      child: TextButton(
-                        onPressed: () => store.dispatch(const BrowseLibrary()),
-                        child: const Text('Browse a private folder…'),
-                      ),
-                    ),
-                ],
+              child: Semantics(
+                identifier: 'library-open',
+                container: true,
+                child: TextButton(
+                  onPressed: () => store.dispatch(const BrowseLibrary()),
+                  child: const Text('Browse a private folder…'),
+                ),
               ),
             )
           : null,

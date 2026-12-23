@@ -27,6 +27,49 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
+  /// The person says what the new text is; nothing is sent by itself.
+  Widget _alreadySent(UiState s, String chat, String sent) {
+    final row = s.messageRow(chat, sent);
+    return Semantics(
+      identifier: ident('already-sent', chat),
+      liveRegion: true,
+      container: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              row == null
+                  ? 'An earlier text of this message was already sent.'
+                  : 'An earlier text of this message was already sent: '
+                        '“${row.text}”',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              strutStyle: logStrut,
+              style: const TextStyle(fontSize: 13, color: Lalia.amber),
+            ),
+            Wrap(
+              children: [
+                if (row != null && s.canChange(row))
+                  TextButton(
+                    onPressed: () => store.dispatch(ChangeSent(chat)),
+                    child: const Text('Change that message'),
+                  ),
+                TextButton(
+                  onPressed: () => store.dispatch(
+                    SendAsNew(chat, nowMs: store.wallClock()),
+                  ),
+                  child: const Text('Send as a new message'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   static double reasonHeight(UiState s, double scale) =>
       s.core.networkReceiveOnly || s.core.networkReadOnly == null
       ? 0
@@ -97,6 +140,8 @@ class ComposerBar extends StatelessWidget {
                           ),
                         ),
                       ),
+                    if (s.conv(chat).sentAs case final sent?)
+                      _alreadySent(s, chat, sent),
                     if (above > 0) _quote(context, s, chat),
                     if (error != null)
                       Semantics(
@@ -376,17 +421,135 @@ class Composer extends StatelessWidget {
   static void _submit(Store store, String chat) =>
       store.dispatch(Submit(chat, nowMs: store.wallClock()));
 
-  void _insertEmoji(String emoji) {
+  void _insert(String text, {bool separate = false}) {
     if (store.state.activeChat != chat || !store.state.canCompose(chat)) return;
     final value = controller.value;
     final range = value.selection.isValid
         ? value.selection
         : TextSelection.collapsed(offset: value.text.length);
+    if (separate) {
+      if (range.start > 0 && value.text[range.start - 1].trim().isNotEmpty) {
+        text = ' $text';
+      }
+      if (range.end < value.text.length &&
+          value.text[range.end].trim().isNotEmpty) {
+        text = '$text ';
+      }
+    }
     controller.value = TextEditingValue(
-      text: value.text.replaceRange(range.start, range.end, emoji),
-      selection: TextSelection.collapsed(offset: range.start + emoji.length),
+      text: value.text.replaceRange(range.start, range.end, text),
+      selection: TextSelection.collapsed(offset: range.start + text.length),
     );
     focusNode.requestFocus();
+  }
+
+  Widget _gifButton(String name, double size) => Builder(
+    builder: (context) => Pressable(
+      identifier: ident('gif', chat),
+      label: 'Insert GIF in $name',
+      tooltip: true,
+      radius: Lalia.radius,
+      onTap: !store.state.canComposeIfVisible(chat)
+          ? null
+          : () async {
+              final epoch = store.state.previewEpoch;
+              final gif = await pickGif(context, store);
+              if (context.mounted &&
+                  gif != null &&
+                  store.externalMedia &&
+                  store.state.previewEpoch == epoch) {
+                _insert(gif.url, separate: true);
+              }
+            },
+      child: SizedBox.square(
+        dimension: size,
+        child: const Center(child: Glyph(Icons.gif_box_outlined, size: 23)),
+      ),
+    ),
+  );
+
+  Widget _attachButton(BuildContext context, String name, Size size) {
+    final state = store.state;
+    final folders = state.hasFolders(chat);
+    final picker = usesGtk && !state.core.simulated;
+    final enabled = state.coreStopped == null;
+    final id = ident('attach', chat);
+    final icon = SizedBox.fromSize(
+      size: size,
+      child: Glyph(
+        Icons.attach_file,
+        size: size.width < size.height ? 18 : 22,
+        color: Lalia.soft,
+      ),
+    );
+    void file() {
+      if (picker) {
+        chooseFiles(context, store, chat);
+      } else {
+        store.dispatch(AttachFile(chat));
+      }
+    }
+
+    if (!folders) {
+      return Pressable(
+        identifier: id,
+        label: 'Attach a file to $name',
+        tooltip: true,
+        enabled: enabled,
+        radius: Lalia.radius,
+        onTap: enabled ? file : null,
+        child: icon,
+      );
+    }
+    // A popup may outlive the conversation that opened it.
+    bool current() =>
+        context.mounted &&
+        store.state.core.identity == state.core.identity &&
+        store.state.activeChat == chat &&
+        store.state.canCompose(chat);
+    final share = state.myFolder == null && state.folderNotice(chat) == null;
+    return MenuAnchor(
+      // MenuAnchor reflects the gap when it flips above the button.
+      alignmentOffset: const Offset(0, 18),
+      style: const MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Lalia.dialog),
+        side: WidgetStatePropertyAll(BorderSide(color: Lalia.dialogLine)),
+      ),
+      builder: (_, controller, child) => Pressable(
+        identifier: id,
+        label: 'Attach to $name',
+        tooltip: true,
+        radius: Lalia.radius,
+        enabled: enabled,
+        onTap: !enabled
+            ? null
+            : controller.isOpen
+            ? controller.close
+            : controller.open,
+        child: icon,
+      ),
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Glyph(Icons.insert_drive_file_outlined, size: 19),
+          onPressed: () {
+            if (current()) file();
+          },
+          child: const Text('Share file…'),
+        ),
+        MenuItemButton(
+          leadingIcon: const Glyph(Icons.folder_outlined, size: 19),
+          onPressed: () {
+            if (!current()) return;
+            if (share && picker) {
+              chooseSharedFolder(context, store, chat);
+            } else {
+              store.dispatch(ShowFolders.header(chat, choose: share));
+            }
+          },
+          child: Text(share ? 'Share folder…' : 'Shared folders…'),
+        ),
+      ],
+    );
   }
 
   Widget _emojiButton(String name, double size) {
@@ -406,7 +569,7 @@ class Composer extends StatelessWidget {
             padding: EdgeInsets.zero,
             icon: const Glyph(Icons.sentiment_satisfied_alt, size: 22),
             constraints: const BoxConstraints(minWidth: 56),
-            onSelected: _insertEmoji,
+            onSelected: _insert,
             itemBuilder: (context) => [
               for (final emoji in reactionChoices)
                 PopupMenuItem(
@@ -467,12 +630,7 @@ class Composer extends StatelessWidget {
     if (editsPreedit(controller, event)) {
       return KeyEventResult.skipRemainingHandlers;
     }
-    final enter =
-        event.logicalKey == LogicalKeyboardKey.enter ||
-        event.logicalKey == LogicalKeyboardKey.numpadEnter;
-    if (event is KeyUpEvent || !enter || controller.value.composing.isValid) {
-      return KeyEventResult.ignored;
-    }
+    if (!isEnter(controller, event)) return KeyEventResult.ignored;
     // Enter belongs to the note as soon as it becomes active.
     final active = store.state.activeChat;
     if (active == null) return KeyEventResult.ignored;
@@ -489,14 +647,11 @@ class Composer extends StatelessWidget {
       }
       return KeyEventResult.handled;
     }
-    if (HardwareKeyboard.instance.isShiftPressed) return KeyEventResult.ignored;
-    // A held Enter sends once; its repeats must not add line breaks.
     // The keyboard is with the active item as the model has it now: in
     // a composer that still holds the focus of the frame before, after
     // Alt+Down say, Enter sends the active item's draft, where what was
     // typed since has gone, and nothing of this one's.
-    if (event is KeyDownEvent) _submit(store, active);
-    return KeyEventResult.handled;
+    return enterSends(event, () => _submit(store, active));
   }
 
   @override
@@ -540,18 +695,24 @@ class Composer extends StatelessWidget {
     final typingStyle = s.hasCommand(chat)
         ? Lalia.code
         : Lalia.chat(s.channelPrefs.variableWidth);
-    final showEmoji = !incoming && !touch && width >= 400 * iconScale(context);
-    final directPicker =
-        usesGtk &&
-        !s.core.simulated &&
-        s.canAttachIn(chat) &&
-        width >= 280 * iconScale(context);
     final small = width < 440 * iconScale(context);
+    final single =
+        small && s.items.length == 1 && s.core.networkId != null && !incoming;
+    final showEmoji =
+        !incoming &&
+        !touch &&
+        width >= (single ? 320 : 400) * iconScale(context);
+    final showGif =
+        !incoming &&
+        chat != safeChannel.id &&
+        !s.core.textOnly &&
+        width >= (single ? 320 : 360) * iconScale(context);
     final number = s.numbers[chat];
     // Compact headers omit shortcut numbers. Keep the name here too unless
     // enlarged text or a reply leaves room for only the shortcut.
     final abbreviated =
-        small && (lineScale(context) > 1.5 || inlineQuote != null);
+        small &&
+        (width < 320 || lineScale(context) > 1.5 || inlineQuote != null);
     final destination = abbreviated && number != null ? '$number' : info.name;
     final destinationColor = _destinationColor(incoming, info.isDm);
     return Container(
@@ -575,101 +736,64 @@ class Composer extends StatelessWidget {
       ),
       child: m.Row(
         children: [
-          Pressable(
-            identifier: ident('destination', chat),
-            label: 'Typing in $name. Change conversation',
-            tooltip: true,
-            radius: Lalia.radius,
-            onTap: () => store.dispatch(const OpenPicker()),
-            child: Container(
-              height: content,
-              constraints: BoxConstraints(
-                minWidth: send,
-                maxWidth: max(
-                  send,
-                  min(width * (abbreviated ? .24 : .28), 240),
+          if (!single) ...[
+            Pressable(
+              identifier: ident('destination', chat),
+              label: 'Typing in $name. Change conversation',
+              tooltip: true,
+              radius: Lalia.radius,
+              onTap: () => store.dispatch(const OpenPicker()),
+              child: Container(
+                height: content,
+                constraints: BoxConstraints(
+                  minWidth: send,
+                  maxWidth: max(
+                    send,
+                    min(width * (abbreviated ? .22 : .28), 240),
+                  ),
                 ),
-              ),
-              padding: EdgeInsets.symmetric(horizontal: small ? 2 : 9),
-              decoration: BoxDecoration(
-                color: incoming ? Lalia.panelRaised : Lalia.selected,
-                borderRadius: BorderRadius.circular(Lalia.radius),
-              ),
-              child: m.Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      destination,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Lalia.tabular.copyWith(
-                        color: destinationColor,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                padding: EdgeInsets.symmetric(horizontal: small ? 2 : 9),
+                decoration: BoxDecoration(
+                  color: incoming ? Lalia.panelRaised : Lalia.selected,
+                  borderRadius: BorderRadius.circular(Lalia.radius),
+                ),
+                child: m.Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        destination,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Lalia.tabular.copyWith(
+                          color: destinationColor,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                  Glyph(Icons.expand_more, size: 16, color: destinationColor),
-                ],
-              ),
-            ),
-          ),
-          SizedBox(width: small ? 4 : 8),
-          if (inlineQuote != null)
-            SizedBox(width: width * .25, child: inlineQuote),
-          if (directPicker)
-            Pressable(
-              identifier: ident('pick-files', chat),
-              label: 'Choose files for $name… (or paste with Ctrl+V)',
-              tooltip: true,
-              enabled: !stopped,
-              radius: 12,
-              onTap: stopped ? null : () => chooseFiles(context, store, chat),
-              child: SizedBox.square(
-                dimension: send,
-                child: const Glyph(
-                  Icons.attach_file,
-                  size: 22,
-                  color: Lalia.soft,
+                    Glyph(Icons.expand_more, size: 16, color: destinationColor),
+                  ],
                 ),
               ),
             ),
-          // A file of this device, where the core shares files: at the
-          // left, so that the field still ends at the send button, and
-          // narrow, as a pane a phone wide has little to spare.
+            SizedBox(width: small ? 4 : 8),
+          ],
+          if (inlineQuote != null)
+            SizedBox(width: width * .25, child: inlineQuote),
           if (s.canAttachIn(chat))
             Padding(
               padding: const EdgeInsets.only(right: 4),
-              child: Pressable(
-                identifier: ident('attach', chat),
-                label: directPicker && s.isDirect(chat)
-                    ? 'Attach a file by path to $name'
-                    : directPicker
-                    ? 'More attachment options for $name: folders and paths'
-                    : s.hasFolders(chat)
-                    ? 'Attach a file or share a folder in $name'
-                    : 'Attach a file to $name',
-                tooltip: true,
-                enabled: !stopped,
-                radius: 12,
-                onTap: stopped ? null : () => store.dispatch(AttachFile(chat)),
-                child: SizedBox(
-                  width: showEmoji ? send : buttonSize(context, 24),
-                  height: send,
-                  child: Glyph(
-                    directPicker
-                        ? Icons.folder_open_outlined
-                        : Icons.attach_file,
-                    size: showEmoji ? 22 : 18,
-                    color: Lalia.soft,
-                  ),
-                ),
+              child: _attachButton(
+                context,
+                name,
+                Size(showEmoji ? send : buttonSize(context, 24), send),
               ),
             ),
-          if (showEmoji) ...[
-            _emojiButton(name, send),
+          if (showGif) _gifButton(name, send),
+          if (showEmoji) _emojiButton(name, send),
+          if (showEmoji || showGif) ...[
             Padding(
               padding: const EdgeInsets.only(left: 4, right: 12),
               child: SizedBox(

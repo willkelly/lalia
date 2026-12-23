@@ -65,7 +65,7 @@ AAD   = "lalia/network/file\0" | plaintextSize | chunkNumber
 ```
 
 Hash the concatenated ciphertext and tags. The signed post carries the
-key inside the [sealed General frame](history.md#implemented-general-channel).
+key inside the sealed General frame.
 Every General reader can read that post, including a forwarding member.
 An Iroh relay or a holder of only the ciphertext cannot decrypt the file.
 
@@ -94,12 +94,12 @@ hands back its path. Never launch a withdrawn card's late result.
 
 | State and input | Driver transition | UI transition |
 | --- | --- | --- |
-| Cached → Show image | Verify the authorized post's local bytes in memory. Reply once to the requesting sequence. | Replace the previous preview. Bind the request to the exact file card and digest. |
+| Cached → inline image | Verify the authorized post's local bytes in memory. Reply once to the requesting sequence. | Bind each request to its exact file card and digest. |
 | Verifying → result | Withdraw the work if the card or permission disappears, even if it returns. | Decode only the current successful answer within the limits below. Show the first frame or an inline failure. |
 | Showing → Hide, replacement or withdrawal | No durable change. | Drop the preview and ignore stale replies and late frames. |
 
-For cached General posts, **Show image** asks the existing disk worker
-to verify a PNG or JPEG again. The command is `file` with action
+For cached General posts, the transcript asks the existing disk worker
+to verify each eligible PNG or JPEG again. The command is `file` with action
 `{"op":"preview","chat":"#general","id":"EVENT_ID","sender":"ENDPOINT"}`.
 Require the exact sender, active grant and signed file event. Offer this
 control only for nonempty `.png`, `.jpg` or `.jpeg` posts up to 2 MiB,
@@ -122,13 +122,21 @@ only the preview, never the verified file or its other controls. The web
 build supports PNG previews only: it checks the leading IHDR dimensions
 because Flutter Web cannot read the descriptor size before decoding.
 
-Keep at most one preview selected. Hide, replacement, lost authority,
-card withdrawal or a stopped core retires it, including any outstanding
-reply or decode. A returning card requires another explicit request.
+Verify one image at a time and retain at most eight replies for mounted
+rows. Leaving the log window, losing authority, withdrawing the card or
+stopping the core retires a preview, including any outstanding reply or
+decode. A returning card needs fresh verification. **Hide image** keeps
+the file collapsed in this window until **Show image** is chosen.
+
+Right-click, long-press or use the image menu for actions. **Copy image**
+on GTK copies the first frame at original resolution. **Open** and
+**Save as** export a new copy. Only after a successful export can **Show
+in folder** open the chosen directory. Keep the directory in this session
+only, never the peer's private cache path.
 
 ### Public channel posts
 
-Can we reuse General's file path? Yes. A [public channel](history.md#public-channels)
+Can we reuse General's file path? Yes. A public channel
 has the **same audience** and uses the same signed stream. Only the
 timeline changes. Require **both** `generalChannels` and `generalFiles`
 on that stream. Use the existing independent file key, ciphertext cache,
@@ -140,7 +148,7 @@ protocol, store or permission is needed.
 | Authorized channel → attach | List the exact `#native-…` creation in `file_offer_chats` only if writable and forwardable. | Show the destination and explain that everyone in the network can get the file. Keep the draft. |
 | Review → confirm | Pin the original chat through preparation. Recheck both grants and that exact creation before signing. On failure discard the prepared import. | Never follow a focus or title change to another channel. Report failure at the original target. |
 | Receive → missing creation | Keep the signed offer in ordinary history. Request its creation by ID within the bounded window below. No card or blob access. | Never show the filename in General or a namesake. |
-| Verified creation → visible post | Project only in that channel at a strictly later signed depth. Match work by chat, sender and file event. | Use the ordinary card, including Download, Save and Show image. |
+| Verified creation → visible post | Project only in that channel at a strictly later signed depth. Match work by chat, sender and file event. | Use the ordinary card, including Download, Save and inline images. |
 | Card or creation withdrawn, including any future channel deletion or archival | Stop transfers and retire previews as for General. Recheck both events before serving. | No stale action, returning post or late reply may revive a preview. |
 
 At each sync projection, request at most 64 distinct missing creations
@@ -182,7 +190,7 @@ cannot accept this offer. No General grant or public record is involved.
 | Receive or recover | Verify the original offer as for text. The private mirror, courier and encrypted history carry the signed offer, never the file bytes. Recovery does not requeue or ACK. | Show the file only on the matching DM row. Delivery refers to the message, not a download. |
 | Download → waiting or receiving | Request the signed event only from current devices of the sending account or this installation's own account on authenticated full links. No third-party fallback. Resume verified ciphertext as above. | Wait for a device with the file. Keep progress, cancellation and failures on the card. |
 | Incoming `chat_file` | Require the exact authorized DM event, a single hop from the authenticated requester and a verified local cache entry. Serve to own siblings or from the sender's account to the recipient's. Never forward a request. | No read or download receipt. |
-| Cached → Show image, Open or Save | Recheck the card, sender, account and policy. Use the same local verification and preview limits as above. | No public media lookup, player, invitation or automatic download. |
+| Cached → inline image, Open or Save | Recheck the card, sender, account and policy. Use the same local verification and preview limits as above. | No public media lookup, player, invitation or automatic download. |
 | Unresolved policy or update hold | Stop affected work immediately. Keep download intent for resumption or cancellation. A route loss alone leaves permitted local copies usable. | Retire previews and pending offers. Preserve ordinary DM history and independent public access. |
 | Block or removal | Also clear the affected download requests. Never restart them on unblock. An exact cancel remains harmless after withdrawal. | Require a new Download after unblock. |
 

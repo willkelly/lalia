@@ -1,7 +1,7 @@
 # Publish a Linux release pair
 
 Every `<release>.tar.gz` goes with `<release>-src.tar.gz`. Build both from
-the same clean Git checkout as the original [Guix pack](../README.md#relocatable-linux-archive).
+the same clean Git checkout as the original [Guix pack](first-network.md#relocatable-linux-archive).
 First [collect the sources and resolve the reviews](linux-materials.md).
 Require both a successful **full** collection in `$work/materials` and
 the [linked kit](linux-materials.md#prepare-the-linked-source-kit)
@@ -101,6 +101,20 @@ temporary storage; the full collection is streamed.
 With the same inputs, basename and Python/zlib toolchain, staging file
 dates, permissions and the location of the work directory do not affect
 the result.
+
+## First public client release
+
+Wait for the complete set of client binaries. Port and test the native
+engine on Windows and macOS and qualify the mobile clients on devices.
+A Flutter runner compile check alone does not qualify a client. Review
+each platform's packaging, signing, notices and source offer.
+
+Obtain approval for the exact files and hashes before publishing. Serve
+the approved files from Cloudflare R2 through a download path on
+`auth.wilk.dev`, linked from the site. Display the SHA-256 next to each
+file, including the companion source archive. Check the downloaded bytes
+against the approved hashes. Keep private fonts and internal collections
+out of the bucket.
 
 ## Recheck a pair
 

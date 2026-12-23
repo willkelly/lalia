@@ -236,10 +236,10 @@ void main() {
     await tester.pump();
     await click(tester, byId('new-message'));
     await tester.pumpAndSettle();
-    expect(byId('message-member:$_own'), findsNothing);
-    expect(byId('message-member:$_other'), findsNothing);
-    expect(byId('message-member:$_sam'), findsOneWidget);
-    await click(tester, byId('message-member:$_sam'));
+    expect(byId('picker:@$_own'), findsNothing);
+    expect(byId('picker:@$_other'), findsNothing);
+    expect(byId('picker:@$_sam'), findsOneWidget);
+    await click(tester, byId('picker:@$_sam'));
     await tester.pumpAndSettle();
     expect(store.state.dialog, isNull);
     expect(typingIn(tester), ['@$_sam']);
@@ -371,14 +371,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await _open(tester);
-    expect(
-      textIn('member:$_sam', '\u2068Ｓam\u2069 · 222222222'),
-      findsOneWidget,
-    );
-    expect(
-      textIn('member:$_other', '\u2068sam\u2069 · 222222223'),
-      findsOneWidget,
-    );
+    expect(textIn('member:$_sam', '\u2068Ｓam\u2069 · #1'), findsOneWidget);
+    expect(textIn('member:$_other', '\u2068sam\u2069 · #2'), findsOneWidget);
     await tester.enterText(_query, 'sa');
     await tester.pumpAndSettle();
     expect(find.text('2 matches'), findsOneWidget);
@@ -414,12 +408,9 @@ void main() {
     expect(textIn('members-dialog', '5 active members'), findsOneWidget);
     expect(find.textContaining('former members'), findsNothing);
     expect(textIn('member:$_own', 'You'), findsOneWidget);
-    expect(textIn('member:$unnamed', '888888888'), findsOneWidget);
-    expect(textIn('member:$namesake', '888888889'), findsOneWidget);
-    expect(
-      textIn('member:$_other', '\u2068sam\u2069 · 222222223'),
-      findsOneWidget,
-    );
+    expect(textIn('member:$unnamed', 'Unnamed member #1'), findsOneWidget);
+    expect(textIn('member:$namesake', 'Unnamed member #2'), findsOneWidget);
+    expect(textIn('member:$_other', '\u2068sam\u2069 · #2'), findsOneWidget);
     expect(
       textIn('member:$_sam', 'Online via relay · 2 devices'),
       findsOneWidget,
@@ -479,14 +470,8 @@ void main() {
       textIn('member:$_own', 'You · Not connected · 2 known devices'),
       findsOneWidget,
     );
-    expect(
-      textIn('member:$_sam', '\u2068Sam\u2069 · 222222222'),
-      findsOneWidget,
-    );
-    expect(
-      textIn('member:$_other', '\u2068sam\u2069 · 222222223'),
-      findsOneWidget,
-    );
+    expect(textIn('member:$_sam', '\u2068Sam\u2069 · #1'), findsOneWidget);
+    expect(textIn('member:$_other', '\u2068sam\u2069 · #2'), findsOneWidget);
     expect(
       textIn('member:$_sam', 'Online via relay · 2 known devices'),
       findsOneWidget,

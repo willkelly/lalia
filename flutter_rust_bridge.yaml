@@ -1,0 +1,5 @@
+rust_input: crate::api
+rust_root: backend/api/
+dart_output: app/lib/core/frb/
+rust_output: backend/api/src/frb_generated.rs
+stop_on_error: true

@@ -79,7 +79,10 @@ Future<void> tapId(WidgetTester tester, String id) async {
   await tester.pump();
 }
 
-Finder status(String label) => textIn('note-status:#dev:notes', label);
+Finder status(String label) => find.descendant(
+  of: byId('note-status:#dev:notes'),
+  matching: label.startsWith('Sav') ? find.byTooltip(label) : find.text(label),
+);
 
 Doc docOf(ReferenceMachine machine) => machine
     .handle({'op': 'snapshot'})
@@ -405,7 +408,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Shared with #dev · Editors:'), findsOneWidget);
+    expect(find.text('Shared with #dev'), findsOneWidget);
     expect(textIn('note-editor:#dev:notes:will', 'will'), findsOneWidget);
     expect(textIn('note-editor:#dev:notes:mira', 'mira'), findsOneWidget);
     expect(status('Saved on this device'), findsOne);
@@ -475,6 +478,23 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets(
+    'the keyboard context menu opens a note beside an unfinished chat',
+    (tester) async {
+      final store = await pumpOn(tester, Wire(ReferenceMachine()));
+      await tapId(tester, 'chat:#dev');
+      await tester.enterText(composer('#dev'), 'unfinished');
+      await tabTo(tester, 'doc:#dev:notes');
+      await chord(tester, LogicalKeyboardKey.f10, shift: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open beside'));
+      await tester.pumpAndSettle();
+      expect(store.state.visible(key), isTrue);
+      expect(store.state.activeChat, '#dev');
+      expect(store.state.conv('#dev').draft, 'unfinished');
+    },
+  );
+
   testWidgets('a note opens beside a chat, closes like any pane, and a link '
       'in a message opens it', (tester) async {
     final handle = tester.ensureSemantics();
@@ -522,7 +542,7 @@ void main() {
     NotesSync note() => store.state.notes[key]!;
     await tapId(tester, 'doc:#dev:notes');
     // Opening shows the title, the audience and that it can be edited.
-    expect(find.text('Shared with #dev · Editors:'), findsOneWidget);
+    expect(find.text('Shared with #dev'), findsOneWidget);
     expect(note().editable, isTrue);
     expect(store.state.online, isFalse);
 
@@ -680,16 +700,7 @@ void main() {
       contains('not shared'),
     );
     await tapId(tester, 'doc:#dev:notes');
-    // The button is reached by the keyboard as by the pointer.
-    final retry = find.descendant(
-      of: byId('note-retry:#dev:notes'),
-      matching: find.byType(TextButton),
-    );
-    expect(
-      tester.widget<TextButton>(retry).focusNode?.canRequestFocus ?? true,
-      isTrue,
-    );
-    await tester.tap(retry);
+    await tester.tap(byId('note-retry:#dev:notes'));
     await tester.pump();
     expect(wire.ops('edit'), hasLength(2));
     expect(docOf(wire.machine).text, 'kept');
@@ -771,6 +782,49 @@ void main() {
     expect(copy, findsNothing);
     expect(shown(tester).text, 'theirs!');
     expect(wire.ops('edit'), hasLength(2));
+  });
+
+  testWidgets('wide note modes preserve selection, editing and chat drafts', (
+    tester,
+  ) async {
+    final wire = Wire(ReferenceMachine());
+    final store = await pumpOn(tester, wire, size: const Size(1400, 800));
+    store.dispatch(const DraftChanged('#dev', 'draft', 5, 5));
+    store.dispatch(const OpenNote('#dev', 'notes'));
+    await tester.pumpAndSettle();
+    await edit(tester, 'Make a plan', 7, 11);
+    final preview = byId('note-preview:#dev:notes');
+    expect(preview, findsOneWidget);
+    await tester.tap(find.text('Write'));
+    await tester.pumpAndSettle();
+    expect(preview, findsNothing);
+    final width = tester.getSize(field).width;
+    tester.view.physicalSize = const Size(600, 800);
+    await tester.pumpAndSettle();
+    expect(find.text('Split'), findsNothing);
+    tester.view.physicalSize = const Size(1400, 800);
+    await tester.pumpAndSettle();
+    expect(preview, findsNothing);
+    expect(tester.getSize(field).width, width);
+    await tester.tap(find.text('Split'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(field).width, lessThan(width));
+    expect(preview, findsOneWidget);
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    wire.happen(mira(0, 0, 'Today: '));
+    await tester.pump();
+    expect(textIn('note-preview:#dev:notes', 'Today: Make a plan'), findsOne);
+    await tester.tap(find.text('Write'));
+    await tester.pumpAndSettle();
+    final editor = shown(tester);
+    expect(editor.selection.textInside(editor.text), 'plan');
+    expect(wire.ops('edit'), hasLength(1));
+    tester.testTextInput.enterText('Today: Make a list');
+    await tester.pump();
+    expect(store.state.notes[key]!.text, 'Today: Make a list');
+    expect(store.state.conv('#dev').draft, 'draft');
   });
 
   testWidgets('a narrow pane shows the source or how it reads, by a button', (
@@ -1037,13 +1091,9 @@ void main() {
     await tester.pump();
     expect(status('Not shared: come back later'), findsOne);
     expect(typingIn(tester), [key], reason: 'a refusal took the keyboard');
-    final retry = find.descendant(
-      of: byId('note-retry:#dev:notes'),
-      matching: find.byType(TextButton),
-    );
     // Tab from the note reaches Retry within the pane.
     await tabTo(tester, 'note-retry:#dev:notes');
-    expect(retry, findsOneWidget);
+    expect(textIn('note-retry:#dev:notes', 'Retry'), findsOneWidget);
     // The answer is held: pressing again and again offers it once.
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
@@ -1892,7 +1942,7 @@ void main() {
     expect(
       node != null && node.canRequestFocus && !node.skipTraversal,
       isTrue,
-      reason: 'the DOCUMENTS row cannot take the keyboard: $node',
+      reason: 'the Notes row cannot take the keyboard: $node',
     );
     handle.dispose();
   });

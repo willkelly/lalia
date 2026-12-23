@@ -8,6 +8,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'calendar.dart';
 import 'catalog.dart';
@@ -23,6 +24,7 @@ export 'watch.dart';
 
 part 'discord.dart';
 part 'folders.dart';
+part 'history_search.dart';
 part 'voice.dart';
 
 /// The local member's name in `author` and reaction `members`.
@@ -226,6 +228,7 @@ class Row {
     this.replyEvent,
     this.replyUnavailable = false,
     this.ts,
+    this.edited = false,
     required this.status,
     this.attempt = 0,
     this.reason,
@@ -290,6 +293,9 @@ class Row {
 
   /// Caller-supplied milliseconds since the epoch; display only.
   final int? ts;
+
+  /// The author changed the text after sending it.
+  final bool edited;
 
   /// `queued`, `sending`, `unconfirmed`, `rejected`, `sent`, `retained`,
   /// `delivered` or `received`.  Derived by the core from the facts below;
@@ -1134,6 +1140,12 @@ final _hexId = RegExp(r'^[0-9a-f]{64}$');
 
 bool isEndpointId(String value) => _hexId.hasMatch(value);
 
+final _messageId = RegExp(r'^[0-9a-f]{64}(?:[0-9a-f]{32})?$');
+
+/// A message is named by its device and event. The older core sends one
+/// 32-byte event ID instead.
+bool isMessageId(String value) => _messageId.hasMatch(value);
+
 /// On a network, a direct chat is addressed to the other stable account.
 bool isDirectChat(String id) =>
     id.startsWith('@') && _hexId.hasMatch(id.substring(1));
@@ -1334,6 +1346,8 @@ typedef HistoryIdentity = ({
 
 typedef RecalledCommand = ({String text, String? target});
 
+typedef RecoveredText = ({String chat, String text, String? note});
+
 typedef NoteBudget = ({
   String? prefix,
   int documents,
@@ -1350,6 +1364,116 @@ bool isNamedNote(String id) => _namedNote.hasMatch(id);
 
 /// The local audio link, independent of device permission and call state.
 enum VoiceLink { connecting, connected, unavailable }
+
+class AlwaysOnStore {
+  AlwaysOnStore._(Map<String, Object?> row)
+    : device = _need<String>(row, 'device'),
+      status = _need<String>(row, 'status'),
+      used = _opt<int>(row, 'used'),
+      limit = _opt<int>(row, 'limit') {
+    if (!isEndpointId(device) ||
+        (used == null) != (limit == null) ||
+        (used ?? 0) < 0 ||
+        (limit ?? 1) < 1) {
+      throw const FormatException('Invalid always-on store');
+    }
+  }
+
+  final String device;
+  final String status;
+  final int? used;
+  final int? limit;
+}
+
+typedef PaneAnchor = ({String id, int top});
+typedef SavedPane = ({
+  String chat,
+  int column,
+  int weight,
+  bool selected,
+  PaneAnchor? anchor,
+});
+
+class PaneLayout {
+  const PaneLayout(this.focus, this.panes);
+  final String focus;
+  final List<SavedPane> panes;
+
+  // A future layout must not make the chat unusable or be overwritten.
+  static PaneLayout? read(Object? value) {
+    if (value case {
+      'focus': String focus,
+      'panes': List<Object?> rows,
+    } when value.length == 2 && rows.length <= 32) {
+      final panes = <SavedPane>[];
+      final seen = <String>{};
+      var last = -1, height = 0, selectedCount = 0;
+      for (final row in rows) {
+        if (row case {
+          'chat': String chat,
+          'column': int column,
+          'weight': int weight,
+          'selected': bool selected,
+        } when row is Map<String, Object?>) {
+          if (chat.isEmpty ||
+              chat.length > 255 ||
+              !seen.add(chat) ||
+              weight < 1 ||
+              weight > 65535 ||
+              (chat == focus && !selected)) {
+            return null;
+          }
+          if (column != last) {
+            if (column != last + 1 || (last >= 0 && selectedCount != 1)) {
+              return null;
+            }
+            last = column;
+            height = selectedCount = 0;
+          }
+          if (++height > 3) return null;
+          if (selected) selectedCount++;
+          PaneAnchor? anchor;
+          final fields = row['anchor'];
+          if (fields case {'id': String id, 'top': int top}
+              when fields.length == 2 &&
+                  id.isNotEmpty &&
+                  id.length <= 255 &&
+                  top.abs() <= 1000000) {
+            anchor = (id: id, top: top);
+          }
+          if (row.length != (anchor == null ? 4 : 5)) return null;
+          panes.add((
+            chat: chat,
+            column: column,
+            weight: weight,
+            selected: selected,
+            anchor: anchor,
+          ));
+        } else {
+          return null;
+        }
+      }
+      if (seen.contains(focus) && selectedCount == 1) {
+        return PaneLayout(focus, List.unmodifiable(panes));
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => {
+    'focus': focus,
+    'panes': [
+      for (final p in panes)
+        {
+          'chat': p.chat,
+          'column': p.column,
+          'weight': p.weight,
+          'selected': p.selected,
+          if (p.anchor case final a?) 'anchor': {'id': a.id, 'top': a.top},
+        },
+    ],
+  };
+}
 
 class Snapshot {
   const Snapshot({
@@ -1520,6 +1644,28 @@ class Snapshot {
   /// Only an explicit network grant enables composing signed replies.
   bool get replies => networkId != null && _extensions['replies'] == true;
 
+  /// The author can edit and delete a sent message.
+  bool get changesPosts =>
+      networkId != null && _extensions['changes_posts'] == true;
+
+  /// The answer to an action is certain: saved or not. Asking again with
+  /// the same ID and another text is refused if the first was saved, and
+  /// [alreadySent] then names its message, or is empty if that is gone.
+  bool get answersActions =>
+      networkId != null && _extensions['answers_actions'] == true;
+  String? get alreadySent => switch (_extensions['already_sent']) {
+    final String item => item,
+    _ => null,
+  };
+
+  /// Devices and recovery are managed by the service of the old network.
+  bool get accountSetup =>
+      networkId != null && _extensions['account_setup'] != false;
+
+  /// Reactions are not limited to General.
+  bool get reactsEverywhere =>
+      networkId != null && _extensions['reacts_everywhere'] == true;
+
   /// False also covers a readable directory with a paused local writer.
   bool get nativeChannels =>
       networkId != null && _extensions['native_channels'] == true;
@@ -1538,6 +1684,32 @@ class Snapshot {
   bool get checkingBlocks => _extensions['direct_state'] == 'checking_blocks';
   bool get partialRecovery => _extensions['block_recovery'] == 'partial';
   bool get baselineBlocks => _extensions['block_coverage'] == 'baseline';
+  bool get homeRecovered =>
+      networkId != null &&
+      !baselineBlocks &&
+      _extensions['home_recovered'] == true;
+  String? get homeNoticeDatabase => homeRecovered && !recoveryHold
+      ? _opt<String>(_extensions, 'draft_database')
+      : null;
+  String? get layoutDatabase {
+    final id = _extensions['draft_database'];
+    if (networkId == null ||
+        recoveryHold ||
+        id is! String ||
+        !isEndpointId(id) ||
+        !_extensions.containsKey('pane_layout')) {
+      return null;
+    }
+    if (_extensions['pane_layout'] != null &&
+        PaneLayout.read(_extensions['pane_layout']) == null) {
+      return null;
+    }
+    return id;
+  }
+
+  PaneLayout? get paneLayout => layoutDatabase == null
+      ? null
+      : PaneLayout.read(_extensions['pane_layout']);
   String? get blockSync => _opt<String>(_extensions, 'block_sync');
 
   // A route to a sibling says nothing about its ability to supply a
@@ -1612,6 +1784,23 @@ class Snapshot {
   bool get hasStorageSettings => hasCouriers || sharingBytes != null;
   bool get privateHistoryPartial =>
       _extensions['private_history_partial'] == true;
+  ({String state, bool conflict, List<AlwaysOnStore> stores})? get alwaysOn {
+    final data = _opt<Map<String, Object?>>(_extensions, 'always_on');
+    if (data == null) return null;
+    final stores = [
+      for (final row in _need<List<Object?>>(data, 'stores'))
+        AlwaysOnStore._(_as<Map<String, Object?>>(row)),
+    ];
+    if (stores.length > 64 ||
+        stores.map((s) => s.device).toSet().length != stores.length) {
+      throw const FormatException('Invalid always-on selections');
+    }
+    return (
+      state: _need<String>(data, 'state'),
+      conflict: _need<bool>(data, 'conflict'),
+      stores: stores,
+    );
+  }
 
   VoiceLink? get voiceLink => networkId == null
       ? null
@@ -1765,6 +1954,14 @@ class Snapshot {
   /// that the network has switched to per-source windows.
   final Map<String, DiscordChannelWindow>? discordChannels;
 
+  bool get discordPreparing =>
+      networkId != null && _extensions['discord_preparing'] == true;
+
+  /// The current page only. Absence withdraws all earlier results.
+  HistorySearchPage? get historySearch => networkId == null
+      ? null
+      : HistorySearchPage._read(_extensions['history_search']);
+
   /// An absent or unreadable history view leaves the current rows readable.
   DiscordHistory? get discordHistory =>
       switch (_extensions['discord_history']) {
@@ -1842,11 +2039,13 @@ class Snapshot {
   final String? networkReadOnly;
   final String? networkWarning;
 
+  bool get needsAccountReplacement =>
+      networkId != null && _extensions['network_replace_account_key'] == true;
+
   bool get hasSignInNotice =>
       networkId != null && _extensions['network_sign_in'] != null;
 
-  ({String grant, String endpoint, int issued, String? removeAt})?
-  get signInNotice {
+  ({String grant, String endpoint, int issued})? get signInNotice {
     if (!hasSignInNotice) return null;
     final row = _extensions['network_sign_in'];
     if (row
@@ -1859,15 +2058,7 @@ class Snapshot {
             isEndpointId(endpoint) &&
             issued >= 0 &&
             issued <= 9007199254740991) {
-      final tip = row['remove_at'];
-      return (
-        grant: grant,
-        endpoint: endpoint,
-        issued: issued,
-        removeAt: networkReadOnly == null && tip is String && isEndpointId(tip)
-            ? tip
-            : null,
-      );
+      return (grant: grant, endpoint: endpoint, issued: issued);
     }
     return null;
   }
@@ -1893,8 +2084,66 @@ class Snapshot {
   bool get networkReceiveOnly =>
       networkReadOnly != null && _extensions['network_receive_only'] == true;
 
+  bool get recoveryHold =>
+      networkId != null && _extensions['recovery_hold'] == true;
+
+  bool get recoverySignIn =>
+      recoveryHold && _extensions['recovery_sign_in'] == true;
+
+  bool get recoveryReady =>
+      recoveryHold && !recoverySignIn && _extensions['recovery_ready'] == true;
+
+  bool get recoveryUnreadable =>
+      networkId != null && _extensions['recovery_unreadable'] == true;
+
+  bool get recoveryMissed =>
+      networkId != null && _extensions['recovery_missed'] == true;
+
+  String? get recoveryReview {
+    final token = _opt<String>(_extensions, 'recovery_review');
+    final rows = _extensions['recovered_work'];
+    if (rows != null &&
+        (rows is! List || rows.length != recoveredWork.length)) {
+      return null;
+    }
+    return networkId != null &&
+            !recoveryHold &&
+            token != null &&
+            isEndpointId(token)
+        ? token
+        : null;
+  }
+
+  Iterable<String> get recoveredDevices sync* {
+    if (networkId == null) return;
+    if (_extensions['recovered_devices'] case List devices) {
+      yield* devices.whereType<String>().where(isEndpointId);
+    }
+  }
+
+  Iterable<RecoveredText> get recoveredWork sync* {
+    if (networkId == null) return;
+    if (_extensions['recovered_work'] case List rows) {
+      for (final row in rows) {
+        if (row
+            case {
+              'chat': String chat,
+              'text': String text,
+              'note': String? note,
+            }
+            when chat == generalChannel.id ||
+                chat == safeChannel.id ||
+                isNativeChannel(chat) ||
+                isDirectChat(chat)) {
+          yield (chat: chat, text: text, note: note);
+        }
+      }
+    }
+  }
+
   bool get networkSafeSend =>
       networkId != null &&
+      !recoveryHold &&
       networkReceiveOnly &&
       _extensions['network_safe_send'] == true;
 
@@ -2307,6 +2556,7 @@ class Snapshot {
     final review = sharingReview;
     if ((limit ?? 0) < 0 ||
         (used ?? 0) < 0 ||
+        alwaysOn != null && limit == null ||
         sharingUnreadable < 0 ||
         used != null && limit == null ||
         review != null &&
@@ -2682,8 +2932,11 @@ class Command {
   Command.recognizeSignIn(String grant)
     : this('recognize_sign_in', {'grant': grant});
 
-  Command.removeSignIn(String grant, String tip)
-    : this('remove_sign_in', {'grant': grant, 'remove_at': tip});
+  Command.dismissHomeNotice(String database)
+    : this('dismiss_home_notice', {'database': database});
+
+  Command.discardRecovered(String review)
+    : this('discard_recovered', {'review': review});
 
   Command.setDmBlock(String account, {required bool blocked, String? review})
     : this('set_dm_block', {
@@ -2716,6 +2969,18 @@ class Command {
 
   Command.rememberCommand(RecalledCommand entry)
     : this('remember_command', {'text': entry.text, 'target': entry.target});
+
+  factory Command.historySearch(String chat, String literal) {
+    if (!isPublicChannel(chat) && discordSource(chat) == null) {
+      throw const FormatException('Invalid history search chat');
+    }
+    if (literal.isEmpty ||
+        wellFormed(literal) != literal ||
+        utf8.encode(literal).length > 256) {
+      throw const FormatException('Invalid history search literal');
+    }
+    return Command('history-search', {'chat': chat, 'literal': literal});
+  }
 
   /// Opt in to source-specific windows, loading only the visible chats.
   factory Command.discordChannels(List<String> visible) {
@@ -2762,6 +3027,20 @@ class Command {
          'want': want,
          'opid': opid,
        });
+
+  /// Replaces the text of our own message. The same [opid] is one change.
+  Command.editPost({
+    required String chat,
+    required String msg,
+    required String text,
+    required String opid,
+  }) : this('edit_post', {'chat': chat, 'msg': msg, 'text': text, 'opid': opid});
+
+  Command.withdrawPost({
+    required String chat,
+    required String msg,
+    required String opid,
+  }) : this('withdraw_post', {'chat': chat, 'msg': msg, 'opid': opid});
 
   /// Replaces a note's text as it stood at revision [base].  With an
   /// [editToken], 1 to 128 ASCII letters, digits, `_` or `-` and new
@@ -3130,4 +3409,16 @@ class Command {
 
   @override
   String toString() => encode();
+}
+
+/// The ID of one user action: 128 random bits in hexadecimal. The core
+/// remembers it, restarts included, and takes no other action with the
+/// same ID. So it must never come again, which nothing counted from the
+/// start of a run can promise.
+String newActionId() {
+  final random = Random.secure();
+  return [
+    for (var i = 0; i < 16; i++)
+      random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ].join();
 }

@@ -19,7 +19,7 @@ below. The gates describe proposed work, not results.
 ## 1. Prove both adapters on Linux
 
 Keep the shipped Linux processes as the baseline. Run `app/tool/test` with
-both [driver paths](../README.md#linux-desktop) (`LALIA_CORE`, `LALIA_PEER`);
+both [driver paths](first-network.md#linux-desktop) (`LALIA_CORE`, `LALIA_PEER`);
 skipped driver tests don't count. Keep the Rust Hegel suites, including
 `backend/tests/stateful.rs` and `backend/tests/journal_traces.rs`, green.
 
@@ -142,7 +142,7 @@ and [Android Digital Asset Links](https://developer.android.com/identity/credent
 
 **History on every client.** Restore the recent window first. Fetch older
 authorized history from consolidated Iroh blobs as needed. Test with the
-original sender offline and a [history holder](history.md) available.
+original sender offline and a history holder available.
 Verify the records and exercise overlapping pages at the window boundary:
 no gaps, duplicates, re-sends or invented receipts. A missing or invalid
 blob must leave a visible gap and the recent window usable. Never depend
@@ -182,7 +182,7 @@ and withdraw readiness. Kill without callbacks and test
 On return recheck grants, reconnect, reconcile pending work and measure
 playback anew. Measure idle battery use without keepalive loops.
 
-**Owner decisions:** who operates the sender: a holder or the registry
+**Open:** who operates the sender: a holder or the registry
 Worker? Decide who keeps [APNs](https://developer.apple.com/documentation/usernotifications/setting-up-a-remote-notification-server)
 and [FCM](https://firebase.google.com/docs/cloud-messaging/server) credentials,
 maps and expires device tokens, and sees notification metadata. Test denied,
@@ -231,14 +231,14 @@ partial publication. Verify the installed bytes and use the **copy's**
 pass a handle to the verified open file rather than trusting a reopened path.
 Reject a substituted copy.
 
-**Owner decision:** is single-file import enough for the first phone
+**Open:** is single-file import enough for the first phone
 release, or is [folder review](library.md) required too? If required,
 test that Android
 [document trees](https://developer.android.com/training/data-storage/shared/documents-files)
 and the [iOS folder picker](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
 enforce the chosen root and reject stale selections.
 
-Use **Apple's built-in decoders** on macOS and iPhone. **Owner decision
+Use **Apple's built-in decoders** on macOS and iPhone. **Open
 for Windows and Android:** require FFmpeg, or allow system decoders for
 hardware acceleration and accept different format support? Compare the
 same [Linux GStreamer/FFmpeg fixtures](linux-playback.md#native-check) on each device with
@@ -287,7 +287,7 @@ permit redistribution and installation of modified builds. The Worker in
 `cloudflare/` shares the project licence. Provide
 the running revision's corresponding source to remote users.
 
-**Owner decisions: channels and updates.** Who controls the signing keys,
+**Open: channels and updates.** Who controls the signing keys,
 arranges recovery and rotation, publishes updates and covers enrolment
 and signing costs? For direct downloads, choose between announcements
 with a manual release page and an in-app update check. For the latter,

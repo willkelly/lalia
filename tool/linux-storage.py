@@ -1,8 +1,11 @@
 """Measure fresh Linux app launches against disposable synthetic profiles."""
 
 import argparse
+from contextlib import ExitStack
+from hashlib import sha256
 from importlib import import_module
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -15,18 +18,21 @@ child = import_module("linux-player").child
 
 def prepare(profile, cold):
     files = [p for p in profile.rglob("*") if p.is_file() and p.stat().st_size]
-    for path in files:
-        with path.open("rb") as src:
-            os.fsync(src.fileno())
-            if cold:
-                os.posix_fadvise(src.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-            else:
-                while src.read(1024 * 1024):
-                    pass
     pages = int(os.sysconf("SC_PAGE_SIZE"))
     total = sum((p.stat().st_size + pages - 1) // pages for p in files)
-    counts = subprocess.check_output(
-        ["fincore", "-nr", "-o", "PAGES", *files], text=True)
+    with ExitStack() as mappings:
+        for path in files:
+            with path.open("rb") as src:
+                os.fsync(src.fileno())
+                if cold:
+                    os.posix_fadvise(src.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                else:
+                    # Fault every page into the process before checking the
+                    # whole copy. Release all mappings before starting a timer.
+                    data = mappings.enter_context(mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ))
+                    data[::pages]
+        counts = subprocess.check_output(
+            ["fincore", "-nr", "-o", "PAGES", *files], text=True)
     cached = sum(map(int, counts.split()))
     if cached != (0 if cold else total):
         raise ValueError(f"unexpected cache residency: {cached}/{total} pages")
@@ -60,11 +66,10 @@ def measure(bundle, env, source, count, cold, run):
         shutil.copytree(source, profile)
         prepare(profile, cold)
         settings = dict(env, LALIA_STORAGE_COPY=str(profile), LALIA_STORAGE_ROWS=str(count))
-        result = dict(profile=source.name, cache="dropped" if cold else "warm", run=run,
-                      mode=env.get("LALIA_STORAGE_TRIAL", "replay"))
+        result = dict(profile=source.name, cache="dropped" if cold else "warm", run=run)
         start = monotonic_ns()
         with child([bundle / "lalia"], stdin=subprocess.PIPE, env=settings) as app:
-            stages = iter(["usable", "window", "older", "latest"])
+            stages = iter(["chat", "usable", "window", "older", "latest"])
             previous = start
             for line in app.stdout:
                 if not line.startswith("storage: "):
@@ -73,7 +78,7 @@ def measure(bundle, env, source, count, cold, run):
                 stage = line.split()[1]
                 if stage != next(stages):
                     raise RuntimeError("unexpected app progress")
-                origin = start if stage in ("usable", "window") else previous
+                origin = start if stage in ("chat", "usable", "window") else previous
                 result[stage + "_ms"] = round((now - origin) / 1e6, 3)
                 previous = now
                 if stage == "latest":
@@ -86,52 +91,66 @@ def measure(bundle, env, source, count, cold, run):
         print(json.dumps(result), flush=True)
 
 
-def checkpoint(bundle, env, source):
-    # Preparation can itself be expensive. Measure this peer's high water
-    # mark in isolation, not the maximum of all previous app launches.
-    peer = bundle / "lalia-peer"
-    settings = dict(env, LALIA_STORAGE_TRIAL="prepare", LALIA_STORAGE_COPY=str(source))
-    with tempfile.TemporaryFile(dir=env["TMPDIR"]) as output:
-        start = monotonic_ns()
-        pid = os.posix_spawn(peer, [peer, source], settings,
-                             file_actions=[(os.POSIX_SPAWN_DUP2, output.fileno(), 1)])
-        _, status, usage = os.wait4(pid, 0)
-        elapsed = (monotonic_ns() - start) / 1e6
-        if os.waitstatus_to_exitcode(status):
-            raise RuntimeError("checkpoint preparation failed")
-        output.seek(0)
-        sizes = json.load(output)
-    if source.name == "intermediate":
-        sizes = {}
-    print(json.dumps(dict(sizes, profile=source.name, prepare_ms=round(elapsed, 3),
-                          prepare_peak_kib=usage.ru_maxrss)), flush=True)
-
-
 def search(bundle, env, source, count, run, oracle):
-    expected = []
-    for mode in ("scan-replay", "scan"):
-        prepare(source, cold=False)
-        settings = dict(env, LALIA_STORAGE_COPY=str(source), LALIA_STORAGE_TRIAL=mode)
-        with child([bundle / "lalia-peer", source], stdin=subprocess.PIPE, env=settings) as peer:
-            for i, query in enumerate(("hit", "miss")):
-                data = json.loads(peer.stdout.readline())
-                data["peer"] = memory(peer.pid)
-                peer.stdin.write("sampled\n")
-                peer.stdin.flush()
-                if data.pop("candidates") != count:
-                    raise RuntimeError("incomplete search coverage")
-                evidence = (data.pop("digest"), data["hits"], data["body_bytes"])
-                if oracle is not None and list(evidence) != oracle[query]:
+    chat = "#discord-987654321-123"
+    prefix = "discord:987654321:123:"
+    with tempfile.TemporaryDirectory(dir=env["TMPDIR"]) as folder:
+        profile = shutil.copytree(source, Path(folder) / "copy")
+        prepare(profile, cold=False)
+        with child([bundle / "lalia-peer", profile], stdin=subprocess.PIPE, env=env) as peer:
+            def receive():
+                view = json.loads(peer.stdout.readline())
+                if view.get("error") or view.get("network_read_only"):
+                    raise RuntimeError("synthetic history unavailable")
+                return view
+
+            seq = 0
+
+            def request(op, **fields):
+                nonlocal seq
+                seq += 1
+                print(json.dumps(dict(op=op, seq=seq, **fields)), file=peer.stdin, flush=True)
+                while (view := receive()).get("seq") != seq:
+                    pass
+                return view
+
+            view = request("snapshot", discord_channels=[])
+            while view.get("discord_preparing"):
+                view = receive()
+            if view["discord_channels"][chat]["count"] != count:
+                raise RuntimeError("wrong synthetic directory")
+            for query, literal in (("hit", "the"), ("miss", "!")):
+                digest = sha256()
+                hits = checked = 0
+                start = monotonic_ns()
+                page = request("history-search", chat=chat, literal=literal)["history_search"]
+                first = monotonic_ns()
+                generation = page["generation"]
+                while True:
+                    if page["chat"] != chat or page["generation"] != generation or page["unavailable"]:
+                        raise RuntimeError("search changed or lost coverage")
+                    for key in page["hits"]:
+                        if not key.startswith(prefix):
+                            raise RuntimeError("hit in another channel")
+                        digest.update(int(key[len(prefix):]).to_bytes(8, "big"))
+                        hits += 1
+                    if page["coverage"] == "complete":
+                        break
+                    if page["coverage"] != "more" or page["checked"] <= checked:
+                        raise RuntimeError("search stopped advancing")
+                    checked = page["checked"]
+                    page = request("history-search", more=page["next"])["history_search"]
+                elapsed = monotonic_ns() - start
+                if page["checked"] != count or [digest.hexdigest(), hits] != oracle[query]:
                     raise RuntimeError("search diverged from synthetic generator")
-                if mode == "scan-replay":
-                    expected.append(evidence)
-                elif expected[i] != evidence:
-                    raise RuntimeError("search diverged from full replay")
-                if source.name == "intermediate":
-                    for key in ("hits", "body_bytes", "decoded_bytes"):
-                        del data[key]
-                print(json.dumps(dict(data, profile=source.name, mode=mode, query=query,
-                                      run=run)), flush=True)
+                print(json.dumps(dict(profile=source.name, query=query, run=run,
+                                      first_page_ms=round((first - start) / 1e6, 3),
+                                      complete_ms=round(elapsed / 1e6, 3),
+                                      peer=memory(peer.pid))), flush=True)
+            peer.stdin.close()
+            for line in peer.stdout:
+                if json.loads(line).get("error"):
+                    raise RuntimeError("peer failed on close")
             if peer.wait():
                 raise RuntimeError("search failed")
 
@@ -140,17 +159,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("fixtures", type=Path)
-    parser.add_argument("--checkpoint", action="store_true",
-                        help="prepare and measure a read-only storage-trial build")
-    parser.add_argument("--search", action="store_true",
-                        help="compare warm literal scans after checkpoint timings")
     parser.add_argument("--oracle", type=Path,
-                        help="also verify both scans against synthetic_search_oracle output")
+                        help="also measure peer search against synthetic_search_oracle output")
     args = parser.parse_args()
-    if args.search and not args.checkpoint:
-        parser.error("--search requires --checkpoint")
-    if args.oracle and not args.search:
-        parser.error("--oracle requires --search")
     oracle = json.loads(args.oracle.read_bytes()) if args.oracle else None
     bundle = args.bundle.resolve()
     # Warm only this private benchmark bundle. Library and OS caches
@@ -178,17 +189,12 @@ def main():
             ], env=env, text=True).strip()
             for name, count in targets.items():
                 source = args.fixtures / name
-                if args.checkpoint:
-                    source = shutil.copytree(source, Path(root, name))
-                    checkpoint(bundle, env, source)
-                    env["LALIA_STORAGE_TRIAL"] = "browse"
                 for run in range(1, 4):
                     for cold in (True, False):
                         measure(bundle, env, source, count, cold, run)
-                if args.search:
+                if oracle is not None:
                     for run in range(1, 4):
-                        search(bundle, env, source, count, run,
-                               oracle[name] if oracle is not None else None)
+                        search(bundle, env, source, count, run, oracle[name])
 
 
 if __name__ == "__main__":

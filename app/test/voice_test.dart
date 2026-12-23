@@ -11,6 +11,7 @@ import 'package:lalia/ui/model.dart';
 import 'support/app.dart';
 import 'support/hegel.dart';
 import 'support/player.dart' show Staged;
+import 'support/room.dart' show tabTo;
 
 final _me = 'a' * 64, _mira = 'b' * 64;
 final _local = '1' * 64, _remote = '2' * 64, _other = '3' * 64;
@@ -147,7 +148,7 @@ void main() {
       }
 
       Future<void> press(String text) async {
-        final item = find.text(text);
+        final item = text == 'Audio' ? find.byTooltip(text) : find.text(text);
         await t.ensureVisible(item);
         await t.pumpAndSettle();
         await t.tap(item);
@@ -162,6 +163,7 @@ void main() {
       store.dispatch(_view(1, 'talking'));
       await t.pumpAndSettle();
       await press('Audio');
+      expect(find.text('Output · Mono (echo control)'), findsOneWidget);
       const spatial = 'Use headphones for spatial audio';
       expect(find.text(spatial), findsNothing);
       final headset = find.text('Headset · USB');
@@ -180,21 +182,24 @@ void main() {
       expect(applied, isEmpty);
       await press('Headset · USB');
       await press(spatial);
-      expect(find.text('Mute').hitTestable(), findsOneWidget);
-      expect(find.text('Leave').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Mute').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Leave').hitTestable(), findsOneWidget);
       await press('Apply and mute');
       expect(applied, [
         [1, 3, 8, 0xffffffff, true],
       ]);
-      expect(find.text('Mute'), findsOneWidget);
-      expect(find.text('Leave'), findsOneWidget);
+      expect(find.byTooltip('Mute'), findsOneWidget);
+      expect(find.byTooltip('Leave'), findsOneWidget);
       expect(find.textContaining('Mic on'), findsOneWidget);
       store.dispatch(_view(2, 'listening', route: 'headphones'));
       await update(devices(4, spatial: true));
       await press('Audio');
+      expect(find.text('Output · Spatial audio'), findsOneWidget);
       await press('Speakers');
       expect(find.textContaining('through speakers'), findsOneWidget);
-      await press('Cancel');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Apply and mute'), findsNothing);
       await press('Audio');
       expect(find.textContaining('through speakers'), findsNothing);
       await press('Desk mic');
@@ -208,19 +213,19 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.textContaining('Listening · Muted'), findsOneWidget);
+      expect(find.textContaining('Muted'), findsOneWidget);
       store.dispatch(_view(4, 'idle', generation: 2, ended: 'RunnerClosed'));
       await t.pumpAndSettle();
       await update([6, 1, 0xffffffff, 0xffffffff, false, [], [], true, false]);
       expect(find.textContaining("Can't read audio devices"), findsOneWidget);
       expect(find.textContaining('using system default'), findsNothing);
-      expect(find.text('Audio'), findsNothing);
+      expect(find.byTooltip('Audio'), findsNothing);
       store.dispatch(_view(5, 'listening', generation: 3));
       await t.pumpAndSettle();
       await update(devices(7, failed: true, fallback: true));
       expect(find.textContaining("Can't read audio devices"), findsNothing);
       expect(find.textContaining('using system default'), findsNothing);
-      expect(find.text('Audio'), findsNothing);
+      expect(find.byTooltip('Audio'), findsNothing);
       expect(applied, hasLength(2));
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
@@ -301,8 +306,8 @@ void main() {
     final store = await pumpApp(t, core: Staged(), size: const Size(370, 720));
     var rev = 0;
     for (final (route, label, allowed) in [
-      ('mono_aec', 'Mono (echo control)', true),
-      ('headphones', 'Spatial audio', true),
+      ('mono_aec', 'Muted', true),
+      ('headphones', 'Muted', true),
       ('listen_only', 'Listen only · Muted', false),
       (null, 'Audio route unknown', false),
       ('future', 'Audio route unknown', false),
@@ -310,16 +315,110 @@ void main() {
       store.dispatch(_view(++rev, 'listening', route: route));
       await t.pumpAndSettle();
       expect(find.textContaining(label), findsOneWidget);
-      expect(find.text('Unmute'), allowed ? findsOneWidget : findsNothing);
-      expect(find.text('Deafen'), findsOneWidget);
-      expect(find.text('Leave'), findsOneWidget);
+      expect(find.byTooltip('Unmute'), allowed ? findsOneWidget : findsNothing);
+      expect(byId('voice:ptt'), allowed ? findsOneWidget : findsNothing);
+      expect(find.byTooltip('Deafen'), findsOneWidget);
+      expect(find.byTooltip('Leave'), findsOneWidget);
     }
     store.dispatch(_view(++rev, 'talking', route: null, interval: null));
     await t.pumpAndSettle();
     expect(find.textContaining('Mic on'), findsOneWidget);
-    expect(find.text('Mute'), findsOneWidget);
-    expect(find.text('Leave'), findsOneWidget);
+    expect(find.byTooltip('Mute'), findsOneWidget);
+    expect(find.byTooltip('Leave'), findsOneWidget);
   });
+
+  testWidgets(
+    'hold to talk stops on release, cancellation or focus loss, even before a receipt',
+    (t) async {
+      final core = Staged();
+      final store = await pumpApp(t, core: core, size: const Size(370, 720));
+      var rev = 0;
+      for (final end in ['up', 'cancel', 'blur', 'escape']) {
+        store.dispatch(const WindowFocusChanged(true));
+        store.dispatch(_view(++rev, 'listening', interval: rev));
+        await t.pumpAndSettle();
+        final press = await t.startGesture(t.getCenter(byId('voice:ptt')));
+        await t.pump();
+        final (start, seq) = core.asked('voice').last;
+        expect(start.args, {
+          'action': 'unmute',
+          'generation': 1,
+          'interval': rev,
+        });
+        expect(find.textContaining('Mic on'), findsNothing);
+        if (end == 'up') {
+          store.dispatch(_view(++rev, 'preparing', seq: seq));
+          store.dispatch(_view(++rev, 'talking'));
+          await t.pump();
+          expect(find.textContaining('Mic on'), findsOneWidget);
+        }
+        if (end == 'blur') store.dispatch(const WindowFocusChanged(false));
+        if (end == 'escape') await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        if (end == 'blur' || end == 'escape') {
+          expect(core.asked('voice').last.$1.args['action'], 'mute');
+        }
+        if (end == 'cancel') {
+          await press.cancel();
+        } else {
+          await press.up();
+        }
+        final (stop, receipt) = core.asked('voice').last;
+        expect(stop.args, {'action': 'mute', 'generation': 1}, reason: end);
+        store.dispatch(_view(++rev, 'listening', seq: receipt));
+        if (end != 'up') store.dispatch(_view(++rev, 'talking', seq: seq));
+        await t.pump();
+        expect(find.textContaining('Mic on'), findsNothing);
+      }
+      expect(core.asked('voice'), hasLength(8));
+    },
+  );
+
+  testWidgets(
+    'Space holds only on the talk button and never mutes a replacement call',
+    (t) async {
+      final core = Staged();
+      final store = await pumpApp(t, core: core);
+      store.dispatch(_view(1, 'listening'));
+      store.dispatch(const SelectChat('#general'));
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      expect(core.asked('voice'), isEmpty);
+      await tabTo(t, 'voice:ptt');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await t.pump();
+      expect(core.asked('voice').single.$1.args['action'], 'unmute');
+      await t.sendKeyUpEvent(LogicalKeyboardKey.space);
+      expect(core.asked('voice').last.$1.args['action'], 'mute');
+      store.dispatch(_view(2, 'listening', seq: core.asked('voice').last.$2));
+      await t.pumpAndSettle();
+      final press = await t.startGesture(t.getCenter(byId('voice:ptt')));
+      store.dispatch(_view(3, 'talking', generation: 2));
+      await t.pump();
+      await press.up();
+      expect(core.asked('voice'), hasLength(3));
+      expect(find.textContaining('Mic on'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'message a participant without leaving the call or losing the draft',
+    (t) async {
+      final core = Staged();
+      final store = await pumpApp(t, core: core, size: const Size(370, 720));
+      store.dispatch(_view(1, 'listening', rooms: [_room(general: true)]));
+      store.dispatch(const SelectChat('#general'));
+      store.dispatch(const DraftChanged('#general', 'draft', 5, 5));
+      await t.pumpAndSettle();
+      await t.tap(byId('voice:participants'));
+      await t.pumpAndSettle();
+      await t.tap(find.textContaining('Mira').hitTestable().last);
+      await t.pumpAndSettle();
+      expect(store.state.activeChat, _dm);
+      expect(store.state.conv('#general').draft, 'draft');
+      expect(find.byTooltip('Leave').hitTestable(), findsOneWidget);
+      expect(core.asked('voice'), isEmpty);
+    },
+  );
 
   property(
     'pending consent can be cancelled; late receipts never reopen capture',
@@ -510,11 +609,11 @@ void main() {
     store.dispatch(_view(1, 'listening', dialing: true));
     await t.pumpAndSettle();
     expect(find.textContaining('Calling · Muted'), findsOneWidget);
-    await t.tap(find.text('Deafen'));
+    await t.tap(find.byTooltip('Deafen'));
     store.dispatch(_view(2, 'deafened', seq: core.asked('voice').last.$2));
     await t.pumpAndSettle();
     expect(find.textContaining('Deafened'), findsOneWidget);
-    await t.tap(find.text('Undeafen'));
+    await t.tap(find.byTooltip('Undeafen'));
     expect(core.asked('voice').last.$1.args['action'], 'undeafen');
     store.dispatch(_view(3, 'suspended', seq: core.asked('voice').last.$2));
     await t.pumpAndSettle();
@@ -670,7 +769,7 @@ void main() {
   });
 
   testWidgets(
-    'answer above Friends without taking focus; cancel a preparing mic',
+    'answer from Friends without taking focus; cancel a preparing mic',
     (t) async {
       final core = Staged();
       final store = await pumpApp(t, core: core, size: const Size(370, 720));
@@ -691,17 +790,17 @@ void main() {
       expect(answer.args, {'action': 'accept', 'generation': 1});
       store.dispatch(_view(3, 'listening', seq: seq));
       await t.pump();
-      await t.tap(find.text('Unmute'));
+      await t.tap(find.byTooltip('Unmute'));
       store.dispatch(_view(4, 'preparing', seq: core.asked('voice').last.$2));
       await t.pump();
-      await t.tap(find.text('Mute'));
+      await t.tap(find.byTooltip('Mute'));
       store.dispatch(_view(5, 'talking'));
       await t.pump();
       expect(find.textContaining('Mic on'), findsNothing);
       expect(core.asked('voice').last.$1.args['action'], 'mute');
       store.dispatch(_view(6, 'listening', seq: core.asked('voice').last.$2));
       await t.pump();
-      await t.tap(find.text('Leave'));
+      await t.tap(find.byTooltip('Leave'));
       expect(core.asked('voice').last.$1.args['action'], 'leave');
       expect(store.state.conv('#general').draft, 'draft');
       expect(store.state.inFriends, isTrue);
@@ -750,6 +849,9 @@ void main() {
         rooms: [_room(general: true, ready: false)],
       ),
     );
+    await t.pumpAndSettle();
+    expect(find.textContaining('Not connected to voice'), findsNothing);
+    await t.tap(byId('voice:participants'));
     await t.pumpAndSettle();
     expect(find.textContaining('Not connected to voice'), findsOneWidget);
     expect(find.textContaining('General · Mic on'), findsOneWidget);

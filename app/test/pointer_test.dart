@@ -724,7 +724,7 @@ void main() {
     final row = tester.getCenter(byId('chat:#music'));
     final close = tester.getCenter(find.byTooltip('Close #dev'));
 
-    for (final dialog in ['Overview', 'Find a conversation']) {
+    for (final dialog in ['Overview', 'Quick switcher']) {
       for (final under in [row, close]) {
         await tester.tap(find.byTooltip(dialog));
         await tester.pump();
@@ -777,7 +777,7 @@ void main() {
 
   testWidgets('clicking a picker row opens that conversation', (tester) async {
     final store = await pumpApp(tester);
-    await tester.tap(find.byTooltip('Find a conversation'));
+    await tester.tap(find.byTooltip('Quick switcher'));
     await tester.pump();
     await tester.enterText(
       find.descendant(

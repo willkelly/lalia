@@ -10,9 +10,14 @@ Start a one-to-one call from Friends or a DM. Join a group from **Voice**
 in the sidebar, attached to General or a native network channel. Show the
 audience before joining: the two accounts for a call, or all current
 members eligible for that channel for a room. Watching a stream never
-joins voice. A call stays visible while moving between chats. The top
-bar shows the room, link state, mic state, mute, deafen and leave; its
-panel lists people, local volume per person, devices and noise control.
+joins voice. A call stays visible while moving between chats. The footer
+shows the room, mic state, mute, deafen and leave. Open the participant
+count to message someone, or **Audio** to change devices on Linux.
+**Hold to talk** uses the same permission as Unmute. Hold the button
+or focus it and hold Space; release, Escape or loss of window focus
+requests mute even while permission is pending.
+
+Planned: local volume per person and noise control.
 Show who is speaking from locally decoded audio, never from a peer's
 claim. Don't use colour or hover as the only indication.
 
@@ -1428,4 +1433,4 @@ No cloud audio processing or automatic downloads.
   Linux null sink/source; verify real packet flow and rendered samples.
   Require per-platform hardware results for speaker, headset, Bluetooth,
   permissions and interruptions before claiming support on that platform.
-  Include these flows in the owner's pre-release visual review.
+  Include these flows in our visual review before a release.

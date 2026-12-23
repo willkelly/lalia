@@ -1,0 +1,202 @@
+// The real screens on the real node. Real time, because the node's answers
+// come from outside and a test clock would not let them in.
+import 'dart:io';
+
+import 'package:flutter/material.dart' show TextField;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/open_io.dart';
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
+
+import 'support/app.dart';
+import 'support/fonts.dart';
+import 'support/profiles.dart';
+import 'support/until.dart';
+
+final _general = generalChannel.id;
+
+Row? _post(UiState s, String text) =>
+    s.rowsOf(_general).where((r) => r.text == text).firstOrNull;
+
+void main() {
+  LiveTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('two people write, react, edit and come back after a restart', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await loadFontsForPictures();
+    final root = await Directory.systemTemp.createTemp('lalia-screens-');
+    addTearDown(() => root.delete(recursive: true));
+    final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
+    final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+    final other = Store(bob, clientId: 'bob');
+
+    Future<Store> window(FrbCore core, String key) async {
+      final store = await pumpApp(
+        tester,
+        core: core,
+        key: key,
+        preview: (_) async => null,
+        disposeAtEnd: false,
+      );
+      await until(store, (s) => s.activeChat == _general);
+      await tester.pumpAndSettle();
+      return store;
+    }
+
+    Future<void> type(String text) async {
+      await tester.enterText(composer(_general), text);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    }
+
+    // What is typed here reaches the other person and shows as delivered.
+    var mine = await window(alice, 'first');
+    await type('hello from the window');
+    await until(other, (s) => _post(s, 'hello from the window') != null);
+    await until(
+      mine,
+      (s) => _post(s, 'hello from the window')?.status == 'sent',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('hello from the window'), findsOneWidget);
+    // Nothing stands beside a message that has arrived.
+    expect(find.bySemanticsIdentifier(RegExp('^delivery:')), findsNothing);
+
+    // An answer shows under the name of its author.
+    bob.send(Command.submit(chat: _general, id: 'b1', text: 'hello back'), 900);
+    await until(mine, (s) => _post(s, 'hello back') != null);
+    await tester.pumpAndSettle();
+    final back = _post(mine.state, 'hello back')!;
+    final line = ident('msg', _general, back.id);
+    expect(textIn(line, 'hello back'), findsOneWidget);
+    expect(textIn(line, '<Bob>'), findsOneWidget);
+
+    await picture(tester, 'message');
+
+    // A reaction from the menu arrives, and the chip takes it back.
+    await tester.tap(byId(ident('actions', _general, back.id)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('React 👍'));
+    await until(
+      other,
+      (s) => _post(s, 'hello back')!.reactions.containsKey('👍'),
+    );
+    await until(
+      mine,
+      (s) => _post(s, 'hello back')!.reactions['👍']?.pending == false,
+    );
+    await tester.pumpAndSettle();
+    await picture(tester, 'reaction');
+    await tester.tap(byId(ident('reaction', _general, back.id, '👍')));
+    await until(other, (s) => _post(s, 'hello back')!.reactions.isEmpty);
+    await until(mine, (s) => _post(s, 'hello back')!.reactions.isEmpty);
+
+    // The author changes a message, and takes another one back.
+    Future<void> menu(String text, String choice) async {
+      final post = _post(mine.state, text)!;
+      await tester.tap(byId(ident('actions', _general, post.id)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
+      await until(mine, (s) => s.dialog is PostDialog);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(byId(ident('actions', _general, back.id)));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit message'), findsNothing);
+    await tester.tapAt(const Offset(640, 600));
+    await tester.pumpAndSettle();
+    await menu('hello from the window', 'Edit message');
+    final field = find.descendant(
+      of: byId('edit-post'),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, 'hello again');
+    await picture(tester, 'edit');
+    // A click beside the dialog keeps the text; Enter saves it.
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.text('hello again'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await until(other, (s) => _post(s, 'hello again')?.edited ?? false);
+    await until(mine, (s) => s.dialog == null);
+    await tester.pumpAndSettle();
+    expect(find.text(' (edited)'), findsOneWidget);
+    expect(find.textContaining('hello from the window'), findsNothing);
+    await type('a mistake');
+    await until(other, (s) => _post(s, 'a mistake') != null);
+    await tester.pumpAndSettle();
+    await menu('a mistake', 'Delete message');
+    await tester.tap(find.text('Delete'));
+    await until(other, (s) => _post(s, 'a mistake') == null);
+    await until(mine, (s) => s.dialog == null);
+    await tester.pumpAndSettle();
+    expect(find.text('Message deleted'), findsOneWidget);
+    await picture(tester, 'edited');
+
+    // A private chat has the same actions.
+    final bobId = bob.opened.memberIdHex;
+    final known = {for (final c in mine.state.core.chats) c.id};
+    bool isNew(Chat c) => !known.contains(c.id);
+    alice.send(
+      Command('create_dm', {
+        'members': [bobId],
+      }),
+      901,
+    );
+    await until(mine, (s) => s.core.chats.any(isNew));
+    final dm = mine.state.core.chats.firstWhere(isNew).id;
+    await until(other, (s) => s.listed(dm));
+    // Bob has no screens here, so his window is opened by hand.
+    bob.send(Command('snapshot', {'chat': dm, 'limit': 20}), 903);
+    bob.send(Command.submit(chat: dm, id: 'd1', text: 'just us'), 902);
+    await tester.pumpAndSettle();
+    await tester.tap(byId(ident('chat', dm)));
+    await until(mine, (s) => s.rowsOf(dm).any((r) => r.text == 'just us'));
+    await tester.pumpAndSettle();
+    final post = mine.state.rowsOf(dm).single;
+    await tester.tap(byId(ident('actions', dm, post.id)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('React 👍'));
+    await until(
+      mine,
+      (s) => s.rowsOf(dm).single.reactions['👍']?.pending == false,
+    );
+    await until(
+      other,
+      (s) => s.rowsOf(dm).any((r) => r.reactions.containsKey('👍')),
+    );
+    await tester.pumpAndSettle();
+    await picture(tester, 'private');
+    await tester.tap(byId(ident('chat', _general)));
+    await until(mine, (s) => s.activeChat == _general);
+
+    // Close the window as the app does, then start again.
+    await closeWindow(alice, () async {});
+    mine.dispose();
+    mine = await window(
+      await FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
+      'second',
+    );
+    await until(mine, (s) => _post(s, 'hello back') != null);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('hello again'), findsOneWidget);
+    expect(find.text('hello back'), findsOneWidget);
+    expect(find.text('Message deleted'), findsOneWidget);
+    await type('still here');
+    await until(mine, (s) => _post(s, 'still here') != null);
+    await tester.pumpAndSettle();
+    expect(find.text('still here'), findsOneWidget);
+
+    await mine.core.close();
+    mine.dispose();
+    await other.core.close();
+    other.dispose();
+  });
+}

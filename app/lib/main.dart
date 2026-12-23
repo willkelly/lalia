@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show AppExitType;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart' show ServicesBinding;
 
 import 'core/core.dart';
 import 'core/network_pairing.dart';
@@ -9,11 +12,13 @@ import 'core/open_web.dart' if (dart.library.io) 'core/open_io.dart';
 import 'core/preview_web.dart' if (dart.library.io) 'core/preview.dart';
 import 'core/setup.dart';
 import 'ui/app.dart';
+import 'ui/desktop_files.dart' show desktopPaths;
 import 'ui/friend_networks.dart';
 import 'ui/key_fence.dart';
 import 'ui/licenses.dart';
 import 'ui/network_pairing_screen.dart';
 import 'ui/player_channel.dart';
+import 'ui/private_fonts.dart';
 import 'ui/setup_screen.dart';
 import 'ui/store.dart';
 import 'ui/theme.dart';
@@ -36,8 +41,14 @@ String newClientId() {
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  await loadPrivateFonts();
   registerFontLicenses();
   answerKeyFence();
+  onTerminate(
+    () => unawaited(
+      ServicesBinding.instance.exitApplication(AppExitType.cancelable),
+    ),
+  );
   if (forceSemantics) SemanticsBinding.instance.ensureSemantics();
   try {
     if (arguments.contains('--offline-demo')) {
@@ -46,7 +57,7 @@ Future<void> main(List<String> arguments) async {
     }
     if (await openPairing(voice: _voice, onDraining: _waiting)
         case final pairing?) {
-      _show(NetworkPairingScreen(pairing: pairing, onReady: _chat));
+      _setup(pairing, _chat);
       return;
     }
     if (await openDefaultNetwork(voice: _voice, onDraining: _waiting)
@@ -69,14 +80,36 @@ Future<void> launchDefaultNetwork(
     _chat(await pairing.openChat());
     return;
   }
-  _show(
-    NetworkPairingScreen(
-      pairing: pairing,
-      onReady: _chat,
-      onDemo: () async => _chat(await demo(), demo: true),
-    ),
-  );
+  _setup(pairing, _chat, onDemo: () async => _chat(await demo(), demo: true));
 }
+
+void _setup(
+  NetworkPairing pairing,
+  ValueChanged<Core> ready, {
+  Future<void> Function()? onDemo,
+  bool openFailed = false,
+  bool showAlerts = false,
+}) => _show(
+  NetworkPairingScreen(
+    key: ObjectKey(pairing),
+    pairing: pairing,
+    onReady: ready,
+    onDemo: onDemo,
+    openFailed: openFailed,
+    showAlerts: showAlerts,
+    onNewFolder: () async {
+      final path = await desktopPaths.invokeMethod<String>('folder');
+      if (path == null) return;
+      final fresh = await recoveryFolder(
+        pairing.profile,
+        path,
+        held: false,
+        voice: _voice,
+      );
+      _setup(fresh, ready, onDemo: onDemo);
+    },
+  ),
+);
 
 void _show(Widget screen) => runApp(
   MaterialApp(
@@ -108,6 +141,20 @@ void _showChat(
   runApp(
     LaliaApp(
       demo: demo,
+      onRecoveryFolder: pairing == null
+          ? null
+          : (path) async {
+              final held = store.state.core.recoveryHold;
+              final fresh = await recoveryFolder(
+                pairing.profile,
+                path,
+                held: held,
+                voice: _voice,
+              );
+              if (await store.requestExit(forSetup: true, keepHeld: held)) {
+                _setup(fresh, resume);
+              }
+            },
       networks: switch (pairing) {
         FriendProfiles profiles => FriendNetworks(
           profiles,
@@ -124,24 +171,13 @@ void _showChat(
               try {
                 resume(await pairing.openChat());
               } on CoreFailure {
-                _show(
-                  NetworkPairingScreen(
-                    pairing: pairing,
-                    onReady: resume,
-                    openFailed: true,
-                  ),
-                );
+                _setup(pairing, resume, openFailed: true);
               }
             },
       onOpenSetup: pairing == null
           ? null
-          : ({required bool showAlerts}) => _show(
-              NetworkPairingScreen(
-                pairing: pairing,
-                onReady: resume,
-                showAlerts: showAlerts,
-              ),
-            ),
+          : ({required bool showAlerts}) =>
+                _setup(pairing, resume, showAlerts: showAlerts),
       store: store,
     ),
   );

@@ -5,9 +5,9 @@ local interface. Start with `{"op":"snapshot","seq":1}`. Read flushed
 JSON lines from stdout, logs from stderr. EOF on stdin ends the session.
 Match replies by `seq`; unsolicited snapshots can arrive first.
 
-* With `LALIA_PROFILE` the app runs `lalia-peer PROFILE setup`. Check
-  for `network_id` ([network](#network-snapshots)) or `setup`
-  ([two-peer setup](#peer-setup)) before requiring paired fields.
+* With `LALIA_PROFILE` the app requires an installed network and runs
+  `lalia-peer PROFILE`. Use `LALIA_PAIR_PROFILE` for registration,
+  sign-in or recovery in a separate folder.
 * On Linux, plain startup opens network setup or runs `lalia-peer PROFILE`
   for the installed default profile under `$XDG_DATA_HOME/lalia/default`.
   Exit 4 with empty stdout reports a busy network profile, including
@@ -23,16 +23,27 @@ Match replies by `seq`; unsolicited snapshots can arrive first.
 
 ## Network profiles
 
-Provision offline with `lalia-peer PROFILE network …`. Each command is a
-separate process. Pass **file paths** for `PIN`, `REQUEST`, `INVITATION`,
-`OFFER`, `REVEAL` and `APPROVAL`. Save each JSON result from stdout
-outside the profile. Check exit status before using it. See the
-[three-device example](../README.md#start-a-network).
+Desktop [registration](first-network.md#start-a-network) and
+[sign-in](personal-history.md#native-login-and-one-receipt) use
+`lalia-peer PROFILE network …` with the profile stopped. Each command
+is a separate process. Pass JSON by private file path. Check exit
+status before using stdout. `SERVICE` is the independently configured
+public key. Never pass a bearer link or OAuth credentials to the peer.
 
 | Arguments after `network` | Effect | stdout on success |
 | --- | --- | --- |
-| `create IP:PORT [--name NAME]` | Read the required recovery code from stdin. Create the founding account, genesis and `network.json` with no contacts. | Pin |
-| `request IP:PORT PIN [--name NAME]` | Read the required recovery code from stdin. Create a joining account; save the pin, account proof and signed contact in `network.request`. | Request |
+| `prepare-enrollment SERVICE CHALLENGE request IP:PORT PIN [--name NAME]` | Verify the service challenge and save a fresh linked signup draft for this pin. | Signed enrollment request |
+| `enrollment-state` | Check for an interrupted signup. | Saved request or `null` for signed publication |
+| `renew-enrollment SERVICE CHALLENGE PIN` | Renew the same draft with a fresh challenge and matching pin. | Signed request |
+| `finish-enrollment SERVICE RECEIPT` | Read the code on stdin. Verify the service receipt or resume an already signed publication with JSON `null`. | Linked signup |
+| `admission-revision SERVICE` | Check a fresh signup before requesting founder readmission. | Account ID |
+| `invite-link SERVICE [EXPECTED_TIP DIGEST [PREDECESSOR GUEST]]` | Review eligible returns or sign a single-use delegation at the reviewed tip. | Review or signed packet |
+| `prepare-admission SERVICE OFFER` | Check the founder view and save the attempt and local key binding. | Public signed request |
+| `pending-admission SERVICE` | Verify the saved request and local keys. | Public request or `null` |
+| `finish-admission SERVICE LOCATION` | Check the committed membership and original device before installing. | None |
+| `sign-in SERVICE STEP LOCATION` | Prepare or finish a new installation against the verified directory. | Request if a grant is needed, otherwise none |
+| `replace-account-key EXPECTED_TIP` | On a surviving device with `replace_account_key` and no `finish_account_key` in `devices`, read old and new codes as two lines on private stdin. Preserve all active devices. Commit the signed reset at the pinned service before publishing it locally. | None |
+| `finish-account-key EXPECTED_TIP` | If `devices` reports `finish_account_key`, finish the exact staged change at that tip. Retry an unconfirmed reset through the service; an already published key needs only local installation. | None |
 | `recovery-code` | Generate a fresh offline secret without opening a profile. | One private line |
 | `check-recovery` | Check a code on any active device. Read one code from stdin and verify every generation. | None |
 | `recovery-accounts` | List eligible signup revisions with local display hints. | `{accounts:[{account,account_fingerprint,name}]}` |
@@ -42,20 +53,11 @@ outside the profile. Check exit status before using it. See the
 | `saved-recovery-reply` | Verify the replacement's saved reply and identify the helper by signature. | `{review,reply}` with the signed message encoded as a string |
 | `review-recovery-reply FILE` | On the original helper, verify the reply and preview the merge without installing it. | `{account,account_fingerprint,helper,endpoint,address,comparison}` |
 | `accept-recovery FILE` | Verify the reply against the helper's pin, merge the proofs and add the replacement's direct route. | None |
-| `invite REQUEST` | An active member verifies the request, signs and saves the admission and adds the requester's contact. | Invitation containing the updated directory and inviter's signed contact |
-| `join INVITATION` | In the requesting profile, verify the invitation against the saved pin and keys. Install `network.json` with the inviter as sole direct contact. | None |
-| `pair-offer` | Start or resume on the active device holding the account root. | Pin, account revision, signed contact and 32-byte `commitment` |
-| `pair-request IP:PORT OFFER` | Provision an empty directory with fresh device keys and save `network.pair-request`. | Offer, signed device request and contact; no code |
-| `pair-pending` | Recheck and recover the saved request before joining. | Same request, without a code |
-| `pair-reveal REQUEST` | On the original device, verify and lock the offer to this request before revealing. Grants no access. | JSON object with just the 32-byte `nonce` |
-| `pair-code REVEAL` | On the new device, verify the commitment and compute the comparison code. | 12 lowercase hex digits and newline, plain text |
-| `pair-approve REQUEST [CODE]` | On the original device, check the typed code (one line on stdin if omitted) for the locked request, certify the device and save its direct route. | Nonce, updated directory and signed encrypted key transfer |
-| `devices` | Review the active devices on this account. `local` is this endpoint; `can_revoke` checks for the current root here. `signup` means certified in the original account record, independent of current root possession. Only another device added by pairing or retained by code recovery can be a target. | `{local,account_fingerprint,tip,can_revoke,devices:[{endpoint,device,signup,revocable}]}` |
+| `devices` | Review this account's active devices at the signed tip. `local` is this endpoint; `signup` marks an original certificate. `replace_account_key` requests an offline-code reset; `finish_account_key` identifies a resumable attempt. For linked accounts manage devices at auth.wilk.dev; the legacy local `can_revoke` and `revocable` fields are always false. | `{local,account_fingerprint,tip,replace_account_key,finish_account_key,can_revoke,devices:[{endpoint,device,signup,revocable}]}` |
 | `connection` | Review this installation's local connection policy and launch overrides. | `{connection,bind,revision,managed,custom_ca}` |
 | `set-connection REVISION MODE [URL] [--no-members\|--members]` | Save `direct` without a URL or flags, `lalia` without a URL, or `automatic` or `relay-only` with a canonical HTTPS Iroh URL. Member links default on for a new relay. Without a flag, edits keep the saved choice. Refuse a changed revision or a launcher-managed connection. | Same format as `connection` |
-| `authorize-discord EXPECTED_TIP` | On the founder device, read private JSON `{bridge,guild,channels}` from stdin: lowercase hex Ed25519 public key, decimal guild string and 1–4096 numerically increasing decimal channel strings. Authorize ongoing creates, edits and deletes into General. | Private JSON `{genesis,authorization}` in hex. This does not enroll a member or alter the directory. |
+| `authorize-discord EXPECTED_TIP` | On the founder device, read private JSON `{bridge,guild,channels}` from stdin: lowercase hex Ed25519 public key, decimal guild string and 1–4096 numerically increasing decimal channel strings. Authorize ongoing creates, edits and deletes into General. | Private JSON `{genesis,authorization}` in hex. On linked networks publish the grant commitment in the directory first. Repeating the same grant at the current tip is idempotent. |
 | `revoke-discord EXPECTED_TIP` | On the founder device, read the exact reviewed bridge public key as 64 lowercase hex digits from stdin, optional final newline. Irreversibly revoke this key for all its scopes on this network. | Publishes a founder control. Affected pages are hidden on verification. |
-| `revoke-device ENDPOINT [EXPECTED_TIP]` | On the device holding the current account root, revoke another eligible device of this account, witnessing its retained runs and rotating the history key for the other devices. Desktop supplies the reviewed `devices` tip; a mismatch returns exit status 3 before signing. Refresh and review again. | None |
 | `enable-files` | Enable [file transfers](files.md#general-network-files) in an existing General channel using the founder's root. | None |
 | `enable-notes` | Enable shared notes in an existing General channel using the founder's root. | None |
 | `enable-calendar` | Enable schedules and RSVPs in an existing General channel using the founder's root. | None |
@@ -64,15 +66,13 @@ outside the profile. Check exit status before using it. See the
 | `enable-watch` | Enable [watch parties](watch.md#general-watch-parties) with the founder's root. Files need their own grant. | None |
 | `enable-channels` | Grant all members public channel creation and text posting with the founder's root. | None |
 | `enable-folders` | Enable [live network folders](library.md#live-network-folders) with the founder's root. Files need their own grant. | None |
-| `pair-join APPROVAL` | Verify against the pending request and commitment, install the account history key, publish `network.json` and remove `network.pair-request`. | None |
-| `pair-cancel` | Forget the local offer or discard the verified, uninstalled pending device. | None |
 | `members` | List certified revisions, including historical and disputed ones. | Revision IDs and endpoints |
 | `trust TARGET` | Give an ordinary member the trustee role. | None |
 | `withdraw-trust TARGET` | End the selected revision's trustee role, retaining membership. | None |
 | `remove TARGET` | Remove an ordinary member across all revisions and record the witnessed public name and run tips per device and conversation. | None |
 
-`create` and `request` require a new or empty directory. Each creates a
-fresh account with one device. The optional `--name` sets the account's
+Registration requires a new or empty directory. It creates a fresh
+account with one device. The optional `--name` sets the account's
 public, signed `displayName` (up to 128 UTF-8 bytes). Two people can use
 the same name; names are never a substitute for certified IDs.
 Keep the identity keys together:
@@ -80,27 +80,11 @@ Keep the identity keys together:
 (post and invitation signing). The device certificate binds all three
 public keys. These commands do not add a device to an existing account.
 The pin contains `network`, `safe_conversation`, `initial_key` and
-`genesis` as 32-byte arrays. Obtain the pin from the trusted inviter
-before `request`. A contact signs `lalia/network/contact` followed by a zero
+`genesis` as 32-byte arrays. Obtain the pin from the configured service
+before enrollment. A contact signs `lalia/network/contact` followed by a zero
 byte, the raw genesis ID and the socket address in Rust `SocketAddr`
 display form, using the endpoint key. Check the sender independently:
 a valid signature proves neither a person's identity nor reachability.
-
-For [device pairing](history.md#recovering-the-keys), keep both profiles
-private. Transfer only JSON outputs, never `network.pair-offer` or
-`network.pair-request`. Type `CODE` from the new device's screen on the
-original device, independently of the JSON exchange. The commitment and
-nonce are JSON byte arrays. A pending offer survives restarts, including
-its lock to the first verified request. Repeat `pair-reveal` only for
-that request. A wrong code for the locked request consumes the offer;
-cancel the new device's request and start over on both devices.
-
-Retry a lost approval with the same request and code. After approval,
-`pair-offer` starts a fresh exchange and ends retries for the previous
-one. Cancellation is local: cancel both ends to abandon an exchange.
-On the new device cancellation requires exactly the pending files and
-unchanged keys and unused streams. Neither cancellation nor starting
-another offer revokes an approved device or invalidates an issued approval.
 
 The last three commands use the founder's account key. `TARGET` is a
 full endpoint ID unique to one certified revision, or `revision:HEX`
@@ -138,7 +122,7 @@ Each trustee signs canonical CBOR
 `decisionID` is the 32-byte record ID of the complete unsigned control
 and the proof tag is `lalia/history/trustee-quorum`. For removal use
 `lalia/history/device-quorum` and compute each signer's `decisionID` with
-only that signer's [device positions](history.md#implemented-safe-mode-roster).
+only that signer's device positions.
 The proof is `[tag, [signature1, signature2, signature3]]`, with exactly
 three 64-byte Ed25519 signatures in ascending account root key order.
 The final removal ID commits to all three position lists in that order.
@@ -153,9 +137,9 @@ expire with time.
 With `network.json`, both `lalia-peer PROFILE` and
 `lalia-peer PROFILE setup` start network sync directly. `peer.json`
 alongside it is an error. The CLI subcommands for two-peer setup, recording,
-registration and endpoint recovery are unavailable. Finish `join` or
-`pair-join` before launching. A pending device request precludes two-peer
-setup even before the network profile is installed.
+registration and endpoint recovery are unavailable. Finish admission or
+sign-in before launching. An unfinished trial pairing is not an installed
+profile. Keep the original and sign in from a new folder.
 
 The driver checks the pinned directory, takes an exclusive profile lock,
 checks the saved control IDs and requires a certificate matching the
@@ -190,13 +174,13 @@ prevents root-authorized actions including founder administration.
 object before journal append. Restore it with the device's keys to recover
 an interrupted send without signing a second post at the same position.
 `network.archive` wraps General content and sender epoch keys and seals
-the [offline checkpoint](history.md#sender-epochs) index. Preserve it
+the offline checkpoint index. Preserve it
 with the journal. Losing it prevents local
 General replay. The Safe channel remains independently readable.
 New profiles also have two unencrypted 32-byte X25519 secrets:
 `network.recipient` for device provisioning and `network.history-key`
-for the account's [General shares](history.md#sharing-general-history)
-and live sender keys. [Pairing](history.md#recovering-the-keys) transfers
+for the account's General shares
+and live sender keys. Pairing transfers
 the account key encrypted for the new device. Never copy the device key,
 signing positions, local archive key or `network.root` to that device.
 Preserve `network.epochs/` with the journal. It contains signed grants
@@ -260,7 +244,7 @@ in that case, but permit opting out. With member links on, refuse adding a
 existing contacts active, pause additional live routes and warn until
 capacity returns. Never refuse the roster change to enforce a local limit.
 
-The local startup environment can [enable an Iroh relay](../README.md#connect-across-nat)
+The local startup environment can [enable an Iroh relay](first-network.md#connect-across-nat)
 instead of the Lalia set. A matching launcher preserves
 the saved member choice, including false. A conflicting mode or URL is an error:
 
@@ -356,31 +340,18 @@ its original chat ID if bound. Limit recall to 32 KiB of UTF-8 per command
 including arguments and 256 bytes per target; skip longer entries without
 truncating or changing command execution. Keep the latest 1,000, collapsing
 only consecutive identical text and target pairs. No later reply or push
-echoes the list. `network.commands` is encrypted for this device and genesis,
-never synced or exported. For a damaged base or interior frame in a
-stable regular file, retain one private `network.commands.unreadable`
-backup, warn and start empty. On a torn final append, warn and use the
-authenticated prefix. On the next edit, back up the entire original
-before compacting: a damaged interior length can also point past EOF.
-Discard only the journal's own unpublished `.network.commands.staging`
-file on restart. Leave authenticated
-but unsupported content in place with persistence disabled. Other
-I/O failures disable persistence until restart without preventing chat.
-Check file identity before writing. After `\0lalia/command-log\0`, each
-frame has a big-endian u32 length and sealed payload authenticated against
-the genesis and previous ciphertext's BLAKE3 digest (initially zero).
-This detects missing interior frames, not rollback to a valid prefix.
-Write one row per frame after the base snapshot; accept multiple rows
-and merge nonconflicting journal fields on read. Atomically compact
-on the next change after 128 appends. Retain the newest 1,000 visible
-entries even when opening a larger journal. Read old single-seal files
-until the next change. The sealed payload has a `\0lalia/commands\0`
-tag followed by a postcard pair: a sorted field map and an oldest-first
-list of sorted field maps. Keys are strings, values opaque bytes. Preserve
-unknown fields; a nonempty `requires` anywhere disables the journal. Each
-entry has UTF-8 `text` and `target` (empty bytes mean null). Preserve but
-skip malformed entries, never guessing a missing binding. Read original
-untagged postcard lists of `(String, Option<String>)` until the next save.
+echoes the list. Selected SQLite profiles store these entries only in
+the device's encrypted database, under the same lock and durable commit
+as other local work. They never enter shared history or message search.
+Reject a competing command file without repairing or removing it.
+Only the Linux network peer currently provides persistent recall. Other
+platforms must not infer support from a successful chat snapshot.
+
+Send an explicit `target` even when null. Reject missing bindings. Preserve
+unknown fields and skip malformed saved entries without guessing a target.
+Unsupported authenticated maps disable recall alone. A failed integrity
+check or uncertain commit suspends the profile writer. See
+[device command history](storage-sqlite.md#state-transitions).
 
 Optional `network_members` maps active certified endpoint IDs to stable
 account IDs in lowercase hex. `network_member_count` counts distinct active
@@ -403,11 +374,11 @@ computed from the displayed label or name by NFKC, lowercasing and removal
 of default-ignorable characters. Without it compare lowercased names.
 Use this key for grouping and search, never as display text or an identifier.
 It does not equate visually similar letters from different scripts.
-For distinct namesakes, add the first eight account digits, extending the
-code if necessary to tell them apart. Fall back to the endpoint when the
-account hint is absent.
-Without a name, use the account code if known, else the endpoint code. Keep the full endpoint ID
-available from the message.
+For distinct namesakes, number people within each name, ordered by
+account ID (endpoint ID when no account is known). Devices on one
+account share a number for that name. Without a name, show **Unnamed
+member**, **This device** or **Other device**. The numbers are local
+to the current view. Keep the full signing ID available from the message.
 Keep names in the local view only. Never use them as row or routing keys
 or include them in outgoing messages.
 
@@ -427,17 +398,18 @@ pending [always-on coverage](personal-history.md#always-on-dm-placement)
 from successful delivery. Show aggregate storage pressure only to the
 store owner and verified founder.
 
-**Proposed replacement:** offer **Manage devices** in account settings
-and on the notice. Open the fixed [account site](https://auth.wilk.dev)
+Offer **Manage devices** in account setup and on the notice. Reach
+setup via **Settings → Devices & recovery → Open account setup**.
+When setup is unavailable, offer **Manage devices** directly instead.
+Open the fixed [account page](https://auth.wilk.dev/account#devices)
 without sending any driver command or dismissing the notice. Learn the
 result through the [verified directory](personal-history.md#device-management-at-authwilkdev).
-Drop `remove_at` and `remove_sign_in` when switching authority.
-
-**Current local trial:** on a writable profile `remove_at` in that row gives the exact roster
-tip reviewed for **Remove**. Send `{"op":"remove_sign_in","seq":43,
-"grant":"…","remove_at":"…"}` once. Disable both actions until the
-reply. Recheck the same outstanding grant, tip and sibling authority
-under lock. Only a verified cut resolves the alert through removal.
+The driver omits `remove_at` and rejects `remove_sign_in`. A verified
+service cut retires the targeted installation with `network_read_only`
+set to **This device was removed**. On surviving or new devices,
+`network_replace_account_key:true` means show **Replace your account
+key with your recovery code** independently of pending code changes.
+Signing in or unlocking history does not clear this warning.
 
 On a writable network, `can_set_self_name:true` indicates that this
 installation holds the current account root. Send
@@ -660,7 +632,7 @@ Pending outgoing rows may carry `courier:{"state":"deposited","count":1,
 not evidence that the copy is still held. `expired` and `unavailable`
 have count zero. Recipient acceptance or rejection replaces this detail.
 
-Use the [signed record format](history.md#signed-records) with fields
+Use the signed record format with fields
 `[network, genesisID, senderStable, recipientStable, authorRevision,
 admissionID, authorDeviceID, createdMs, clientID, text, requires,
 extensions]`. Sign with the certified author device key. Check the exact
@@ -818,6 +790,63 @@ in General. Each channel records its own displayed positions.
 If the signed channel creation is readable locally but its sender grant
 is missing, posting and retries require repair first.
 
+#### Local history search
+
+On a selected SQLite peer, `{"op":"history-search","seq":7,
+"chat":"#general","literal":"plum"}` replaces the current search. Use
+General, a native channel or one exact Discord source. The peer matches
+a case-sensitive substring (1–256 UTF-8 bytes), never placeholder text.
+This local command sends no receipt and does not enter command recall.
+
+`history_search` on each snapshot is the **current page**, not an append
+event. `generation` identifies the search, `chat` its scope and `hits`
+its newest-first event IDs (Discord: full `discord:guild:channel:message`
+row IDs). `checked` and `unavailable` are cumulative. `total`, if present,
+is the number of positions at the original upper bound, including gaps
+and tombstones. Show “Searched X of Y” even for zero-hit progress. Newer
+posts do not increase Y. For `coverage:more`
+send `{"op":"history-search","seq":8,"more":"<next>"}` with the single-use
+`next` token, even on a zero-hit page. `partial` means some evidence was
+unavailable; only `complete` establishes exhaustion with full coverage.
+Cancel with `{"op":"history-search","seq":9,"cancel":"<generation>"}`.
+Both tokens are opaque 64-digit lowercase hex strings.
+
+Discard **all** results on absence, generation change or disconnection,
+including after exhaustion. A push can invalidate a buffered result
+before it is displayed. Resolve text from the current authorized rows;
+never cache a previous body. See [search transitions](storage-sqlite.md).
+
+#### Local pane restart
+
+| Transition | Local action |
+| --- | --- |
+| Selected chat opens | `pane_layout: null` offers checkpointing without a saved choice. An object supplies the previous visible columns and focused chat. Absence means unsupported, held or protected. Use only chats in the current directory. |
+| Empty window, before manual navigation | Restore available panes together in layout order. Prefer saved focus, then the first available pane. Refit the strip to this window. Subscribe to visible sources in focus order. Keep the ordinary initial-chat choice if no saved pane is available. |
+| Partial directory | Keep available panes usable. Typing or sending fixes focus in that pane while the remaining saved panes load. Manual navigation or layout changes cancel pending restoration. Never move a draft, infer permission, mark a row read or send a command on the strength of a hint. |
+| Scrollback | Match the exact event or Discord row in that chat before restoring its viewport offset. Missing anchors fall back to the current page. Reading bookmarks remain independent. |
+| Previously following | If newer messages arrived, align the last displayed event with the bottom of the viewport. Preserve unread messages until the reader reaches them. For Discord reopen through the saved last snowflake even when it was the newest at close. Follow live only when nothing newer exists. |
+| Clean close | Before EOF the UI sends one private `{"op":"pane-layout","database":…,"layout":…}` line without a sequence or reply. The selected writer checkpoints it alongside display bookmarks. No per-scroll writes. A stale database, missing command, invalid layout or unsupported saved field leaves the previous setting intact. |
+
+The Linux process client opts into early display with `LALIA_OPENING_PANES=1`.
+These private lines precede the first ordinary snapshot. They never answer
+a command, open drafts, advance a receipt or authorize a send.
+
+| Opening | Action |
+| --- | --- |
+| Clean member selection | After checking the independent floors, witness, roster and access, read `display.panes`. Visit focus first, then the remaining visible chats in layout order. With no saved choice try General. |
+| General | Read through the exact `(depth,event)` in `display.general`, even with more than 100 unread. For an explicit scroll offset reopen the addressed event and include subsequent rows instead. A missing proof or anchor defers that pane to replay. |
+| Discord | Require the saved source and inclusive end under the current settled coverage. No unverified directory entries, links, custody or search results. |
+| Verified page | Immediately flush a private `opening_pane` update for that chat, bound to network, device and selected database. Do not wait for the next read. A page is at most 100 rows; missing panes are loading. |
+| Opening read fails | Omit the failed page or the whole preview. A malformed display update discards the preview; a mixed command or changed writer identity is a protocol error. Only the ordinary open decides whether to recover. A broken output pipe stops publication. A disk refusal before the ordinary snapshot retains its specific exit status, even after a preview. |
+| Recovery, failure or ordinary snapshot | Discard the display-only view. Recovery choices remain available until the ordinary snapshot identifies the writer. Only ordinary snapshots can start draft restore and command processing. |
+
+`layout` is `{focus,panes}`. `focus` names a pane. `panes` contains up to
+32 unique chats in strip order, each `{chat,column,weight,selected}`.
+Columns start at zero and have one to three items, one selected per
+column (including the focused item). Optional `anchor:{id,top}` gives
+the first visible signed event ID or Discord row ID and its signed
+logical-pixel offset. Never include bodies, visit history or draft text.
+
 #### Discord windows
 
 `{"op":"snapshot","seq":1,"discord_channels":[]}` opts the local session
@@ -825,6 +854,16 @@ into a directory of verified [Discord imports](../bridge/README.md).
 Replace the list with up to 32 visible chat IDs on each change of view.
 The choice persists across pushes and ordinary snapshots. Older drivers
 omit the response field and show aggregate history in General.
+
+| Visible panes change | Local subscription |
+| --- | --- |
+| Open, focus or reorder | Send the focused Discord source first, then remaining visible sources in layout order. A different order is a change even with the same IDs. Load in request order without changing directory order or resetting page boundaries. |
+| Fold or hide | Omit hidden items. If the focused pane is not a Discord source, use layout order. An empty list keeps the directory without loading any pages. |
+| Repeated or stale ID | Use the first occurrence. Skip a source absent from the verified directory. Reject malformed commands before changing any view. |
+
+While `discord_preparing` is true, show **Preparing Discord history**.
+Do not wait for the directory to enable unrelated chats. Use only the
+current snapshot's verified windows. Absence or false clears the notice.
 
 Each source in `chats` has the stable network-local ID
 `#discord-<guild>-<channel>` (canonical decimal IDs), even after renaming.
@@ -1546,7 +1585,7 @@ the encrypted post wrapped for this authorized full link. Never send
 the epoch secret or its grant to a reader without a certified history
 key. A rejection or failed decryption does not change the opt-in.
 
-Readers that understand [per-revision slots](history.md#sharing-general-history)
+Readers that understand per-revision slots
 also send `"chat_slots":true` on each HPKE request, including epoch chunk
 lookups. Both flags are optional booleans, false when absent. For a grant
 with bit 30 set, require both flags to send the archive envelope and grant.
@@ -1560,7 +1599,7 @@ For each requested ID, in offer order, send
 1–30,720 encrypted bytes prepared for this link. For compatible, opted-in readers
 with a certified history key, new posts include
 `"chat_archive":"…"` alongside `chat` on pushes and lookup replies:
-1–768 bytes of lowercase-hex [archive envelope](history.md#sender-epochs).
+1–768 bytes of lowercase-hex archive envelope.
 It is optional for older posts. Verify the envelope when present and the packet
 against the supplied ID before accepting it. Only a receipt on this
 packet's stream acknowledges it. A `deferred` unsupported-operation
@@ -1702,7 +1741,7 @@ Exempt this device's own queued posts until another device confirms delivery.
 The client ID is for local submission correlation, not ordering or
 cross-route deduplication.
 
-Use the [history order](history.md#events-and-evidence) with bounded
+Use the history order with bounded
 observations instead of a cumulative frontier. Name the previous event
 in this device's stream as `[eventID, depth]` (null at sequence one)
 and up to eight other observed device heads,
@@ -1747,7 +1786,7 @@ signed big-endian Unix milliseconds. `requires` is an array of text
 strings; defer any required feature not understood (today, any at all).
 `extensions` is a map of optional signed metadata. Preserve the entire
 original record for retries and storage, including unknown map entries.
-Use only the [signed record grammar](history.md#signed-records) even in
+Use only the signed record grammar even in
 extensions: encode floats, negative numbers and other unrecognized
 types inside a byte string. With the compact JSON wrapper (11 bytes)
 and two hex digits per byte the limit is 32,762 record bytes. For
@@ -1954,7 +1993,7 @@ one empty note:
 ```
 
 On a network, only General supports notes. Its `notes` entry is the
-original document. A [named note](history.md#implemented-general-channel)
+original document. A named note
 has ID `note-` followed by 32 lowercase hex digits. Bind the creation
 reply to `seq`, `created_note` and `last_edit` in that same snapshot.
 The title must be a visible single-line label of at most 128 UTF-8 bytes.
@@ -2207,7 +2246,7 @@ exactly the fields shown. Replace illustrative values before sending.
 ```
 
 - `invite_create` works before and after pairing. Pass the same public
-  policy object as [CLI creation](../README.md#pair-by-invitation)
+  policy object as [CLI creation](first-network.md#pair-by-invitation)
   (`addresses`, `relay`, `registration_origin`, `chats`, `expires` only).
   Explicit `null` exports the paired profile's public policy like CLI
   creation without arguments: the local bind for direct routes, relay,
@@ -2377,11 +2416,11 @@ and publication, and creates only `peer.json` in an initialized profile,
 without replacing a pairing or reusing this pair's history. It does not
 start the peer or register a device. Check the exit status; diagnostics
 go to stderr. Omitting `--confirm` selects the [interactive
-flow](../README.md#pair-by-invitation).
+flow](first-network.md#pair-by-invitation).
 
 ## Offline endpoint recovery (CLI only)
 
-This restores endpoint identity only. See the [history recovery design](history.md)
+This restores endpoint identity only. See the history recovery design
 for the proposed recovery of signed posts and encrypted conversations.
 
 Recovery is not a JSON Lines operation. Never send recovery codes to the
@@ -2394,5 +2433,5 @@ exit status: failures exit nonzero with a diagnostic on stderr.
 
 Only `identity` is restored, without overwriting an existing key. No chat
 history, pairing settings or registration attempts are included. Restore
-does not revoke any copy. See [offline recovery](../README.md#back-up-or-restore-an-endpoint-offline)
+does not revoke any copy. See [offline recovery](first-network.md#back-up-or-restore-an-endpoint-offline)
 for storage, registration after restore and replacing a compromised key.

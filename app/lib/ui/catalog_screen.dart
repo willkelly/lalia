@@ -246,7 +246,7 @@ class CatalogScreen extends StatelessWidget {
         ident('catalog-$kind', row.chat, row.owner, row.id);
     final owner = row.mine && row.owner == s.core.localEndpoint
         ? 'You'
-        : shortEndpoint(row.owner);
+        : s.memberName(row.owner);
     return Semantics(
       key: ValueKey(name('row')),
       identifier: name('row'),

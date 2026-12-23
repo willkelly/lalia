@@ -13,6 +13,7 @@ import 'package:lalia/ui/theme.dart';
 
 import 'markdown_test.dart' show document, weekend;
 import 'support/hegel.dart';
+import 'support/fonts.dart';
 
 /// Shows [source] in a window of [size] and collects what is reported.
 Future<({List<Splice> edits, List<Uri> links, List<String> docs})> show(
@@ -50,6 +51,7 @@ Finder check(String source, int n) => find.bySemanticsIdentifier(
 );
 
 void main() {
+  setUpAll(loadPackedFonts);
   testWidgets('escaped slash stays plain beside a multi-digit fraction', (
     tester,
   ) async {

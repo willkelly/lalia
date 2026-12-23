@@ -20,10 +20,6 @@ import 'support/hegel.dart';
 import 'support/recovery_review.dart';
 
 const _offer = '{"private":"offer"}';
-const _request = '{"private":"request"}';
-const _reveal = '{"private":"reveal"}';
-const _digits = '0123456abdef';
-const _approval = '{"private":"approval"}';
 // Public test vector from doc/recovery.md.
 const _recovery =
     '000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFH-QGRK';
@@ -42,6 +38,45 @@ ReplacementAlert _localAlert(String phase) => ReplacementAlert.fromJson({
   'this_device': true,
 });
 
+class _KeyOwner extends _Peer implements NetworkDevices {
+  _KeyOwner() : super(PairProfile.installed);
+
+  bool published = false;
+
+  @override
+  Future<DeviceReview> devices() async {
+    calls.add('devices');
+    return DeviceReview.fromJson({
+      'tip': reviewedTip,
+      'local': keptEndpoint,
+      'account_fingerprint': fingerprint,
+      'devices': [
+        {'endpoint': keptEndpoint, 'device': '01' * 32},
+        {'endpoint': helperEndpoint, 'device': '02' * 32},
+      ],
+      'replace_account_key': !published,
+      'finish_account_key': published,
+    });
+  }
+
+  @override
+  Future<void> replaceAccountKey(
+    DeviceReview review,
+    RecoveryCode previous,
+    RecoveryCode fresh,
+  ) async {
+    expect(previous.printed == _old && fresh.printed == _recovery, isTrue);
+    calls.add('replace ${review.tip}');
+    published = true;
+    throw const CoreFailure('private error');
+  }
+
+  @override
+  Future<void> finishAccountKey(DeviceReview review) async {
+    calls.add('finish ${review.tip}');
+  }
+}
+
 class _Peer implements NetworkPairing {
   _Peer(this.initial);
   @override
@@ -49,8 +84,6 @@ class _Peer implements NetworkPairing {
   @override
   final profile = '/home/alice/profiles/pairing-on-the-laptop';
   final calls = <String>[];
-  final approvals = <(String, String)>[];
-  final joins = <String>[];
   final chat = ReferenceCore();
   bool fail = false;
   bool ownHelper = false;
@@ -66,62 +99,6 @@ class _Peer implements NetworkPairing {
   Completer<void>? wait;
 
   bool busy = false;
-
-  @override
-  Future<PairMessage> offer() async {
-    calls.add('offer');
-    if (busy) throw const ProfileBusy();
-    return PairMessage(_offer);
-  }
-
-  @override
-  Future<PairMessage> pending() async {
-    calls.add('pending');
-    return PairMessage(_request);
-  }
-
-  @override
-  Future<PairMessage> request(String address, PairMessage offer) async {
-    expect(offer.json, _offer);
-    calls.add('request $address');
-    if (fail) throw const FormatException('private error');
-    return PairMessage(_request);
-  }
-
-  @override
-  Future<PairMessage> reveal(PairMessage request) async {
-    calls.add('reveal ${request.json}');
-    if (fail) throw const CoreFailure('private error');
-    return PairMessage(_reveal);
-  }
-
-  @override
-  Future<String> code(PairMessage reveal) async {
-    calls.add('code ${reveal.json}');
-    if (reveal.json != _reveal) throw const CoreFailure('private error');
-    return _digits;
-  }
-
-  @override
-  Future<PairMessage> approve(PairMessage request, String typedCode) async {
-    approvals.add((request.json, typedCode));
-    await wait?.future;
-    if (typedCode != _digits) throw const CoreFailure('private error');
-    if (fail) throw const FormatException('private error');
-    return PairMessage(_approval);
-  }
-
-  @override
-  Future<void> cancel() async {
-    calls.add('cancel');
-    if (fail) throw const CoreFailure('private error');
-  }
-
-  @override
-  Future<void> join(PairMessage approval) async {
-    joins.add(approval.json);
-    if (fail) throw const CoreFailure('private error');
-  }
 
   @override
   Future<RecoveryCode> recoveryCode() async {
@@ -339,33 +316,10 @@ class _Peer implements NetworkPairing {
   @override
   Future<Core> openChat() async {
     calls.add('open');
+    if (busy) throw const ProfileBusy();
     return chat;
   }
 }
-
-DeviceReview _roster({
-  bool root = true,
-  bool lost = true,
-  bool other = false,
-}) => DeviceReview.fromJson({
-  'tip': lost ? reviewedTip : 'ff' * 32,
-  'local': keptEndpoint,
-  'account_fingerprint': fingerprint,
-  'can_revoke': root,
-  'devices': [
-    if (lost)
-      {'endpoint': lostEndpoint, 'device': '11' * 32, 'revocable': true},
-    if (other) {'endpoint': 'ab' * 32, 'device': '22' * 32, 'revocable': true},
-    // The peer does not authorize a cut for this device.
-    {
-      'endpoint': helperEndpoint,
-      'device': '33' * 32,
-      'revocable': false,
-      'signup': true,
-    },
-    {'endpoint': keptEndpoint, 'device': '44' * 32, 'revocable': false},
-  ],
-});
 
 class _SignInPeer extends _Peer implements SignInCapable {
   _SignInPeer(super.initial);
@@ -387,29 +341,6 @@ class _SignInPeer extends _Peer implements SignInCapable {
   void cancelSignIn() {
     calls.add('cancel');
     wait!.completeError(const SignInCancelled());
-  }
-}
-
-class _DevicesPeer extends _Peer implements NetworkDevices {
-  _DevicesPeer([super.initial = PairProfile.installed]);
-
-  DeviceReview roster = _roster();
-  bool stale = false;
-  final revocations = <(DeviceReview, String)>[];
-
-  @override
-  Future<DeviceReview> devices() async {
-    calls.add('devices');
-    if (this.fail) throw const CoreFailure('private error');
-    return roster;
-  }
-
-  @override
-  Future<void> revokeDevice(DeviceReview review, String endpoint) async {
-    revocations.add((review, endpoint));
-    await wait?.future;
-    if (stale) throw const StaleDeviceReview();
-    if (this.fail) throw const CoreFailure('private error');
   }
 }
 
@@ -485,7 +416,7 @@ void main() {
             clipboard = call.arguments['text'];
           case 'Clipboard.getData':
             clipboardReads++;
-            return {'text': clipboard};
+            return clipboard == null ? null : {'text': clipboard};
         }
         return null;
       },
@@ -504,7 +435,10 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(peer.calls, isEmpty);
-    expect(find.textContaining('Never paste it into a shell'), findsOneWidget);
+    expect(
+      find.textContaining('Never enter the code in your browser'),
+      findsOneWidget,
+    );
     return peer;
   }
 
@@ -521,8 +455,6 @@ void main() {
     expect(find.textContaining('private error'), findsNothing);
     expect(find.textContaining('"private"'), findsNothing);
   }
-
-  const code = '0123 456a bdef';
 
   testWidgets(
     'browser sign-in cancels cleanly and opens chat after installation',
@@ -559,19 +491,20 @@ void main() {
     expect(opened, same(peer.chat));
   });
 
-  testWidgets('a second window explains why pairing cannot start', (t) async {
+  testWidgets('a second window explains why chat cannot open', (t) async {
     final peer = await start(t, PairProfile.installed);
     peer.busy = true;
-    await press(t, 'Create offer');
+    await press(t, 'Open chat');
     expect(
       find.textContaining('already open in another window'),
       findsOneWidget,
     );
     expect(clipboard, isNull);
     peer.busy = false;
-    await press(t, 'Create offer');
+    await press(t, 'Open chat');
     expect(find.textContaining('already open in another window'), findsNothing);
-    expect(peer.calls, ['offer', 'offer']);
+    expect(peer.calls, ['open', 'open']);
+    expect(opened, same(peer.chat));
   });
 
   testWidgets('plain launch keeps the demo separate from installed chat', (
@@ -622,32 +555,35 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
       await launch(t, _Peer(PairProfile.pending), demo: demo);
       expect(find.text('Try the offline demo'), findsNothing);
-      expect(find.text('Resume request'), findsOneWidget);
+      expect(find.text('Unfinished trial pairing'), findsOneWidget);
+      expect(find.textContaining('new folder'), findsOneWidget);
+      expect(find.text('Resume request'), findsNothing);
+      expect(find.text('Open chat'), findsNothing);
+      expect(find.text('Sign in'), findsNothing);
+      expect(clipboardReads, 0);
     },
   );
 
-  testWidgets(
-    'choose a local pairing port, review and override before sending',
-    (t) async {
-      final peer = _ConnectedPeer(PairProfile.empty);
-      await launch(t, peer);
+  testWidgets('setup ignores pasted trial requests on both devices', (t) async {
+    for (final profile in [
+      PairProfile.empty,
+      PairProfile.installed,
+      PairProfile.pending,
+    ]) {
+      final peer = await start(t, profile);
       clipboard = _offer;
-      await press(t, 'Paste offer');
-      final field = find.byType(TextField);
-      await t.enterText(field, '[::1]:48101');
-      peer.fail = true;
-      await press(t, 'Choose a local port');
-      expect(find.textContaining('Could not choose'), findsOneWidget);
-      expect(find.text('[::1]:48101'), findsOneWidget);
-      peer.fail = false;
-      await press(t, 'Choose a local port');
-      expect(find.text('127.0.0.1:48118'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(clipboardReads, 0);
       expect(peer.calls, isEmpty);
-      await t.enterText(field, '127.0.0.1:48119');
-      await press(t, 'Create request');
-      expect(peer.calls, ['request 127.0.0.1:48119']);
-    },
-  );
+      expect(find.text('Paste offer'), findsNothing);
+      expect(find.text('Create offer'), findsNothing);
+      expect(find.text('Paste request'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    }
+  });
 
   testWidgets('Lalia relays need no URL and remember the member opt-out', (
     t,
@@ -997,193 +933,33 @@ void main() {
     );
   }
 
-  testWidgets('Devices needs an installed, capable peer and no open offer', (
-    t,
-  ) async {
-    for (final peer in [
-      _Peer(PairProfile.installed),
-      _DevicesPeer(PairProfile.empty),
-      _DevicesPeer(PairProfile.pending),
-    ]) {
-      await launch(t, peer);
-      expect(find.text('Devices'), findsNothing);
-      await t.pumpWidget(const SizedBox());
-    }
-    final peer = _DevicesPeer();
-    await launch(t, peer);
-    expect(find.text('Devices'), findsOneWidget);
-    await press(t, 'Create offer');
-    expect(find.text('Devices'), findsNothing);
-    expect(peer.calls, ['offer']);
-  });
-
   testWidgets(
-    'review identifies this device and cancellation keeps every device',
+    'setup opens device management without profile data at 3×',
     (t) async {
-      final peer = _DevicesPeer();
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 280);
+      t.platformDispatcher.textScaleFactorTestValue = 3;
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final urls = <String>[];
+      mockBrowser(t, urls);
+      await launch(t, _Peer(PairProfile.empty));
+      expect(find.text('Manage devices'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      final peer = _Peer(PairProfile.installed);
       await launch(t, peer);
-      await press(t, 'Devices');
-      expect(find.text('This device'), findsOneWidget);
-      expect(
-        t
-            .widgetList<SelectableText>(find.byType(SelectableText))
-            .map((w) => w.data),
-        [
-          keptEndpoint,
-          '44' * 32,
-          lostEndpoint,
-          '11' * 32,
-          helperEndpoint,
-          '33' * 32,
-        ],
-      );
-      expect(find.textContaining('can’t be revoked here'), findsOneWidget);
-      expect(find.text('Signup device'), findsOneWidget);
-      expect(find.text(displayedFingerprint), findsOneWidget);
-      expect(
-        find.textContaining('holds the current account root key'),
-        findsOneWidget,
-      );
-      expect(find.text('Revoke device'), findsOneWidget);
-      await press(t, 'Revoke device');
-      expect(find.text(lostEndpoint), findsOneWidget);
-      expect(find.text('11' * 32), findsOneWidget);
-      expect(find.text(keptEndpoint), findsNothing);
-      expect(find.text(helperEndpoint), findsNothing);
-      expect(
-        find.textContaining('stop sharing future history'),
-        findsOneWidget,
-      );
-      expect(find.textContaining('keeps existing copies'), findsOneWidget);
-      expect(find.textContaining('Unseen posts'), findsOneWidget);
-      expect(find.textContaining('pair a new profile'), findsOneWidget);
-      await t.sendKeyEvent(LogicalKeyboardKey.enter);
-      await t.pumpAndSettle();
-      expect(peer.revocations, isEmpty);
-      await press(t, 'Cancel');
-      await press(t, 'Back to pairing');
-      expect(find.text('Devices'), findsOneWidget);
-      expect(peer.calls, ['devices']);
-      expect(peer.revocations, isEmpty);
+      expect(urls, isEmpty);
+      expect(find.text('Revoke device'), findsNothing);
+      await press(t, 'Manage devices');
+      expect(urls, ['https://auth.wilk.dev/account#devices']);
+      expect(peer.calls, isEmpty);
+      expect(opened, isNull);
+      await press(t, 'Open chat');
+      expect(opened, same(peer.chat));
+      expect(peer.calls, ['open']);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
-
-  testWidgets('only the confirmed endpoint and review are sent once at 3×', (
-    t,
-  ) async {
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(320, 280);
-    t.platformDispatcher.textScaleFactorTestValue = 3;
-    addTearDown(t.view.reset);
-    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
-    final reviewed = _roster(other: true);
-    final peer = _DevicesPeer()..roster = reviewed;
-    await launch(t, peer);
-    await press(t, 'Devices');
-    final revoke = find.text('Revoke device');
-    expect(revoke, findsNWidgets(2));
-    await Scrollable.ensureVisible(t.element(revoke.last), alignment: 0.5);
-    await t.pumpAndSettle();
-    await t.tap(revoke.last);
-    await t.pumpAndSettle();
-    expect(find.text('ab' * 32), findsOneWidget);
-    expect(find.text('22' * 32), findsOneWidget);
-    expect(find.text(lostEndpoint), findsNothing);
-    expect(peer.revocations, isEmpty);
-    peer.roster = _roster();
-    peer.wait = Completer<void>();
-    final confirm = find.text('Confirm revocation');
-    await Scrollable.ensureVisible(t.element(confirm), alignment: 0.5);
-    await t.pumpAndSettle();
-    await t.tap(confirm);
-    await t.pump();
-    expect(confirm, findsNothing);
-    expect(revoke, findsNothing);
-    expect(find.text('Device revoked'), findsNothing);
-    peer.wait!.complete();
-    await t.pumpAndSettle();
-    expect(peer.revocations, [(reviewed, 'ab' * 32)]);
-    expect(find.text('Device revoked'), findsOneWidget);
-    expect(find.text('ab' * 32), findsOneWidget);
-    expect(find.textContaining('Open chat to sync'), findsOneWidget);
-    expect(find.textContaining('Check recovery code'), findsOneWidget);
-    expect(opened, isNull);
-    await press(t, 'Open chat');
-    expect(opened, same(peer.chat));
-    expect(peer.calls, ['devices', 'open']);
-  });
-
-  testWidgets('a stale review is refused before signing and requires refresh', (
-    t,
-  ) async {
-    final peer = _DevicesPeer()..stale = true;
-    await launch(t, peer);
-    await press(t, 'Devices');
-    await press(t, 'Revoke device');
-    await press(t, 'Confirm revocation');
-    expect(find.textContaining('Device list changed'), findsOneWidget);
-    expect(find.textContaining('may already be saved'), findsNothing);
-    expect(find.text('Revoke device'), findsNothing);
-    expect(find.text('Confirm revocation'), findsNothing);
-    peer.roster = _roster(other: true);
-    await press(t, 'Refresh devices');
-    expect(find.textContaining('Device list changed'), findsNothing);
-    expect(find.text('Revoke device'), findsNWidgets(2));
-    expect(peer.revocations, hasLength(1));
-  });
-
-  testWidgets('lost revocation output requires a fresh review, never a retry', (
-    t,
-  ) async {
-    final peer = _DevicesPeer();
-    final reviewed = peer.roster;
-    await launch(t, peer);
-    await press(t, 'Devices');
-    await press(t, 'Revoke device');
-    peer.fail = true;
-    await press(t, 'Confirm revocation');
-    expect(find.textContaining('Revocation not confirmed'), findsOneWidget);
-    expect(find.textContaining('may already be saved'), findsOneWidget);
-    expect(find.text('Device revoked'), findsNothing);
-    expect(find.text('Confirm revocation'), findsNothing);
-    expect(find.text('Revoke device'), findsNothing);
-    expect(peer.calls, ['devices']);
-    await press(t, 'Refresh devices');
-    expect(
-      find.textContaining('Could not read active devices'),
-      findsOneWidget,
-    );
-    expect(find.text('Revocation not confirmed'), findsOneWidget);
-    expect(find.text(lostEndpoint), findsOneWidget);
-    expect(find.text('Revoke device'), findsNothing);
-    peer.fail = false;
-    peer.roster = _roster(lost: false, other: true);
-    await press(t, 'Refresh devices');
-    expect(find.text('Revocation not confirmed'), findsNothing);
-    expect(find.text(lostEndpoint), findsNothing);
-    await press(t, 'Revoke device');
-    expect(find.text('ab' * 32), findsOneWidget);
-    expect(peer.revocations, [(reviewed, lostEndpoint)]);
-    await press(t, 'Confirm revocation');
-    expect(peer.revocations, [
-      (reviewed, lostEndpoint),
-      (peer.roster, 'ab' * 32),
-    ]);
-    expect(peer.calls, ['devices', 'devices', 'devices']);
-  });
-
-  testWidgets('a paired device can compare IDs but cannot revoke', (t) async {
-    final peer = _DevicesPeer()..roster = _roster(root: false);
-    await launch(t, peer);
-    await press(t, 'Devices');
-    expect(find.textContaining('account root key'), findsOneWidget);
-    expect(find.text(lostEndpoint), findsOneWidget);
-    expect(find.text('11' * 32), findsOneWidget);
-    expect(find.text('Revoke device'), findsNothing);
-    expect(find.text('Confirm revocation'), findsNothing);
-    await press(t, 'Back to pairing');
-    expect(peer.revocations, isEmpty);
-  });
 
   testWidgets(
     'catch-up copies only the IDs and merges the confirmed clipboard snapshot',
@@ -1266,7 +1042,7 @@ void main() {
     peer.saved = _localAlert('pending');
     await press(t, 'Replacement alerts');
     expect(find.text('Catch up directory'), findsNothing);
-    await press(t, 'Back to pairing');
+    await press(t, 'Back to setup');
     peer.recoveryPage = Uri.parse(_page);
     await press(t, 'Replacement alerts');
     peer.fail = true;
@@ -1288,7 +1064,7 @@ void main() {
     expect(find.textContaining('No verified alert'), findsNothing);
     expect(find.text('Copy device cancellation'), findsNothing);
     expect(find.text('Replace a lost code'), findsNothing);
-    await press(t, 'Back to pairing');
+    await press(t, 'Back to setup');
     await press(t, 'Open chat');
     expect(opened, same(peer.chat));
   });
@@ -1309,12 +1085,16 @@ void main() {
       await press(t, 'Generate replacement code');
       final shown = find.text(_recovery.replaceAll('-', ' '));
       expect(shown, findsOneWidget);
-      await press(t, 'Hide and retype');
+      clipboardDown = true;
+      await press(t, 'Copy recovery code');
+      expect(find.textContaining('Clipboard unavailable'), findsOneWidget);
+      expect(shown, findsOneWidget);
+      clipboardDown = false;
+      await press(t, 'I saved the code');
       expect(shown, findsNothing);
       final field = find.byType(TextField);
       final input = t.widget<TextField>(field);
       expect(input.obscureText, isTrue);
-      expect(input.enableInteractiveSelection, isFalse);
       await t.enterText(field, _old);
       await press(t, 'Prepare request');
       expect(input.controller!.text, isEmpty);
@@ -1373,7 +1153,10 @@ void main() {
       await press(t, 'Confirm installation');
       expect(find.textContaining('Replacement installed'), findsOneWidget);
       expect(clipboard, 'unrelated');
-      expect(clipboardReads, 2);
+      expect(
+        clipboardReads,
+        6,
+      ); // Two statuses, saving, three successful submissions.
       expect(peer.calls, [
         'plan',
         'generate',
@@ -1389,7 +1172,7 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 
-  testWidgets('lost begin output resumes with the same paper code at 3×', (
+  testWidgets('lost begin output resumes with the same saved code at 3×', (
     t,
   ) async {
     t.view.devicePixelRatio = 1;
@@ -1404,7 +1187,7 @@ void main() {
     await press(t, 'Replace a lost code');
     expect(find.textContaining('7 days'), findsOneWidget);
     await press(t, 'Generate replacement code');
-    await press(t, 'Hide and retype');
+    await press(t, 'I saved the code');
     final field = find.byType(TextField);
     await t.enterText(field, _recovery);
     peer.fail = true;
@@ -1415,7 +1198,7 @@ void main() {
     await press(t, 'Back to alerts');
     await press(t, 'Replace a lost code');
     expect(find.text('Generate replacement code'), findsNothing);
-    await press(t, 'Use saved paper code');
+    await press(t, 'Use saved code');
     await t.enterText(field, _recovery);
     await press(t, 'Prepare request');
     await press(t, 'Copy replacement request');
@@ -1441,7 +1224,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        await press(t, 'Back to pairing');
+        await press(t, 'Back to setup');
       }
       expect(clipboard, 'unrelated');
       expect(peer.calls, ['record $_pending', 'record $_finalized']);
@@ -1460,7 +1243,7 @@ void main() {
       expect(find.textContaining('Could not plan'), findsOneWidget);
       peer.prepared = true;
       await press(t, 'Prepare request again');
-      await press(t, 'Use saved paper code');
+      await press(t, 'Use saved code');
       await t.enterText(find.byType(TextField), _recovery);
       await press(t, 'Prepare request');
       await press(t, 'Copy replacement request');
@@ -1500,7 +1283,7 @@ void main() {
         expect(find.text('Prepare final approval'), findsNothing);
         expect(find.text('Install replacement'), findsNothing);
         expect(find.text('Replace a lost code'), findsNothing);
-        await press(t, 'Back to pairing');
+        await press(t, 'Back to setup');
       }
       expect(peer.calls.every((call) => call.startsWith('record ')), isTrue);
     },
@@ -1524,7 +1307,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('pending · Attempt 7'), findsOneWidget);
     expect(find.text('Use old recovery code'), findsOneWidget);
-    await press(t, 'Back to pairing');
+    await press(t, 'Back to setup');
     expect(find.text('Open chat'), findsOneWidget);
   });
 
@@ -1545,11 +1328,7 @@ void main() {
     await start(t, PairProfile.installed);
     await press(t, 'Check recovery code');
     expect(find.textContaining('lost device'), findsOneWidget);
-    await press(t, 'Back to pairing');
-    await press(t, 'Create offer');
-    expect(find.text('Replacement alerts'), findsNothing);
-    expect(find.text('Check recovery code'), findsNothing);
-    expect(find.text('Help recover an account'), findsNothing);
+    await press(t, 'Back to setup');
   });
 
   testWidgets(
@@ -1613,7 +1392,6 @@ void main() {
       final field = find.byType(TextField);
       final input = t.widget<TextField>(field);
       expect(input.obscureText, isTrue);
-      expect(input.enableInteractiveSelection, isFalse);
       await t.enterText(field, '1234');
       await press(t, 'Copy cancellation request');
       expect(peer.calls, isEmpty);
@@ -1627,7 +1405,10 @@ void main() {
       expect(clipboard, '{"signed":true}');
       expect(clipboardReads, 0);
       expect(find.textContaining('without Discord'), findsOneWidget);
-      expect(find.textContaining('never copied'), findsOneWidget);
+      expect(
+        find.textContaining('never sends your recovery code'),
+        findsOneWidget,
+      );
       expect(find.textContaining('pending · Attempt 7'), findsOneWidget);
       await press(t, 'Back');
       await press(t, 'Use old recovery code');
@@ -1682,7 +1463,7 @@ void main() {
       expect(find.textContaining('cancelled · Attempt 7'), findsOneWidget);
       expect(find.text('Use old recovery code'), findsNothing);
       expect(clipboard, 'untouched');
-      expect(clipboardReads, 0);
+      expect(clipboardReads, 1);
     },
   );
 
@@ -1697,7 +1478,7 @@ void main() {
     peer.fail = false;
     for (final phase in ['superseded', 'finalized']) {
       peer.saved = ReplacementAlert.fromJson(replacementAlertRow(phase));
-      await press(t, 'Back to pairing');
+      await press(t, 'Back to setup');
       await press(t, 'Replacement alerts');
       expect(find.textContaining('status: $phase'), findsOneWidget);
       expect(find.text('Paste status'), findsOneWidget);
@@ -1772,7 +1553,7 @@ void main() {
     await press(t, 'Accept recovery');
     expect(find.text('Recovery accepted'), findsNothing);
     await press(t, 'Back');
-    await press(t, 'Back to pairing');
+    await press(t, 'Back to setup');
     await press(t, 'Help recover an account');
     clipboard = _reply;
     await press(t, 'Paste recovery reply');
@@ -1836,7 +1617,7 @@ void main() {
       expect(clipboard, _reply);
       expect(peer.calls, ['resume reply', 'resume reply']);
       expect(peer.recovered, isEmpty);
-      await press(t, 'Back to pairing');
+      await press(t, 'Back to setup');
       expect(find.text('Copy recovery reply'), findsNothing);
     },
   );
@@ -1877,17 +1658,16 @@ void main() {
       await t.enterText(fields, '[::1]:4455');
       peer.fail = true;
       await press(t, 'Generate new code');
-      expect(find.text('Hide and retype'), findsNothing);
+      expect(find.text('I saved the code'), findsNothing);
       peer.fail = false;
       await press(t, 'Generate new code');
       final shown = find.text(_recovery.replaceAll('-', ' '));
       expect(shown, findsOneWidget);
-      await press(t, 'Hide and retype');
+      await press(t, 'I saved the code');
       expect(shown, findsNothing);
       expect(fields, findsNWidgets(2));
       for (final field in t.widgetList<TextField>(fields)) {
         expect(field.obscureText, isTrue);
-        expect(field.enableInteractiveSelection, isFalse);
         expect(field.enableIMEPersonalizedLearning, isFalse);
       }
       await t.enterText(
@@ -1927,7 +1707,10 @@ void main() {
       peer.wait!.complete();
       await t.pumpAndSettle();
       expect(peer.recovered, [isEmpty, isEmpty]);
-      expect(clipboardReads, 3);
+      expect(
+        clipboardReads,
+        5,
+      ); // Three offers, saving and a successful recovery.
       expect(clipboard, 'unrelated');
       expect(fields, findsNothing);
       expect(find.text(replyComparison), findsOneWidget);
@@ -1961,7 +1744,7 @@ void main() {
       await press(t, 'Discard code');
       await press(t, 'Keep selected devices');
       await press(t, 'Generate new code');
-      await press(t, 'Hide and retype');
+      await press(t, 'I saved the code');
       await t.enterText(find.byType(TextField).first, _old);
       await t.enterText(find.byType(TextField).last, _recovery);
       await press(t, 'Recover account');
@@ -1970,6 +1753,43 @@ void main() {
       ]);
       await press(t, 'Copy recovery reply');
       expect(clipboard, _reply);
+    },
+  );
+
+  testWidgets(
+    'a signed-in survivor can finish an interrupted key change without pairing',
+    (t) async {
+      final peer = await launch(t, _KeyOwner());
+      await press(t, 'Replace account key');
+      expect(find.textContaining(keptEndpoint), findsOneWidget);
+      expect(find.textContaining(helperEndpoint), findsOneWidget);
+      await press(t, 'Generate replacement code');
+      await press(t, 'I saved the code');
+      expect(find.textContaining('All old devices will retire'), findsNothing);
+      final fields = find.byType(TextField);
+      for (final field in t.widgetList<TextField>(fields)) {
+        expect(field.obscureText, isTrue);
+      }
+      await t.enterText(fields.first, _old);
+      await t.enterText(fields.last, _recovery);
+      await press(t, 'Replace account key');
+      expect(find.textContaining('Keep both codes'), findsOneWidget);
+      for (final field in t.widgetList<TextField>(fields)) {
+        expect(field.controller!.text, isEmpty);
+      }
+      await press(t, 'Cancel');
+      await press(t, 'Replace account key');
+      expect(find.text('Generate replacement code'), findsNothing);
+      await press(t, 'Finish saving key');
+      expect(find.text('Account key saved'), findsOneWidget);
+      expect(peer.calls, [
+        'devices',
+        'generate',
+        'replace $reviewedTip',
+        'devices',
+        'finish $reviewedTip',
+      ]);
+      expect(clipboard, isNull);
     },
   );
 
@@ -1983,13 +1803,20 @@ void main() {
       clipboard = _recovery;
       final input = t.widget<TextField>(field);
       expect(input.obscureText, isTrue);
-      expect(input.enableInteractiveSelection, isFalse);
+      expect(clipboardReads, 0);
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.keyV);
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await t.pumpAndSettle();
-      expect(input.controller!.text, isEmpty);
-      expect(clipboardReads, 0);
+      expect(input.controller!.text, _recovery);
+      expect(clipboardReads, 1);
+      clipboard = 'unrelated';
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(clipboard, 'unrelated');
       for (final wrong in [
         _recovery.substring(1),
         _recovery.replaceFirst('000G-', '000-G'),
@@ -2005,7 +1832,7 @@ void main() {
       expect(peer.calls, ['check']);
       expect(find.textContaining('Could not verify'), findsOneWidget);
       await t.enterText(field, '1234');
-      await press(t, 'Back to pairing');
+      await press(t, 'Back to setup');
       await press(t, 'Check recovery code');
       expect(t.widget<TextField>(field).controller!.text, isEmpty);
       await t.enterText(field, _recovery.replaceAll('-', ''));
@@ -2014,7 +1841,7 @@ void main() {
       expect(find.text('Backup keys verified'), findsOneWidget);
       expect(peer.calls, ['check', 'check']);
       expect(clipboard, isNull);
-      expect(clipboardReads, 0);
+      expect(clipboardReads, 2);
     },
   );
 
@@ -2026,17 +1853,24 @@ void main() {
     final field = find.byType(TextField);
     final input = t.widget<TextField>(field);
     expect(input.obscureText, isTrue);
-    expect(input.enableInteractiveSelection, isFalse);
     await t.enterText(field, _old);
     await press(t, 'Unlock');
     expect(input.controller!.text, isEmpty);
     expect(find.textContaining('Could not unlock'), findsOneWidget);
     expect(find.textContaining('private error'), findsNothing);
-    await t.enterText(field, _recovery);
+    clipboard = _recovery;
+    await t.showKeyboard(field);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(input.controller!.text, _recovery);
+    expect(peer.calls, ['unlock']);
     await press(t, 'Unlock');
+    expect(input.controller!.text, isEmpty);
     expect(find.text('History keys saved'), findsOneWidget);
     expect(peer.calls, ['unlock', 'unlock']);
-    expect(clipboardReads, 0);
+    expect(clipboard, isEmpty);
   });
 
   testWidgets('recovery fits narrow, short windows at triple text size', (
@@ -2051,316 +1885,7 @@ void main() {
     await press(t, 'Check recovery code');
     await t.enterText(find.byType(TextField), _recovery);
     await press(t, 'Check code');
-    await press(t, 'Back to pairing');
+    await press(t, 'Back to setup');
     expect(peer.calls, ['check']);
   });
-
-  testWidgets(
-    'root locks the request and retries only the typed code after lost output',
-    (t) async {
-      final root = await start(t, PairProfile.installed);
-      await press(t, 'Create offer');
-      expect(clipboard, isNull);
-      clipboardDown = true;
-      await press(t, 'Copy offer');
-      expect(find.textContaining('Clipboard unavailable'), findsOneWidget);
-      clipboardDown = false;
-      await press(t, 'Copy offer');
-      expect(clipboard, _offer);
-      for (final bad in ['oops', '{}', '{"code":"$_digits"}']) {
-        clipboard = bad;
-        await press(t, 'Paste request');
-        expect(find.text('Approve device'), findsNothing);
-      }
-      expect(root.calls, ['offer']);
-      clipboard = _request;
-      root.fail = true;
-      await press(t, 'Paste request');
-      expect(find.text('Copy reveal'), findsNothing);
-      root.fail = false;
-      await press(t, 'Paste request');
-      expect(root.calls, ['offer', 'reveal $_request', 'reveal $_request']);
-      expect(find.text(code), findsNothing);
-      await press(t, 'Copy reveal');
-      expect(clipboard, _reveal);
-      final field = find.byType(TextField);
-      expect(t.widget<TextField>(field).controller!.text, isEmpty);
-      await t.tap(field);
-      clipboard = _digits;
-      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await t.sendKeyEvent(LogicalKeyboardKey.keyV);
-      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await t.pumpAndSettle();
-      expect(t.widget<TextField>(field).controller!.text, isEmpty);
-      for (final bad in ['0123456abde', '0123456abdeg', '0123456abdef0']) {
-        await t.enterText(field, bad);
-        await press(t, 'Approve device');
-      }
-      expect(root.approvals, isEmpty);
-      await t.enterText(field, _digits);
-      clipboard = '{"private":"other request"}';
-      root.fail = true;
-      await press(t, 'Approve device');
-      expect(find.text('Copy approval'), findsNothing);
-      root.fail = false;
-      await press(t, 'Retry approval');
-      expect(root.approvals, [(_request, _digits), (_request, _digits)]);
-      await press(t, 'Copy approval');
-      expect(clipboard, _approval);
-      clipboard = null;
-      await press(t, 'Copy approval');
-      expect(clipboard, _approval);
-      await press(t, 'Open chat');
-      expect(opened, same(root.chat));
-    },
-  );
-
-  testWidgets('a mismatch locks the request and code until discard succeeds', (
-    t,
-  ) async {
-    final field = find.byType(TextField);
-    await checkProperty((tc) async {
-      final id = tc.draw(integers(min: 0, max: 1000000));
-      String request(int n) =>
-          '{"private":"request $n", "proof":9007199254740993}';
-      final first = request(id);
-      final next = request(id + 1);
-      final index = tc.draw(integers(min: 0, max: 11));
-      final digit = int.parse(_digits[index], radix: 16);
-      final mask = tc.draw(integers(min: 1, max: 15));
-      final wrong = _digits.replaceRange(
-        index,
-        index + 1,
-        (digit ^ mask).toRadixString(16),
-      );
-      final root = await start(t, PairProfile.installed);
-      clipboard = first;
-      await press(t, 'Paste request');
-      clipboard = next;
-      await t.enterText(field, wrong.substring(0, index));
-      await press(t, 'Approve device');
-      expect(root.approvals, isEmpty);
-      await t.enterText(field, wrong.toUpperCase());
-      await press(t, 'Approve device');
-      expect(root.approvals, [(first, wrong)]);
-      expect(find.text('Copy approval'), findsNothing);
-
-      final failed = tc.draw(booleans());
-      root.fail = failed;
-      await press(t, 'Cancel pairing');
-      await press(t, failed ? 'Discard pairing' : 'Keep pairing');
-      expect(root.calls, ['reveal $first', if (failed) 'cancel']);
-      expect(t.widget<TextField>(field).readOnly, isTrue);
-      root.fail = false;
-      await press(t, 'Retry approval');
-      expect(root.approvals, [(first, wrong), (first, wrong)]);
-      expect(clipboardReads, 1);
-      expect(find.text('Copy approval'), findsNothing);
-
-      await press(t, 'Cancel pairing');
-      await press(t, 'Discard pairing');
-      expect(root.calls, ['reveal $first', if (failed) 'cancel', 'cancel']);
-      expect(find.text('Retry approval'), findsNothing);
-      await press(t, 'Create offer');
-      await press(t, 'Paste request');
-      expect(t.widget<TextField>(field).controller!.text, isEmpty);
-      await t.enterText(field, _digits);
-      await press(t, 'Approve device');
-      expect(root.approvals, [(first, wrong), (first, wrong), (next, _digits)]);
-      await press(t, 'Copy approval');
-      expect(clipboard, _approval);
-      expect(opened, isNull);
-    }, testCases: 16);
-  });
-
-  testWidgets(
-    'wrong code offers a fresh start only after explicit cancellation',
-    (t) async {
-      final root = await start(t, PairProfile.installed);
-      clipboard = _request;
-      await press(t, 'Paste request');
-      const wrong = '0123456abdee';
-      await t.enterText(find.byType(TextField), wrong);
-      await press(t, 'Approve device');
-      expect(root.approvals, [(_request, wrong)]);
-      expect(find.textContaining('No approval received'), findsOneWidget);
-      expect(find.text('Copy approval'), findsNothing);
-      expect(find.text('Create offer'), findsNothing);
-      expect(t.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
-      await press(t, 'Cancel pairing');
-      await press(t, 'Keep pairing');
-      expect(root.calls, ['reveal $_request']);
-      await press(t, 'Cancel pairing');
-      await press(t, 'Discard pairing');
-      expect(root.calls, ['reveal $_request', 'cancel']);
-      expect(find.text('Open chat'), findsOneWidget);
-      expect(find.text('Retry approval'), findsNothing);
-      await press(t, 'Create offer');
-      clipboard = '{"private":"new request"}';
-      await press(t, 'Paste request');
-      expect(
-        t.widget<TextField>(find.byType(TextField)).controller!.text,
-        isEmpty,
-      );
-      await press(t, 'Approve device');
-      expect(root.approvals, [(_request, wrong)]);
-    },
-  );
-
-  testWidgets('cancel pending pairing resets only after peer success', (
-    t,
-  ) async {
-    final device = await start(t, PairProfile.pending);
-    device.fail = true;
-    await press(t, 'Cancel pairing');
-    await press(t, 'Discard pairing');
-    expect(find.text('Resume request'), findsOneWidget);
-    expect(find.text('Paste offer'), findsNothing);
-    device.fail = false;
-    await press(t, 'Cancel pairing');
-    await press(t, 'Discard pairing');
-    expect(device.calls, ['cancel', 'cancel']);
-    expect(find.text('Paste offer'), findsOneWidget);
-    expect(find.text('Resume request'), findsNothing);
-    expect(find.text('Open chat'), findsNothing);
-    expect(opened, isNull);
-  });
-
-  testWidgets('a restarted device can finish with an existing approval', (
-    t,
-  ) async {
-    final device = await start(t, PairProfile.pending);
-    clipboard = _approval;
-    await press(t, 'Paste approval');
-    await press(t, 'Join network');
-    expect(device.joins, [_approval]);
-    expect(find.text('Open chat'), findsOneWidget);
-  });
-
-  testWidgets(
-    'a resumed approval cannot run twice while waiting for the peer',
-    (t) async {
-      final root = await start(t, PairProfile.installed);
-      clipboard = _request;
-      await press(t, 'Paste request');
-      await t.enterText(find.byType(TextField), _digits);
-      await t.pumpAndSettle();
-      root.wait = Completer<void>();
-      await t.tap(find.text('Approve device'));
-      await t.pump();
-      await t.tap(find.text('Retry approval'));
-      await t.tap(find.text('Cancel pairing'));
-      root.wait!.complete();
-      await t.pumpAndSettle();
-      expect(root.calls, ['reveal $_request']);
-      expect(root.approvals, [(_request, _digits)]);
-      expect(find.text('Copy approval'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'new device uses its own code and opens only after a successful join',
-    (t) async {
-      final device = await start(t, PairProfile.empty);
-      clipboard = _offer;
-      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await t.sendKeyEvent(LogicalKeyboardKey.keyV);
-      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await t.pumpAndSettle();
-      expect(
-        t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
-        isTrue,
-      );
-      t.testTextInput.enterText(_offer);
-      await t.pumpAndSettle();
-      expect(find.text(_offer), findsNothing);
-      await t.enterText(find.byType(TextField), 'not an address');
-      await press(t, 'Create request');
-      expect(device.calls, isEmpty);
-      await t.enterText(find.byType(TextField), '127.0.0.1:1234');
-      await t.testTextInput.receiveAction(TextInputAction.done);
-      await t.pumpAndSettle();
-      expect(device.calls, ['request 127.0.0.1:1234']);
-      expect(find.text(code), findsNothing);
-      expect(find.text('Paste approval'), findsNothing);
-      await press(t, 'Copy request');
-      expect(clipboard, _request);
-      clipboard = '{"private":"wrong reveal"}';
-      await press(t, 'Paste reveal');
-      expect(find.text(code), findsNothing);
-      expect(find.text('Paste approval'), findsNothing);
-      clipboard = _reveal;
-      await press(t, 'Paste reveal');
-      expect(device.calls.last, 'code $_reveal');
-      expect(find.text(code), findsOneWidget);
-      expect(clipboard, _reveal);
-      await press(t, 'Copy request again');
-      expect(clipboard, _request);
-      expect(find.text(code), findsOneWidget);
-      clipboard = '{"private":"wrong"}';
-      await press(t, 'Paste approval');
-      expect(device.joins, isEmpty);
-      device.fail = true;
-      await press(t, 'Join network');
-      expect(find.text('Open chat'), findsNothing);
-      expect(device.joins, [clipboard]);
-      await press(t, 'Back');
-      expect(find.text(code), findsOneWidget);
-      clipboard = _approval;
-      await press(t, 'Paste approval');
-      expect(device.joins, hasLength(1));
-      device.fail = false;
-      await press(t, 'Join network');
-      expect(device.joins.last, _approval);
-      expect(opened, isNull);
-      await press(t, 'Open chat');
-      expect(opened, same(device.chat));
-    },
-  );
-
-  testWidgets('a saved request survives losing the original output', (t) async {
-    final device = await start(t, PairProfile.empty);
-    clipboard = _offer;
-    await press(t, 'Paste offer');
-    await t.enterText(find.byType(TextField), '[::1]:2345');
-    device.fail = true;
-    await press(t, 'Create request');
-    await press(t, 'Resume request');
-    expect(device.calls, ['request [::1]:2345', 'pending']);
-    expect(find.text(code), findsNothing);
-    await press(t, 'Copy request');
-    expect(clipboard, _request);
-  });
-
-  testWidgets(
-    'pending keyboard flow and narrow, short windows at triple text size',
-    (t) async {
-      t.view.devicePixelRatio = 1;
-      t.view.physicalSize = const Size(320, 280);
-      t.platformDispatcher.textScaleFactorTestValue = 3;
-      addTearDown(t.view.reset);
-      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
-      final device = await start(t, PairProfile.pending);
-      Future<void> key(LogicalKeyboardKey key) async {
-        await t.sendKeyEvent(key);
-        await t.pumpAndSettle();
-      }
-
-      await key(LogicalKeyboardKey.enter);
-      expect(device.calls, ['pending']);
-      expect(find.text(code), findsNothing);
-      await key(LogicalKeyboardKey.enter);
-      expect(clipboard, _request);
-      clipboard = _reveal;
-      await key(LogicalKeyboardKey.tab);
-      await key(LogicalKeyboardKey.enter);
-      expect(find.text(code), findsOneWidget);
-      clipboard = _approval;
-      await key(LogicalKeyboardKey.enter);
-      await key(LogicalKeyboardKey.enter);
-      expect(device.joins, [_approval]);
-      await key(LogicalKeyboardKey.enter);
-      expect(opened, same(device.chat));
-    },
-  );
 }

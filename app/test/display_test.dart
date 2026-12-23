@@ -369,7 +369,7 @@ void main() {
     await tester.pump();
     expect(textIn('overview:#dev', 'Unsent draft'), findsOneWidget);
     expect(textIn('overview:#dev', 'No draft'), findsNothing);
-    expect(textIn('overview:#general', 'No draft'), findsOneWidget);
+    expect(textIn('overview:#general', 'Channel'), findsOneWidget);
     expect(textIn('overview:#general', 'Unsent draft'), findsNothing);
     final shown = [
       for (final t in tester.widgetList<Text>(

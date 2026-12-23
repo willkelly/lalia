@@ -2,15 +2,17 @@
 // synthetic local profiles, Discord logins and service keys are used.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { RecoveryAuthority } from "../recovery-authority.mjs";
-import { challengeRecovery, enrollRecovery } from "../recovery-enrollment.mjs";
+import { challengeRecovery, enrollRecovery, indexDirectory, sign } from "../recovery-enrollment.mjs";
 import { recoveryVerifier } from "../recovery-wasm.mjs";
+import { sealRemoval } from "../rekey.mjs";
 import { recoveryMigrations } from "./migrations.mjs";
 import { profiles, run } from "./recovery-profiles.mjs";
 import { recoveryStorage } from "./recovery-storage.mjs";
@@ -37,7 +39,7 @@ if (wasm) test("the Worker verifier rejects malformed and oversized requests", (
 });
 
 if (wasm) test("the Discord and device HTTP routes share the enrolled account and signed wait", async t => {
-  const { service, routed } = process.env.LALIA_RECOVERY_BUNDLE === "1"
+  const { service, routed, relay } = process.env.LALIA_RECOVERY_BUNDLE === "1"
     ? await (await import("./recovery-bundle.mjs")).recoveryBundle(t, LALIA_RECOVERY_WASM)
     : await (await import("./recovery-runtime.mjs")).recoveryRuntime(t, LALIA_RECOVERY_WASM);
   const { root, json, peer, file } = profiles(t, service);
@@ -70,6 +72,8 @@ if (wasm) test("the Discord and device HTTP routes share the enrolled account an
   run(LALIA_PEER, [join(root, "owner"), "network", "replacement-scope"], "", true,
     { ...process.env, LALIA_RECOVERY_SERVICE: network });
   const upload = { kind: "advance", ...scope, membership, proof };
+  const { local } = json("owner", ["devices"]);
+  if (relay) await relay(local, false);
   await routed(upload, "unknown", 403);
   if (process.env.LALIA_RECOVERY_BUNDLE === "1") {
     const challenge = await routed({ kind: "challenge" }, "bob_signup");
@@ -84,6 +88,7 @@ if (wasm) test("the Discord and device HTTP routes share the enrolled account an
   await routed({ ...upload, login: {} }, "advance", 400);
   await routed({ kind: "catch_up", ...scope }, "catch_up", 403);
   assert.equal(await routed(upload, "advance"), true);
+  if (relay) await relay(local, true);
   assert.deepEqual(await routed({ kind: "catch_up", ...scope }, "catch_up"),
     { pin: proof.pin, directory: proof.directory });
   const apply = { kind: "apply", ...scope, proof, operation };
@@ -130,7 +135,7 @@ if (wasm && process.env.LALIA_RECOVERY_BUNDLE === "1" && process.env.CHROMIUM) {
   test("built recovery page exchanges real peer signup, replacement and cancellation JSON", async t => {
     const { chromium } = await import("playwright-core");
     const { recoveryBundle } = await import("./recovery-bundle.mjs");
-    const { service, pageForLogin } = await recoveryBundle(t, LALIA_RECOVERY_WASM);
+    const { service, pageForLogin, routed, relay } = await recoveryBundle(t, LALIA_RECOVERY_WASM);
     const { root, json, peer, file } = profiles(t, service);
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
     t.after(() => browser.close());
@@ -150,7 +155,7 @@ if (wasm && process.env.LALIA_RECOVERY_BUNDLE === "1" && process.env.CHROMIUM) {
     json("owner", ["finish-enrollment", service, await copy(signup, "#receipt")], code);
     await signup.close();
     cpSync(join(root, "owner"), join(root, "behind"), { recursive: true });
-    peer("owner", ["rotate-root"]);
+    advanceFounder(peer, json);
     const start = await pageForLogin(browser);
     const replacement = peer("owner", ["replacement-package", "1"], peer("owner", ["recovery-code"]));
     await start.fill("#replacement-request", replacement);
@@ -176,6 +181,37 @@ if (wasm && process.env.LALIA_RECOVERY_BUNDLE === "1" && process.env.CHROMIUM) {
     assert.equal(ended.phase, "cancelled");
     assert.equal(ended.binding, pending.binding);
     peer("owner", ["check-recovery"], code);
+    const devices = await pageForLogin(browser);
+    const scope = json("owner", ["replacement-scope"]);
+    const { local } = json("owner", ["devices"]);
+    const requests = [];
+    devices.on("request", req => {
+      if (req.method() === "POST") requests.push(req.postDataJSON());
+    });
+    await devices.click("#manage-devices");
+    const row = devices.locator("#network-devices li");
+    assert.equal(await row.locator("code").textContent(), local);
+    const remove = row.getByRole("button", { name: "Remove device" });
+    devices.once("dialog", async dialog => {
+      assert.ok(dialog.message().includes(local));
+      assert.match(dialog.message(), /incomplete.*\n\nOffline.*\n\nThis is your last device/);
+      await dialog.dismiss();
+    });
+    await remove.click();
+    assert.ok(!requests.some(p => p.kind === "revoke_device"));
+    await relay(local, true);
+    devices.once("dialog", dialog => dialog.accept());
+    await remove.click();
+    await devices.locator("#status").filter({ hasText: "Device removed" }).waitFor();
+    assert.match(await devices.locator("#network-devices").textContent(), /Replace your account key.*No active devices/);
+    const [sent] = requests.filter(p => p.kind === "revoke_device");
+    assert.deepEqual(Object.keys(sent.request).sort(), ["account", "device", "network", "public", "recovery", "tip", "wraps"]);
+    assert.equal(sent.request.wraps, "");
+    assert.ok(!JSON.stringify(requests).includes(code.trim()));
+    await relay(local, false);
+    const saved = await routed({ ...scope, kind: "catch_up" }, "after_removal");
+    peer("owner", ["merge-replacement-view", file(saved)]);
+    peer("owner", ["check-recovery"], code, true);
   });
 }
 
@@ -257,6 +293,51 @@ if (wasm) test("workerd verifies enrollment and both approvals in a SQLite Durab
   peer("owner", ["check-recovery"], code, true);
 });
 
+// A genuine founder control changes the tip without changing the code.
+function advanceFounder(peer, json) {
+  const { tip } = json("owner", ["devices"]);
+  peer("owner", ["revoke-discord", tip], "58" + "66".repeat(31));
+}
+
+// Produce a signed branch independently of the coordinator under test.
+// Its saved frontier must not advance until the test delivers the proof.
+function issuer({ service, privateKey, file, peer, json }, name) {
+  const { network, account, proof, cursor: saved } = json(name, ["replacement-view"]);
+  const review = operation => certify({ service, proof, saved, operation }).certified;
+  async function issue(operation) {
+    const { message, prefix } = review({ ...operation, phase: "issue" });
+    const receipt = prefix + await sign(service, privateKey, Uint8Array.fromHex(message));
+    const checked = review({ ...operation, phase: "check", receipt });
+    proof.directory.changes.push(...checked.changes ?? [checked.change]);
+    peer(name, ["merge-replacement-view", file(proof)]);
+    return { ...checked, receipt };
+  }
+  return { network, account, proof, review, issue };
+}
+
+async function admitGuest(context, login) {
+  const { db, service, privateKey, file, peer, json } = context;
+  const { network, account, proof, review, issue } = issuer(context, "owner");
+  const challenge = await challengeRecovery(db, service, privateKey, login);
+  const body = json("guest", ["prepare-enrollment", service, file(challenge), "request",
+    "127.0.0.1:4502", file(proof.pin)]);
+  const receipt = await enrollRecovery(db, service, privateKey, login, body);
+  const code = peer("guest", ["recovery-code"]);
+  json("guest", ["finish-enrollment", service, file(receipt)], code);
+  const { tip } = json("owner", ["devices"]);
+  const role = { guild: "111", role: "222" };
+  const delegation = peer("owner", ["delegate-discord-admission", tip], JSON.stringify(role)).split(":")[2];
+  const op = { kind: "admit", ...role, delegation };
+  const { predicate } = review({ ...op, phase: "offer", request: { network, account } });
+  const offer = { admission: { network_pin: proof.pin, account, tip, predicate } };
+  const request = json("guest", ["prepare-admission", service, file(offer)]);
+  const added = await issue({ ...op, request });
+  peer("guest", ["finish-admission", service, file({
+    network_pin: proof.pin, account: added.account, confirmed_directory: proof.directory,
+  })]);
+  return code;
+}
+
 async function secureFixture(t, { guest = false } = {}) {
   const { recoveryRuntime } = await import("./recovery-runtime.mjs");
   const { root, json, peer, file } = profiles(t);
@@ -269,7 +350,7 @@ async function secureFixture(t, { guest = false } = {}) {
   writeFileSync(join(root, "test.ext"), "subjectAltName=IP:127.0.0.1,DNS:localhost\n");
   openssl("x509", "-req", "-in", "server.csr", "-CA", ca, "-CAkey", "ca.key", "-CAcreateserial",
     "-extfile", "test.ext", "-out", "server.pem", "-days", "1");
-  const { service, call, origin, watch } = await recoveryRuntime(t, LALIA_RECOVERY_WASM, {
+  const { service, call, origin, watch, db, user, privateKey } = await recoveryRuntime(t, LALIA_RECOVERY_WASM, {
     tls: { host: "127.0.0.1", httpsKey: readFileSync(join(root, "server.key"), "utf8"),
       httpsCert: readFileSync(join(root, "server.pem"), "utf8") },
   });
@@ -280,9 +361,15 @@ async function secureFixture(t, { guest = false } = {}) {
   const code = peer("owner", ["recovery-code"]);
   json("owner", ["finish-enrollment", service, file(receipt)], code);
   if (guest) {
-    const { pin } = json("owner", ["replacement-view"]).proof;
-    const request = json("guest", ["request", "127.0.0.1:4502", file(pin)], peer("guest", ["recovery-code"]));
-    peer("guest", ["join", file(json("owner", ["invite", file(request)]))]);
+    await admitGuest({ db, service, privateKey, file, peer, json }, { user, session: { id: "renew", userId: user.id } });
+    routes("guest", { [json("owner", ["devices"]).local]: "127.0.0.1:4501" });
+    routes("owner", { [json("guest", ["devices"]).local]: "127.0.0.1:4502" });
+  }
+  // Substitute loopback addresses for relay lookup, supplying no membership evidence.
+  function routes(name, routes) {
+    const path = join(root, name, "network.json");
+    const profile = JSON.parse(readFileSync(path));
+    writeFileSync(path, JSON.stringify({ ...profile, routes }));
   }
   const next = peer("owner", ["recovery-code"]);
   const begin = json("owner", ["prepare-replacement", "1"], next);
@@ -292,7 +379,7 @@ async function secureFixture(t, { guest = false } = {}) {
   const env = { ...process.env, LALIA_RECOVERY_SERVICE: service, LALIA_RECOVERY_ORIGIN: origin,
     LALIA_RECOVERY_CA: ca, NO_PROXY: "127.0.0.1" };
   const open = (pin, name = "owner") => openChat(t, join(root, name), { ...env, LALIA_RECOVERY_SERVICE: pin });
-  return { root, profile, env, service, call, watch, open, json, peer, file, begin, code, next, proof, status };
+  return { root, profile, env, service, call, watch, open, json, peer, file, begin, code, next, proof, status, routes };
 }
 
 function openChat(t, path, env) {
@@ -313,8 +400,8 @@ function openChat(t, path, env) {
   return { stdin: child.stdin, snapshot, alert: async () => (await snapshot()).network_replacement, close };
 }
 
-if (wasm) test("an unlinked member and a returning sibling learn a sign-in through the coordinator alone", async t => {
-  const { service, call, json, peer, file, begin, proof, root, env } = await secureFixture(t, { guest: true });
+if (wasm) test("a member and a returning sibling learn a sign-in through the coordinator alone", async t => {
+  const { service, call, json, peer, file, begin, proof, root, env, code, routes } = await secureFixture(t, { guest: true });
   const { network, account } = begin.request;
   const scope = { network, account };
   assert.ok(await call({ ...scope, kind: "confirm_view" }, proof));
@@ -322,15 +409,14 @@ if (wasm) test("an unlinked member and a returning sibling learn a sign-in throu
   const step = command => ["sign-in", service, file(command), location];
   const request = json("new", step({ prepare: "127.0.0.1:4503" }));
   const endpoint = Uint8Array.from(request.device.endpoint).toHex();
-  const { receipt } = await call({ kind: "sign_in", request });
-  peer("new", step({ finish: { attempt: request.attempt, receipt } }));
-  // No relay or exchanged address for "new". The owner is offline.
+  // No relay or exchanged address for "new". The owner is offline and
+  // the installer will not receive its receipt until the guest learns it.
   const alone = name => openChat(t, join(root, name), { ...env, LALIA_RELAY: "direct" });
   const guest = alone("guest");
   guest.stdin.write('{"op":"snapshot","seq":1}\n');
   const before = await guest.snapshot();
   assert.equal(before.network_members[endpoint], undefined);
-  const fresh = alone("new");
+  const { receipt } = await call({ kind: "sign_in", request });
   let view;
   do {
     view = await guest.snapshot();
@@ -339,18 +425,12 @@ if (wasm) test("an unlinked member and a returning sibling learn a sign-in throu
   } while (!view.network_members[endpoint]);
   assert.equal(view.network_member_count, 2);
   assert.equal(view.routes[endpoint], undefined);
-  await fresh.close();
   await guest.close();
+  peer("new", step({ finish: { attempt: request.attempt, receipt } }));
   const tip = json("new", ["devices"]).tip;
   assert.equal(json("guest", ["devices"]).tip, tip);
 
-  // Substitute loopback addresses for relay lookup, supplying no
-  // membership evidence. Only the two devices below can reach each other.
-  function routes(name, routes) {
-    const path = join(root, name, "network.json");
-    const profile = JSON.parse(readFileSync(path));
-    writeFileSync(path, JSON.stringify({ ...profile, routes }));
-  }
+  // Only the two devices below can reach each other.
   routes("guest", { [endpoint]: "127.0.0.1:4503" });
   routes("new", { [before.local_endpoint]: "127.0.0.1:4502" });
   routes("owner", {});
@@ -364,29 +444,258 @@ if (wasm) test("an unlinked member and a returning sibling learn a sign-in throu
   } while (!["#safe-mode", "#general"].every(text =>
     view.rows.some(row => row.author === endpoint && row.text === text)));
   assert.equal(view.routes[endpoint].status, "online");
+  assert.equal(await call({ kind: "both_heads" }), true);
   await writer.close();
 
   const owner = alone("owner");
   do {
     view = await owner.snapshot();
   } while (!view.network_sign_in);
-  const { grant, remove_at } = view.network_sign_in;
   assert.equal(view.network_sign_in.endpoint, endpoint);
-  assert.equal(remove_at, tip);
-  owner.stdin.write(JSON.stringify({ op: "remove_sign_in", seq: 1, grant, remove_at }) + "\n");
+  assert.equal(view.network_sign_in.remove_at, undefined);
+  const review = await call({ ...scope, kind: "devices" });
+  assert.equal(review.tip, tip);
+  const target = review.devices.find(row => row.endpoint === endpoint);
+  assert.equal(target.witnesses, 2);
+  const module = new WebAssembly.Module(readFileSync(join(dirname(LALIA_RECOVERY_WASM), "lalia_rekey.wasm")));
+  const packet = sealRemoval(module, review, target.device);
+  const result = await call({ kind: "revoke_device", request: packet });
+  assert.equal(result.device, target.device);
+  assert.equal(result.change.action.Revoke.heads.length, 2);
   do {
     view = await owner.snapshot();
-  } while (view.seq !== 1);
+  } while (view.network_members[endpoint]);
   assert.equal(view.error, null);
+  assert.equal(view.network_sign_in, undefined);
   do {
     view = await reader.snapshot();
   } while (view.network_members[endpoint]);
   assert.equal(view.routes[endpoint], undefined);
+  for (const chat of ["#safe-mode", "#general"]) assert.ok(view.rows.some(row => row.text === chat));
   await reader.close();
   await owner.close();
   const removed = json("owner", ["devices"]).tip;
   assert.notEqual(removed, tip);
   assert.equal(json("guest", ["devices"]).tip, removed);
+  peer("owner", ["check-recovery"], code);
+  // No peer routes. The coordinator must be able to retire an offline
+  // installation without serving it an unrestricted directory or status.
+  routes("new", {});
+  const retired = alone("new");
+  do {
+    view = await retired.snapshot();
+  } while (view.network_read_only !== "This device was removed");
+  assert.equal(view.network_members[endpoint], undefined);
+  await retired.close();
+  const reopened = openChat(t, join(root, "new"), { ...process.env, LALIA_RELAY: "direct" });
+  reopened.stdin.write('{"op":"snapshot","seq":1}\n');
+  assert.equal((await reopened.snapshot()).network_read_only, "This device was removed");
+  await reopened.close();
+});
+
+// Test each new authority independently: a cut following a service addition
+// would let a reader fail on the addition without ever seeing the cut.
+const previous = process.env.LALIA_PRE_SERVICE_PEER;
+function checkDowngrade(profile, merge, publish) {
+  const old = (args, fail = false) => run(previous, [profile, "network", ...args], "", fail);
+  const contents = () => readdirSync(profile, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort()
+    .map(path => [path, createHash("sha256").update(readFileSync(path)).digest("hex")]);
+  const initial = JSON.parse(old(["devices"])).tip;
+  const before = contents();
+  old(merge, true);
+  assert.deepEqual(contents(), before);
+  assert.equal(JSON.parse(old(["devices"])).tip, initial);
+  publish();
+  const published = contents();
+  old(["devices"], true);
+  run(previous, [profile], '{"op":"snapshot","seq":1}\n', true);
+  assert.deepEqual(contents(), published);
+}
+
+if (wasm && previous) for (const control of ["service-add", "service-revoke"]) {
+  test(`the pre-service reader refuses ${control} before and after publication`, async t => {
+    const { profile, service, call, json, peer, file, begin, proof, code } = await secureFixture(t);
+    const { network, account } = begin.request;
+    const scope = { network, account };
+    const initial = json("owner", ["devices"]).tip;
+    assert.equal(initial, JSON.parse(run(previous, [profile, "network", "devices"])).tip);
+    assert.ok(await call({ ...scope, kind: "confirm_view" }, proof));
+    if (control === "service-add") {
+      const location = file({ network_pin: proof.pin, account, confirmed_directory: proof.directory });
+      const request = json("new", ["sign-in", service, file({ prepare: "127.0.0.1:4502" }), location]);
+      assert.ok((await call({ kind: "sign_in", request })).receipt);
+    } else {
+      const review = await call({ ...scope, kind: "devices" });
+      const module = new WebAssembly.Module(readFileSync(join(dirname(LALIA_RECOVERY_WASM), "lalia_rekey.wasm")));
+      const request = sealRemoval(module, review, review.devices[0].device);
+      assert.ok((await call({ kind: "revoke_device", request })).change);
+    }
+    const view = await call({ ...scope, kind: "catch_up" });
+    const merge = ["merge-replacement-view", file(view)];
+    checkDowngrade(profile, merge, () => peer("owner", merge));
+    assert.deepEqual(JSON.parse(readFileSync(join(profile, "network.json"))).directory, view.directory);
+    if (control === "service-add") {
+      peer("owner", ["check-recovery"], code);
+    } else {
+      const client = openChat(t, profile, { ...process.env, LALIA_RELAY: "direct" });
+      client.stdin.write('{"op":"snapshot","seq":1}\n');
+      assert.equal((await client.snapshot()).network_read_only, "This device was removed");
+      await client.close();
+    }
+  });
+}
+
+// The local HTTPS server needs the event loop while the peer commits.
+async function changeKey(profile, env, args, codes = "") {
+  const child = spawn(LALIA_PEER, [profile, "network", ...args], { env });
+  const closed = once(child, "close");
+  let out = "", err = "";
+  child.stdout.on("data", data => { out += data; });
+  child.stderr.on("data", data => { err += data; });
+  child.stdin.end(codes);
+  const [exit, signal] = await closed;
+  assert.equal(signal, null);
+  assert.equal(out, "");
+  for (const code of codes.split("\n").filter(Boolean)) assert.ok(!err.includes(code));
+  return exit === 0;
+}
+
+if (wasm) test("after the last device leaves, sign in, unlock and replace the key without pairing", async t => {
+  const { service, call, json, peer, file, begin, proof, root, code, env } = await secureFixture(t);
+  const { network, account } = begin.request;
+  const scope = { network, account };
+  assert.ok(await call({ ...scope, kind: "confirm_view" }, proof));
+  const review = await call({ ...scope, kind: "devices" });
+  const module = new WebAssembly.Module(readFileSync(join(dirname(LALIA_RECOVERY_WASM), "lalia_rekey.wasm")));
+  const packet = sealRemoval(module, review, review.devices[0].device);
+  assert.equal(packet.wraps, "");
+  assert.ok(await call({ kind: "revoke_device", request: packet }));
+  const { pin, directory } = await call({ ...scope, kind: "catch_up" });
+  const location = file({ network_pin: pin, account, confirmed_directory: directory });
+  const step = command => ["sign-in", service, file(command), location];
+  const request = json("fresh", step({ prepare: "127.0.0.1:4502" }));
+  const { receipt } = await call({ kind: "sign_in", request });
+  peer("fresh", step({ finish: { attempt: request.attempt, receipt } }));
+  const profile = join(root, "fresh");
+  const checkWarning = async (expected = true) => {
+    const client = openChat(t, profile, { ...process.env, LALIA_RELAY: "direct" });
+    client.stdin.write('{"op":"snapshot","seq":1}\n');
+    const snapshot = await client.snapshot();
+    assert.equal(snapshot.network_replace_account_key === true, expected);
+    assert.ok(!snapshot.network_read_only);
+    await client.close();
+  };
+  await checkWarning();
+  peer("fresh", ["unlock-history"], peer("fresh", ["recovery-code"]), true);
+  assert.ok(!existsSync(join(profile, "network.history-key")));
+  peer("fresh", ["unlock-history"], code);
+  assert.ok(readFileSync(join(profile, "network.history-key")).equals(readFileSync(join(root, "owner", "network.history-key"))));
+  assert.equal(readFileSync(join(profile, "network.history-keys", packet.public)).length, 32);
+  await checkWarning();
+
+  const devices = () => json("fresh", ["devices"]);
+  const before = devices();
+  assert.equal(before.replace_account_key, true);
+  assert.equal(before.can_revoke, false);
+  const replace = ["replace-account-key", before.tip];
+  const fresh = peer("fresh", ["recovery-code"]);
+  const codes = `${code}\n${fresh}`;
+  peer("fresh", ["replace-account-key", "00".repeat(32)], codes, true);
+  peer("fresh", replace, `${fresh}\n${code}`, true);
+  peer("fresh", replace, `${code}\n${code}`, true);
+  peer("fresh", ["finish-account-key", before.tip], "", true);
+  assert.deepEqual(devices(), before);
+  const staged = join(profile, "network.root.pending");
+  assert.ok(!existsSync(staged));
+
+  // Losing confirmation must leave the old local authority intact. Retry
+  // the same signed reset without preparing another root or asking for codes.
+  await call({ kind: "lose_next_advance_reply" });
+  assert.equal(await changeKey(profile, env, replace, codes), false);
+  assert.equal(devices().tip, before.tip);
+  assert.equal(devices().finish_account_key, true);
+  assert.equal((await call({ ...scope, kind: "devices" })).replace_account_key, false);
+  const retry = ["finish-account-key", before.tip];
+  const saved = readFileSync(staged);
+  assert.equal(await changeKey(profile, env, replace, codes), false);
+  assert.ok(readFileSync(staged).equals(saved));
+  // Interrupt again after publishing the reset but before installing the seed.
+  const key = join(profile, "network.root");
+  mkdirSync(key);
+  assert.equal(await changeKey(profile, env, retry), false);
+  rmdirSync(key);
+  assert.ok(existsSync(staged));
+  const committed = devices();
+  assert.notEqual(committed.tip, before.tip);
+  assert.equal(committed.finish_account_key, true);
+  assert.equal(committed.replace_account_key, false);
+  assert.deepEqual(committed.devices, before.devices);
+  peer("fresh", replace, codes, true);
+  peer("fresh", ["finish-account-key", before.tip], "", true);
+  peer("fresh", ["finish-account-key", committed.tip]);
+  assert.ok(!existsSync(staged));
+  assert.equal(devices().finish_account_key, false);
+  assert.equal(devices().tip, committed.tip);
+  assert.equal(devices().can_revoke, false);
+  peer("fresh", ["pair-offer"], "", true);
+  peer("fresh", ["check-recovery"], code, true);
+  peer("fresh", ["check-recovery"], fresh);
+  await checkWarning(false);
+  const updated = json("fresh", ["replacement-view"]).proof;
+  assert.equal(updated.directory.changes.length, directory.changes.length + 2); // sign-in + reset
+  assert.deepEqual((await call({ ...scope, kind: "catch_up" })).directory, updated.directory);
+  const confirmed = await call({ ...scope, kind: "devices" });
+  assert.equal(confirmed.replace_account_key, false);
+  assert.deepEqual(confirmed.devices.map(d => d.device), before.devices.map(d => d.device));
+});
+
+if (wasm) test("replacing a removed signup key keeps both signed-in siblings and no other device", async t => {
+  const { service, call, json, peer, file, begin, proof, code, next, env, root } = await secureFixture(t);
+  const { network, account } = begin.request;
+  const scope = { network, account };
+  assert.ok(await call({ ...scope, kind: "confirm_view" }, proof));
+  const signup = (await call({ ...scope, kind: "devices" })).devices[0].device;
+  const siblings = ["first", "second"];
+  for (const [i, name] of siblings.entries()) {
+    const { pin, directory } = await call({ ...scope, kind: "catch_up" });
+    const location = file({ network_pin: pin, account, confirmed_directory: directory });
+    const step = command => ["sign-in", service, file(command), location];
+    const request = json(name, step({ prepare: `127.0.0.1:${4502 + i}` }));
+    const { receipt } = await call({ kind: i ? "sign_in2" : "sign_in", request });
+    peer(name, step({ finish: { attempt: request.attempt, receipt } }));
+  }
+  const review = await call({ ...scope, kind: "devices" });
+  const module = new WebAssembly.Module(readFileSync(join(dirname(LALIA_RECOVERY_WASM), "lalia_rekey.wasm")));
+  const request = sealRemoval(module, review, signup);
+  assert.ok(await call({ kind: "revoke_device", request }));
+  const { pin, directory } = await call({ ...scope, kind: "catch_up" });
+  for (const name of siblings) peer(name, ["merge-replacement-view", file({ pin, directory })]);
+  const before = json("first", ["devices"]);
+  assert.equal(before.devices.length, 2);
+  const offer = file(json("second", ["recovery-offer", before.local]));
+  const checked = json("empty", ["recovery-review", offer]);
+  assert.equal(checked.sign_in_required, true);
+  peer("empty", ["recover", "127.0.0.1:4504", offer, checked.tip, checked.helper.endpoint], `${code}\n${next}`, true);
+  const codes = [next, peer("second", ["recovery-code"])];
+  const results = await Promise.all(siblings.map((name, i) => changeKey(join(root, name), env,
+    ["replace-account-key", before.tip], `${code}\n${codes[i]}`)));
+  assert.equal(results.filter(Boolean).length, 1);
+  const winner = results.indexOf(true);
+  const other = siblings[1 - winner];
+  const updated = json(siblings[winner], ["replacement-view"]).proof;
+  assert.deepEqual((await call({ ...scope, kind: "catch_up" })).directory, updated.directory);
+  assert.equal(json(other, ["devices"]).tip, before.tip);
+  assert.equal(await changeKey(join(root, other), env, ["finish-account-key", before.tip]), false);
+  peer(other, ["merge-replacement-view", file(updated)]);
+  assert.equal(json(other, ["devices"]).finish_account_key, false);
+  for (const name of siblings) {
+    peer(name, ["check-recovery"], codes[winner]);
+    peer(name, ["check-recovery"], codes[1 - winner], true);
+  }
+  const confirmed = await call({ ...scope, kind: "devices" });
+  assert.equal(confirmed.replace_account_key, false);
+  assert.deepEqual(confirmed.devices.map(d => d.device).sort(), before.devices.map(d => d.device).sort());
 });
 
 if (wasm) test("live chat receives and saves a replacement change over local HTTPS", async t => {
@@ -506,12 +815,12 @@ async function fixture(t) {
     VALUES (?, 'Owner','owner@example.org',0,1,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).run(user.id, user.discordId);
   db.prepare(`INSERT INTO account(id,accountId,providerId,userId,createdAt,updatedAt)
     VALUES ('discord',?,'discord',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).run(user.discordId, user.id);
-  function login() {
+  function login(owner = user) {
     const id = crypto.randomUUID();
     db.prepare(`INSERT INTO session(id,userId,token,discordSignIn,createdAt,updatedAt,expiresAt)
       VALUES (?,?,?,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,datetime('now','+1 day'))`)
-      .run(id, user.id, crypto.randomUUID());
-    return { user, session: { id, userId: user.id } };
+      .run(id, owner.id, crypto.randomUUID());
+    return { user: owner, session: { id, userId: owner.id } };
   }
   const { privateKey, publicKey } = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
   const service = new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)).toHex();
@@ -525,15 +834,27 @@ async function fixture(t) {
   const code = peer("owner", ["recovery-code"]);
   json("owner", ["finish-enrollment", service, file(receipt)], code);
   peer("owner", ["check-recovery"], code);
-  const pairing = json("owner", ["pair-offer"]);
-  const endpoint = pairing.contact.endpoint;
-  function pair() {
-    const request = json("laptop", ["pair-request", "127.0.0.1:4502", file(pairing)]);
-    const reveal = json("owner", ["pair-reveal", file(request)]);
-    const comparison = peer("laptop", ["pair-code", file(reveal)]);
-    const approval = json("owner", ["pair-approve", file(request)], comparison);
-    peer("laptop", ["pair-join", file(approval)]);
-    return request.contact.endpoint;
+  const endpoint = json("owner", ["devices"]).local;
+  const branch = name => issuer({ service, privateKey, file, peer, json }, name);
+  async function addLaptop(name = "laptop", unlock = code, source = "owner") {
+    const { account, proof, issue } = branch(source);
+    const location = file({ network_pin: proof.pin, account, confirmed_directory: proof.directory });
+    const step = command => ["sign-in", service, file(command), location];
+    const request = json(name, step({ prepare: "127.0.0.1:4502" }));
+    const issued = Date.now();
+    const { receipt } = await issue({ kind: "sign_in", request, issued, expires: issued + 600000 });
+    peer(name, step({ finish: { attempt: request.attempt, receipt } }));
+    peer(name, ["unlock-history"], unlock);
+    return Uint8Array.from(request.device.endpoint).toHex();
+  }
+  async function retire(target, name = "owner") {
+    const { network, account, review, issue } = branch(name);
+    const view = review({ kind: "devices", request: { network, account } });
+    const { device } = view.devices.find(d => d.endpoint === target);
+    const request = wasm
+      ? sealRemoval(new WebAssembly.Module(readFileSync(join(dirname(LALIA_RECOVERY_WASM), "lalia_rekey.wasm"))), view, device)
+      : JSON.parse(run(LALIA_RECOVERY_AUTHORITY, ["--seal-removal"], JSON.stringify({ view, device })));
+    await issue({ kind: "revoke_device", request, heads: [] });
   }
   function prepare(name, attempt) {
     const next = peer(name, ["recovery-code"]);
@@ -573,19 +894,185 @@ async function fixture(t) {
   const confirm = ({ network, account, proof, membership }) =>
     connected.advanceStep({ network, account }, proof, { login: login(), membership });
   const read = (body, at = now) => open().signedStatus(body, at);
-  return { root, code, endpoint, pair, file, prepare, peer, json, offer, apply, advance, service, catchUp,
-    challenge, read, watch, uploadChallenge, upload, confirm, checks: () => checks };
+  return { root, code, endpoint, addLaptop, retire, file, prepare, peer, json, offer, apply, advance, service, catchUp,
+    challenge, read, watch, uploadChallenge, upload, confirm, checks: () => checks,
+    db, login, open, privateKey };
 }
 
+async function delegatedGuest(t) {
+  const { db, root, service, privateKey, login, open, file, json, peer, confirm } = await fixture(t);
+  const founder = json("owner", ["replacement-view"]);
+  assert.equal(await confirm(founder), true);
+  const { tip } = json("owner", ["devices"]);
+  const predicate = JSON.stringify({ guild: "111", role: "222" });
+  const delegate = "delegate-discord-admission";
+  peer("owner", [delegate, "00".repeat(32)], predicate, true);
+  const env = {
+    DISCORD_ADMISSION: peer("owner", [delegate, tip], predicate),
+    DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222",
+  };
+  const user = { id: "guest", discordId: "123456789012345679" };
+  db.prepare(`INSERT INTO user(id,name,email,emailVerified,recoveryBlocked,discordId,createdAt,updatedAt)
+    VALUES ('guest','Guest','guest@example.org',0,1,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).run(user.discordId);
+  db.prepare(`INSERT INTO account(id,accountId,providerId,userId,createdAt,updatedAt)
+    VALUES ('guest-discord',?,'discord','guest',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`).run(user.discordId);
+  const first = login(user);
+  const challenge = await challengeRecovery(db, service, privateKey, first);
+  const enrollment = json("guest", ["prepare-enrollment", service, file(challenge), "request",
+    "127.0.0.1:4537", file(founder.proof.pin), "--name", "Guest"]);
+  const receipt = await enrollRecovery(db, service, privateKey, first, enrollment);
+  const code = peer("guest", ["recovery-code"]);
+  json("guest", ["finish-enrollment", service, file(receipt)], code);
+  return { db, root, service, privateKey, login, open, file, json, peer, founder, tip, predicate,
+    delegate, env, user, code, receipt };
+}
+
+test("a linked peer installs only its exact delegated membership and keeps its recovery keys", async t => {
+  const { db, root, service, login, open, file, json, peer, founder, tip, predicate,
+    delegate, env, user, code } = await delegatedGuest(t);
+  const fresh = login(user);
+  db.prepare("UPDATE session SET discordRole = ? WHERE id = ?").run(`${user.discordId}:111:222`, fresh.session.id);
+  const offer = await open().discordAdmission(null, fresh, env, true);
+  assert.equal(offer.admission.tip, tip);
+  const prepare = ["prepare-admission", service, file(offer)];
+  const pending = ["pending-admission", service];
+  assert.equal(json("guest", pending), null);
+  const wrong = structuredClone(offer);
+  wrong.admission.network_pin.genesis[0] ^= 1;
+  peer("guest", ["prepare-admission", service, file(wrong)], "", true);
+  const packet = json("guest", prepare);
+  assert.ok(!JSON.stringify(packet).includes("127.0.0.1"));
+  assert.deepEqual(json("guest", prepare), packet);
+  assert.deepEqual(json("guest", pending), packet);
+  assert.equal(await open().discordAdmission(packet, fresh, env, true), null);
+  peer("owner", ["rotate-root"], "", true);
+  assert.ok(!existsSync(join(root, "owner", "network.root.pending")));
+  assert.equal(json("owner", ["devices"]).tip, tip);
+  advanceFounder(peer, json);
+  const next = json("owner", ["replacement-view"]);
+  assert.equal(await open().advance(next, next.proof), true);
+  const invalid = { ...env, DISCORD_ADMISSION: env.DISCORD_ADMISSION.slice(0, -2) };
+  assert.equal(await open().discordAdmission(packet, fresh, invalid, true), null);
+  const current = json("owner", ["devices"]).tip;
+  env.DISCORD_ADMISSION = peer("owner", [delegate, current], predicate);
+  assert.equal(await open().discordAdmission(packet, fresh, env, false), null);
+  const refreshed = await open().discordAdmission(packet, fresh, env, true);
+  assert.equal(refreshed.admission.tip, current);
+  const replacement = json("guest", ["prepare-admission", service, file(refreshed)]);
+  assert.notDeepEqual(replacement.guest.attempt, packet.guest.attempt);
+  assert.deepEqual(json("guest", pending), replacement);
+  const { account, proof } = await open().discordAdmission(replacement, fresh, env, false);
+  const location = { account, network_pin: proof.pin, confirmed_directory: proof.directory };
+  const finish = (reply, fail = false) => peer("guest", ["finish-admission", service, file(reply)], "", fail);
+  finish({ ...location, account: founder.account }, true);
+  finish({ ...location, confirmed_directory: founder.proof.directory }, true);
+  const bad = structuredClone(location);
+  bad.confirmed_directory.changes.at(-1).wire[0] ^= 1;
+  finish(bad, true);
+  const path = join(root, "guest", "network.request");
+  const saved = JSON.parse(readFileSync(path));
+  saved.packet.tip = "00".repeat(32);
+  const original = readFileSync(path);
+  writeFileSync(path, JSON.stringify(saved));
+  peer("guest", pending, "", true);
+  finish(location, true);
+  writeFileSync(path, original);
+  assert.ok(!existsSync(join(root, "guest", "network.json")));
+  finish(location);
+  finish(location, true);
+  peer("guest", pending, "", true);
+  peer("guest", ["check-recovery"], code);
+  const view = json("guest", ["replacement-view"]);
+  assert.equal(view.account, account);
+  // The worker appends to the saved proof. Roster replay orders the
+  // identical signed controls by ID, independent of delivery order.
+  const changes = proof.directory.changes.toSorted((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+  assert.deepEqual(view.proof.directory, { ...proof.directory, changes });
+  assert.equal(Object.keys(json("guest", ["friends"]).network_members).length, 2);
+});
+
+test("a founder can invite a removed owner back only under a fresh linked revision", async t => {
+  const { db, root, service, privateKey, login, open, file, json, peer, founder, tip, env, user, code, receipt } =
+    await delegatedGuest(t);
+  const invite = ["invite-link", service];
+  const revision = ["admission-revision", service];
+  const before = json("owner", invite);
+  assert.deepEqual(before, { tip, removed: [] });
+  const guest = peer("guest", revision);
+  peer("guest", ["admission-revision", receipt.root], "", true);
+  async function joinByLink(name, review, ...targets) {
+    const digest = createHash("sha256").update(name).digest("hex");
+    const packet = json("owner", [...invite, review.tip, digest, ...targets]);
+    const grant = await open().registerInvitation(packet, login(), env);
+    assert.equal(grant.digest, digest);
+    const who = login(user);
+    const offer = await open().discordAdmission(null, who, env, true, digest);
+    const request = json(name, ["prepare-admission", service, file(offer)]);
+    const { account, proof } = await open().discordAdmission(request, who, env, false, digest);
+    peer(name, ["finish-admission", service, file({
+      network_pin: proof.pin, confirmed_directory: proof.directory, account,
+    })]);
+    const merge = ["merge-replacement-view", file(proof)];
+    const publish = () => peer("owner", merge);
+    if (previous && name === "guest") checkDowngrade(join(root, "owner"), merge, publish);
+    else publish();
+    return account;
+  }
+  assert.equal(await joinByLink("guest", before), guest);
+  await indexDirectory(db, { network: founder.network, account: guest, enrollment: receipt });
+  const register = () => open().registration(founder, login(user), env);
+  assert.equal(await register(), null);
+  peer("owner", ["remove", "revision:" + guest]);
+  const after = json("owner", invite);
+  assert.deepEqual(after.removed.map(m => m.revision), [guest]);
+  peer("owner", [...invite, tip, "11".repeat(32)], "", true);
+  peer("owner", [...invite, after.tip, "11".repeat(32), guest, guest], "", true);
+  const cut = json("owner", ["replacement-view"]);
+  assert.ok(await open().advance(cut, cut.proof));
+  const { admission } = await register();
+  assert.deepEqual(admission, { network_pin: founder.proof.pin });
+  const first = login(user);
+  const challenge = await challengeRecovery(db, service, privateKey, first);
+  const request = json("return", ["prepare-enrollment", service, file(challenge), "request",
+    "127.0.0.1:4540", file(admission.network_pin)]);
+  const fresh = await enrollRecovery(db, service, privateKey, first, request);
+  assert.notEqual(fresh.link, receipt.link);
+  const next = peer("return", ["recovery-code"]);
+  json("return", ["finish-enrollment", service, file(fresh)], next);
+  const returning = peer("return", revision);
+  assert.notEqual(returning, guest);
+  assert.equal(await joinByLink("return", after, guest, returning), returning);
+  assert.deepEqual(json("owner", invite).removed, []);
+  peer("return", ["check-recovery"], code, true);
+  peer("return", ["check-recovery"], next);
+  const directory = json("return", ["replacement-view"]).proof.directory;
+  assert.equal(directory.changes.length, 3);
+  assert.ok(directory.changes.some(c => c.action.Remove));
+  assert.equal(Object.keys(json("return", ["friends"]).network_members).length, 2);
+});
+
+test("an enrolled root cannot add or revoke a writer through the offline commands", async t => {
+  const { root, addLaptop, json, peer } = await fixture(t);
+  const target = await addLaptop();
+  const review = json("owner", ["devices"]);
+  assert.equal(review.can_revoke, false);
+  assert.equal(review.devices.length, 2);
+  assert.ok(review.devices.every(device => !device.revocable));
+  peer("owner", ["pair-offer"], "", true);
+  assert.ok(!existsSync(join(root, "owner", "network.pair-offer")));
+  for (const suffix of [[], [review.tip]]) peer("owner", ["revoke-device", target, ...suffix], "", true);
+  assert.deepEqual(json("owner", ["devices"]), review);
+});
+
 test("a retired device's old prefix can only start an empty watch before linked confirmation", async t => {
-  const { pair, json, file, peer, upload, uploadChallenge, confirm, read, watch, challenge,
+  const { addLaptop, retire, json, file, peer, upload, uploadChallenge, confirm, read, watch, challenge,
     prepare, catchUp, apply } = await fixture(t);
-  const endpoint = pair();
+  const endpoint = await addLaptop();
   const old = json("laptop", ["replacement-view"]);
   const { begin, status } = prepare("laptop", 1);
   const authorize = async () => json("laptop", ["replacement-upload", file(await uploadChallenge())]);
   const query = async () => json("laptop", ["replacement-status", file(await challenge())]);
-  peer("owner", ["revoke-device", endpoint]);
+  await retire(endpoint);
   const current = json("owner", ["replacement-view"]);
   assert.equal(await upload(old, current.proof, await authorize()), false);
   assert.equal(await upload(old, old.proof, await authorize()), true);
@@ -613,7 +1100,7 @@ test("a retired device's old prefix can only start an empty watch before linked 
 });
 
 test("upload reservations require a separate one-use signature over the exact target tip", async t => {
-  const { code, json, peer, offer, file, pair, challenge, read, upload, uploadChallenge, advance, confirm, checks } = await fixture(t);
+  const { code, json, peer, offer, file, addLaptop, challenge, read, upload, uploadChallenge, advance, confirm, checks } = await fixture(t);
   const view = json("owner", ["replacement-view"]);
   const ticket = file(await uploadChallenge());
   peer("owner", ["replacement-status", ticket], "", true);
@@ -639,7 +1126,7 @@ test("upload reservations require a separate one-use signature over the exact ta
   assert.equal(await upload(view, view.proof, freshCode, now + 300000), false);
   assert.equal(await upload(view, view.proof, freshCode), true);
   assert.equal(await upload(view, view.proof, freshCode), false);
-  const laptop = pair();
+  const laptop = await addLaptop();
   const paired = json("owner", ["replacement-view"]);
   async function authorize(name) {
     return json(name, ["replacement-upload", file(await uploadChallenge())]);
@@ -664,9 +1151,9 @@ test("upload reservations require a separate one-use signature over the exact ta
 });
 
 test("a code holder with an older offer can discover and cancel an unseen device's attempt", async t => {
-  const { root, code, pair, prepare, offer, file, json, peer, apply, challenge, read, watch } = await fixture(t);
+  const { root, code, addLaptop, prepare, offer, file, json, peer, apply, challenge, read, watch } = await fixture(t);
   const stale = offer();
-  pair();
+  await addLaptop();
   const { begin, proof, next } = prepare("laptop", 1);
   assert.equal((await apply(begin, proof())).row.phase, "pending");
   const ticket = await challenge();
@@ -693,7 +1180,7 @@ test("a code holder with an older offer can discover and cancel an unseen device
 });
 
 test("a signed alert survives chat restart and a device can stop an unfamiliar initiator", async t => {
-  const { root, code, pair, prepare, file, peer, json, apply } = await fixture(t);
+  const { root, code, addLaptop, prepare, file, peer, json, apply } = await fixture(t);
   const backup = join(root, "backup");
   cpSync(join(root, "owner"), backup, { recursive: true });
   async function chat() {
@@ -710,7 +1197,7 @@ test("a signed alert survives chat restart and a device can stop an unfamiliar i
   const reject = status => peer("backup", ["record-replacement-notice", file(status)], "", true);
   const saved = () => json("backup", ["replacement-alert"]);
   assert.equal(saved(), null);
-  pair();
+  await addLaptop();
   const first = prepare("laptop", 1);
   assert.ok(await apply(first.begin, first.proof()));
   const pending = await first.status();
@@ -757,8 +1244,8 @@ test("a signed alert survives chat restart and a device can stop an unfamiliar i
   assert.equal(readFileSync(path, "utf8"), "damaged");
 });
 
-test("real signup and both wait periods; old code and a different paired device can cancel", async t => {
-  const { root, code, pair, file, prepare, peer, json, offer, apply, service } = await fixture(t);
+test("real signup and both wait periods; old code and a different signed-in device can cancel", async t => {
+  const { root, code, addLaptop, file, prepare, peer, json, offer, apply, service } = await fixture(t);
   const first = prepare("owner", 1);
   const stale = first.proof();
   const review = (name, status, invalid = false) => {
@@ -773,7 +1260,7 @@ test("real signup and both wait periods; old code and a different paired device 
   assert.deepEqual(review("owner", started), {
     ...started.latest.row, known_initiator: true, this_device: true,
   });
-  pair();
+  await addLaptop();
   const plan = [join(root, "laptop"), "network", "replacement-plan"];
   run(LALIA_PEER, plan, "", true, { ...process.env, LALIA_RECOVERY_SERVICE: first.begin.request.signer });
   assert.deepEqual(JSON.parse(run(LALIA_PEER, plan, "", false, { ...process.env, LALIA_RECOVERY_SERVICE: service })),
@@ -784,7 +1271,7 @@ test("real signup and both wait periods; old code and a different paired device 
   const tampered = structuredClone(started);
   tampered.latest.row.eligible--;
   review("laptop", tampered, true);
-  // Pairing changes the current directory without changing the signed request.
+  // Sign-in changes the current directory without changing the signed request.
   const approve = ["approve-replacement", "1", pending];
   peer("owner", approve, code, true);
   const finalize = json("owner", approve, first.next);
@@ -850,34 +1337,31 @@ test("real signup and both wait periods; old code and a different paired device 
 });
 
 test("another member withholding a directory update cannot block old-code cancellation", async t => {
-  const { code, prepare, file, peer, json, apply, advance, offer } = await fixture(t);
-  const { pin } = json("owner", ["replacement-view"]).proof;
-  function invite(from, to, address) {
-    const request = json(to, ["request", address, file(pin)], peer(to, ["recovery-code"]));
-    return json(from, ["invite", file(request)]);
-  }
-  peer("guest", ["join", file(invite("owner", "guest", "127.0.0.1:4502"))]);
+  const context = await fixture(t);
+  const { code, prepare, file, peer, json, apply, advance, offer, login } = context;
+  const guestCode = await admitGuest(context, login());
   const { begin, next, proof, evidence } = prepare("owner", 1);
   const stale = proof();
   await apply(begin, stale);
   const pending = file(await evidence());
   const approve = json("owner", ["approve-replacement", "1", pending], next);
-  const { directory } = invite("guest", "visitor", "127.0.0.1:4503");
-  assert.equal(await advance(begin.request, { pin, directory }), true);
+  await context.addLaptop("guest-laptop", guestCode, "guest");
+  const updated = json("guest", ["replacement-view"]).proof;
+  assert.equal(await advance(begin.request, updated), true);
   assert.deepEqual(proof(), stale);
   const cancel = json("unused", ["cancel-replacement-code", pending, ...offer()], code);
   assert.equal((await apply(cancel, stale, now, null)).row.phase, "cancelled");
-  assert.equal(await apply(approve, { ...stale, directory }, now + 7 * day), null);
+  assert.equal(await apply(approve, { ...stale, ...updated }, now + 7 * day), null);
 });
 
 test("a withheld signed branch can be retrieved and merged without trusting the courier", async t => {
-  const { pair, prepare, file, peer, json, apply, advance, catchUp } = await fixture(t);
-  pair();
+  const { addLaptop, prepare, file, peer, json, apply, advance, catchUp } = await fixture(t);
+  await addLaptop();
   const { begin, next, proof, evidence } = prepare("laptop", 1);
   const before = proof();
   await apply(begin, before);
   const approve = json("laptop", ["approve-replacement", "1", file(await evidence())], next);
-  peer("owner", ["rotate-root"]);
+  advanceFounder(peer, json);
   const newer = proof("owner");
   assert.equal(await advance(begin.request, newer), true);
   assert.equal(await apply(approve, before, now + 14 * day), null);
@@ -886,11 +1370,11 @@ test("a withheld signed branch can be retrieved and merged without trusting the 
   assert.deepEqual(reply, newer);
   for (const field of ["pin", "genesis", "payload", "signature"]) {
     const bad = structuredClone(reply);
-    const change = bad.directory.changes.find(c => c.action.Account?.feature === "root");
+    const change = bad.directory.changes.find(c => c.action.Control?.feature === "bridgeKey");
     assert.ok(change);
     if (field === "pin") bad.pin.genesis[0] ^= 1;
     if (field === "genesis") bad.directory.genesis[0] ^= 1;
-    if (field === "payload") change.action.Account.payload[0] ^= 1;
+    if (field === "payload") change.action.Control.payload[0] ^= 1;
     if (field === "signature") change.wire[change.wire.length - 1] ^= 1;
     peer("laptop", ["merge-replacement-view", file(bad)], "", true);
     assert.deepEqual(proof(), before);
@@ -900,8 +1384,8 @@ test("a withheld signed branch can be retrieved and merged without trusting the 
 });
 
 test("a newly authenticated revocation fences finalization and stale roster retries", async t => {
-  const { pair, prepare, file, peer, json, apply, advance, read, challenge, watch } = await fixture(t);
-  const endpoint = pair();
+  const { addLaptop, retire, prepare, file, peer, json, apply, advance, read, challenge, watch } = await fixture(t);
+  const endpoint = await addLaptop();
   const { begin, proof, next, evidence } = prepare("laptop", 1);
   const before = proof();
   const cursor = file(json("laptop", ["replacement-view"]).cursor);
@@ -920,7 +1404,7 @@ test("a newly authenticated revocation fences finalization and stale roster retr
   await disconnected.cancel();
   const stream = await subscriber();
   const delivery = new Response(stream).text();
-  peer("owner", ["revoke-device", endpoint]);
+  await retire(endpoint);
   assert.equal(await advance(begin.request, bad), false);
   const delta = json("owner", ["replacement-delta", cursor]);
   assert.equal(delta.proof.base, begin.request.tip);
@@ -955,12 +1439,12 @@ test("a newly authenticated revocation fences finalization and stale roster retr
 });
 
 test("a root-device replacement supports later rekeys and an independent offline recovery", async t => {
-  const { root, code, pair, prepare, file, peer, json, apply, offer, endpoint: helper,
+  const { root, code, addLaptop, retire, prepare, file, peer, json, apply, offer, endpoint: helper,
     challenge, read, advance } = await fixture(t);
   const first = prepare("owner", 1);
   assert.equal((await apply(first.begin, first.proof())).row.phase, "pending");
   const cursor = file(json("owner", ["replacement-view"]).cursor);
-  const endpoint = pair();
+  const endpoint = await addLaptop();
   const prior = offer();
   async function readOld(at) {
     const ticket = file(await challenge(at));
@@ -984,24 +1468,31 @@ test("a root-device replacement supports later rekeys and an independent offline
   assert.equal((await first.status()).latest.row.phase, "finalized");
   assert.ok(originalRoot.equals(readFileSync(join(root, "owner", "network.root"))));
   peer("owner", ["check-recovery"], code, true);
-  peer("owner", ["revoke-device", endpoint]);
-  peer("owner", ["check-recovery"], first.next);
+  // The parallel sign-in was not in the replacement's signed past.
+  // Sign in under the new authority before testing a subsequent cut.
+  assert.ok(!json("owner", ["devices"]).devices.some(d => d.endpoint === endpoint));
   const fresh = peer("new", ["recovery-code"]);
   const recover = ["recover", "127.0.0.1:4503", ...offer(), helper];
   peer("new", recover, `${code}\n${fresh}`, true);
   json("new", recover, `${first.next}\n${fresh}`);
   peer("new", ["check-recovery"], fresh);
   peer("new", install, first.next, true);
+  // On the independent service-managed branch, open the rekeyed backup
+  // with the replacement code. A cut now requires service sign-in.
+  await retire(await addLaptop("returning", first.next));
+  peer("owner", ["check-recovery"], first.next);
+  peer("other", ["recover", "127.0.0.1:4504", ...offer(), helper], `${first.next}\n${fresh}`, true);
+  await addLaptop("other", first.next);
 });
 
 test("a withheld revocation and a replacement cannot select a winner by arrival order", async t => {
-  const { pair, prepare, file, peer, json, apply, service } = await fixture(t);
-  const endpoint = pair();
+  const { addLaptop, retire, prepare, file, peer, json, apply, service } = await fixture(t);
+  const endpoint = await addLaptop();
   const { begin, next, proof, evidence } = prepare("laptop", 1);
   await apply(begin, proof());
   const approve = json("laptop", ["approve-replacement", "1", file(await evidence())], next);
-  // The coordinator and paired writer have not yet received this cut.
-  peer("owner", ["revoke-device", endpoint]);
+  // The coordinator and signed-in writer have not yet received this cut.
+  await retire(endpoint);
   assert.equal((await apply(approve, proof(), now + 14 * day)).row.phase, "finalized");
   peer("laptop", ["install-replacement", file(await evidence())], next);
   const current = json("laptop", ["replacement-view"]).proof;
@@ -1025,7 +1516,7 @@ test("a withheld revocation and a replacement cannot select a winner by arrival 
 });
 
 test("only a signed offline reset can supersede a pending request", async t => {
-  const { code, endpoint, prepare, file, peer, json, apply, offer, challenge, read, advance } = await fixture(t);
+  const { code, endpoint, retire, prepare, file, peer, json, apply, offer, challenge, read, advance } = await fixture(t);
   const { begin, proof, next, evidence, status } = prepare("owner", 1);
   const before = proof();
   await apply(begin, before);
@@ -1060,8 +1551,7 @@ test("only a signed offline reset can supersede a pending request", async t => {
   peer("owner", ["accept-recovery", file(reply)]);
   const reader = async () => read(json("owner", ["replacement-status", file(await challenge())]));
   assert.deepEqual(await reader(), { latest: null, evidence: null });
-  const review = json("new", ["devices"]);
-  peer("new", ["revoke-device", endpoint, review.tip]);
+  await retire(endpoint, "new");
   assert.equal(await advance(begin.request, proof("new")), true);
   assert.equal(await reader(), null);
   assert.deepEqual(await read(json("new", ["replacement-status", file(await challenge())])),

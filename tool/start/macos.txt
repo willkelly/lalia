@@ -1,0 +1,23 @@
+Lalia for macOS (Apple and Intel processors)
+
+1. Open the downloaded zip file and move lalia.app to Applications.
+2. Open it once. macOS refuses, because Lalia carries no paid signature and
+   Apple has not looked at it. Close that message. Do not choose "Move to
+   Trash".
+3. Open System Settings, Privacy & Security, scroll down to the line about
+   lalia, and choose "Open Anyway". Confirm with your password. You need to do
+   this once for each version. (On macOS 14 and older a right-click on the app
+   and "Open" does the same.)
+
+Do this only if you got the file from the person who invited you. If macOS
+says that the app is damaged, load the file again. If it says so again, tell
+the person who invited you.
+
+Your messages and keys are in the folder "profile" in
+~/Library/Application Support/Lalia
+Never send that folder to anyone. If something does not work, send the file
+profile-log.txt beside it. It holds times, numbers and places in the program,
+but no messages, names, keys or addresses.
+
+Lalia is free software under the GNU AGPL, version 3 or later, without any
+warranty. See LICENSE.txt.

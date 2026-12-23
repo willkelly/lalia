@@ -29,10 +29,9 @@ const List<MediaTitle> mediaCollection = [
   MediaTitle('collection:19', 'Night train', 5400000),
 ];
 
-/// How far the arrow keys seek, and the speeds the speed button goes
-/// through.
+/// How far the arrow keys seek and the speeds on the playback menu.
 const int seekStepMs = 10000;
-const List<int> rates = [1000, 1500, 2000, 500];
+const List<int> rates = [500, 750, 1000, 1250, 1500, 1750, 2000];
 
 /// From how far between a new sample of the playhead and where the last
 /// one already puts it the display gives up its own count for the
@@ -412,10 +411,16 @@ class HostFile extends WatchEvent {
 /// One of the room's buttons, by the action it stands for, pressed at
 /// [nowMs] on this device's clock.
 class ActionPressed extends WatchEvent {
-  const ActionPressed(this.op, {required this.nowMs, this.member});
+  const ActionPressed(
+    this.op, {
+    required this.nowMs,
+    this.member,
+    this.rateMilli,
+  });
   final String op;
   final int nowMs;
   final String? member;
+  final int? rateMilli;
 }
 
 /// Space on the video surface: play or pause, whichever is offered.
@@ -475,7 +480,13 @@ class WatchSend {
   }
 
   /// Sends the action [op] if the view at [nowMs] offers it now.
-  void press(String op, int nowMs, {int? positionMs, String? member}) {
+  void press(
+    String op,
+    int nowMs, {
+    int? positionMs,
+    String? member,
+    int? rateMilli,
+  }) {
     final view = watchView(s, nowMs: nowMs);
     final room = s.room;
     final offered =
@@ -521,14 +532,12 @@ class WatchSend {
           }),
         );
       case 'set_rate':
-        // From a speed that is none of these, the first.
-        final at = rates.indexOf(room!.rateMilli);
-        send(
-          op,
-          Command.watchAction(room, op, {
-            'rate_milli': rates[(at + 1) % rates.length],
-          }),
-        );
+        if (rateMilli == null ||
+            !rates.contains(rateMilli) ||
+            room!.rateMilli == rateMilli) {
+          return;
+        }
+        send(op, Command.watchAction(room, op, {'rate_milli': rateMilli}));
       case 'grant' || 'decline':
         send(
           op,
@@ -697,8 +706,13 @@ class WatchSend {
           durationMs: durationMs,
         ),
       );
-    case ActionPressed(:final op, :final nowMs, :final member):
-      press(op, nowMs, member: member);
+    case ActionPressed(
+      :final op,
+      :final nowMs,
+      :final member,
+      :final rateMilli,
+    ):
+      press(op, nowMs, member: member, rateMilli: rateMilli);
     case TogglePressed(:final nowMs):
       // What this device shows comes first: a private pause is undone
       // before anything is done to the group, and whoever cannot stop
@@ -751,7 +765,7 @@ class MemberView {
   final String id;
   final String label;
 
-  /// "Host", "controls playback", "asks for control" and, for this
+  /// "Controls playback", "asks for control" and, for this
   /// device, how its player stands.
   final List<String> roles;
 }
@@ -770,7 +784,6 @@ class RoomView {
     required this.known,
     required this.title,
     required this.chat,
-    required this.hostLine,
     required this.status,
     required this.statusLine,
     required this.tone,
@@ -778,6 +791,7 @@ class RoomView {
     required this.members,
     required this.controlLine,
     required this.positionMs,
+    this.groupMs,
     required this.durationMs,
     required this.playing,
     required this.ended,
@@ -802,10 +816,6 @@ class RoomView {
   final String title;
   final String? chat;
 
-  /// "Mira is hosting" or "You are hosting"; empty when nobody is said
-  /// to be.
-  final String hostLine;
-
   /// The state in a word or two ("In sync"), and with the audience
   /// ("In sync · 2 watching").  Never empty.
   final String status;
@@ -821,6 +831,9 @@ class RoomView {
 
   /// The playhead to draw, within `[0, durationMs]`; null without one.
   final int? positionMs;
+
+  /// The group playhead, only while this device is paused separately.
+  final int? groupMs;
   final int? durationMs;
 
   /// Whether the picture moves on this device now, and whether the
@@ -1007,7 +1020,7 @@ const Map<String, String> _labels = {
   'host': 'Watch something else',
   'resume': 'Resume',
   'pause_for_me': 'Pause for me',
-  'rejoin': 'Rejoin',
+  'rejoin': 'Jump to the group’s position',
   'leave': 'Leave',
   'play': 'Play for everyone',
   'pause': 'Pause for everyone',
@@ -1023,7 +1036,7 @@ const Map<String, String> _labels = {
   'abandon': 'Stop connecting',
 };
 
-String _rate(int milli) {
+String rateLabel(int milli) {
   final whole = milli ~/ 1000, rest = milli % 1000;
   final fraction = rest == 0
       ? ''
@@ -1049,7 +1062,7 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
     }
     // Whoever is not in the room has no label there; the stub of a
     // dismissed preview names its host by id alone.
-    return id.length > 12 ? id.substring(0, 8) : _capital(id);
+    return id.length > 12 ? 'Unnamed member' : _capital(id);
   }
 
   String verb(String? id, String they, String you) =>
@@ -1193,14 +1206,17 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
       // Where the media has run out there is nothing to play or pause,
       // whatever the last snapshot offered.
       if (!ended) {
-        offer('play', label: solo ? 'Play' : null);
-        offer('pause', label: solo ? 'Pause' : null);
+        if (has('pause') && (room.playing || !has('play'))) {
+          offer('pause', label: solo ? 'Pause' : null);
+        } else {
+          offer('play', label: solo ? 'Play' : null);
+        }
       }
       if (has('set_rate')) {
-        buttons.add(make('set_rate', label: 'Speed ${_rate(rate)}'));
+        buttons.add(make('set_rate', label: 'Speed ${rateLabel(rate)}'));
       }
-      offer('pause_for_me');
-      offer('rejoin', primary: true);
+      if (playing && !solo) offer('pause_for_me');
+      if (status == 'paused_here') offer('rejoin');
       if (ui.network) {
         for (final m in members) {
           if (!m.requesting || m.id == room.me || !isEndpointId(m.id)) continue;
@@ -1306,15 +1322,12 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
       'You left. $other ${other == 'You' ? 'are' : 'is'} still watching.',
     _ when localOnly =>
       'Access ended. This player will only use video already on this device.',
-    'syncing' when solo => null,
+    'syncing' when solo || ui.simulated => null,
     'syncing' =>
-      ui.simulated
-          ? 'Syncing to the group…'
-          : player == null
+      player == null
           ? 'No player on this device yet: the others are not told '
                 'that it is in sync.'
-          : player.unsynced ?? 'Syncing to the group…',
-    'paused_here' => 'Paused here. The group continues.',
+          : player.unsynced,
     'interrupted' when ui.network && hostsHere =>
       'The room disconnected. Host a new room to invite everyone again.',
     'interrupted' when ui.network && buttons.any((b) => b.op == 'host') =>
@@ -1396,12 +1409,6 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
     known: known,
     title: title,
     chat: room?.chat,
-    hostLine:
-        solo ||
-            room?.host == null ||
-            ui.network && (status == 'ended' || status == 'interrupted')
-        ? ''
-        : verb(room?.host, 'is hosting', 'are hosting'),
     status: statusName,
     statusLine: !solo && watching > 0 && failure == null
         ? '$statusName · $watching watching'
@@ -1412,20 +1419,19 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
       if (!solo)
         for (final m in members)
           MemberView(m.id, !ui.network && m.me ? 'You' : name(m.id), [
-            if (ui.network ? m.id == room?.host : m.host) 'host',
             if (m.id == room?.controller) 'controls playback',
             if (m.requesting) 'asks for control',
             if ((ui.network ? m.id == room?.me : m.me) && joined)
               statusName.toLowerCase(),
           ]),
     ],
-    controlLine: switch (solo ? null : room?.controller) {
-      null => '',
-      final id when ui.network && joined && id != room?.me =>
-        'Only ${name(id)} can change playback for everyone.',
-      final id => verb(id, 'controls playback', 'control playback'),
-    },
+    controlLine: solo || room?.controller == null
+        ? ''
+        : verb(room?.controller, 'controls playback', 'control playback'),
     positionMs: shown,
+    groupMs: status == 'paused_here' && joined
+        ? baseline?.groupAt(nowMs)
+        : null,
     durationMs: room?.durationMs,
     playing: playing,
     ended: ended,
@@ -1435,7 +1441,7 @@ RoomView watchView(WatchUi ui, {required int nowMs, PlayerView? player}) {
         !busy &&
         (!ui.network || solo || ui.available && joined) &&
         (room?.allows('seek') ?? false),
-    rateLabel: _rate(rate),
+    rateLabel: rateLabel(rate),
     buttons: List.unmodifiable(buttons),
     waiting: busy
         ? (ui.network ? 'Waiting for the room…' : 'Waiting for $other…')

@@ -69,6 +69,14 @@ void main() {
           : ms < next
           ? 0
           : 1;
+      expect(
+        transcriptDivider(null, midnight, offset, now: next - 1),
+        startsWith('Today, '),
+      );
+      expect(
+        transcriptDivider(null, midnight, offset, now: next),
+        startsWith('Yesterday, '),
+      );
       int? previous;
       for (final current in [
         midnight - 1,

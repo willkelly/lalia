@@ -1,0 +1,22 @@
+[package]
+name = "lalia-proto"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blake3 = { version = "1", features = ["zeroize"] }
+curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+minicbor = { version = "2.3", features = ["alloc", "derive"] }
+ring = "0.17"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hegeltest = "0.54.5"
+lalia-contract = { path = "../contract" }
+lalia-features = { path = "../features" }
+
+[lints]
+workspace = true

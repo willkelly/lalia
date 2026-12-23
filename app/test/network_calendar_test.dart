@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart' show Scrollable, Size;
+import 'package:flutter/material.dart' show FilledButton, Scrollable, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/calendar_time.dart';
@@ -246,7 +246,7 @@ void main() {
     expect(find.textContaining('Disputed · Alternative'), findsOneWidget);
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.text('All day · 2032-02-29'), findsOneWidget);
-    expect(find.text('You: No reply yet'), findsOneWidget);
+    expect(find.text('You: No reply yet'), findsNothing);
     expect(find.text('Maybe'), findsOneWidget);
     expect(find.text('Edit'), findsNothing);
     final loser = store.state.core.calendar!.single.alternatives.single;
@@ -332,11 +332,11 @@ void main() {
       'Edit 7',
       'Edit 8',
       '3 more alternatives not shown.',
-      'Details',
+      'Planning',
     ]) {
       await _reveal(tester, label);
     }
-    await tester.tap(find.text('Details'));
+    await tester.tap(find.text('Planning'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Schedule ID:'), findsNWidgets(9));
     checkFit(tester, 'expanded disputed schedules');
@@ -726,8 +726,14 @@ void main() {
       store.dispatch(CalendarEdit(view));
       type(CalendarField.title, 'Holiday');
       store.dispatch(CalendarDecide(view, CalendarChoice.toggleAllDay));
-      type(CalendarField.start, '2032-02-29');
-      type(CalendarField.end, '');
+      store.dispatch(
+        CalendarPicked(
+          view,
+          store.state.agenda!.draft!,
+          CalendarEdge.start,
+          DateTime.utc(2032, 2, 29),
+        ),
+      );
       save();
       final id = store.state.agenda!.draft!;
       final start = DateTime.utc(2032, 2, 29).millisecondsSinceEpoch;
@@ -830,11 +836,11 @@ void main() {
     final view = _view(store);
     final row = store.state.core.calendar!.single;
     expect(
-      find.textContaining('Invited by \u2068Sam\u2069 · bbbbbbbbb'),
+      find.textContaining('Invited by \u2068Sam\u2069 · #1'),
       findsOneWidget,
     );
-    expect(find.textContaining('bbbbbbbbc: Going'), findsOneWidget);
-    expect(find.text('eeeeeeee: Declined'), findsOneWidget);
+    expect(find.textContaining('Sam\u2069 · #2: Going'), findsOneWidget);
+    expect(find.text('Unnamed member: Declined'), findsOneWidget);
     expect(
       find.textContaining('previous reply no longer counts'),
       findsOneWidget,
@@ -848,8 +854,7 @@ void main() {
       },
     ], seq: core.lastSeq);
     await tester.pumpAndSettle();
-    expect(find.text('You: Maybe'), findsOneWidget);
-    expect(find.text('Maybe'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Maybe'), findsOneWidget);
     expect(find.textContaining('reply was saved'), findsOneWidget);
     core.push([_own, invitation], readOnly: true);
     await tester.pumpAndSettle();

@@ -15,6 +15,7 @@ import 'support/fonts.dart';
 import 'support/shared_peer.dart';
 
 void main() {
+  setUpAll(loadPackedFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {

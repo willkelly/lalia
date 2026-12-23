@@ -23,6 +23,7 @@ def dispatch(seq, name, data):
 
 
 READY = dispatch(1, "READY", {
+    "application": {"id": "41"},
     "session_id": "session",
     "resume_gateway_url": "wss://gateway-us-east1-b.discord.gg/",
 })
@@ -31,7 +32,8 @@ SOURCE = {"guild_id": "1", "channel_id": "2"}
 
 
 def message(mid, channel="2"):
-    return {"id": str(mid), "channel_id": channel, "timestamp": "2026-01-01T00:00:00Z",
+    return {"id": str(mid), "channel_id": channel, "webhook_id": None,
+            "timestamp": "2026-01-01T00:00:00Z",
             "author": {"id": "4", "username": "Test"}, "content": "synthetic",
             "edited_timestamp": None, "attachments": [{"url": "https://invalid.invalid/"}]}
 
@@ -81,9 +83,9 @@ class Transcript:
         response = self.responses[path]
         return await response() if callable(response) else response
 
-    def client(self, channels=None, *, channel_titles=False):
+    def client(self, channels=None, *, channel_titles=False, full_history=False):
         return gateway._Gateway("fake", "1", channels or {"2": "9"}, self, self.connect, self.sleep,
-                                channel_titles=channel_titles)
+                                channel_titles=channel_titles, full_history=full_history)
 
 
 class Spool:
@@ -94,6 +96,9 @@ class Spool:
         self.writes = []
         self.versions = {}
         self.sequence = 0
+
+    def identify(self, application):
+        self.application = application
 
     def cursor(self, channel):
         return self.cursors.get(channel, "0")
@@ -351,6 +356,113 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.titles.next_channel(), "2")
         self.assertEqual([client.events.get_nowait()[1]["id"] for _ in range(2)], ["11", "12"])
         self.assertEqual(spool.cursor("2"), "10")
+
+    async def test_echo_filter_uses_ready_identity_even_for_partial_edits_and_retired_hooks(self):
+        script = Transcript()
+        client = script.client()
+        client.dispatch(READY)
+
+        def row(mid, hook, app):
+            return {**SOURCE, **message(mid), "attachments": [], "webhook_id": hook,
+                    "application_id": app, "author": {"id": "4", "username": "<lalia>"}}
+
+        edit = row(11, "51", "41")
+        script.responses["/channels/2/messages/11"] = edit.copy()
+        del edit["webhook_id"], edit["application_id"]
+        with TemporaryDirectory() as directory:
+            spool = DiskSpool(Path(directory), "1")
+            try:
+                collector = gateway._Collector(client, spool, lambda: None, asyncio.get_running_loop())
+                async with asyncio.TaskGroup() as group:
+                    writer = group.create_task(collector.live())
+                    await collector.ready.wait()
+                    collector.ready.clear()
+                    client.dispatch(dispatch(2, "MESSAGE_CREATE", row(10, "50", "41")))
+                    client.dispatch(dispatch(3, "MESSAGE_UPDATE", edit))
+                    client.dispatch(dispatch(4, "MESSAGE_CREATE", row(12, "50", "42")))
+                    client.dispatch(dispatch(5, "MESSAGE_CREATE", row(13, None, "41")))
+                    client.dispatch(dispatch(6, "MESSAGE_CREATE", row(14, "50", None)))
+                    client.dispatch(dispatch(7, "MESSAGE_UPDATE", {
+                        **SOURCE, "id": "15", "webhook_id": "51", "application_id": "41",
+                    }))
+                    client.dispatch(READY)
+                    await collector.ready.wait()  # all earlier events have drained
+                    writer.cancel()
+                self.assertEqual(script.paths, ["/channels/2/messages/11"])
+                self.assertEqual([r["message_id"] for r in spool.pending()], ["12", "13", "14"])
+                spool.older("2", None, [row(18, "51", "41")], spool.watermark())
+                spool.older("2", "18", [row(9, "50", "41")], spool.watermark())
+                spool.catch_up("2", [row(20, "51", "41")])
+                self.assertEqual((spool.cursor("2"), spool.before("2")), ("20", "9"))
+                self.assertEqual([r["message_id"] for r in spool.pending()], ["12", "13", "14"])
+            finally:
+                spool.close()
+        with self.assertRaisesRegex(gateway.GatewayError, "application changed"):
+            client.dispatch(dispatch(7, "READY", {**READY["d"], "application": {"id": "42"}}))
+
+    async def test_full_history_resumes_before_and_after_and_checks_old_deletes(self):
+        def row(mid):
+            return {**message(mid), "attachments": []}
+
+        def history(spool, script):
+            collector = gateway._Collector(script.client(full_history=True), spool,
+                                           lambda: None, asyncio.get_running_loop())
+            collector.generation = object()
+            collector.through = spool.watermark()
+            return collector.channel("2")
+
+        with TemporaryDirectory() as directory:
+            script = Transcript()
+            script.responses["/channels/2/messages?limit=100"] = [row(11), row(7)]
+            spool = DiskSpool(Path(directory), "1")
+            try:
+                steps = history(spool, script)
+                self.assertTrue(await anext(steps))
+                await steps.aclose()
+                self.assertEqual((spool.cursor("2"), spool.before("2")), ("11", "7"))
+            finally:
+                spool.close()
+            script = Transcript()
+            script.responses.update({
+                "/channels/2/messages?after=11&limit=100": [row(13)],
+                "/channels/2/messages?before=7&limit=100": [row(4)],
+                "/channels/2/messages?before=4&limit=100": [row(1)],
+                "/channels/2/messages?before=1&limit=100": [],
+                "/channels/2/messages?before=12&limit=100": [row(11), row(4)],
+                "/channels/2/messages/7": None,
+            })
+            spool = DiskSpool(Path(directory), "1")
+            try:
+                async for _ in history(spool, script):
+                    pass
+                self.assertEqual((spool.cursor("2"), spool.before("2")), ("13", "0"))
+                self.assertEqual([mid for mid, _ in spool.known_page("2", 1, 13, 10)],
+                                 ["13", "11", "4", "1"])
+                self.assertIn("/channels/2/messages/7", script.paths)
+            finally:
+                spool.close()
+
+    async def test_full_history_preserves_queued_live_deletes_below_the_baseline(self):
+        script = Transcript()
+        client = script.client(full_history=True)
+        client.dispatch(dispatch(2, "MESSAGE_DELETE_BULK", {**SOURCE, "ids": ["2", "5"]}))
+        _, event = client.events.get_nowait()
+        self.assertEqual(event["ids"], ["2", "5"])
+        script.responses["/channels/2/messages?limit=100"] = [
+            {**message(mid), "attachments": []} for mid in [8, 5, 1]]
+        with TemporaryDirectory() as directory:
+            spool = DiskSpool(Path(directory), "1")
+            try:
+                collector = gateway._Collector(client, spool, lambda: None, asyncio.get_running_loop())
+                collector.generation = object()
+                collector.through = spool.watermark()
+                steps = collector.channel("2")
+                self.assertTrue(await anext(steps))
+                self.assertEqual(spool.before("2"), "8")
+                self.assertEqual([row["message_id"] for row in spool.pending()], ["8"])
+                await steps.aclose()
+            finally:
+                spool.close()
 
     async def test_history_paginates_from_saved_cursor_or_explicit_baseline(self):
         spool = Spool()

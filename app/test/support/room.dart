@@ -88,7 +88,7 @@ void checkRoom(WidgetTester tester, Store store, String why) {
   expect(count('watch'), shown ? 1 : 0, reason: 'panel: $why');
   expect(
     count('watch-chip'),
-    !covered && view.chip != null ? 1 : 0,
+    !covered && !watch.open && view.chip != null ? 1 : 0,
     reason: 'chip: $why',
   );
   final chat = watch.room?.chat;

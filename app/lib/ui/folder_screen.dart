@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../core/protocol.dart' hide Row;
+import 'file_browser.dart';
 import 'file_card.dart';
 import 'file_view.dart';
+import 'general_watch.dart' show deviceLabels;
 import 'ident.dart';
 import 'model.dart';
+import 'pane.dart' show Glyph;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
@@ -45,13 +48,8 @@ String _isolate(String text) => '\u2068$text\u2069';
 String _title(String name, String prefix) =>
     _isolate(prefix.isEmpty ? name : '$name/$prefix');
 String _files(int count) => '$count ${count == 1 ? 'file' : 'files'}';
-// byteSize uses powers of 1024. Name those units explicitly for comparisons
-// between a listing and the space available on the destination volume.
-String _bytes(int bytes) =>
-    bytes < 1024 ? byteSize(bytes) : byteSize(bytes).replaceFirst('B', 'iB');
-String _size(int count, int bytes) =>
-    '${_files(count)} · ${_bytes(bytes)}'
-    '${bytes >= 1024 ? ' ($bytes bytes)' : ''}';
+String _bytes(int bytes) => byteSize(bytes);
+String _size(int count, int bytes) => '${_files(count)} · ${_bytes(bytes)}';
 
 String _estimate(int seconds) {
   if (seconds < 10) return 'Less than 10 sec left';
@@ -75,32 +73,86 @@ class FolderScreen extends StatelessWidget {
 
   UiState get state => store.state;
   FolderView get view => state.core.folders!;
-  bool get waiting => state.folderSeq != null;
+  bool get waiting => state.folderSeq != null || state.folderBatch != null;
+  bool get canShare =>
+      dialog.panel == FolderPanel.home &&
+      state.myFolder == null &&
+      !view.busy &&
+      view.review == null;
+
+  Widget shareButton(BuildContext context) {
+    final press = waiting
+        ? null
+        : () => store.dispatch(FolderNavigate(dialog, FolderPanel.choose));
+    if (MediaQuery.sizeOf(context).width <
+        24 * MediaQuery.textScalerOf(context).scale(15)) {
+      return IconButton(
+        tooltip: 'Share folder',
+        onPressed: press,
+        icon: const Glyph(Icons.create_new_folder_outlined, size: 18),
+      );
+    }
+    return TextButton.icon(
+      icon: const Glyph(Icons.add, size: 18),
+      label: const Text('Share folder'),
+      onPressed: press,
+    );
+  }
+
+  Widget get breadcrumbs {
+    final share = dialog.target!;
+    final ancestors = <FolderDialog>[];
+    for (var up = dialog.parent; up != null; up = up.parent) {
+      ancestors.add(up);
+    }
+    String name(FolderDialog d) => _isolate(
+      d.prefix.isEmpty
+          ? share.name ?? 'Shared folder'
+          : d.prefix.split('/').last,
+    );
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      reverse: true,
+      child: Row(
+        children: [
+          _go('Shared folders', FolderPanel.home),
+          for (final up in ancestors.reversed) ...[
+            const Text('/', style: _detail),
+            _act(
+              name(up),
+              FolderBrowse(
+                share.sender,
+                share.revision,
+                up.offset,
+                prefix: up.prefix,
+              ),
+            ),
+          ],
+          const Text('/  ', style: _detail),
+          Semantics(header: true, child: Text(name(dialog), style: _heading)),
+        ],
+      ),
+    );
+  }
 
   String get _connected {
     final n = view.connected;
     return '$n other ${n == 1 ? 'account' : 'accounts'} linked now';
   }
 
-  String _owner(String sender) {
-    final name = sender == state.core.localEndpoint
-        ? 'This device'
-        : state.memberName(sender);
-    var length = 8;
-    while (view.shares.keys
-        .followedBy(view.follows.map((f) => f.sender))
-        .any(
-          (other) =>
-              other != sender && other.startsWith(sender.substring(0, length)),
-        )) {
-      length++;
-    }
-    final code = sender.substring(0, length);
-    return name == code ? 'Device $code' : '$name · Device $code';
-  }
+  String _owner(String sender) => deviceLabels(
+    {sender, ...view.shares.keys, ...view.follows.map((f) => f.sender)},
+    (id) =>
+        id == state.core.localEndpoint ? 'This device' : state.memberName(id),
+  )[sender]!;
 
   Widget _button(String label, UiEvent event, {bool primary = false}) {
-    final press = waiting ? null : () => store.dispatch(event);
+    final browsing =
+        event is FolderAct && event.action is FolderBrowse ||
+        event is FolderNavigate && event.panel == FolderPanel.home;
+    final press = waiting && !(browsing && state.folderSeq == null)
+        ? null
+        : () => store.dispatch(event);
     return OffButton(
       off: press == null,
       label: label,
@@ -118,13 +170,11 @@ class FolderScreen extends StatelessWidget {
 
   Widget get _back => _go('All shared folders', FolderPanel.home);
 
-  String get _available => switch (view.freeBytes) {
-    final bytes? => '${_bytes(bytes)} free',
-    null => 'Free space unknown',
-  };
-
   Widget get _downloadInfo => Text(
-    'Downloads: ${_isolate(view.destination ?? 'Not set')} · $_available',
+    [
+      _isolate(view.destination ?? '~/Downloads/Lalia'),
+      if (view.freeBytes case final bytes?) '${_bytes(bytes)} free',
+    ].join(' · '),
     style: _detail,
   );
 
@@ -181,10 +231,9 @@ class FolderScreen extends StatelessWidget {
         hint: '/path/to/downloads',
         alternative: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: [_back, _downloadInfo],
+          children: [if (!dialog.fromSettings) _back, _downloadInfo],
         ),
-        about:
-            'Choose where to save new downloads and folders you follow on this device.',
+        about: 'Choose where to save new downloads on this device.',
         shown: 'Save to',
         go: 'Use this folder',
         refused: state.folderError,
@@ -213,7 +262,7 @@ class FolderScreen extends StatelessWidget {
           ],
         ),
         about: choose
-            ? '$_scope Choose one folder on this device. The scan is private until you '
+            ? 'Choose one folder on this device. The scan is private until you '
                   'approve the listing. $_skips'
             : 'Enter the full path of a new directory, including its name. '
                   'Nothing already there will be replaced.',
@@ -226,31 +275,34 @@ class FolderScreen extends StatelessWidget {
       );
     }
     final page = dialog.pageIn(view);
+    final batch = state.folderBatch;
+    final notices = [
+      if (problem != null) _notice(problem, problem: true),
+      if (waiting && batch == null) _notice('Working…'),
+      if (view.save case final save? when batch == null) ...[
+        _notice(
+          'Downloading ${_isolate(save.name)} · ${save.done} of ${_files(save.count)}',
+        ),
+        LinearProgressIndicator(
+          value: save.count == 0 ? 0 : save.done / save.count,
+        ),
+        _act('Cancel download', const FolderCancelSave()),
+      ],
+    ];
+    if (page != null) {
+      return _browse(dialog.target!, page, notices);
+    }
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Lalia.gap,
       children: [
-        if (panel == FolderPanel.home || panel == FolderPanel.review)
-          const Text(_scope, style: _heading),
-        if (problem != null) _notice(problem, problem: true),
-        if (view.saved case final path?) _notice('Saved to ${_isolate(path)}'),
-        if (waiting) _notice('Working…'),
-        if (view.save case final save?) ...[
-          _notice(
-            'Downloading ${_isolate(save.name)} · ${save.done} of ${_files(save.count)}',
-          ),
-          LinearProgressIndicator(
-            value: save.count == 0 ? 0 : save.done / save.count,
-          ),
-          _act('Cancel download', const FolderCancelSave()),
-        ],
+        if (panel == FolderPanel.review) const Text(_scope, style: _heading),
+        ...notices,
         ...switch (panel) {
           FolderPanel.home => _home(),
           FolderPanel.scan => [if (view.busy) ..._scanning()],
           FolderPanel.review => _review(view.review!),
-          FolderPanel.browse => [
-            if (page != null) ..._browse(dialog.target!, page),
-          ],
+          FolderPanel.browse => [],
           FolderPanel.stop => [
             _summary(dialog.target!),
             const Text('$_stop Your original files stay on this device.'),
@@ -447,6 +499,14 @@ class FolderScreen extends StatelessWidget {
       (share) => share.sender != state.core.localEndpoint,
     );
     return [
+      if (others.isNotEmpty)
+        for (final share in others) ...[
+          _folderRow(share),
+          if (share.autoPublish) _notice('Updates published without review'),
+          const Divider(height: 1),
+        ],
+      if (others.isEmpty && mine == null)
+        const Text('No other folders available now.', style: _detail),
       if (view.busy)
         ..._scanning()
       else if (view.review case final review?)
@@ -459,11 +519,9 @@ class FolderScreen extends StatelessWidget {
               '${review.added} added · ${review.changed} changed · ${review.removed} removed',
             ),
           ],
-        )
-      else if (mine == null)
-        _go('Share a folder…', FolderPanel.choose, primary: true),
+        ),
       if (mine != null) ...[
-        _summary(mine),
+        _folderRow(mine),
         Text(_connected, style: _detail),
         const Text(_audience, style: _detail),
         if (view.supportsSync &&
@@ -482,30 +540,10 @@ class FolderScreen extends StatelessWidget {
         Wrap(
           spacing: Lalia.gap,
           children: [
-            _open(mine),
             if (!view.busy && view.review == null)
               _act('Rescan', const FolderRescan()),
             if (!view.busy) _go('Stop sharing…', FolderPanel.stop),
           ],
-        ),
-      ],
-      if (view.supportsSync) ...[
-        const Divider(),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: Lalia.gap,
-          children: [
-            _downloadInfo,
-            _go('Change downloads folder…', FolderPanel.downloads),
-          ],
-        ),
-        _check(
-          'folder-reshare',
-          'Reshare downloaded files',
-          view.reshare,
-          FolderAct(dialog, view, FolderReshare(!view.reshare)),
-          detail:
-              'Let other network members get shared folder files, public channel downloads and Watch Together blocks from this device.',
         ),
       ],
       if (view.supportsSync && view.follows.isNotEmpty) ...[
@@ -528,28 +566,6 @@ class FolderScreen extends StatelessWidget {
             style: _detail,
           ),
         for (final follow in view.follows) ..._subscription(follow),
-      ],
-      const Divider(),
-      Semantics(
-        header: true,
-        child: const Text('From other devices', style: _heading),
-      ),
-      Text(
-        view.supportsSync
-            ? 'Browse while linked to the source device. Follow a folder to download '
-                  'it and get future changes automatically.'
-            : 'Browse while linked to the source device.',
-        style: _detail,
-      ),
-      if (others.isEmpty)
-        const Text('No other folders available now.', style: _detail),
-      for (final share in others) ...[
-        _summary(share),
-        Wrap(
-          spacing: Lalia.gap,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [_open(share), ..._actions(share, '')],
-        ),
       ],
     ];
   }
@@ -690,13 +706,63 @@ class FolderScreen extends StatelessWidget {
     ];
   }
 
-  Widget _open(FolderShare share) => Semantics(
-    identifier: 'folder-browse:${share.sender}',
-    container: true,
-    label:
-        'Browse ${_isolate(share.name ?? 'folder')} · ${_owner(share.sender)}',
-    child: _act('Browse', FolderBrowse(share.sender, share.revision, 0)),
-  );
+  Widget _folderRow(FolderShare share, [FolderEntry? entry]) {
+    final prefix = entry?.path ?? '';
+    final name = _isolate(
+      entry == null ? share.name ?? 'Shared folder' : prefix.split('/').last,
+    );
+    final details = entry == null
+        ? '${_owner(share.sender)} · ${_size(share.count, share.bytes)} · ${share.online ? 'Online' : 'Offline'}'
+        : _size(entry.count, entry.size);
+    final action = FolderBrowse(
+      share.sender,
+      share.revision,
+      0,
+      prefix: prefix,
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: Semantics(
+            identifier: ident('folder-browse', share.sender, entry?.path),
+            container: true,
+            child: InkWell(
+              onTap: state.folderSeq != null
+                  ? null
+                  : () => store.dispatch(FolderAct(dialog, view, action)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  children: [
+                    const Glyph(
+                      Icons.folder_outlined,
+                      color: Lalia.accent,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 12,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(name, style: _heading),
+                          Text(details, style: _detail),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (view.supportsSync &&
+            share.sender != state.core.localEndpoint &&
+            view.save == null)
+          _downloadFolder(share, prefix, icon: true),
+      ],
+    );
+  }
 
   Widget _pages(FolderSlice page, FolderAction Function(int) request) => _pager(
     page.offset,
@@ -796,121 +862,112 @@ class FolderScreen extends StatelessWidget {
         FolderSync.failed => 'Sync failed',
       }, problem: follow.status == FolderSync.failed);
 
-  List<Widget> _actions(FolderShare share, String prefix, {bool file = false}) {
-    final sender = share.sender;
-    if (!view.supportsSync || sender == state.core.localEndpoint) return [];
-    final name = share.name;
-    final title = _title(name ?? 'Shared folder', prefix);
-    final owner = _owner(sender);
-    final follow = file ? null : view.following(share, prefix);
-    return [
-      if (view.save == null)
-        Semantics(
-          identifier: ident('folder-download', sender, prefix),
-          container: true,
-          label: 'Download $title · $owner · $_available',
-          child: _act(
-            file ? 'Download file' : 'Download folder',
-            FolderDownload(sender, share.revision, prefix, file: file),
-          ),
-        ),
-      if (!file && name != null)
-        Builder(
-          builder: (context) => SizedBox(
-            width: 80 + MediaQuery.textScalerOf(context).scale(70),
-            child: _check(
-              ident('folder-follow', sender, prefix),
-              'Follow',
-              follow != null,
-              FolderAct(
-                dialog,
-                view,
-                follow == null
-                    ? FolderFollow(sender, share.revision, prefix)
-                    : FolderUnfollow(sender, name, prefix),
-              ),
-              semanticLabel: 'Follow $title · $owner',
+  Widget _downloadFolder(
+    FolderShare share,
+    String prefix, {
+    bool icon = false,
+  }) {
+    final title = _title(share.name ?? 'Shared folder', prefix);
+    final action = FolderDownload(
+      share.sender,
+      share.revision,
+      prefix,
+      file: false,
+    );
+    final press = waiting
+        ? null
+        : () => store.dispatch(FolderAct(dialog, view, action));
+    return Semantics(
+      identifier: ident('folder-download', share.sender, prefix),
+      container: true,
+      child: icon
+          ? IconButton(
+              tooltip: 'Download $title · ${_owner(share.sender)}',
+              onPressed: press,
+              icon: const Glyph(Icons.download_outlined, size: 20),
+            )
+          : OutlinedButton(
+              onPressed: press,
+              child: const Text('Download folder'),
             ),
-          ),
-        ),
-      if (follow != null) _syncStatus(follow),
-    ];
+    );
   }
 
-  List<Widget> _browse(FolderShare share, FolderPage page) {
+  Widget _browse(FolderShare share, FolderPage page, List<Widget> notices) {
     final remote = share.sender != state.core.localEndpoint;
-    final ancestors = <FolderDialog>[];
-    for (var up = dialog.parent; up != null; up = up.parent) {
-      ancestors.add(up);
-    }
+    final size = dialog.directory?.size ?? share.bytes;
+    final count = dialog.directory?.count ?? share.count;
     FolderBrowse browse(String prefix, [int offset = 0]) =>
         FolderBrowse(share.sender, share.revision, offset, prefix: prefix);
-    String name(String prefix) => _isolate(
-      prefix.isEmpty ? share.name ?? 'Shared folder' : prefix.split('/').last,
+    final canDownload =
+        remote &&
+        view.supportsSync &&
+        view.save == null &&
+        !waiting &&
+        view.problem == null;
+    return FileBrowser<FolderEntry>(
+      key: ValueKey((share.sender, share.revision, page.prefix, page.offset)),
+      entries: [
+        ...page.entries.where((e) => e.directory),
+        ...page.entries.where((e) => !e.directory),
+      ],
+      name: (e) => e.path.split('/').last,
+      id: (e) => e.path,
+      identity: (e) => e,
+      paged: page.total > page.entries.length,
+      selectable: (e) =>
+          canDownload && !e.directory && state.folderCopy(share, e) == null,
+      download: (files) =>
+          store.dispatch(DownloadSelection(dialog, view, files)),
+      header: [
+        ...notices,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '${_owner(share.sender)} · ${_size(count, size)}',
+              style: _detail,
+            ),
+            if (remote && view.save == null)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (view.supportsSync) _downloadFolder(share, page.prefix),
+                  if (page.prefix.isEmpty && !view.supportsSync)
+                    _go('Save folder as…', FolderPanel.destination)
+                  else if (page.prefix.isEmpty && !waiting)
+                    PopupMenuButton<void>(
+                      icon: const Glyph(Icons.more_horiz, size: 18),
+                      tooltip: 'More folder actions',
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          onTap: () => store.dispatch(
+                            FolderNavigate(dialog, FolderPanel.destination),
+                          ),
+                          child: const Text('Save folder as…'),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+          ],
+        ),
+        if (remote && share.autoPublish)
+          _notice('Updates published without review'),
+        if (view.freeBytes case final bytes? when remote && bytes < size)
+          _notice('Only ${_bytes(bytes)} free', problem: true),
+        if (page.total > page.entries.length)
+          _pages(page, (offset) => browse(page.prefix, offset)),
+      ],
+      row: (entry) => entry.directory
+          ? _folderRow(share, entry)
+          : _file(share, entry, page.prefix),
+      footer: [
+        if (page.offset + page.entries.length < page.total)
+          _act('Next page', browse(page.prefix, page.offset + folderPageSize)),
+      ],
     );
-    return [
-      Wrap(
-        spacing: Lalia.gap,
-        children: [
-          if (dialog.parent case final parent?)
-            _act('Back', browse(parent.prefix, parent.offset)),
-          _back,
-          _act('Refresh', browse(page.prefix, page.offset)),
-        ],
-      ),
-      if (ancestors.isEmpty)
-        _summary(share)
-      else ...[
-        ..._source(share),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            for (final up in ancestors.reversed) ...[
-              _act(name(up.prefix), browse(up.prefix, up.offset)),
-              const Text(' / ', style: _detail),
-            ],
-            Semantics(
-              header: true,
-              child: Text(name(page.prefix), style: _heading),
-            ),
-          ],
-        ),
-        if (dialog.directory case final dir?)
-          Text(_size(dir.count, dir.size), style: _detail),
-      ],
-      if (remote) ...[
-        if (view.supportsSync) _downloadInfo,
-        Wrap(
-          spacing: Lalia.gap,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            ..._actions(share, page.prefix),
-            if (view.save == null && page.prefix.isEmpty)
-              _go('Save folder as…', FolderPanel.destination),
-          ],
-        ),
-      ],
-      _pages(page, (offset) => browse(page.prefix, offset)),
-      for (final entry in page.entries.where((e) => e.directory))
-        Wrap(
-          spacing: Lalia.gap,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              identifier: ident('folder-browse', share.sender, entry.path),
-              container: true,
-              label: 'Open folder ${name(entry.path)}',
-              child: _act(name(entry.path), browse(entry.path)),
-            ),
-            Text(_size(entry.count, entry.size), style: _detail),
-            ..._actions(share, entry.path),
-          ],
-        ),
-      for (final entry in page.entries.where((e) => !e.directory))
-        _file(share, entry, page.prefix),
-      if (page.offset + page.entries.length < page.total)
-        _act('Next page', browse(page.prefix, page.offset + folderPageSize)),
-    ];
   }
 
   Widget _file(FolderShare share, FolderEntry entry, String prefix) {
@@ -937,31 +994,55 @@ class FolderScreen extends StatelessWidget {
               relativePath: name,
             );
     }
-    return Wrap(
-      spacing: Lalia.gap,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final saved = state.folderCopy(share, entry) != null;
+    if (!saved && file != null && file.download != 'offered') {
+      return FileCard(
+        store: store,
+        file: file,
+        listed: true,
+        relativePath: name,
+      );
+    }
+    return Row(
       children: [
-        if (file == null || file.download == 'offered') ...[
-          Text(_isolate(name), style: _heading),
-          Text(_bytes(entry.size), style: _detail),
-        ] else
-          FileCard(store: store, file: file, listed: true, relativePath: name),
-        ..._actions(share, path, file: true),
-        if (file != null &&
-            file.download == 'offered' &&
-            file.controls.contains('download') &&
-            !state.fileBusy(file) &&
-            state.fileActionAllowed(file.chat, 'download'))
-          Tooltip(
-            message: 'Download in Lalia to open or save a copy elsewhere',
-            child: _button(
-              'Keep in Lalia',
-              FileAct(
-                keyOf(file),
-                'download',
-                folderRevision: share.revision,
-                folderDialog: dialog,
+        Glyph(fileSymbol(name), size: 18, color: Lalia.soft),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            children: [
+              Text(_isolate(name), style: _heading),
+              Text(_bytes(entry.size), style: _detail),
+            ],
+          ),
+        ),
+        if (saved) ...[
+          IconButton(
+            tooltip: 'Open $name',
+            icon: const Glyph(Icons.open_in_new, size: 18),
+            onPressed: () => store.dispatch(OpenFolderCopy(dialog, entry)),
+          ),
+          PopupMenuButton<void>(
+            tooltip: 'More actions for $name',
+            icon: const Glyph(Icons.more_horiz, size: 18),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                onTap: () =>
+                    store.dispatch(OpenFolderCopy(dialog, entry, reveal: true)),
+                child: const Text('Show in folder'),
               ),
+            ],
+          ),
+        ] else if (view.save == null && !waiting && view.problem == null)
+          Semantics(
+            identifier: ident('folder-download', share.sender, path),
+            container: true,
+            child: IconButton(
+              tooltip: 'Download $name',
+              onPressed: () =>
+                  store.dispatch(DownloadSelection(dialog, view, [entry])),
+              icon: const Glyph(Icons.download_outlined, size: 20),
             ),
           ),
       ],

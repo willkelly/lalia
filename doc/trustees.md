@@ -7,8 +7,8 @@ respective devices.
 
 ## Prepare
 
-Start with [network profiles](../README.md#start-a-network). To appoint the
-first three trustees, the [founder](../README.md#manage-membership) runs
+Start with [network profiles](first-network.md#start-a-network). To appoint the
+first three trustees, the [founder](first-network.md#manage-membership) runs
 `lalia-peer FOUNDER network trust ENDPOINT` once for each of them. Run the
 peers to sync membership, General and Safe mode history. **Stop the driver or desktop
 app before running an offline command on that profile.** Each command needs
@@ -43,7 +43,8 @@ lalia-peer PROFILE network unlabel TARGET
 Run `label` again to replace the label. Use up to 128 UTF-8 bytes, without
 leading or trailing whitespace, control characters or text direction
 overrides. Labels apply to every revision of the same account in this
-network. They stay in `PROFILE/network.labels` and are never sent to peers
+network. They stay on this device in the encrypted profile (in
+`PROFILE/network.labels` on legacy profiles) and are never sent to peers
 or included in a proposal, digest or vote.
 
 `members`, `review` and `check-contribution` show your local label first.
@@ -55,10 +56,10 @@ chat. Device and message codes likewise abbreviate the full IDs shown
 alongside them. Names and short codes can coincide. Always compare the full
 IDs; only full endpoint or revision IDs can select a target or trustee.
 
-If `network.labels` is damaged or unreadable, review, preview, signing and
+If the profile opens but the private labels are unreadable, review, preview, signing and
 vote checks warn on stderr and use signed names where available, plus the
 ID codes. The warning stays out of the vote file. `members`, `label` and
-`unlabel` report an error and leave the file intact.
+`unlabel` report an error and leave the labels intact.
 
 ## Propose
 

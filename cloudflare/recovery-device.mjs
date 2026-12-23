@@ -24,6 +24,10 @@ export async function recoveryDevice(request, authorityFor, now = Date.now) {
     if (kind === "advance_challenge" && fields === 3) {
       return json(200, await authorityFor(scope).advanceChallenge(now()));
     }
+    if (kind === "owner_heads" && fields === 4 && body.report?.network === network
+        && body.report.account === account) {
+      return json(200, await authorityFor(scope).observeHeads(body.report, now()));
+    }
     if (kind === "status_challenge" && fields === 3) {
       return json(200, await authorityFor(scope).statusChallenge(now()));
     }

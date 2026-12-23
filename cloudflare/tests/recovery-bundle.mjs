@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { CoreHeaders } from "miniflare";
-import { discord, migrate, origin, runtime } from "./runtime.mjs";
+import { discord, migrate, origin, relayToken, runtime } from "./runtime.mjs";
 
 export async function recoveryBundle(t, wasm) {
   const modules = globSync(".cloudflare/output/v1/workers/default/bundle/assets/*.wasm");
@@ -15,8 +15,27 @@ export async function recoveryBundle(t, wasm) {
   const { mf } = runtime({
     RECOVERY_SERVICE: service,
     RECOVERY_SIGNING_KEY: new Uint8Array(await crypto.subtle.exportKey("pkcs8", privateKey)).toHex(),
+    DISCORD_ADMISSION: ["11".repeat(32), "22".repeat(32), "33".repeat(64)].join(":"),
   }, () => identity);
   t.after(() => mf.dispose());
+  // Even without database tables, previews must work without starting a
+  // sign-in, consulting the membership service or reflecting the token.
+  const token = Buffer.alloc(32, 1).toString("base64url");
+  const path = origin + "/invite";
+  for (const method of ["GET", "HEAD"]) {
+    const response = await mf.dispatchFetch(path, { method });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Set-Cookie"), null);
+    const text = await response.text();
+    if (method === "HEAD") assert.equal(text, "");
+    else assert.match(text, /Use invitation link/);
+    assert.ok(!text.includes(token));
+    assert.doesNotMatch(text, /<script|<form/i);
+  }
+  for (const suffix of ["?join=1", "/", "/" + token]) {
+    assert.equal((await mf.dispatchFetch(path + suffix)).status, 404);
+  }
   await migrate(mf, { recovery: true });
   const cookies = response => response.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
   const send = (path, body, cookie) => mf.dispatchFetch(origin + path, {
@@ -93,5 +112,13 @@ export async function recoveryBundle(t, wasm) {
     await page.goto(`${origin}/account#recovery`);
     return page;
   }
-  return { service, routed, pageForLogin };
+  async function relay(endpoint, allowed) {
+    const reply = await mf.dispatchFetch(origin + "/relay-auth", {
+      method: "POST", headers: { Authorization: `Bearer ${relayToken}`, "X-Iroh-Endpoint-Id": endpoint },
+    });
+    assert.equal(reply.status, allowed ? 200 : 403);
+    assert.equal(reply.headers.get("X-Lalia-Endpoint"), endpoint);
+    assert.equal(await reply.json(), allowed);
+  }
+  return { service, routed, pageForLogin, relay };
 }

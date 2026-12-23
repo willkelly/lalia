@@ -73,6 +73,21 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.byType(Texture), findsOneWidget);
+    final target = calls.lastWhere((call) => call.method == 'target');
+    await messenger.handlePlatformMessage(
+      events.name,
+      const StandardMethodCodec().encodeSuccessEnvelope({
+        'event': 'aligned',
+        'player': target.arguments['player'],
+        'revision': target.arguments['revision'],
+        'position_ms': 0,
+        'at_us': 1000000,
+        'rate_milli': 1000,
+        'playing': true,
+      }),
+      (_) {},
+    );
+    await tester.pump();
   }
 
   Future<void> tap(WidgetTester tester, String id) async {
@@ -80,6 +95,64 @@ void main() {
     await tester.pump();
     await tester.pump();
   }
+
+  testWidgets('short windows fit the picture and transport without scrolling', (
+    tester,
+  ) async {
+    await open(tester, controls: true);
+    core.show(
+      watch: {
+        ...roomJson(status: 'in_sync', playing: true),
+        'controls': [
+          'play',
+          'pause',
+          'seek',
+          'set_rate',
+          'pause_for_me',
+          'leave',
+        ],
+      },
+    );
+    for (final size in const [
+      Size(1280, 680),
+      Size(1400, 820),
+      Size(370, 720),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pump();
+      await tester.pump();
+      final room = tester.getRect(byId('watch'));
+      expect(byId('watch-action:play'), findsNothing);
+      expect(
+        tester.getSize(find.byType(Texture)).aspectRatio,
+        closeTo(4 / 3, .001),
+      );
+      for (final id in [
+        'watch-surface',
+        'watch-seek',
+        'watch-action:pause_for_me',
+        'watch-action:pause',
+        'watch-action:set_rate',
+        'watch-mute',
+        if (size.width >= 480) 'watch-volume',
+        'watch-fullscreen',
+        'watch-action:leave',
+      ]) {
+        final rect = tester.getRect(byId(id));
+        expect(rect.intersect(room), rect, reason: '$size $id');
+        expect(byId(id).hitTestable(), findsOneWidget, reason: '$size $id');
+      }
+      if (size.width < 480) {
+        expect(byId('watch-volume'), findsNothing);
+        final picture = tester.getRect(find.byType(Texture));
+        await tap(tester, 'watch-viewers');
+        expect(tester.getRect(find.byType(Texture)), picture);
+      }
+    }
+    await tap(tester, 'watch-fullscreen');
+    expect(find.byTooltip('Pause for me').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Pause for everyone').hitTestable(), findsOneWidget);
+  });
 
   testWidgets(
     'a viewer can adjust local sound and exit fullscreen from the slider',

@@ -278,7 +278,12 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
   if (command is MsgCommand) {
     _select(s, destination, beside: false);
   }
-  final retry = match.retryable ? c.composer.postId : null;
+  final known = s.core.answersActions && destination == chat
+      ? c.composer.postId ?? c._earlier
+      : null;
+  // The person has not chosen yet what this text is.
+  if (known != null && c.sentAs != null) return;
+  final retry = known ?? (match.retryable ? c.composer.postId : null);
   final id = retry ?? _newPostId(s, destination);
   final end = body.length;
   final draft = (text: body, quote: c.quote, base: end, extent: end);

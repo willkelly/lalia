@@ -1,0 +1,102 @@
+-- One original per signed id. Only intact current membership winners have
+-- records. The left slot, unlike the attestation, can survive without one.
+-- Kind: 0 entry, 1 wrap, 2 seal, 3 attestation, 4 left.
+-- Status: 0 control, 1 admitted, 2 held seal, 3 key, 4 blind.
+-- Keep raw last and use a rowid tree: metadata reads need no overflow pages.
+CREATE TABLE IF NOT EXISTS sync_records (
+    a BLOB NOT NULL, id BLOB NOT NULL, signer BLOB NOT NULL, kind INTEGER NOT NULL,
+    received INTEGER NOT NULL, damage BLOB,
+    event BLOB, author_seq INTEGER, hour INTEGER, sender BLOB, key_id BLOB, recipient BLOB,
+    status INTEGER NOT NULL, unavailable INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL, charge INTEGER NOT NULL, own INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER, origin BLOB, raw BLOB NOT NULL,
+    UNIQUE(a,id)
+);
+CREATE INDEX IF NOT EXISTS sync_signer ON sync_records(signer,a,id);
+CREATE INDEX IF NOT EXISTS sync_by_kind ON sync_records(a,signer,kind);
+CREATE INDEX IF NOT EXISTS sync_recheck ON sync_records(a,signer,id) WHERE status>1;
+CREATE INDEX IF NOT EXISTS sync_seal_candidates ON sync_records(a,signer,id) WHERE status=1;
+CREATE INDEX IF NOT EXISTS sync_held ON sync_records(a,signer,event,author_seq DESC,id) WHERE status=2;
+CREATE INDEX IF NOT EXISTS sync_reason ON sync_records(a,status,signer,author_seq,id);
+CREATE INDEX IF NOT EXISTS sync_key_wait ON sync_records(a,sender,key_id,id) WHERE status=3;
+CREATE INDEX IF NOT EXISTS sync_wraps ON sync_records(a,sender,key_id,id) WHERE kind=1;
+CREATE INDEX IF NOT EXISTS sync_wrap_page ON sync_records(a,sender,id) WHERE kind=1;
+CREATE INDEX IF NOT EXISTS sync_coverage ON sync_records(a,recipient,sender,key_id,signer,id)
+    WHERE kind=1 AND damage IS NULL;
+CREATE INDEX IF NOT EXISTS sync_edges ON sync_records(a,signer,recipient,sender,id)
+    WHERE kind=1 AND damage IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS sync_push ON sync_records(a,seq) WHERE seq IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sync_unconfirmed ON sync_records(a,seq)
+    WHERE seq IS NOT NULL AND own=1 AND delivered=0;
+
+CREATE TABLE IF NOT EXISTS sync_winners (
+    a BLOB NOT NULL, signer BLOB NOT NULL, event BLOB NOT NULL, id BLOB NOT NULL,
+    PRIMARY KEY(a,signer,event)
+);
+CREATE VIEW IF NOT EXISTS accepted_entries AS
+    SELECT w.rowid AS rowid, w.a AS audience_id, w.signer AS author_device,
+           w.event AS event_id, r.raw AS envelope_cbor, w.id AS entry_hash,
+           r.delivered, r.hour, r.unavailable
+      FROM sync_winners w JOIN sync_records r ON r.a=w.a AND r.id=w.id;
+CREATE INDEX IF NOT EXISTS sync_primary ON items(chat,primary_device,primary_event);
+
+CREATE TABLE IF NOT EXISTS sync_bodies (a BLOB PRIMARY KEY, body BLOB) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_attestations (
+    a BLOB NOT NULL, signer BLOB NOT NULL, id BLOB NOT NULL,
+    PRIMARY KEY(a,signer)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_lefts (
+    a BLOB NOT NULL, signer BLOB NOT NULL, person BLOB NOT NULL, id BLOB,
+    PRIMARY KEY(a,signer,person)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS sync_left_record ON sync_lefts(a,id) WHERE id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sync_seals (
+    a BLOB NOT NULL, target BLOB NOT NULL, event BLOB NOT NULL, id BLOB NOT NULL,
+    sealer BLOB NOT NULL, seal_id BLOB NOT NULL,
+    PRIMARY KEY(a,target,event,id,sealer,seal_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sync_seal_source ON sync_seals(a,seal_id,event,id);
+
+-- The key ends in the id. No record lookup is needed to fold a partial run.
+CREATE TABLE IF NOT EXISTS sync_keys (
+    a BLOB NOT NULL, s INTEGER NOT NULL, k BLOB NOT NULL,
+    PRIMARY KEY(a,s,k)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_dir (
+    a BLOB NOT NULL, s INTEGER NOT NULL, lo BLOB NOT NULL,
+    n INTEGER NOT NULL CHECK(n>0), state BLOB NOT NULL CHECK(length(state)=2048),
+    PRIMARY KEY(a,s,lo)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_audiences (
+    a BLOB PRIMARY KEY, high INTEGER NOT NULL DEFAULT 0, unconfirmed INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_charges (
+    a BLOB NOT NULL, signer BLOB NOT NULL, n INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    PRIMARY KEY(a,signer)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_wait (
+    a BLOB NOT NULL, signer BLOB NOT NULL, peer BLOB NOT NULL, observed INTEGER NOT NULL,
+    restart INTEGER, PRIMARY KEY(a,signer,peer)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sync_wait_peer ON sync_wait(a,peer,signer);
+CREATE TABLE IF NOT EXISTS sync_leave (
+    a BLOB NOT NULL, operation TEXT NOT NULL, action_id TEXT NOT NULL, fingerprint BLOB NOT NULL,
+    id BLOB NOT NULL, unconfirmed INTEGER NOT NULL,
+    PRIMARY KEY(a,operation,action_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_installed (
+    a BLOB NOT NULL, sender BLOB NOT NULL, key_id BLOB NOT NULL,
+    PRIMARY KEY(a,sender,key_id)
+) WITHOUT ROWID;
+
+-- Missing scope components use empty blobs, never NULL in a uniqueness key.
+-- Proof jobs carry immutable qualifying facts, recounts carry partial totals.
+-- JobKind: 0 enumerate, 1 inclusion, 2 recount, 3 recheck, 4 wraps, 5 seals,
+-- 6 proof, 7 share. meta.sync_generation survives deleting any job.
+CREATE TABLE IF NOT EXISTS sync_jobs (
+    kind INTEGER NOT NULL, a BLOB NOT NULL, signer BLOB NOT NULL,
+    generation INTEGER NOT NULL, cursor BLOB NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, proof BLOB, next_proof BLOB,
+    PRIMARY KEY(kind,a,signer)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS sync_generation ON sync_jobs(generation);

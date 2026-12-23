@@ -1,0 +1,164 @@
+  pub field lalia_features::ChatItemData.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::ChatItemData.edited: bool
+  pub field lalia_features::ChatItemData.post_nr: u64
+  pub field lalia_features::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::ChatItemState.creator: lalia_proto::chat::AuthorId
+  pub field lalia_features::ChatItemState.deleted: bool
+  pub field lalia_features::ChatItemState.edited: bool
+  pub field lalia_features::ChatItemState.post_nr: i64
+  pub field lalia_features::ChatItemState.post_received: i64
+  pub field lalia_features::ChatItemState.post_stamp: i64
+  pub field lalia_features::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::ChatItemState.reply_to: Option<lalia_proto::chat::MessageRef>
+  pub field lalia_features::ChatItemState.target: lalia_proto::chat::MessageRef
+  pub field lalia_features::ChatItemState.text: String
+  pub field lalia_features::chat::ChatItemData.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::chat::ChatItemData.edited: bool
+  pub field lalia_features::chat::ChatItemData.post_nr: u64
+  pub field lalia_features::chat::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::chat::ChatItemState.creator: lalia_proto::chat::AuthorId
+  pub field lalia_features::chat::ChatItemState.deleted: bool
+  pub field lalia_features::chat::ChatItemState.edited: bool
+  pub field lalia_features::chat::ChatItemState.post_nr: i64
+  pub field lalia_features::chat::ChatItemState.post_received: i64
+  pub field lalia_features::chat::ChatItemState.post_stamp: i64
+  pub field lalia_features::chat::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::chat::ChatItemState.reply_to: Option<lalia_proto::chat::MessageRef>
+  pub field lalia_features::chat::ChatItemState.target: lalia_proto::chat::MessageRef
+  pub field lalia_features::chat::ChatItemState.text: String
+  variant lalia_features::ChatCommand::Delete { target: lalia_proto::chat::MessageRef }
+  variant lalia_features::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview> }
+  variant lalia_features::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, posted_time_ms: i64, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_features::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
+  variant lalia_features::ChatRefuse::Deleted
+  variant lalia_features::ChatRefuse::EncodeFailed
+  variant lalia_features::ChatRefuse::NotCreator
+  variant lalia_features::ChatRefuse::TargetMissing
+  variant lalia_features::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
+  variant lalia_features::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
+  variant lalia_features::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
+  variant lalia_features::PersonalRefuse::Encoding
+  variant lalia_features::chat::ChatCommand::Delete { target: lalia_proto::chat::MessageRef }
+  variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview> }
+  variant lalia_features::chat::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, posted_time_ms: i64, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_features::chat::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
+  variant lalia_features::chat::ChatRefuse::Deleted
+  variant lalia_features::chat::ChatRefuse::EncodeFailed
+  variant lalia_features::chat::ChatRefuse::NotCreator
+  variant lalia_features::chat::ChatRefuse::TargetMissing
+  variant lalia_features::personal::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
+  variant lalia_features::personal::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
+  variant lalia_features::personal::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
+  variant lalia_features::personal::PersonalRefuse::Encoding
+impl Clone for lalia_features::ChatCommand
+impl Clone for lalia_features::ChatItemData
+impl Clone for lalia_features::ChatItemState
+impl Clone for lalia_features::ChatRefuse
+impl Clone for lalia_features::PersonalCommand
+impl Clone for lalia_features::PersonalRefuse
+impl Clone for lalia_features::chat::ChatCommand
+impl Clone for lalia_features::chat::ChatItemData
+impl Clone for lalia_features::chat::ChatItemState
+impl Clone for lalia_features::chat::ChatRefuse
+impl Clone for lalia_features::personal::PersonalCommand
+impl Clone for lalia_features::personal::PersonalRefuse
+impl Clone for lalia_features::personal::PersonalState
+impl Debug for lalia_features::ChatCommand
+impl Debug for lalia_features::ChatItemData
+impl Debug for lalia_features::ChatItemState
+impl Debug for lalia_features::ChatRefuse
+impl Debug for lalia_features::PersonalCommand
+impl Debug for lalia_features::PersonalRefuse
+impl Debug for lalia_features::chat::ChatCommand
+impl Debug for lalia_features::chat::ChatItemData
+impl Debug for lalia_features::chat::ChatItemState
+impl Debug for lalia_features::chat::ChatRefuse
+impl Debug for lalia_features::personal::PersonalCommand
+impl Debug for lalia_features::personal::PersonalRefuse
+impl Decode<'bytes, Ctx> for lalia_features::ChatItemData
+impl Decode<'bytes, Ctx> for lalia_features::chat::ChatItemData
+impl Default for lalia_features::personal::PersonalState
+impl Display for lalia_features::ChatRefuse
+impl Display for lalia_features::PersonalRefuse
+impl Display for lalia_features::chat::ChatRefuse
+impl Display for lalia_features::personal::PersonalRefuse
+impl Encode<Ctx> for lalia_features::ChatItemData
+impl Encode<Ctx> for lalia_features::chat::ChatItemData
+impl Eq for lalia_features::ChatCommand
+impl Eq for lalia_features::ChatItemData
+impl Eq for lalia_features::ChatItemState
+impl Eq for lalia_features::ChatRefuse
+impl Eq for lalia_features::PersonalCommand
+impl Eq for lalia_features::PersonalRefuse
+impl Eq for lalia_features::chat::ChatCommand
+impl Eq for lalia_features::chat::ChatItemData
+impl Eq for lalia_features::chat::ChatItemState
+impl Eq for lalia_features::chat::ChatRefuse
+impl Eq for lalia_features::personal::PersonalCommand
+impl Eq for lalia_features::personal::PersonalRefuse
+impl FeatureDef for lalia_features::ChatFeature
+impl FeatureDef for lalia_features::PersonalFeature
+impl FeatureDef for lalia_features::chat::ChatFeature
+impl FeatureDef for lalia_features::personal::PersonalFeature
+impl PartialEq for lalia_features::ChatCommand
+impl PartialEq for lalia_features::ChatItemData
+impl PartialEq for lalia_features::ChatItemState
+impl PartialEq for lalia_features::ChatRefuse
+impl PartialEq for lalia_features::PersonalCommand
+impl PartialEq for lalia_features::PersonalRefuse
+impl PartialEq for lalia_features::chat::ChatCommand
+impl PartialEq for lalia_features::chat::ChatItemData
+impl PartialEq for lalia_features::chat::ChatItemState
+impl PartialEq for lalia_features::chat::ChatRefuse
+impl PartialEq for lalia_features::personal::PersonalCommand
+impl PartialEq for lalia_features::personal::PersonalRefuse
+impl StructuralPartialEq for lalia_features::ChatCommand
+impl StructuralPartialEq for lalia_features::ChatItemData
+impl StructuralPartialEq for lalia_features::ChatItemState
+impl StructuralPartialEq for lalia_features::ChatRefuse
+impl StructuralPartialEq for lalia_features::PersonalCommand
+impl StructuralPartialEq for lalia_features::PersonalRefuse
+impl StructuralPartialEq for lalia_features::chat::ChatCommand
+impl StructuralPartialEq for lalia_features::chat::ChatItemData
+impl StructuralPartialEq for lalia_features::chat::ChatItemState
+impl StructuralPartialEq for lalia_features::chat::ChatRefuse
+impl StructuralPartialEq for lalia_features::personal::PersonalCommand
+impl StructuralPartialEq for lalia_features::personal::PersonalRefuse
+pub enum lalia_features::ChatCommand
+pub enum lalia_features::ChatRefuse
+pub enum lalia_features::PersonalCommand
+pub enum lalia_features::PersonalRefuse
+pub enum lalia_features::chat::ChatCommand
+pub enum lalia_features::chat::ChatRefuse
+pub enum lalia_features::personal::PersonalCommand
+pub enum lalia_features::personal::PersonalRefuse
+pub fn lalia_features::builtin_features() -> Vec<lalia_contract::FeatureOps>
+pub fn lalia_features::chat::chat_item_key(target: lalia_proto::chat::MessageRef) -> Vec<u8>
+pub fn lalia_features::chat::decode_chat_item_key(bytes: &[u8]) -> Option<lalia_proto::chat::MessageRef>
+pub fn lalia_features::chat_item_key(target: lalia_proto::chat::MessageRef) -> Vec<u8>
+pub fn lalia_features::decode_chat_item_key(bytes: &[u8]) -> Option<lalia_proto::chat::MessageRef>
+pub fn lalia_features::feature(label: lalia_proto::sync_gate::FeatureLabel) -> Option<lalia_contract::FeatureOps>
+pub lalia_features::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
+pub lalia_features::chat::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
+pub mod lalia_features
+pub mod lalia_features::chat
+pub mod lalia_features::personal
+pub struct lalia_features::ChatFeature
+pub struct lalia_features::ChatItemData
+pub struct lalia_features::ChatItemState
+pub struct lalia_features::PersonalFeature
+pub struct lalia_features::chat::ChatFeature
+pub struct lalia_features::chat::ChatItemData
+pub struct lalia_features::chat::ChatItemState
+pub struct lalia_features::personal::PersonalFeature
+pub struct lalia_features::personal::PersonalState
+pub use lalia_features::ChatCommand (= chat::ChatCommand)
+pub use lalia_features::ChatFeature (= chat::ChatFeature)
+pub use lalia_features::ChatItemData (= chat::ChatItemData)
+pub use lalia_features::ChatItemState (= chat::ChatItemState)
+pub use lalia_features::ChatRefuse (= chat::ChatRefuse)
+pub use lalia_features::PersonalCommand (= personal::PersonalCommand)
+pub use lalia_features::PersonalFeature (= personal::PersonalFeature)
+pub use lalia_features::PersonalRefuse (= personal::PersonalRefuse)
+pub use lalia_features::chat_item_key (= chat::chat_item_key)
+pub use lalia_features::decode_chat_item_key (= chat::decode_chat_item_key)

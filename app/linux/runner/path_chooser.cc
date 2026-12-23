@@ -123,6 +123,34 @@ void primary_lost(GtkClipboard*, gpointer owner) {
   g_object_set_data(G_OBJECT(owner), kPrimary, nullptr);
 }
 
+// Only decoded, tightly packed straight RGBA. Never give a desktop image
+// loader the contents or location of the private file.
+bool copy_image(FlValue* args) {
+  if (fl_value_get_type(args) != FL_VALUE_TYPE_LIST ||
+      fl_value_get_length(args) != 3)
+    return false;
+  auto* w = fl_value_get_list_value(args, 0);
+  auto* h = fl_value_get_list_value(args, 1);
+  auto* pixels = fl_value_get_list_value(args, 2);
+  if (fl_value_get_type(w) != FL_VALUE_TYPE_INT ||
+      fl_value_get_type(h) != FL_VALUE_TYPE_INT ||
+      fl_value_get_type(pixels) != FL_VALUE_TYPE_UINT8_LIST)
+    return false;
+  const auto width = fl_value_get_int(w);
+  const auto height = fl_value_get_int(h);
+  if (width < 1 || width > 4096 || height < 1 || height > 4096 ||
+      width * height > 8000000 ||
+      fl_value_get_length(pixels) != static_cast<size_t>(width * height * 4))
+    return false;
+  g_autoptr(GBytes) bytes = g_bytes_new(fl_value_get_uint8_list(pixels),
+                                       fl_value_get_length(pixels));
+  g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_bytes(
+      bytes, GDK_COLORSPACE_RGB, TRUE, 8, width, height, width * 4);
+  if (!image) return false;
+  gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), image);
+  return true;
+}
+
 // Pick a local path only. A separate confirmation in Flutter authorizes
 // sharing, browsing or exporting. Never give GTK a peer-supplied filename.
 void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
@@ -131,7 +159,13 @@ void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   const char* title;
   const bool multiple = g_str_equal(method, "openFiles");
   const bool refresh = g_str_equal(method, "refreshPrimary");
-  if (refresh || g_str_equal(method, "setPrimary")) {
+  if (g_str_equal(method, "copyImage")) {
+    if (copy_image(fl_method_call_get_args(call)))
+      fl_method_call_respond_success(call, nullptr, nullptr);
+    else
+      fl_method_call_respond_error(call, "image", nullptr, nullptr, nullptr);
+    return;
+  } else if (refresh || g_str_equal(method, "setPrimary")) {
     auto* text = fl_method_call_get_args(call);
     if (fl_value_get_type(text) != FL_VALUE_TYPE_STRING) {
       fl_method_call_respond_error(call, "text", nullptr, nullptr, nullptr);
@@ -211,7 +245,7 @@ void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   // Keep the main loop running normally, including incoming snapshots.
   g_signal_connect_data(
       dialog, "response", G_CALLBACK(path_chosen), g_object_ref(call),
-      [](gpointer p, GClosure*) { g_object_unref(p); }, G_CONNECT_DEFAULT);
+      [](gpointer p, GClosure*) { g_object_unref(p); }, GConnectFlags(0));
   gtk_widget_show(dialog);
 }
 
@@ -230,7 +264,7 @@ void register_path_chooser(FlView* view, GtkWindow* parent) {
   auto* monitor = g_file_monitor_file(zone, G_FILE_MONITOR_NONE, nullptr, nullptr);
   if (monitor) {
     g_signal_connect_object(monitor, "changed", G_CALLBACK(zone_changed),
-                            channel, G_CONNECT_DEFAULT);
+                            channel, GConnectFlags(0));
     g_object_set_data_full(G_OBJECT(view), "lalia-zone", monitor, g_object_unref);
   }
   // GTK reports logical coordinates relative to the view. Copy only:
@@ -239,5 +273,5 @@ void register_path_chooser(FlView* view, GtkWindow* parent) {
                     GDK_ACTION_COPY);
   gtk_drag_dest_add_uri_targets(GTK_WIDGET(view));
   g_signal_connect_object(view, "drag-data-received", G_CALLBACK(files_dropped),
-                          channel, G_CONNECT_DEFAULT);
+                          channel, GConnectFlags(0));
 }

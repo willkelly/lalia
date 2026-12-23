@@ -180,6 +180,21 @@ bool editsPreedit(TextEditingController controller, KeyEvent event) =>
     controller is DraftController &&
     controller.beforePreedit != null;
 
+/// Enter in a text that is not being composed by an input method.
+bool isEnter(TextEditingController controller, KeyEvent event) =>
+    event is! KeyUpEvent &&
+    (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+    !controller.value.composing.isValid;
+
+/// Enter sends and Shift+Enter makes a line, in every text that is sent.
+/// A held Enter sends once; its repeats must not add line breaks.
+KeyEventResult enterSends(KeyEvent event, void Function() send) {
+  if (HardwareKeyboard.instance.isShiftPressed) return KeyEventResult.ignored;
+  if (event is KeyDownEvent) send();
+  return KeyEventResult.handled;
+}
+
 /// GTK shares one input context between all the view's text clients.
 /// Send this even for changes not triggered by keys, such as a click.
 void resetPreedit() {

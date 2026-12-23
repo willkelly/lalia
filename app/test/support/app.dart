@@ -12,6 +12,7 @@ import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/key_fence.dart';
+import 'package:lalia/ui/klipy.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart';
 import 'package:lalia/ui/store.dart';
@@ -45,6 +46,7 @@ Future<Store> pumpApp(
   List<Chat>? chats,
   Future<bool> Function(Uri) launch = _unexpectedLaunch,
   Future<LinkPreview?> Function(String) preview = _unexpectedPreview,
+  Klipy? klipy,
   bool disposeAtEnd = true,
   bool passOn = false,
   int Function()? clock,
@@ -81,6 +83,7 @@ Future<Store> pumpApp(
     clientId: 't',
     launch: launch,
     preview: preview,
+    klipy: klipy ?? Klipy(''),
     clock: clock ?? () => 0,
     wallClock: wallClock ?? () => DateTime.now().millisecondsSinceEpoch,
     calendarOffset: calendarOffset,
@@ -260,6 +263,17 @@ Future<void> clickButton(WidgetTester tester, String id) async {
   await click(tester, button);
 }
 
+Future<void> chooseAttachment(
+  WidgetTester tester,
+  String chat,
+  String option,
+) async {
+  await tester.tap(byId('attach:$chat'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(option));
+  await tester.pumpAndSettle();
+}
+
 /// Whether the keyboard is in [chat]'s composer or note editor.
 bool typingGoesTo(WidgetTester tester, String chat) => tester
     .widgetList<TextField>(composer(chat))
@@ -431,7 +445,7 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
     final field = tester.widget<TextField>(input);
     expect(
       field.focusNode!.hasPrimaryFocus,
-      !covered,
+      !covered && s.finding == null,
       reason: '$address: $why',
     );
     final value = field.controller!.value;
@@ -455,9 +469,20 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
     s.dialog != null,
     reason: 'dialog: $why',
   );
-  // The keyboard is in the active item unless something covers it.
+  // Search owns the keyboard in place of the composer.
+  if (s.finding case final search? when !covered) {
+    final input = find.descendant(
+      of: pane(search.chat),
+      matching: find.byType(TextField),
+    );
+    expect(
+      tester.widget<TextField>(input).focusNode!.hasFocus,
+      isTrue,
+      reason: why,
+    );
+  }
   expect(typingIn(tester), [
-    if (!covered) ?s.activeChat,
+    if (!covered && s.finding == null) ?s.activeChat,
   ], reason: 'focus: $why');
   // The title bar only names spaces the person has named.
   if (s.activeChat != null) {
