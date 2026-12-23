@@ -14,12 +14,19 @@ is contacted.
 | --- | --- | --- | --- |
 | Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL | voice, player |
 | Windows | Windows Server 2025 | Windows 10 or 11 | voice, player |
-| macOS | macOS 15 | macOS 10.15 | voice, player |
+| macOS | macOS 15, Intel | macOS 10.15 | voice, player |
 
 `desktop-pack.py` refuses an app that needs anything else, or that holds other
 fonts than the source. Security keys (FIDO2) are not part of these builds.
 Only the older Linux app has voice, video and screen streaming. The new
 backend does not offer them yet, so no screen shows them.
+
+GitHub often has no machine with an Apple processor: on 2026-12-23 the build
+got one in 2 of 6 tries, and the check on Intel got its machine in 5 of 6. So
+the app for macOS is built on an Intel one, for both processors, and
+`desktop-pack.py` refuses it if any program or library in it lacks one of them.
+If no Apple processor is free for the check, the run says "NOT CHECKED on an
+Apple processor", and the other checks count as usual.
 
 ## Licenses and source
 

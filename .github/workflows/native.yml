@@ -40,8 +40,9 @@ jobs:
             container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
           - system: windows
             runner: windows-2025
+          # It builds for both processors. GitHub often has no machine with an Apple one.
           - system: macos
-            runner: macos-15
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 60
@@ -138,6 +139,9 @@ jobs:
           - {system: macos, runner: macos-15}
           - {system: macos, runner: macos-15-intel}
     runs-on: ${{ matrix.runner }}
+    # Only a job that got a machine says something here.
+    outputs:
+      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,7 +154,7 @@ jobs:
       - name: Say so if there is nothing to check
         if: hashFiles('got/**') == ''
         run: |
-          echo "::error::NOT CHECKED. The build for ${{ matrix.system }} failed."
+          echo "::error::NOT CHECKED. There is no app for ${{ matrix.system }}, see its build."
           exit 1
       - name: Unpack as a friend would
         if: hashFiles('got/**') != ''
@@ -194,3 +198,11 @@ jobs:
             result/*.json
           if-no-files-found: error
           retention-days: 7
+
+  unchecked:
+    name: Say so if no Apple processor was free
+    needs: check
+    if: ${{ !cancelled() && needs.check.outputs.apple == '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "::warning::NOT CHECKED on an Apple processor. GitHub had no machine for it."

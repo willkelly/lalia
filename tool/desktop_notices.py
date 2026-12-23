@@ -39,12 +39,17 @@ def output(*command):
     return done.stdout
 
 
-def parts(app):
-    """What each program and library in the app is."""
+def programs(app):
+    """The files of every program and library in the app."""
     for path in sorted(p for p in app.rglob("*") if p.is_file() and not p.is_symlink()):
         with path.open("rb") as file:
-            if not file.read(4).startswith(BINARY):
-                continue
+            if file.read(4).startswith(BINARY):
+                yield path
+
+
+def parts(app):
+    """What each program and library in the app is."""
+    for path in programs(app):
         about = [text for name, text in PARTS.items() if re.fullmatch(name, path.name)]
         if len(about) != 1:
             refuse(f"{path.name} is in the app, but not in PARTS of tool/desktop_notices.py")

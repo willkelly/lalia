@@ -119,9 +119,14 @@ def check_windows(app):
 
 def check_macos(app):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
-    for name in ("MacOS/Lalia", "Frameworks/liblalia_api.dylib"):
-        if set(output("lipo", "-archs", app / "Contents" / name).split()) != {"arm64", "x86_64"}:
-            refuse(f"{name} is not for both processors")
+    names = []
+    for path in desktop_notices.programs(app):
+        if set(output("lipo", "-archs", path).split()) != {"arm64", "x86_64"}:
+            refuse(f"{path.name} is not for both processors")
+        names.append(path.name)
+    if missing := {"Lalia", "liblalia_api.dylib"}.difference(names):
+        refuse(f"not in the app: {', '.join(missing)}")
+    print("For Apple and Intel processors:", ", ".join(names))
 
 
 def digest(path):
