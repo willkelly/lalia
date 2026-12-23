@@ -152,7 +152,7 @@ async fn run(h: &mut History, plan: &Plan, t: &mut Trace) {
     hold.released = true;
     h.traffic.lock().unwrap().audience = Some(hold);
     h.connect().await;
-    release(h).await;
+    release(h, &SHARED).await;
     synced(h, ROOM).await;
     for _ in 0..plan.acked {
         h.post(i, ROOM, &mut totals).await;

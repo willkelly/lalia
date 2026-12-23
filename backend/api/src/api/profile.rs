@@ -6,8 +6,8 @@ use lalia_node::sync::profile::{
     Admin, ChannelChange, ChannelRefusal, Member, Reach, Refusal, Relays, StoreInUse, Writer,
 };
 use lalia_node::{
-    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, SigningKey, X25519Secret,
-    blake3_hash, create_initial_roster, decode_cbor as decode, derive_channel_id,
+    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, ServiceJoin, SigningKey,
+    X25519Secret, blake3_hash, create_initial_roster, decode_cbor as decode, derive_channel_id,
     encode_cbor as encode, sign_device_enrollment, sign_roster,
 };
 use minicbor::{Decode, Encode, bytes::ByteVec};
@@ -427,6 +427,40 @@ impl Profile {
             }
         };
         id.request(binding.network)
+    }
+
+    /// What this folder asks of the service, with the keys that it keeps for
+    /// this member and network. Nothing if the folder is another's.
+    pub(super) fn sign_in(
+        self,
+        name: String,
+        member: MemberId,
+        network: NetworkId,
+        service: DeviceId,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let id = match self.saved {
+            Some(id) => id,
+            None => {
+                let id = Identity::new(name.clone(), Some(member))?;
+                id.save(&self.dir, false)?;
+                id
+            }
+        };
+        let other = id
+            .binding
+            .is_some_and(|b| (b.network, b.service) != (network, service));
+        if other || id.member != member {
+            return Ok(None);
+        }
+        let device = SigningKey::from_bytes(&id.signing);
+        let key = X25519Secret::from_bytes(id.encryption).public_key();
+        let request = ServiceJoin {
+            name,
+            device: DeviceId::from_bytes(device.verifying_key().to_bytes()),
+            key,
+            proof: sign_device_enrollment(&device, network, member, key)?,
+        };
+        Ok(Some(encode(&request).map_err(io)?))
     }
 
     pub(super) fn join(self, join: &Join, local_only: bool) -> Result<SessionOpenDto, ApiError> {

@@ -98,8 +98,7 @@ class Screen {
   );
   UiState ui = UiState(clientId: 'window');
 
-  void select(View view) =>
-      apply(ShowRequested(BigInt.from(view.number)));
+  void select(View view) => apply(ShowRequested(BigInt.from(view.number)));
 
   // Forward every answer. Only production decides whether one is stale.
   void deliver(Answer answer, {List<WindowDto>? windows}) => apply(
@@ -166,7 +165,10 @@ class Screen {
         isTrue,
         reason: 'row $i text, ${expected.view}',
       );
-      expect(r.reactions.keys, wanted.body.chat!.reactions.map((rx) => rx.emoji));
+      expect(
+        r.reactions.keys,
+        wanted.body.chat!.reactions.map((rx) => rx.emoji),
+      );
       expect(r.peer, wanted.delivered);
       if (wanted.clientId != null) expect(r.id, wanted.clientId);
       expect(ids.add(r.id), isTrue, reason: 'two rows share a display id');
@@ -204,7 +206,9 @@ void main() {
     () => stdout.writeln('window operations including replays: $counts'),
   );
 
-  property('the displayed time is the signed clock, not the place', (TestCase tc) {
+  property('the displayed time is the signed clock, not the place', (
+    TestCase tc,
+  ) {
     final screen = Screen();
     final view = (chat: general, size: 2, number: 1);
     final time = tc.draw(integers(min: 0, max: 10));

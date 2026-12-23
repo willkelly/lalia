@@ -109,15 +109,15 @@ fn complete(
         select(l, h, pending, summary(&page.shared));
         h.step(Input::Fingerprint(summary(&advertised)), pending);
         assert!(matches!(h.work,Work::Keys(r,None) if r==stack[i]));
-        h.step(Input::Keys(advertised.clone()), pending);
+        h.step(saved(advertised.clone()), pending);
         l.frame(h.send(Message::Ids(advertised.clone()), pending), pending);
         assert!(matches!(l.work,Work::Keys(r,None) if r==stack[i]));
         if i == 0 && !include_last {
             // L finishes recount and gets this key elsewhere while Select
             // is in flight. A room wake waits for the pass to finish (§6).
-            l.step(Input::Keys(advertised), next);
+            l.step(saved(advertised), next);
         } else {
-            l.step(Input::Keys(page.shared.clone()), pending);
+            l.step(saved(page.shared.clone()), pending);
             let wanted = page.offers.iter().map(|row| row.0).collect();
             h.frame(l.send(Message::Request(wanted), pending), pending);
             let ack = records(h, l, pending, &page.offers, &recount, &mut setup);

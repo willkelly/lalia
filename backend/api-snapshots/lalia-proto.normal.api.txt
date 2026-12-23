@@ -83,6 +83,17 @@
   pub field lalia_proto::sender_keys::PersistedSenderKey.key_bytes: minicbor::bytes::ByteArray<32>
   pub field lalia_proto::sender_keys::PersistedSenderKey.key_id: crate::ids::KeyId
   pub field lalia_proto::sender_keys::PersistedSenderKey.sender_device: crate::ids::DeviceId
+  pub field lalia_proto::service::ChangeRequest.base: u64
+  pub field lalia_proto::service::ChangeRequest.change: Change
+  pub field lalia_proto::service::ChangeRequest.network: crate::ids::NetworkId
+  pub field lalia_proto::service::Login.access: Access
+  pub field lalia_proto::service::Login.member: crate::ids::MemberId
+  pub field lalia_proto::service::ReadRequest.network: crate::ids::NetworkId
+  pub field lalia_proto::service::ReadRequest.roster: Option<minicbor::bytes::ByteVec>
+  pub field lalia_proto::service::Request.device: crate::ids::DeviceId
+  pub field lalia_proto::service::Request.key: crate::ids::X25519Public
+  pub field lalia_proto::service::Request.name: String
+  pub field lalia_proto::service::Request.proof: crate::roster::DeviceEnrollmentProof
   pub field lalia_proto::signer::Newcomer.device: crate::ids::DeviceId
   pub field lalia_proto::signer::Newcomer.key: crate::ids::X25519Public
   pub field lalia_proto::signer::Newcomer.member: crate::ids::MemberId
@@ -228,6 +239,7 @@
   variant lalia_proto::roster::Role::Member
   variant lalia_proto::roster::Role::Unknown(u32)
   variant lalia_proto::roster::RosterActor::FounderLoginRecovery { member_id: crate::ids::MemberId }
+  variant lalia_proto::roster::RosterActor::Login(crate::ids::MemberId)
   variant lalia_proto::roster::RosterActor::Member(crate::ids::MemberId)
   variant lalia_proto::roster::RosterEffect::Applied { version: u64, added_readers: std::collections::BTreeMap<crate::ids::AudienceId, std::collections::BTreeSet<crate::ids::DeviceId>>, removed_readers: std::collections::BTreeMap<crate::ids::AudienceId, std::collections::BTreeSet<crate::ids::DeviceId>>, revoked_devices: std::collections::BTreeSet<crate::ids::DeviceId> }
   variant lalia_proto::roster::RosterEffect::AudienceRejected { audience_id: crate::ids::AudienceId, reason: RosterError }
@@ -291,6 +303,34 @@
   variant lalia_proto::sender_keys::SenderKeyEffect::Rejected(CryptoError)
   variant lalia_proto::sender_keys::SenderKeyIgnoreReason::KeyAlreadyInstalled(crate::ids::AudienceId, crate::ids::DeviceId, crate::ids::KeyId)
   variant lalia_proto::sender_keys::SenderKeyIgnoreReason::WrapForOtherRecipient(crate::ids::DeviceId)
+  variant lalia_proto::service::Access::Founder
+  variant lalia_proto::service::Access::NoRole
+  variant lalia_proto::service::Access::Role
+  variant lalia_proto::service::Answer::Holds
+  variant lalia_proto::service::Answer::Sign(Unsigned)
+  variant lalia_proto::service::Change::Archive { id: crate::ids::AudienceId, archived: bool }
+  variant lalia_proto::service::Change::Create { id: crate::ids::AudienceId, name: String }
+  variant lalia_proto::service::Change::LetIn { member: crate::ids::MemberId }
+  variant lalia_proto::service::Change::Remove { member: crate::ids::MemberId }
+  variant lalia_proto::service::Change::RemoveDevice { device: crate::ids::DeviceId }
+  variant lalia_proto::service::Change::Rename { id: crate::ids::AudienceId, from: String, to: String }
+  variant lalia_proto::service::Input::Change(crate::wire::SignedEnvelope)
+  variant lalia_proto::service::Input::Join(Login, Request)
+  variant lalia_proto::service::Input::Read(crate::wire::SignedEnvelope)
+  variant lalia_proto::service::Refusal::Channel(crate::signer::ChannelRefusal)
+  variant lalia_proto::service::Refusal::DeviceRemoved
+  variant lalia_proto::service::Refusal::DeviceTaken
+  variant lalia_proto::service::Refusal::DeviceUnknown
+  variant lalia_proto::service::Refusal::Full
+  variant lalia_proto::service::Refusal::Name
+  variant lalia_proto::service::Refusal::NeedsRole
+  variant lalia_proto::service::Refusal::NotAllowed
+  variant lalia_proto::service::Refusal::NotSetUp
+  variant lalia_proto::service::Refusal::Outdated
+  variant lalia_proto::service::Refusal::PersonRemoved
+  variant lalia_proto::service::Refusal::Stale
+  variant lalia_proto::service::Refusal::UnknownMember
+  variant lalia_proto::service::Refusal::Wrong
   variant lalia_proto::signer::ChannelChange::Archive { id: crate::ids::AudienceId, archived: bool }
   variant lalia_proto::signer::ChannelChange::Create { id: crate::ids::AudienceId, name: String }
   variant lalia_proto::signer::ChannelChange::Rename { id: crate::ids::AudienceId, from: String, to: String }
@@ -303,6 +343,7 @@
   variant lalia_proto::signer::Refusal::Wire(crate::wire::WireError)
   variant lalia_proto::signer::Wish::Admit(Newcomer)
   variant lalia_proto::signer::Wish::Channel(ChannelChange)
+  variant lalia_proto::signer::Wish::LetIn(crate::ids::MemberId)
   variant lalia_proto::signer::Wish::Request(crate::roster::TypedRosterRequest)
   variant lalia_proto::sync::Key::Entry(Hour, crate::ids::EntryHash)
   variant lalia_proto::sync::Key::Id(crate::ids::EntryHash)
@@ -383,7 +424,7 @@
   variant lalia_proto::sync::walk::Event::Committed(Vec<super::Outcome>)
   variant lalia_proto::sync::walk::Event::Fingerprint(super::Fingerprint)
   variant lalia_proto::sync::walk::Event::Frame(super::Message)
-  variant lalia_proto::sync::walk::Event::Keys(Vec<super::Key>)
+  variant lalia_proto::sync::walk::Event::Keys(Vec<(super::Key, i64)>)
   variant lalia_proto::sync::walk::Event::Original(Option<crate::wire::SignedEnvelope>)
   variant lalia_proto::sync::walk::Event::Sent
   variant lalia_proto::sync_gate::FeatureLabel::Bridge
@@ -505,6 +546,12 @@ impl Clone for lalia_proto::sender_keys::SenderKeyIgnoreReason
 impl Clone for lalia_proto::sender_keys::SenderKeyState
 impl Clone for lalia_proto::sender_keys::SymmetricKey
 impl Clone for lalia_proto::sender_keys::X25519Secret
+impl Clone for lalia_proto::service::Access
+impl Clone for lalia_proto::service::Change
+impl Clone for lalia_proto::service::ChangeRequest
+impl Clone for lalia_proto::service::Login
+impl Clone for lalia_proto::service::ReadRequest
+impl Clone for lalia_proto::service::Request
 impl Clone for lalia_proto::sync::Ack
 impl Clone for lalia_proto::sync::Fingerprint
 impl Clone for lalia_proto::sync::Head
@@ -580,6 +627,7 @@ impl Copy for lalia_proto::roster::AudienceKind
 impl Copy for lalia_proto::roster::DeviceLifecycle
 impl Copy for lalia_proto::roster::Role
 impl Copy for lalia_proto::roster::RosterActor
+impl Copy for lalia_proto::service::Access
 impl Copy for lalia_proto::sync::Ack
 impl Copy for lalia_proto::sync::Fingerprint
 impl Copy for lalia_proto::sync::Head
@@ -673,6 +721,15 @@ impl Debug for lalia_proto::sender_keys::PersistedKeyBook
 impl Debug for lalia_proto::sender_keys::PersistedSenderKey
 impl Debug for lalia_proto::sender_keys::SenderKeyEffect
 impl Debug for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl Debug for lalia_proto::service::Access
+impl Debug for lalia_proto::service::Answer
+impl Debug for lalia_proto::service::Change
+impl Debug for lalia_proto::service::ChangeRequest
+impl Debug for lalia_proto::service::Login
+impl Debug for lalia_proto::service::ReadRequest
+impl Debug for lalia_proto::service::Refusal
+impl Debug for lalia_proto::service::Request
+impl Debug for lalia_proto::service::Unsigned
 impl Debug for lalia_proto::signer::ChannelRefusal
 impl Debug for lalia_proto::signer::Refusal
 impl Debug for lalia_proto::sync::Ack
@@ -774,6 +831,10 @@ impl Decode<'bytes, Ctx> for lalia_proto::seal::HistorySealBody
 impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::KeyWrapBody
 impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::PersistedKeyBook
 impl Decode<'bytes, Ctx> for lalia_proto::sender_keys::PersistedSenderKey
+impl Decode<'bytes, Ctx> for lalia_proto::service::Change
+impl Decode<'bytes, Ctx> for lalia_proto::service::ChangeRequest
+impl Decode<'bytes, Ctx> for lalia_proto::service::ReadRequest
+impl Decode<'bytes, Ctx> for lalia_proto::service::Request
 impl Decode<'bytes, Ctx> for lalia_proto::sync::Session
 impl Decode<'bytes, Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Decode<'bytes, Ctx> for lalia_proto::trust::Left
@@ -831,6 +892,10 @@ impl Encode<Ctx> for lalia_proto::seal::HistorySealBody
 impl Encode<Ctx> for lalia_proto::sender_keys::KeyWrapBody
 impl Encode<Ctx> for lalia_proto::sender_keys::PersistedKeyBook
 impl Encode<Ctx> for lalia_proto::sender_keys::PersistedSenderKey
+impl Encode<Ctx> for lalia_proto::service::Change
+impl Encode<Ctx> for lalia_proto::service::ChangeRequest
+impl Encode<Ctx> for lalia_proto::service::ReadRequest
+impl Encode<Ctx> for lalia_proto::service::Request
 impl Encode<Ctx> for lalia_proto::sync::Session
 impl Encode<Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Encode<Ctx> for lalia_proto::trust::Left
@@ -894,6 +959,9 @@ impl Eq for lalia_proto::sender_keys::PersistedKeyBook
 impl Eq for lalia_proto::sender_keys::PersistedSenderKey
 impl Eq for lalia_proto::sender_keys::SenderKeyEffect
 impl Eq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl Eq for lalia_proto::service::Access
+impl Eq for lalia_proto::service::Change
+impl Eq for lalia_proto::service::Refusal
 impl Eq for lalia_proto::signer::ChannelRefusal
 impl Eq for lalia_proto::signer::Refusal
 impl Eq for lalia_proto::sync::Ack
@@ -956,10 +1024,14 @@ impl From<ChannelRefusal> for lalia_proto::signer::ChannelRefusal
 impl From<ChannelRefusal> for lalia_proto::signer::Refusal
 impl From<Error<Infallible>> for lalia_proto::link::FrameError
 impl From<Error> for lalia_proto::link::FrameError
+impl From<Refusal> for lalia_proto::service::Refusal
+impl From<Refusal> for lalia_proto::signer::Refusal
 impl From<RosterError> for lalia_proto::roster::RosterError
+impl From<RosterError> for lalia_proto::service::Refusal
 impl From<RosterError> for lalia_proto::signer::Refusal
 impl From<WireError> for lalia_proto::roster::RosterError
 impl From<WireError> for lalia_proto::sender_keys::CryptoError
+impl From<WireError> for lalia_proto::service::Refusal
 impl From<WireError> for lalia_proto::signer::Refusal
 impl From<WireError> for lalia_proto::trust::TrustError
 impl From<WireError> for lalia_proto::wire::WireError
@@ -1071,6 +1143,9 @@ impl PartialEq for lalia_proto::sender_keys::PersistedKeyBook
 impl PartialEq for lalia_proto::sender_keys::PersistedSenderKey
 impl PartialEq for lalia_proto::sender_keys::SenderKeyEffect
 impl PartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl PartialEq for lalia_proto::service::Access
+impl PartialEq for lalia_proto::service::Change
+impl PartialEq for lalia_proto::service::Refusal
 impl PartialEq for lalia_proto::signer::ChannelRefusal
 impl PartialEq for lalia_proto::signer::Refusal
 impl PartialEq for lalia_proto::sync::Ack
@@ -1208,6 +1283,9 @@ impl StructuralPartialEq for lalia_proto::sender_keys::PersistedKeyBook
 impl StructuralPartialEq for lalia_proto::sender_keys::PersistedSenderKey
 impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyEffect
 impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
+impl StructuralPartialEq for lalia_proto::service::Access
+impl StructuralPartialEq for lalia_proto::service::Change
+impl StructuralPartialEq for lalia_proto::service::Refusal
 impl StructuralPartialEq for lalia_proto::signer::ChannelRefusal
 impl StructuralPartialEq for lalia_proto::signer::Refusal
 impl StructuralPartialEq for lalia_proto::sync::Ack
@@ -1292,6 +1370,8 @@ pub const lalia_proto::roster::MAX_MEMBERS: usize
 pub const lalia_proto::roster::MAX_NAME_BYTES: usize
 pub const lalia_proto::seal::DOMAIN_HISTORY_SEAL: &str
 pub const lalia_proto::sender_keys::DOMAIN_KEY_WRAP: &str
+pub const lalia_proto::service::DOMAIN_CHANGE: &str
+pub const lalia_proto::service::DOMAIN_READ: &str
 pub const lalia_proto::sync::Hour::MAX: Self
 pub const lalia_proto::sync::Hour::MIN: Self
 pub const lalia_proto::sync::T: usize
@@ -1327,6 +1407,11 @@ pub enum lalia_proto::roster::TypedRosterRequest
 pub enum lalia_proto::sender_keys::CryptoError
 pub enum lalia_proto::sender_keys::SenderKeyEffect
 pub enum lalia_proto::sender_keys::SenderKeyIgnoreReason
+pub enum lalia_proto::service::Access
+pub enum lalia_proto::service::Answer
+pub enum lalia_proto::service::Change
+pub enum lalia_proto::service::Input
+pub enum lalia_proto::service::Refusal
 pub enum lalia_proto::signer::ChannelChange
 pub enum lalia_proto::signer::ChannelRefusal
 pub enum lalia_proto::signer::Refusal
@@ -1395,8 +1480,12 @@ pub fn lalia_proto::sender_keys::decrypt_with_key(key: &SymmetricKey, network_id
 pub fn lalia_proto::sender_keys::encrypt_with_key(key: &SymmetricKey, network_id: crate::ids::NetworkId, audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId, event_id: crate::ids::EventId, nonce: crate::ids::Nonce, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError>
 pub fn lalia_proto::sender_keys::open_key_wrap(recipient_secret: &X25519Secret, recipient_device: crate::ids::DeviceId, envelope: &crate::wire::SignedEnvelope) -> Result<(KeyWrapBody, SymmetricKey), CryptoError>
 pub fn lalia_proto::sender_keys::seal_key_wrap(wrapper_signing_key: &ed25519_dalek::SigningKey, network_id: crate::ids::NetworkId, audience_id: crate::ids::AudienceId, sender_device: crate::ids::DeviceId, key_id: crate::ids::KeyId, key: &SymmetricKey, recipient_device: crate::ids::DeviceId, recipient_pub: crate::ids::X25519Public, ephemeral_seed: [u8; 32]) -> Result<crate::wire::SignedEnvelope, CryptoError>
+pub fn lalia_proto::service::general(network: crate::ids::NetworkId) -> crate::ids::AudienceId
+pub fn lalia_proto::signer::good_channel_name(name: &str) -> bool
+pub fn lalia_proto::signer::good_name(name: &str) -> bool
+pub fn lalia_proto::signer::login(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, newcomer: Newcomer) -> Result<Option<crate::roster::RosterBody>, Refusal>
 pub fn lalia_proto::signer::propose(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, actor: crate::ids::MemberId, wish: Wish) -> Result<Option<crate::roster::RosterBody>, Refusal>
-pub fn lalia_proto::signer::requests(body: &crate::roster::RosterBody, actor: crate::ids::MemberId, wish: Wish) -> Result<Vec<(crate::roster::RosterActor, crate::roster::TypedRosterRequest)>, ChannelRefusal>
+pub fn lalia_proto::signer::requests(body: &crate::roster::RosterBody, actor: crate::ids::MemberId, wish: Wish) -> Result<Vec<(crate::roster::RosterActor, crate::roster::TypedRosterRequest)>, Refusal>
 pub fn lalia_proto::sync::advance(counter: u64) -> Option<u64>
 pub fn lalia_proto::sync_gate::sign_encrypted_entry(author_key: &ed25519_dalek::SigningKey, body: &EncryptedEntryBody) -> Result<crate::wire::SignedEnvelope, crate::wire::WireError>
 pub fn lalia_proto::sync_gate::verify_stored_envelope_once(signatures: &crate::wire::Signatures, envelope: &crate::wire::SignedEnvelope, expected_network: crate::ids::NetworkId, expected_audience: crate::ids::AudienceId, expected_author: crate::ids::DeviceId, expected_event_id: crate::ids::EventId) -> Result<EncryptedEntryBody, RejectReason>
@@ -1523,6 +1612,14 @@ pub lalia_proto::sender_keys::SymmetricKey::fn from_bytes(bytes: [u8; 32]) -> Se
 pub lalia_proto::sender_keys::SymmetricKey::fn key_id(self: &Self) -> KeyId
 pub lalia_proto::sender_keys::X25519Secret::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::sender_keys::X25519Secret::fn public_key(self: &Self) -> X25519Public
+pub lalia_proto::service::Refusal::fn word(self: &Self) -> &'static str
+pub lalia_proto::service::Service::fn ask(self: &Self, login: &Login) -> Result<Option<&str>, Refusal>
+pub lalia_proto::service::Service::fn listed(self: &Self, device: DeviceId) -> Result<(), Refusal>
+pub lalia_proto::service::Service::fn new(network: NetworkId, signer: DeviceId, saved: Option<SignedEnvelope>) -> Result<Self, Refusal>
+pub lalia_proto::service::Service::fn newest(self: &Self) -> Option<&SignedEnvelope>
+pub lalia_proto::service::Service::fn signed(self: &mut Self, next: Unsigned, signature: [u8; 64]) -> Result<(), Refusal>
+pub lalia_proto::service::Service::fn step(self: &mut Self, input: Input) -> Result<Answer, Refusal>
+pub lalia_proto::service::Unsigned::fn message(self: &Self) -> Vec<u8>
 pub lalia_proto::sync::Head::fn current(trust: &Trust) -> Option<Self>
 pub lalia_proto::sync::Hour::fn from_stamp(ms: i64) -> Option<Self>
 pub lalia_proto::sync::Hour::fn new(hour: i64) -> Option<Self>
@@ -1648,6 +1745,7 @@ pub mod lalia_proto::personal
 pub mod lalia_proto::roster
 pub mod lalia_proto::seal
 pub mod lalia_proto::sender_keys
+pub mod lalia_proto::service
 pub mod lalia_proto::signer
 pub mod lalia_proto::sync
 pub mod lalia_proto::sync::discovery
@@ -1694,6 +1792,12 @@ pub struct lalia_proto::sender_keys::PersistedSenderKey
 pub struct lalia_proto::sender_keys::SenderKeyState
 pub struct lalia_proto::sender_keys::SymmetricKey
 pub struct lalia_proto::sender_keys::X25519Secret
+pub struct lalia_proto::service::ChangeRequest
+pub struct lalia_proto::service::Login
+pub struct lalia_proto::service::ReadRequest
+pub struct lalia_proto::service::Request
+pub struct lalia_proto::service::Service
+pub struct lalia_proto::service::Unsigned
 pub struct lalia_proto::signer::Newcomer
 pub struct lalia_proto::sync::Ack
 pub struct lalia_proto::sync::Credit

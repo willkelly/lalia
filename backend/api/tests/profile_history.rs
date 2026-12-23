@@ -322,7 +322,11 @@ impl World {
             return Err(ApiError::NoRosterSigner);
         }
         if let Change::Create { name, .. } | Change::Rename { to: name, .. } = change
-            && (name.trim().is_empty() || name.len() > 128 || name.contains(['\n', '\t', '\u{7f}']))
+            && (name.trim().is_empty()
+                || name.len() > 128
+                || name.contains(['\n', '\t', '\u{7f}', '#', '@'])
+                || name.to_lowercase().contains("general")
+                || name.to_lowercase().contains("native-"))
         {
             return refused(ChannelRefusal::Name);
         }
@@ -1098,6 +1102,10 @@ fn every_history_can_still_join(tc: TestCase) {
             ("a\nb", 1),
             ("a\tb", 1),
             ("a\u{7f}", 1),
+            ("#one", 1),
+            (" @one", 1),
+            ("GENERAL ", 1),
+            ("Native-1", 1),
         ];
         let mut names = good.map(|(name, times)| name.repeat(times)).to_vec();
         let mut ids = vec!["00".repeat(32)];

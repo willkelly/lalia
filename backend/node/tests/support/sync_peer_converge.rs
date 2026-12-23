@@ -320,14 +320,21 @@ impl World {
         }
     }
 
-    /// A clean stream has sent every record included after its cut, except
-    /// those its own session delivered. Those never go back.
+    /// A complete walk leaves the peer with every record up to the cut. A
+    /// clean stream has sent every later one, except those its own session
+    /// delivered. Those never go back.
     fn pushed(&self, a: &Device, b: &Device, edge: &Edge) {
         for (d, other) in [(a, b), (b, a)] {
             let rows = d.rows();
             let Some((start, _, _)) = d.pair(other) else {
                 continue;
             };
+            if d.synced(other) {
+                for r in rows.iter().filter(|r| r.sequence <= start.cut) {
+                    let there = other.record(r.key.id());
+                    assert!(there.is_some(), "a complete walk left out an old record");
+                }
+            }
             let live = d.node.live_streams();
             let clean = live.get(&(other.id, channel())) == Some(&(start.binding, false));
             let sending = Session {
@@ -896,8 +903,8 @@ async fn refused(plan: &Room, t: &mut Trace) {
     relay.apart(&small).await;
     small.apart(&relay).await;
 
-    // The next session fixes its cut, then stops. Posts included after the
-    // cut take part in this walk and are pushed again after it.
+    // The next session fixes its cut, then stops. Its walk leaves posts
+    // included after the cut to the push that follows it.
     relay.gate.close();
     relay.connect(&small, &edge);
     let (ends, _) = world.stopped(&relay, &small).await;
@@ -964,8 +971,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
         } else {
             Outcome::Stored
         };
-        let twice = [(false, expected), (true, expected)];
-        assert_eq!(answers(session, h), twice[usize::from(plan.live)..]);
+        assert_eq!(answers(session, h), [(true, expected)]);
         if h == late {
             continue;
         }
@@ -977,7 +983,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
         );
         assert_eq!(sent.delivered, row.signer == id(s));
         if !plan.live {
-            t.observed("N", "cross", "walkStored", "pushStored", "confirmed");
+            t.observed("N", "cross", "savedInWalk", "pushStored", "confirmed");
         }
     }
     // Both ends stay connected in this session, but neither calls it complete.
@@ -997,7 +1003,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
     assert_eq!((waiting[0].signer, waiting[0].peer), (id(f), id(s)));
     assert_eq!(waiting[0].restart, None);
     if !plan.live {
-        t.observed("N", "cross", "walkRefused", "pushRefused", "incomplete");
+        t.observed("N", "cross", "savedInWalk", "pushRefused", "incomplete");
     }
 
     // Newer room replaces the session at once, or when its walk ends. The
@@ -1078,7 +1084,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
         assert_eq!(origin, start.binding.id);
     }
     if !plan.live {
-        t.observed("N", "cross", "walkRefused", "sufficientRoom", "successor");
+        t.observed("N", "cross", "pushRefused", "sufficientRoom", "successor");
     }
     let successor = Session {
         counter: origin.counter,
@@ -1105,6 +1111,83 @@ async fn refused(plan: &Room, t: &mut Trace) {
         d.node.shutdown().await.unwrap();
     }
 }
+
+#[derive(Debug)]
+struct Burst {
+    // The writer, and its peer. Only the first one dials.
+    seeds: [u8; 2],
+    dials: bool,
+    first: Vec<usize>,
+    count: usize,
+    order: [usize; 2],
+    gap: i64,
+}
+
+async fn burst(plan: &Burst, t: &mut Trace) {
+    let mut world = World::new(plan.gap);
+    let [w, p] = plan.seeds;
+    let peers = |seed, dials| if dials { vec![seed] } else { vec![] };
+    let nodes = [
+        world
+            .open(w, peers(p, plan.dials), Stop::Reply, Limits::default())
+            .await,
+        world
+            .open(p, peers(w, !plan.dials), Stop::Reply, Limits::default())
+            .await,
+    ];
+    let [writer, peer] = &nodes;
+    for d in &nodes {
+        d.apply(&roster(1, &[w, p], &[w, p], &[])).await;
+    }
+    for &i in &plan.first {
+        world.post(&nodes[i]).await;
+    }
+    let (from, to) = if plan.dials {
+        (writer, peer)
+    } else {
+        (peer, writer)
+    };
+    from.gate.close();
+    let edge = Edge::default();
+    from.connect(to, &edge);
+    // Both cuts are fixed and no key was compared yet.
+    let (starts, _) = world.stopped(from, to).await;
+    let mut new = Vec::new();
+    for _ in 0..plan.count {
+        new.push(world.post(writer).await);
+    }
+    from.gate.release();
+    let order = plan.order.map(|i| &nodes[i]);
+    world.settle(&order, &[(from, to, &edge)]).await;
+    world.check(&order);
+    assert_eq!(world.common(from, to), Some(starts));
+    let start = starts[usize::from(!plan.dials)];
+    let session = Session {
+        peer: writer.id,
+        ..start.binding.id
+    };
+    for h in new {
+        assert!(edge.lock().unwrap().pushed(session, h), "sent in the walk");
+    }
+    let cut = start.cut;
+    let old = |r: &&Inclusion| r.set == Set::Entries && r.sequence <= cut && r.origin.is_none();
+    if writer.id < peer.id && writer.rows().iter().filter(old).count() > 0 {
+        let event = match plan.count {
+            1 => "newKey",
+            n if n <= 2 * T => "newPage",
+            _ => "newPages",
+        };
+        t.observed("N", "burst", "walking", event, "pushed");
+    }
+    for d in &nodes {
+        d.node.shutdown().await.unwrap();
+    }
+}
+
+const BURSTS: [evidence::Observation; 2] = [
+    ["N", "burst", "walking", "newPage", "pushed"],
+    ["N", "burst", "walking", "newPages", "pushed"],
+];
 
 fn permutation<const N: usize>(tc: &hegel::TestCase, mut from: [usize; N]) -> [usize; N] {
     for i in 1..N {
@@ -1171,5 +1254,25 @@ fn refused_post_waits_for_room() {
         };
         eprintln!("peer-room {plan:?}");
         worker::run(refused(&plan, t));
+    });
+}
+
+/// The lower device pages through its keys. A page can hold nothing that the
+/// walk may send, and yet older posts follow below it. The third page needs
+/// a wake of its own.
+#[test]
+fn posts_during_a_walk() {
+    evidence::owning("peer-burst", 16, &BURSTS, |tc, t| {
+        let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
+        let plan = Burst {
+            seeds: permutation(&tc, [1, 2]).map(|n| u8::try_from(n).unwrap()),
+            dials: tc.draw(gs::booleans()),
+            first: (0..below(4)).map(|_| below(2)).chain([1, 0]).collect(),
+            count: [1, T + 1, 2 * T + 1][below(3)],
+            order: permutation(&tc, [0, 1]),
+            gap: gap(&tc),
+        };
+        eprintln!("peer-burst {plan:?}");
+        worker::run(burst(&plan, t));
     });
 }

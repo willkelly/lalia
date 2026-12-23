@@ -24,7 +24,9 @@ String _findApiLibrary() {
       return file.absolute.path;
     }
   }
-  throw StateError('liblalia_api.so not found; run `cargo build -p lalia-api` first.');
+  throw StateError(
+    'liblalia_api.so not found; run `cargo build -p lalia-api` first.',
+  );
 }
 
 void main() {

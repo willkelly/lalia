@@ -190,9 +190,12 @@ impl Model {
         if keys != installed(next) || self.readers(a) != next.readers(a) {
             return true;
         }
-        if self
-            .effective(a)
-            .any(|(c, _)| next.controls[&record_id(&c.env)].damaged)
+        // Nobody can tell whom a wrap without its record had reached.
+        let lost = |(c, _): (&Control, Need)| !next.controls.contains_key(&record_id(&c.env));
+        if self.wraps(a).any(lost)
+            || self
+                .effective(a)
+                .any(|(c, _)| next.controls[&record_id(&c.env)].damaged)
         {
             return true;
         }

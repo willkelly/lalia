@@ -1,107 +1,87 @@
-import assert from "node:assert/strict";
 import { hash, randomBytes } from "node:crypto";
-import { existsSync, globSync, readFileSync } from "node:fs";
-import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
-import { migrations, recoveryMigrations } from "./migrations.mjs";
+import { readFileSync } from "node:fs";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 export const origin = "https://auth.example.org";
-export const discord = "123456789012345678";
-export const relayToken = randomBytes(32).toString("hex");
-const worker = ".cloudflare/output/v1/workers/default";
-const root = `${worker}/bundle`;
-const directory = `${worker}/assets`;
-const sender = "account@example.org";
-function authBurst() {
-  const binding = JSON.parse(readFileSync(`${worker}/worker.config.json`)).env.AUTH_BURST;
-  assert.deepEqual(binding, {
-    type: "rate-limit", namespace: "1763452881", simple: { limit: 80, period: 10 },
-  });
-  return binding;
+export const relayToken = "ab".repeat(32);
+const signer = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29"; // of the seed 0
+export const settings = {
+  PUBLIC_ORIGIN: origin, DISCORD_CLIENT_ID: "123456789", DISCORD_CLIENT_SECRET: "synthetic",
+  DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222", FOUNDER_DISCORD_ID: "1000",
+  RELAY_TOKEN_SHA256: hash("sha256", relayToken), NETWORK_ID: "07".repeat(32), SIGNER: signer,
+  ROSTER_SIGNING_KEY: "302e020100300506032b657004220420" + "00".repeat(32), MEMBER_KEY: "0b".repeat(32),
+};
+
+// The service as it is deployed, on the same runtime. `discord` answers for
+// Discord, and nothing else can be reached. Whatever the service writes to its
+// log must be the one fixed line.
+export function service(folder, discord, { bindings = {}, limit = 1e6 } = {}) {
+  const code = ["first", "worker", "bytes", "discord", "limit", "network", "notices"].map(name => ({ type: "ESModule", path: `${name}.mjs` }));
+  return new Miniflare(convertV4MiniflareOptions({
+    compatibilityDate: "2026-09-01", modulesRoot: ".",
+    modules: [...code, { type: "CompiledWasm", path: "rules.wasm" }],
+    bindings: { ...settings, ...bindings }, resourcePersistencePath: folder,
+    durableObjects: Object.fromEntries(["Network", "Registration", "Recovery"]
+      .map(className => [className, { className, useSQLite: true }])),
+    ratelimits: { AUTH_BURST: { namespace_id: "1763452881", simple: { limit, period: 10 } } },
+    outboundService: discord, handleStructuredLogs: ({ message }) => logged.push(message),
+  }));
 }
 
-// Miniflare's native limiter uses the storage worker's wall clock. For the
-// boundary test only, pass the built Worker one never-expiring window. The
-// Worker still chooses every key and handles every request and response.
-const fixedWindow = limit => ({
-  type: "ESModule", path: `${root}/fixed-window.js`,
-  contents: `
-    import worker from "./index.js";
-    export * from "./index.js";
-    const counts = new Map();
-    const AUTH_BURST = {
-      async limit({ key }) {
-        const used = (counts.get(key) ?? 0) + 1;
-        counts.set(key, used);
-        return { success: used <= ${limit} };
-      },
-    };
-    export default {
-      fetch(request, env, ctx) {
-        return worker.fetch(request, { ...env, AUTH_BURST }, ctx);
-      },
-    };
-  `,
-});
+export const logged = [];
 
-const options = (secret, recovery, identity, modules, burst) => convertV4MiniflareOptions({
-  compatibilityDate: "2026-09-01", cf: false,
-  modulesRoot: root, modules,
-  ...existsSync(directory) && { assets: {
-    directory, binding: "SOURCE", run_worker_first: true, routerConfig: { has_user_worker: true },
-  } },
-  bindings: {
-    PUBLIC_ORIGIN: origin, BETTER_AUTH_SECRET: secret,
-    RELAY_TOKEN_SHA256: hash("sha256", relayToken),
-    DISCORD_CLIENT_ID: "123456789", DISCORD_CLIENT_SECRET: "mock",
-    DISCORD_GUILD_ID: "111", DISCORD_ROLE_ID: "222",
-    RESET_FROM: sender,
-    ...recovery,
-  },
-  email: { send_email: [{ name: "EMAIL", allowed_sender_addresses: [sender] }] },
-  unsafeLocalExplorer: true,
-  d1Databases: ["AUTH_DB"],
-  ratelimits: { AUTH_BURST: burst },
-  durableObjects: {
-    Registration: { className: "Registration", useSQLite: true },
-    ...recovery && { Recovery: { className: "Recovery", useSQLite: true } },
-  },
-  outboundService(request) {
-    const { id, username } = identity();
-    switch (request.url) {
-      case "https://discord.com/api/oauth2/token":
-        return Response.json({ token_type: "Bearer", scope: "identify email guilds.members.read", access_token: "mock" });
-      case "https://discord.com/api/v10/users/@me":
-        return Response.json({ id, username, verified: true, email: `${username}@example.org` });
-      case "https://discord.com/api/v10/users/@me/guilds/111/member":
-        return Response.json({ user: { id }, roles: ["222"], pending: false });
-      default: throw new Error("Unexpected outbound request");
-    }
-  },
-});
+const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync("tests/devices.wasm"))).exports;
+function call(op, device, ...parts) {
+  const input = Buffer.concat([Buffer.of(device), Buffer.from(settings.NETWORK_ID, "hex"), ...parts]);
+  const at = wasm.input(input.length);
+  new Uint8Array(wasm.memory.buffer, at, input.length).set(input);
+  const length = wasm.call(op);
+  return Buffer.from(new Uint8Array(wasm.memory.buffer, wasm.output(), length));
+}
+const unhex = text => Buffer.from(text, "hex");
+const number = n => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64LE(BigInt(n)); return bytes; };
 
-export function runtime(recovery, identity = () => ({ id: discord, username: "river" })) {
-  const secret = crypto.randomUUID();
-  const modules = ["index.js", ...globSync("assets/*.{js,wasm}", { cwd: root })]
-    .map(path => ({ type: path.endsWith(".wasm") ? "CompiledWasm" : "ESModule", path: `${root}/${path}` }));
-  const { namespace, simple } = authBurst();
-  const config = (namespace_id = namespace, entry = modules) =>
-    options(secret, recovery, identity, entry, { namespace_id, simple });
-  const mf = new Miniflare(config());
-  // Model a second location with independent burst counters. D1, the
-  // registry and its keyed quotas survive the Miniflare reconfiguration.
+// What the devices of the app send, made by the app's own Rust.
+export const devices = {
+  join: (device, member, name) => call(0, device, unhex(member), Buffer.from(name)).toString("base64"),
+  read: (device, roster) => call(1, device, Buffer.from(roster ?? "", "base64")).toString("base64"),
+  remove: (device, base, member) => call(2, device, number(base), Buffer.of(0), unhex(member)).toString("base64"),
+  letIn: (device, base, member) => call(2, device, number(base), Buffer.of(1), unhex(member)).toString("base64"),
+  channel: (device, base, n) => call(5, device, number(base), Buffer.of(n)).toString("base64"),
+  id: device => call(3, device).toString("hex"),
+};
+
+// A roster as a device reads it, or null if it would refuse it.
+export function describe(roster) {
+  const text = call(4, 0, unhex(settings.SIGNER), Buffer.from(roster, "base64")).toString();
+  if (!text) return null;
+  const lines = text.split("\n").map(line => line.split(" "));
+  const of = kind => lines.filter(([k]) => k === kind).map(([, ...rest]) => rest);
   return {
-    mf,
-    secondLocation: () => mf.setOptions(config("2")),
-    fixedBurstWindow: () => mf.setOptions(config(namespace, [fixedWindow(simple.limit), ...modules])),
+    version: Number(of("version")[0][0]),
+    members: new Map(of("member").map(([id, active, ...name]) => [id, { active: active === "true", name: name.join(" ") }])),
+    devices: new Map(of("device").map(([id, active, owner]) => [id, { active: active === "true", owner }])),
+    readers: of("reader").map(([id]) => id),
   };
 }
 
-export async function migrate(mf, { recovery = false } = {}) {
-  const db = await mf.getD1Database("AUTH_DB");
-  for (const source of recovery ? recoveryMigrations : migrations) {
-    const migration = source.replace(/^--.*$/gm, "");
-    // Top-level statements start at column one. Keep trigger bodies through END.
-    await db.batch(migration.split(/;(?=\s*^(?!END;)\S)/m).map(s => db.prepare(s)));
-  }
-  return db;
+// The part of the app that signs in.
+export function app(mf) {
+  const word = () => randomBytes(32).toString("base64url");
+  const post = async (path, body, headers) => {
+    const reply = await mf.dispatchFetch(origin + path, { method: "POST", redirect: "manual",
+      headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+    return { status: reply.status, body: await reply.json() };
+  };
+  return {
+    post,
+    start() {
+      const [state, secret] = [word(), word()];
+      const challenge = hash("sha256", secret, "base64url");
+      return { state, secret, link: `/join?${new URLSearchParams({ port: 41234, state, challenge })}` };
+    },
+    get: (path, cookie) => mf.dispatchFetch(origin + path, { redirect: "manual", headers: cookie ? { Cookie: cookie } : {} }),
+    relay: (device, token = relayToken) => mf.dispatchFetch(`${origin}/relay-auth`, { method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "X-Iroh-Endpoint-Id": device, "X-Iroh-NodeId": device } }),
+  };
 }

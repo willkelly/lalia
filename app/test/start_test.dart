@@ -3,19 +3,45 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart' show EditableText;
+import 'package:flutter/widgets.dart' show EditableText, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
-import 'package:lalia/main.dart' show firstScreen;
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/sign_in_io.dart';
+import 'package:lalia/main.dart' show LaliaStart, firstScreen;
 
 import 'support/hegel.dart';
 import 'support/profiles.dart';
 
 enum _Found { nothing, prepared, profile, damaged, inUse }
+
+/// A profile whose device is in the network, or not.
+class _Profile implements Core {
+  _Profile({required bool removed})
+    : _view = Snapshot(
+        rev: 1,
+        online: true,
+        chats: const [generalChannel],
+        rows: const [],
+        networkReadOnly: removed ? notInNetwork : null,
+      );
+
+  final Snapshot _view;
+  bool closed = false;
+
+  @override
+  Stream<Snapshot> get snapshots => Stream.value(_view);
+
+  @override
+  void send(Command command, int seq) {}
+
+  @override
+  Future<void> close() async => closed = true;
+}
 
 /// Every path under [root] with its kind, mode, last change and content.
 Future<Map<String, String>> _tree(Directory root) async {
@@ -149,9 +175,16 @@ void main() {
             expect(core, isNull);
           case _Found.profile || _Found.inUse:
             expect(core, isA<FrbCore>());
-            final view = await core!.snapshots.first;
+            final frames = <Snapshot>[];
+            final heard = core!.snapshots.listen(frames.add);
+            final view = await core.snapshots.first;
             expect(view.chats.map((c) => c.id), contains('#general'));
+            // In use: the next start waits for this one.
             if (found == _Found.profile) await core.close();
+            await heard.cancel();
+            // Never said at an ordinary start, not even for a moment.
+            expect(frames, isNotEmpty);
+            expect(frames.map((f) => f.networkReadOnly), everyElement(isNull));
           case _Found.damaged:
             expect(core, isA<FailedCore>());
             final after = await _tree(folder);
@@ -176,10 +209,100 @@ void main() {
     );
   });
 
-  testWidgets('without a network the window says so', (t) async {
+  property('the saved name says which profile opens, or the start stops', (
+    tc,
+  ) async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_current_');
+    try {
+      final environment = {'XDG_DATA_HOME': tmp.path};
+      final all = await Directory('${tmp.path}/lalia-profiles').create();
+      final current = '${all.path}/current';
+      for (final name in ['default', 'ab12', 'ab12-2']) {
+        if (tc.draw(booleans())) await Directory('${all.path}/$name').create();
+      }
+      final name = tc.draw(sampled(const ['default', 'ab12', 'ab12-2']));
+      final there = Directory('${all.path}/$name').existsSync();
+      final kind = tc.draw(
+        sampled(const ['none', 'name', 'other', 'folder', 'link']),
+      );
+      switch (kind) {
+        case 'name':
+          await File(current).writeAsString('$name\n');
+        case 'other':
+          final other = tc.draw(
+            sampled([
+              '', name, '$name\n\n', '../$name\n', '/etc\n', ' $name\n', //
+              '$name\n$name\n', 'NAME\n', '\u0000\n', '${'a' * 81}\n',
+            ]),
+          );
+          await File(current).writeAsString(other);
+        case 'folder':
+          await Directory(current).create();
+        case 'link':
+          await File('${tmp.path}/elsewhere').writeAsString('$name\n');
+          await Link(current).create('${tmp.path}/elsewhere');
+      }
+      final before = await _tree(tmp);
+      if (kind == 'none') {
+        expect(startProfile(environment), '${all.path}/default');
+      } else if (kind == 'name' && there) {
+        expect(startProfile(environment), '${all.path}/$name');
+      } else {
+        final core = await openCore(environment: environment);
+        expect(
+          core,
+          isA<FailedCore>().having(
+            (c) => c.reason,
+            'reason',
+            contains(current),
+          ),
+        );
+      }
+      expect(await _tree(tmp), before);
+      // A folder chosen for one start does not need it.
+      environment['LALIA_V2_PROFILE'] = '${tmp.path}/mine';
+      expect(startProfile(environment), '${tmp.path}/mine');
+    } finally {
+      await tmp.delete(recursive: true);
+    }
+  });
+
+  testWidgets('without a network the window offers to sign in', (t) async {
     await t.pumpWidget(firstScreen(null));
-    expect(find.textContaining('not in a network yet'), findsOneWidget);
-    expect(find.byType(EditableText), findsNothing);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+    expect(find.byType(EditableText), findsOneWidget);
+    expect(find.text('Back to your chats'), findsNothing);
+  });
+
+  testWidgets('a removed device can sign in again or go back', (t) async {
+    final first = _Profile(removed: true);
+    final next = _Profile(removed: false);
+    await t.pumpWidget(
+      LaliaStart(
+        first,
+        port: () {
+          expect(
+            first.closed,
+            isTrue,
+            reason: 'signing in may need its folder',
+          );
+          return SignInIo(environment: const {});
+        },
+        open: () async => next,
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text(notInNetwork), findsOneWidget);
+    await t.tap(find.text('Sign in again'));
+    await t.pumpAndSettle();
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+    await t.tap(find.text('Back to your chats'));
+    await t.pumpAndSettle();
+    expect(find.text('Sign in with Discord'), findsNothing);
+    // In the network there is nothing to say.
+    expect(find.text('Sign in again'), findsNothing);
+    expect(next.closed, isFalse);
+    await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('a failed start shows its reason', (t) async {

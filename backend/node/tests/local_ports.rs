@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 mod test_common;
 
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 
 use iroh::endpoint::{QuicTransportConfig, VarInt, presets};
@@ -92,13 +92,15 @@ async fn copies_reach_each_other_by_port() {
     // Both are held at once, so they differ.
     let sockets = [0; 2].map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
     let [one, two] = sockets.map(|socket| socket.local_addr().unwrap().port());
-    let local = |port, peers| Reach::Local {
+    let local = |port, peers: [u16; 2]| Reach::Local {
         port: Some(port),
-        peers,
+        peers: peers
+            .map(|port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+            .into(),
     };
     // The first peer port has no copy behind it: a dial tries them all.
-    let a = open(dir.path(), 1, local(one, vec![9, two]), roster.clone()).await;
-    let b = open(dir.path(), 2, local(two, vec![9, one]), roster).await;
+    let a = open(dir.path(), 1, local(one, [9, two]), roster.clone()).await;
+    let b = open(dir.path(), 2, local(two, [9, one]), roster).await;
     post(&a, chat, "from the first").await;
     post(&b, chat, "from the second").await;
     for node in [&a, &b] {

@@ -5,8 +5,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/app_log.dart';
-import 'package:lalia/core/core.dart';
-import 'package:lalia/core/open_io.dart';
 
 void main() {
   late Directory dir;
@@ -48,30 +46,5 @@ void main() {
     AppLog('${dir.path}/file/log.txt')
       ..includeBackend()
       ..line('open');
-  });
-
-  test('a plain start finds the data folder of each system', () {
-    const home = {'HOME': '/home/a', 'LOCALAPPDATA': r'C:\Users\a\Local'};
-    const linux = '/home/a/.local/share/lalia-profiles/default';
-    for (final (env, system, path) in [
-      (home, 'windows', r'C:\Users\a\Local\Lalia\profile'),
-      (home, 'macos', '/home/a/Library/Application Support/Lalia/profile'),
-      (home, 'linux', linux),
-      ({...home, 'XDG_DATA_HOME': '/d'}, 'linux', '/d/lalia-profiles/default'),
-      ({...home, 'XDG_DATA_HOME': 'd'}, 'linux', linux),
-    ]) {
-      expect(defaultProfile(env, system), path, reason: '$system $env');
-    }
-    for (final (env, system) in const [
-      (<String, String>{}, 'windows'),
-      ({'HOME': ''}, 'macos'),
-      ({'HOME': ''}, 'linux'),
-    ]) {
-      expect(
-        () => defaultProfile(env, system),
-        throwsA(isA<CoreFailure>()),
-        reason: '$system $env',
-      );
-    }
   });
 }

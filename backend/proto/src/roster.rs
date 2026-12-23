@@ -657,6 +657,9 @@ pub enum RosterActor {
     FounderLoginRecovery {
         member_id: MemberId,
     },
+    /// A login for this member. It brings in the member and their device, and
+    /// changes nobody else. A removed member stays removed.
+    Login(MemberId),
 }
 
 /// D-3: Typed actor-authorized roster mutation request validated by `propose_request`.
@@ -1116,6 +1119,30 @@ pub(crate) fn propose_requests(
     Ok(next)
 }
 
+fn login_may(body: &RosterBody, member: MemberId, request: &TypedRosterRequest) -> bool {
+    match request {
+        TypedRosterRequest::AddMember { member_id, .. } => {
+            *member_id == member && !body.members.iter().any(|m| m.member_id == member)
+        }
+        TypedRosterRequest::SetChannelMembers {
+            audience_id,
+            members,
+        } => body.audiences.iter().any(|a| {
+            let others = members.iter().filter(|m| **m != member);
+            let before = a.members.iter().filter(|m| **m != member);
+            a.audience_id == *audience_id && members.contains(&member) && others.eq(before)
+        }),
+        TypedRosterRequest::AddDevice { device, .. } => {
+            matches!(device.kind, DeviceKind::MemberDevice { member_id, .. } if member_id == member)
+        }
+        TypedRosterRequest::RemoveMember { .. }
+        | TypedRosterRequest::SetRole { .. }
+        | TypedRosterRequest::RevokeDevice { .. }
+        | TypedRosterRequest::CreateChannel { .. }
+        | TypedRosterRequest::UpdateChannel { .. } => false,
+    }
+}
+
 fn apply_request(
     next: &mut RosterBody,
     actor: RosterActor,
@@ -1138,6 +1165,9 @@ fn apply_request(
                 .ok_or(RosterError::UnauthorizedActor)?;
             (member_id, m.role, true)
         }
+        // The right of an admin, for exactly the requests that may pass.
+        RosterActor::Login(member) if login_may(next, member, &req) => (member, Role::Admin, false),
+        RosterActor::Login(_) => return Err(RosterError::UnauthorizedActor),
     };
     let is_founder = actor_role == Role::Founder;
     let is_admin = matches!(actor_role, Role::Founder | Role::Admin);
@@ -1656,6 +1686,7 @@ impl RosterState {
         self.audiences.keys().copied().collect()
     }
 
+    #[cfg(feature = "keys")]
     pub(crate) fn retain_channels_and_personal(&mut self) {
         self.audiences
             .retain(|id, _| id.is_channel_id() || id.is_personal_id());

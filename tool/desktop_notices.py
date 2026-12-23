@@ -62,14 +62,16 @@ def crates(system):
                                   "--no-default-features", "--features", "bundled-sqlite"))
         packages = {p["id"]: p for p in about["packages"]}
         nodes = {n["id"]: n for n in about["resolve"]["nodes"]}
-        todo = [about["resolve"]["root"]]
+        # A crate can need more on one target than on the other, so each is walked in full.
+        todo, seen = [about["resolve"]["root"]], set()
         while todo:
-            package = packages[todo.pop()]
-            if (package["name"], package["version"]) in found:
+            if (node := todo.pop()) in seen:
                 continue
+            seen.add(node)
+            package = packages[node]
             found[package["name"], package["version"]] = package
             # Tools for the build and the tests are not inside the library.
-            todo += [d["pkg"] for d in nodes[package["id"]]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+            todo += [d["pkg"] for d in nodes[node]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
     return [package for _, package in sorted(found.items()) if package["source"]]
 
 

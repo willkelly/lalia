@@ -64,7 +64,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2037078894;
+  int get rustContentHash => -795983636;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -230,6 +230,14 @@ abstract class RustLibApi extends BaseApi {
     required String memberName,
     String? existingMemberIdHex,
     required Join join,
+  });
+
+  Future<Uint8List?> crateApiPrepareSignIn({
+    required String dataDir,
+    required String memberName,
+    required String memberIdHex,
+    required String networkIdHex,
+    required String serviceSignerHex,
   });
 
   Future<void> crateApiShowWindows({
@@ -1311,6 +1319,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<Uint8List?> crateApiPrepareSignIn({
+    required String dataDir,
+    required String memberName,
+    required String memberIdHex,
+    required String networkIdHex,
+    required String serviceSignerHex,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dataDir, serializer);
+          sse_encode_String(memberName, serializer);
+          sse_encode_String(memberIdHex, serializer);
+          sse_encode_String(networkIdHex, serializer);
+          sse_encode_String(serviceSignerHex, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 30,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
+          decodeErrorData:
+              sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
+        ),
+        constMeta: kCrateApiPrepareSignInConstMeta,
+        argValues: [
+          dataDir,
+          memberName,
+          memberIdHex,
+          networkIdHex,
+          serviceSignerHex,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPrepareSignInConstMeta => const TaskConstMeta(
+    debugName: "prepare_sign_in",
+    argNames: [
+      "dataDir",
+      "memberName",
+      "memberIdHex",
+      "networkIdHex",
+      "serviceSignerHex",
+    ],
+  );
+
+  @override
   Future<void> crateApiShowWindows({
     required BigInt sessionId,
     required BigInt showNumber,
@@ -1326,7 +1387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1353,7 +1414,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(path, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1383,7 +1444,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1414,7 +1475,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1442,7 +1503,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 35,
             port: port_,
           );
         },

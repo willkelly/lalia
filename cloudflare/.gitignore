@@ -1,4 +1,6 @@
 node_modules/
+*.wasm
+notices.mjs
 .cf/
 .cloudflare/
 .wrangler/

@@ -1,62 +1,54 @@
 import { bindings, defineConfig, exports } from "cf/config";
-import * as entrypoint from "./entry.mjs" with { type: "cf-worker" };
-import * as recoveryEntrypoint from "./recovery-entry.mjs" with { type: "cf-worker" };
+import * as firstEntrypoint from "./first.mjs" with { type: "cf-worker" };
+import * as entrypoint from "./worker.mjs" with { type: "cf-worker" };
 
-const origin = process.env.PUBLIC_ORIGIN;
-function discordId(key: string) {
-  const id = process.env[key];
-  if (!id || !/^[1-9][0-9]{0,19}$/.test(id)) throw new Error(`Set ${key} to a Discord ID.`);
-  return bindings.text(id);
-}
-const google = process.env.GOOGLE_CLIENT_ID;
-const sender = process.env.RESET_FROM;
-const relay = process.env.RELAY_TOKEN_SHA256;
-if (relay && !/^[0-9a-f]{64}$/.test(relay)) throw new Error("Invalid RELAY_TOKEN_SHA256.");
-const recovery = process.env.RECOVERY_SERVICE;
-const admission = process.env.DISCORD_ADMISSION;
-if (admission && (!recovery || !/^[0-9a-f]{64}:[0-9a-f]{64}:(?:[0-9a-f]{2}){1,4096}$/.test(admission))) {
-  throw new Error("Discord admission requires recovery and a genesis:founder:delegation binding.");
-}
-if (recovery && (!/^[0-9a-f]{64}$/.test(recovery) || !process.env.LALIA_RECOVERY_WASM)) {
-  throw new Error("Set RECOVERY_SERVICE to the public key and LALIA_RECOVERY_WASM to the verifier.");
-}
-if (!origin || !origin.startsWith("https://") || new URL(origin).origin !== origin || new URL(origin).port) {
-  throw new Error("Set PUBLIC_ORIGIN to the canonical HTTPS origin without a port or trailing slash.");
-}
+const forms = {
+  PUBLIC_ORIGIN: /^https:\/\/[a-z0-9.-]+$/,
+  DISCORD_CLIENT_ID: /^[1-9]\d{0,19}$/,
+  DISCORD_GUILD_ID: /^[1-9]\d{0,19}$/,
+  DISCORD_ROLE_ID: /^[1-9]\d{0,19}$/,
+  FOUNDER_DISCORD_ID: /^[1-9]\d{0,19}$/,
+  RELAY_TOKEN_SHA256: /^[0-9a-f]{64}$/,
+  NETWORK_ID: /^[0-9a-f]{64}$/,
+  SIGNER: /^[0-9a-f]{64}$/,
+};
+const value = (key: keyof typeof forms) => {
+  const text = process.env[key];
+  if (!text || !forms[key].test(text)) throw new Error(`${key} is missing or has a wrong form.`);
+  return text;
+};
+const texts = Object.keys(forms).map(key => [key, bindings.text(value(key as keyof typeof forms))]);
+const commit = process.env.SOURCE_COMMIT;
+if (commit && !/^[0-9a-f]{40}$/.test(commit)) throw new Error("SOURCE_COMMIT has a wrong form.");
+const object = exports.durableObject({ storage: "sqlite" });
+// Those that are live of the service before this one: kept, or deleted with
+// everything in them.
+const old = (process.env.OLD_CLASSES ?? "").split(",").filter(Boolean);
+if (old.some(name => name !== "Registration" && name !== "Recovery")) throw new Error("OLD_CLASSES has an unknown class.");
+const deleting = process.env.DELETE_OLD_CLASSES === "yes";
 
 export default defineConfig({
   worker: {
     name: "lalia-registration",
-    domains: [new URL(origin).hostname],
+    domains: [new URL(value("PUBLIC_ORIGIN")).hostname],
     workersDev: false,
     previewUrls: false,
-    entrypoint: recovery ? recoveryEntrypoint : entrypoint,
-    assets: { runWorkerFirst: true },
+    entrypoint: old.length && !deleting ? firstEntrypoint : entrypoint,
     compatibilityDate: "2026-09-01",
     exports: {
-      Registration: exports.durableObject({ storage: "sqlite" }),
-      ...recovery && { Recovery: exports.durableObject({ storage: "sqlite" }) },
+      Network: object,
+      ...Object.fromEntries(old.map(name => [name, deleting ? exports.durableObject({ state: "deleted" }) : object])),
     },
     env: {
-      SOURCE: bindings.assets(),
-      PUBLIC_ORIGIN: bindings.text(origin),
-      RELAY_TOKEN_SHA256: relay && bindings.text(relay),
-      AUTH_DB: bindings.d1({ name: "lalia-accounts" }),
+      ...Object.fromEntries(texts),
+      SOURCE_COMMIT: commit && bindings.text(commit),
       AUTH_BURST: bindings.rateLimit({ namespace: "1763452881", simple: { limit: 80, period: 10 } }),
-      BETTER_AUTH_SECRET: bindings.secret(),
-      DISCORD_CLIENT_ID: discordId("DISCORD_CLIENT_ID"),
-      DISCORD_GUILD_ID: discordId("DISCORD_GUILD_ID"),
-      DISCORD_ROLE_ID: discordId("DISCORD_ROLE_ID"),
-      DISCORD_ADMISSION: admission && bindings.text(admission),
       DISCORD_CLIENT_SECRET: bindings.secret(),
-      RECOVERY_SERVICE: recovery && bindings.text(recovery),
-      RECOVERY_SIGNING_KEY: recovery && bindings.secret(),
-      GOOGLE_CLIENT_ID: google && bindings.text(google),
-      GOOGLE_CLIENT_SECRET: google && bindings.secret(),
-      RESET_FROM: sender && bindings.text(sender),
-      EMAIL: sender && bindings.sendEmail({ allowedSenderAddresses: [sender] }),
+      MEMBER_KEY: bindings.secret(),
+      ROSTER_SIGNING_KEY: bindings.secret(),
     },
     limits: { cpuMs: 500 },
+    // A query holds codes, so no request is logged, only what worker.mjs says.
     observability: {
       redactQueryString: true,
       logs: { enabled: true, invocationLogs: false },

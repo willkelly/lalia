@@ -47,6 +47,8 @@ mod network_writer;
 mod oracle;
 #[path = "support/sync_peer_order.rs"]
 mod order;
+#[path = "support/sync_peer_overtake.rs"]
+mod overtake;
 #[path = "support/saved_profile.rs"]
 pub mod profile;
 #[path = "support/sync_peer_progress.rs"]
@@ -312,6 +314,7 @@ enum Change {
     /// Only this leaf meets the hub, until both have the same.
     Only(usize),
     Tie(tie::Tie),
+    Overtake(overtake::Overtake),
     Later(features::Pick),
 }
 
@@ -347,7 +350,7 @@ struct Totals {
     introduced: usize,
     introduction_cuts: [usize; 3],
     helper_cuts: [usize; 2],
-    quiet_damage: [usize; 4],
+    quiet_damage: [usize; 5],
     quiet_inclusions: usize,
     quiet_leaves: usize,
     quiet_shown: usize,
@@ -1465,6 +1468,7 @@ impl History {
                 Change::Only(leaf) => self.meet_only(leaf, t).await,
                 Change::Later(pick) => self.later(pick, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
+                Change::Overtake(plan) => self.overtake(plan, first, t, totals).await,
                 Change::Restore(step) => self.restore(step, t, totals).await,
                 Change::Drain => {
                     for j in 0..self.peers.len() {
@@ -1474,6 +1478,7 @@ impl History {
             }
             self.check_acks();
             self.check(false);
+            self.check_order();
         }
         schedule.step = changes.len();
         if self.connected.is_none() {
@@ -1494,6 +1499,7 @@ impl History {
             p.node.barrier().await.unwrap();
         }
         self.rebuild(first).await;
+        self.check_order();
         self.count_deliveries(totals);
         for p in &self.peers {
             self.features.count(p, self.posts.values().map(|(w, _)| w));
@@ -1616,6 +1622,7 @@ fn commands_loss_and_restart() {
         }
         proof::draw(&mut changes, clocks[0], &tc);
         tie::draw(&mut changes, &tc);
+        overtake::draw(&mut changes, &tc);
         tie::draw_later(&mut changes, &tc);
         let third = changes.iter().any(|c| matches!(c, Change::AddPeer(..)));
         let devices = if third { 3 } else { 2 };
@@ -1665,7 +1672,15 @@ fn commands_loss_and_restart() {
         });
         rows.extend(t.rows());
     };
-    let (mut seen, mut unseen) = (features::Seen::default(), BTreeSet::from(restore::OWNED));
+    let (mut seen, mut unseen) = (
+        features::Seen::default(),
+        BTreeSet::from_iter(
+            restore::OWNED
+                .into_iter()
+                .chain(overtake::OWNED)
+                .chain(quiet::OWNED),
+        ),
+    );
     let (mut ran, mut shown) = (0, 0);
     // A rare cell can be missing by chance. Then a few more batches run.
     for batches in [0..7, 7..10, 10..13] {

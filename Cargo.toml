@@ -6,6 +6,7 @@ members = [
     "backend/core",
     "backend/node",
     "backend/api",
+    "backend/service",
     "backend/voice",
     "backend/test-fixtures",
 ]

@@ -460,6 +460,7 @@ pub fn lalia_api::api::message_error(message: String) -> ApiError
 pub fn lalia_api::api::open_joined_session(data_dir: String, join: Join, local_only: bool) -> Result<SessionOpenDto, ApiError>
 pub fn lalia_api::api::open_local_session(data_dir: String, local_only: bool) -> Result<SessionOpenDto, ApiError>
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
+pub fn lalia_api::api::prepare_sign_in(data_dir: String, member_name: String, member_id_hex: String, network_id_hex: String, service_signer_hex: String) -> Result<Option<Vec<u8>>, ApiError>
 pub fn lalia_api::api::read_window(id: u64, request: &WindowRequestDto) -> Result<WindowDto, String>
 pub fn lalia_api::api::rows(window: &WindowDto) -> &[ItemRowDto]
 pub fn lalia_api::api::session_node(id: u64) -> Result<std::sync::Arc<lalia_node::sync::Node>, String>

@@ -5,12 +5,10 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
 
 use lalia_core::sync::{Action, Damaged};
-use lalia_proto::ids::AudienceId;
 use lalia_proto::link::{Failure, Frame, Handle};
 use lalia_proto::sync::pair::{Event as PairEvent, Reason, Start};
 use lalia_proto::sync::walk::{Effect, Event, Walk};
-use lalia_proto::sync::{Key, Message, Open, Outcome, Push, T};
-use lalia_proto::wire::SignedEnvelope;
+use lalia_proto::sync::{Key, Message, Open, Outcome, Push, Range, T};
 use tokio_util::sync::CancellationToken;
 
 use super::{Node, State, facts::Observation as O};
@@ -139,6 +137,8 @@ struct Driver {
     input: Buffer,
     output: Buffer,
     walk: Option<Walk>,
+    /// The next page of keys, left for the next turn.
+    page: Option<(Range, Option<Key>)>,
     push: Option<Push>,
     ack: Option<(Message, usize)>,
 }
@@ -164,8 +164,8 @@ async fn run(weak: Weak<Node>, start: Start, opening: Option<Opening>) {
     .await;
 }
 
-fn original(state: &mut State, a: AudienceId, key: Key) -> Result<Option<SignedEnvelope>> {
-    let result = state.store.sync().map_err(local)?.verified(a, key.id());
+/// Withdraw damage that this read has met, then start again without it.
+fn checked<T>(state: &mut State, result: anyhow::Result<T>) -> Result<T> {
     match state.checked(result) {
         Err(e) if e.is::<Damaged>() => Err(Some(Reason::Restart)),
         other => other.map_err(|e| Some(local(e))),
@@ -199,6 +199,9 @@ impl Driver {
             let (walk, first) = result?;
             self.walk = Some(walk);
             self.walk_effect(state, start, first, now)?;
+        } else if let Some((range, before)) = self.page.take() {
+            self.walk_effect(state, start, Effect::Keys(range, before), now)?;
+            cx.waker().wake_by_ref();
         }
 
         let live = state.live(start)?;
@@ -284,6 +287,7 @@ impl Driver {
         let b = start.binding;
         let session = b.id;
         let a = session.audience;
+        let mut paged = false;
         loop {
             let read = state.store.sync().map_err(local)?;
             let event = match effect {
@@ -296,8 +300,21 @@ impl Driver {
                     read.fingerprint(a, lo).map_err(local)?,
                     read.fingerprint(a, hi).map_err(local)?,
                 ]),
-                Effect::Keys(r, before) => Event::Keys(read.keys(a, r, before, T).map_err(local)?),
-                Effect::Original(key) => Event::Original(original(state, a, key)?),
+                // Many pages in a row can hold nothing to send. One page per
+                // turn lets other work have the lock in between.
+                Effect::Keys(r, before) if paged => {
+                    self.page = Some((r, before));
+                    return Ok(());
+                }
+                Effect::Keys(r, before) => {
+                    paged = true;
+                    let rows = read.keys(a, r, before, T);
+                    Event::Keys(checked(state, rows)?)
+                }
+                Effect::Original(key) => {
+                    let env = read.verified(a, key.id());
+                    Event::Original(checked(state, env)?)
+                }
                 Effect::Commit(input) => {
                     let outcomes = state.receive(session, input, now).map_err(local)?;
                     state.live(start)?;
@@ -403,7 +420,8 @@ fn page(state: &mut State, start: Start, push: &mut Push) -> Result<Option<Messa
         let due = push.due(row.origin, row.set);
         state.observer.record(|| O::Due(&start, &row, due));
         let env = if due {
-            original(state, a, row.key)?
+            let env = state.store.sync().map_err(local)?.verified(a, row.key.id());
+            checked(state, env)?
         } else {
             None
         };

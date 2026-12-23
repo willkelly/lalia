@@ -18,6 +18,16 @@ class Licenses(unittest.TestCase):
         added = {p.stem for p in (notices.EXTRA / "cargo").glob("*.txt")}
         self.assertEqual(added - used, set(), "texts of crates that are gone")
 
+    def test_macos_has_the_crates_of_both_processors(self):
+        found = {f"{p['name']} v{p['version']}" for p in notices.crates("macos")}
+        for processor in ("aarch64", "x86_64"):
+            tree = notices.output("cargo", "tree", "--locked", "--edges=normal", "--prefix=none", "--format={p}",
+                                  f"--target={processor}-apple-darwin", "--no-default-features",
+                                  "--features=bundled-sqlite", "--manifest-path", notices.ROOT / "backend/api/Cargo.toml")
+            # Our own crates have a folder behind the version.
+            used = {" ".join(line.split()[:2]) for line in tree.splitlines() if "(/" not in line}
+            self.assertEqual(used - found, set(), processor)
+
 
 if __name__ == "__main__":
     unittest.main()

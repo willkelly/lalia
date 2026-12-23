@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds what cloudflare/ takes from Rust: its rules, the notices of the
+# packages in them, and with --test also the
+# devices of its tests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+pinned=(guix time-machine -C channels.scm --)
+sysroot=$("${pinned[@]}" build --no-grafts -e '(@ (gnu packages rust) rust-sysroot-for-wasm32-unknown-unknown)')
+target=wasm32-unknown-unknown
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--sysroot=$sysroot -C linker=lld \
+-C link-arg=--max-memory=67108864 -C strip=symbols --remap-path-prefix=$PWD=/lalia \
+--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo"
+build() {
+  # The headers of the profile are for Linux.
+  "${pinned[@]}" shell -m manifest.scm lld -- env -u C_INCLUDE_PATH -u CPATH \
+    cargo build --locked --release --target $target -p lalia-service "$@"
+}
+build --lib
+cp "$CARGO_TARGET_DIR/$target/release/lalia_service.wasm" cloudflare/rules.wasm
+"${pinned[@]}" shell -m manifest.scm -- cargo tree --locked -p lalia-service --target $target \
+  -e normal,no-proc-macro --prefix none -f '{p}|{l}' |
+  python3 -I tool/service-notices "${CARGO_HOME:-$HOME/.cargo}/registry/src" > "$CARGO_TARGET_DIR/notices.mjs"
+cp "$CARGO_TARGET_DIR/notices.mjs" cloudflare/notices.mjs
+if [ "${1-}" = --test ]; then
+  build --example devices
+  cp "$CARGO_TARGET_DIR/$target/release/examples/devices.wasm" cloudflare/tests/devices.wasm
+fi

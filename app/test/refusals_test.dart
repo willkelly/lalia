@@ -94,7 +94,13 @@ class _Node {
             ],
             pendingReaders: const [],
             waiting: const [],
-            networkNames: const [],
+            networkNames: const [
+              NetworkNameDto(
+                deviceHex: 'local',
+                memberIdHex: 'me',
+                active: true,
+              ),
+            ],
             routes: const [],
           ),
           windows: const [],
@@ -136,6 +142,8 @@ void main() {
         store.dispatch(DraftChanged(generalChannel.id, 'hello', 5, 5));
         store.dispatch(Submit(generalChannel.id));
         node.refuse('submit', kind, sentence);
+        // Whatever the reason, what the person wrote is still there.
+        expect(store.state.conv(generalChannel.id).draft, 'hello');
         if (kind == RefusalKindDto.conflict) {
           // The composer asks which text to keep.
           expect(store.state.conv(generalChannel.id).sentAs, isNotNull);

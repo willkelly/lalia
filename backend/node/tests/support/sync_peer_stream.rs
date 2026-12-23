@@ -10,7 +10,7 @@ use super::*;
 use lalia_core::sync::Leave;
 use lalia_node::sync::Observation as O;
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
-use lalia_proto::sync::{Message, Open};
+use lalia_proto::sync::{Message, Open, Set};
 use std::collections::VecDeque;
 use std::task::{Context, Poll, Waker};
 use tokio::sync::watch;
@@ -36,6 +36,10 @@ pub(super) enum Read {
 pub(super) enum Hold {
     /// Hold the frame after this many, or the first live Records if sooner.
     Frame(usize),
+    /// Hold the frame of the walk after this many. A live frame passes.
+    Walk(usize),
+    /// Hold the first Select of this set.
+    Select(Set),
     /// Deliver no Ack for a live push to the sender's driver.
     Ack,
 }
@@ -124,14 +128,21 @@ impl Gate {
         {
             return Write::Failed(Some(reason));
         }
-        let Hold::Frame(after) = self.hold else {
-            return Write::Whole;
-        };
         let (frame, offset) = match &mut self.held {
             None if self.released => return Write::Whole,
             None => {
-                let records = live && matches!(Message::decode(bytes), Ok(Message::Records(_)));
-                if self.frames < after && !records {
+                let message = Message::decode(bytes);
+                let holds = match self.hold {
+                    Hold::Frame(after) => {
+                        self.frames >= after || (live && matches!(message, Ok(Message::Records(_))))
+                    }
+                    Hold::Walk(after) => self.frames >= after && !live,
+                    Hold::Select(set) => {
+                        matches!(message, Ok(Message::Select(r, _)) if r.set() == set)
+                    }
+                    Hold::Ack => false,
+                };
+                if !holds {
                     self.frames += 1;
                     return Write::Whole;
                 }
@@ -147,6 +158,7 @@ impl Gate {
         assert_eq!(bytes, &frame[*offset..], "changed a started frame");
         if self.released {
             let (frame, _) = self.held.take().unwrap();
+            self.changed.send_replace(());
             return Write::Last(frame);
         }
         if let Some(position) = self.grant.take()
@@ -311,6 +323,24 @@ pub(super) fn bound(h: &History, i: usize, r: Room) -> Option<Binding> {
     streams.get(&(peer, r.a())).map(|&(b, _)| b)
 }
 
+/// Wait until the gate holds a frame of this device, or its walk is over.
+pub(super) async fn stalled(h: &History, i: usize, r: Room) -> bool {
+    let mut changed = gate(h, |g| g.changed.subscribe());
+    let mut progress = Moves::new([&h.peers[i].node]);
+    loop {
+        if gate(h, |g| g.polls != 0) {
+            return true;
+        }
+        if live(h, i, r).is_some() {
+            return false;
+        }
+        tokio::select! {
+            r = changed.changed() => r.unwrap(),
+            () = progress.changed() => {}
+        }
+    }
+}
+
 /// The ends of one session after its walk completed.
 fn live(h: &History, i: usize, r: Room) -> Option<Binding> {
     let peer = h.peers[1 - i].node.device_id();
@@ -340,19 +370,25 @@ pub(super) async fn delivered(n: &Arc<Node>, r: Room, hash: EntryHash) {
 }
 
 /// Wait until the initial demand crossed, so that no Want replaces the
-/// first stream later on its own.
-pub(super) async fn release(h: &History) {
+/// first stream later on its own. The higher device drops its own demand
+/// only when it reads that first stream, which still waits for this.
+pub(super) async fn release(h: &History, rooms: &[Room]) {
     let low = usize::from(id(2) < id(1));
-    let peer = h.peers[1 - low].node.device_id();
-    let mut progress = Moves::new([&h.peers[low].node]);
-    while !h.peers[low].node.inspect_sync(|_, _, _, pairs| {
-        SHARED.into_iter().all(|r| {
-            pairs.get(&(peer, r.a())).is_some_and(|p| {
-                matches!(p.demand(), Demand::Low { wanted, attempted, local_pending: false }
-                    if *wanted > 0 && wanted == attempted)
+    let ends = [low, 1 - low].map(|i| &h.peers[i].node);
+    let mut progress = Moves::new(ends);
+    let crossed = |r: &Room| {
+        let [low, high] = [0, 1].map(|i| {
+            let peer = ends[1 - i].device_id();
+            ends[i].inspect_sync(|_, _, _, pairs| {
+                pairs.get(&(peer, r.a())).map(|p| p.demand().clone())
             })
-        })
-    }) {
+        });
+        matches!((low, high), (
+            Some(Demand::Low { wanted, attempted, local_pending: false }),
+            Some(Demand::High { generation, pending: true, .. }),
+        ) if wanted > 0 && wanted == attempted && attempted == generation)
+    };
+    while !rooms.iter().all(crossed) {
         progress.changed().await;
     }
     gate(h, |g| g.opens.cancel());
@@ -400,21 +436,9 @@ impl Held<'_> {
         }
         // A walk can end before the drawn frame. The next frame is then
         // the live push of a fresh post.
-        let mut changed = self.gate(|g| g.changed.subscribe());
-        let mut progress = Moves::new([self.node(s)]);
-        loop {
-            if self.gate(|g| g.polls != 0) {
-                return;
-            }
-            if self.live(s, a).is_some() {
-                self.post(s, a).await;
-                self.until(|g| g.polls != 0).await;
-                return;
-            }
-            tokio::select! {
-                r = changed.changed() => r.unwrap(),
-                () = progress.changed() => {}
-            }
+        if !stalled(self.h, s, a).await {
+            self.post(s, a).await;
+            self.until(|g| g.polls != 0).await;
         }
     }
 
@@ -574,7 +598,7 @@ impl Held<'_> {
         self.h.traffic.lock().unwrap().audience =
             Some(Gate::new(a.a(), sender, self.plan.hold, self.plan.position));
         self.h.connect().await;
-        release(self.h).await;
+        release(self.h, &SHARED).await;
         self.stall().await;
         for &turn in &self.plan.turns {
             self.turn(turn, t).await;

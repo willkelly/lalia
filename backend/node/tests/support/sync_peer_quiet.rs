@@ -15,6 +15,8 @@ pub(super) enum Part {
     Wrap,
     Attestation,
     Body,
+    /// The places of entries by one device, with their comparison keys left.
+    Sequence,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +29,11 @@ pub(super) enum Change {
     Shown(usize, Room, usize),
     Leave(usize),
 }
+
+pub(super) const OWNED: [[&str; 5]; 2] = [
+    ["N", "quiet", "entries", "sequence", "one"],
+    ["N", "quiet", "entries", "sequence", "several"],
+];
 
 #[derive(Default)]
 pub(super) struct Ledger {
@@ -41,11 +48,12 @@ pub(super) fn draw(peers: usize, tc: &hegel::TestCase) -> Vec<Change> {
     let mut changes = Vec::new();
     for _ in 0..=coin() {
         let i = any(peers);
-        changes.push(match tc.draw(gs::integers::<u8>().max_value(5)) {
+        changes.push(match tc.draw(gs::integers::<u8>().max_value(6)) {
             0 => Change::Damage(i, SHARED[any(4)], Part::Entry, any(1000)),
             1 => Change::Damage(i, SHARED[any(4)], Part::Wrap, any(1000)),
             2 => Change::Damage(i, PRIVATE[coin()], Part::Attestation, any(1000)),
             3 => Change::Damage(i, PRIVATE[coin()], Part::Body, 0),
+            4 => Change::Damage(i, CHANNELS[coin()], Part::Sequence, any(1000)),
             5 => Change::Shown(i, SHARED[any(4)], any(1000)),
             _ => Change::Inclusion(1 + any(peers - 1), CHANNELS[coin()], i),
         });
@@ -68,7 +76,12 @@ pub(super) async fn run(
         eprintln!("peer-quiet {change:?}");
         match change {
             Change::Damage(i, r, part, pick) => {
-                if !h.damage(i, r, part, pick, t).await {
+                let done = if part == Part::Sequence {
+                    h.lose_sequence(i, r, pick, t, totals).await
+                } else {
+                    h.damage(i, r, part, pick, t).await
+                };
+                if !done {
                     continue;
                 }
                 totals.quiet_damage[part as usize] += 1;
@@ -118,7 +131,7 @@ impl History {
         let a = r.a();
         let d = self.peers[i].seed;
         let kind = match part {
-            Part::Entry => Kind::Entry,
+            Part::Entry | Part::Sequence => Kind::Entry,
             Part::Wrap => Kind::Wrap,
             Part::Attestation | Part::Body => Kind::Attestation,
         };
@@ -188,6 +201,7 @@ impl History {
                 self.hole(d, r, hash);
                 self.connect().await;
             }
+            Part::Sequence => unreachable!("has its own change"),
             Part::Entry | Part::Wrap => {
                 self.quiet.missing = Some((d, r, hash));
                 self.connect().await;
@@ -212,6 +226,70 @@ impl History {
             // A device cannot restore even its own record by itself.
             assert!(repaired.origin.is_some());
         }
+        true
+    }
+
+    // The device lists the entries again from its own records, once a walk has
+    // read the key. Only a post of another device makes the two sides
+    // differ, and so the walk read the keys at all.
+    async fn lose_sequence(
+        &mut self,
+        i: usize,
+        r: Room,
+        pick: usize,
+        t: &mut Trace,
+        totals: &mut Totals,
+    ) -> bool {
+        let (a, d) = (r.a(), self.peers[i].seed);
+        let other = usize::from(i == 0);
+        let n = &self.peers[i].node;
+        let (high, _, rows) = n.inclusion_page(a, 0, 1000).unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row.set == lalia_proto::sync::Set::Entries)
+            .map(|row| (row.key.id(), row.signer))
+            .filter(|&(hash, _)| self.credit.repaired(d, r, hash).is_none())
+            .collect();
+        let writer = &self.peers[other];
+        // With more keys the walk splits, and equal ranges are not read.
+        let one_range = rows.len() + 1 < lalia_proto::sync::T;
+        if rows.is_empty() || !one_range || !writer.model.writes(r, writer.seed) {
+            return false;
+        }
+        let signer = rows[pick % rows.len()].1;
+        let own = rows.iter().filter(|(_, by)| *by == signer);
+        let lost: Vec<_> = own
+            .take(1 + pick % 3)
+            .map(|&(hash, _)| (hash, n.record(a, hash).unwrap().unwrap()))
+            .collect();
+        self.disconnect(t).await;
+        for &(hash, _) in &lost {
+            self.peers[i].node.shutdown().await.unwrap();
+            let fault = DiskCorruption::LoseSyncSequence {
+                audience_id: a,
+                id: hash,
+            };
+            self.reopen(i, Some(fault)).await;
+        }
+        self.post(other, r, totals).await;
+        let hashes: Vec<_> = lost.iter().map(|(hash, _)| *hash).collect();
+        for (hash, old) in lost {
+            if self.removed.contains_key(&(d, r, hash)) {
+                *self.quiet.holes.entry((d, r)).or_default() += 1;
+            } else {
+                self.before_relist.entry((d, r)).or_insert(high);
+                self.removed.insert((d, r, hash), old);
+            }
+        }
+        self.connect().await;
+        let leaves: Vec<_> = (1..self.peers.len()).collect();
+        self.settle_edges(&leaves, &[]).await;
+        for &hash in &hashes {
+            let row = self.peers[i].node.record(a, hash).unwrap().unwrap();
+            assert!(row.sequence.is_some_and(|n| n > high) && row.origin.is_none());
+        }
+        let count = if hashes.len() > 1 { "several" } else { "one" };
+        t.observed("N", "quiet", "entries", "sequence", count);
         true
     }
 

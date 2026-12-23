@@ -504,6 +504,7 @@
   variant lalia_core::sync::Status::HeldSeal
   variant lalia_core::sync::Status::Key
   variant lalia_core::sync::Target::Body
+  variant lalia_core::sync::Target::Key(lalia_proto::sync::Set, lalia_proto::sync::Key)
   variant lalia_core::sync::Target::Record(lalia_proto::ids::EntryHash)
   variant lalia_core::worker::StepWorkerOutcome::AlreadyDone { chat: lalia_proto::ids::AudienceId }
   variant lalia_core::worker::StepWorkerOutcome::Finished { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
@@ -1128,7 +1129,7 @@ pub lalia_core::sync::Read::fn installed_count(self: &Self, a: AudienceId) -> us
 pub lalia_core::sync::Read::fn job(self: &Self, kind: JobKind, a: Option<AudienceId>, s: Option<DeviceId>) -> Result<Option<Job>>
 pub lalia_core::sync::Read::fn jobs(self: &Self, after: i64) -> Result<Vec<Job>>
 pub lalia_core::sync::Read::fn key_base(self: &Self) -> KeyBase
-pub lalia_core::sync::Read::fn keys(self: &Self, a: AudienceId, range: Range, before: Option<Key>, limit: usize) -> Result<Vec<Key>>
+pub lalia_core::sync::Read::fn keys(self: &Self, a: AudienceId, range: Range, before: Option<Key>, limit: usize) -> Result<Vec<(Key, i64)>>
 pub lalia_core::sync::Read::fn neighbours(self: &Self, a: AudienceId, set: Set, key: Key) -> Result<(Option<Chunk>, Option<Chunk>)>
 pub lalia_core::sync::Read::fn next_job(self: &Self, after: i64) -> Result<Option<Job>>
 pub lalia_core::sync::Read::fn readers(self: &Self, a: AudienceId) -> Result<Readers>

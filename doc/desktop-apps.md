@@ -119,6 +119,7 @@ have that part yet, and write "not there".
 8. **Show a stream** of a game, then of one window. Does the other person see
    the right window and hear the game, but not themselves?
 
-At the end press Windows+R, enter `%LOCALAPPDATA%\Lalia` and send the file
-`profile-log.txt`. It holds times, numbers and places in the program, but no
-messages, names, keys or addresses. Never send the folder `profile`.
+At the end press Windows+R, enter `%LOCALAPPDATA%\lalia-profiles` and send
+the newest file whose name ends in `-log.txt`. It holds times, numbers and places in the program, but no
+messages, names, keys or addresses. Never send a
+folder from there.

@@ -99,7 +99,7 @@ impl std::fmt::Display for ApiError {
                 write!(f, "candidate audience {aud:?} rejected: {reason:?}")
             }
             Self::Channel(ChannelRefusal::Name) => {
-                f.write_str("Use one line of 1 to 128 bytes for the name.")
+                f.write_str("Use one line of 1 to 128 bytes for the name. It cannot be General, or start with #, @ or native-.")
             }
             Self::Channel(ChannelRefusal::NotFound) => {
                 f.write_str("This channel cannot be changed.")

@@ -11,8 +11,6 @@ use lalia_proto::sync_gate::{EncryptedEntryBody, FeatureLabel, sign_encrypted_en
 mod competing;
 #[path = "sync_reducer_contact.rs"]
 mod contact;
-#[path = "sync_reducer_scripted_push.rs"]
-mod scripted;
 
 struct End {
     session: Session,

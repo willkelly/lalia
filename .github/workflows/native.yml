@@ -89,6 +89,7 @@ jobs:
           LALIA_MEDIA: "OFF"
         run: |
           flutter pub get --enforce-lockfile
+          flutter test --no-pub test/profiles_test.dart
           # No --no-pub here: Flutter would then skip the plugins.
           flutter build ${{ matrix.system }} --release --no-tree-shake-icons \
             --dart-define=LALIA_BUILD="${GITHUB_SHA::12}"

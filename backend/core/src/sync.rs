@@ -197,6 +197,9 @@ pub struct Opened {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Target {
     Record(EntryHash),
+    /// A comparison key whose record is gone or has no sequence. Its raw
+    /// hash is that of the key.
+    Key(Set, Key),
     Body,
 }
 

@@ -2,6 +2,7 @@
 use super::*;
 use hegel::generators as gs;
 use lalia_proto::chat::MessageRef;
+use std::collections::BTreeSet;
 
 fn check_pages(
     store: &CoreStore,
@@ -478,7 +479,7 @@ fn repair_requires_the_saved_commitment_and_audience() {
             trace.observed("SD", "repair", "damaged", event, "damaged");
         }
         drop(store);
-        let mut store = open(core);
+        let mut store = open(core.clone());
         check(&store, true);
         let result = store.commit_tx_plan(&winner.receive(true)).unwrap();
         assert_eq!(result.sync.outcomes, [Outcome::Stored]);
@@ -508,6 +509,105 @@ fn repair_requires_the_saved_commitment_and_audience() {
             .unwrap();
         assert_eq!(row.version, winner.version());
         assert_eq!(row.payload, winner.input.payload);
+        drop(store);
+
+        // Both can lose their sequence, and one of them its whole record.
+        // A peer sends that one again, and the view must not change.
+        let which = tc.draw(gs::integers::<u8>().max_value(2));
+        let gone = match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => None,
+            1 => Some(&winner),
+            _ => Some(&other),
+        };
+        let is_gone = |id| gone.is_some_and(|p| p.id() == id);
+        let audience_id = a;
+        let mut lost = BTreeSet::new();
+        for (n, id) in [(0, winner.id()), (1, other.id())] {
+            if is_gone(id) {
+                corrupt(&core, DiskCorruption::LoseSyncRecord { audience_id, id });
+                lost.insert(id);
+            } else if which != n {
+                corrupt(&core, DiskCorruption::LoseSyncSequence { audience_id, id });
+                lost.insert(id);
+            }
+        }
+        let mut store = open(core.clone());
+        // The job lists every record of the signer without a sequence, also
+        // one whose key was not read yet.
+        let relist = |store: &mut CoreStore, lost: &mut BTreeSet<EntryHash>| {
+            let jobs = store.sync().unwrap().jobs(0).unwrap();
+            let kind = lalia_core::sync::JobKind::Inclusion;
+            if let Some(job) = jobs.into_iter().find(|j| j.position.kind == kind) {
+                let page = Action::Page {
+                    position: job.position,
+                    opened: vec![],
+                    seal: None,
+                };
+                store.commit_tx_plan(&action(page)).unwrap();
+                lost.retain(|&id| is_gone(id));
+            }
+        };
+        let mut read = BTreeSet::new();
+        // A peer can push the lost record before its key is read, or later.
+        let mut early = tc.draw(gs::booleans());
+        let whole = lalia_proto::sync::Range::whole(Set::Entries);
+        loop {
+            if let Some(p) = gone.filter(|_| std::mem::take(&mut early)) {
+                let result = store.commit_tx_plan(&p.receive(true)).unwrap();
+                assert_eq!(result.sync.outcomes, [Outcome::Stored]);
+                assert!(result.assigned_nrs.is_empty());
+                assert!(lost.remove(&p.id()));
+            }
+            let Err(error) = ({ store.sync().unwrap().keys(a, whole, None, K) }) else {
+                if lost.is_empty() {
+                    break;
+                }
+                relist(&mut store, &mut lost);
+                early = !lost.is_empty();
+                continue;
+            };
+            let report = error.downcast::<Damaged>().unwrap();
+            let Target::Key(Set::Entries, key) = report.target else {
+                panic!("unexpected report {report:?}")
+            };
+            assert_eq!(report.audience, a);
+            assert!(lost.contains(&key.id()) && read.insert(key.id()));
+            let result = store
+                .commit_tx_plan(&action(Action::Damage(report)))
+                .unwrap();
+            assert!(result.sync.damaged.contains(&a));
+            // A second report finds nothing to do.
+            let result = store
+                .commit_tx_plan(&action(Action::Damage(report)))
+                .unwrap();
+            assert!(!result.applied && result.sync.damaged.is_empty());
+            if lost.is_subset(&read) {
+                let left = [&winner, &other].into_iter();
+                let left = left.filter(|p| !lost.contains(&p.id()));
+                let ranks: Vec<_> = left.map(|p| p.rank).collect();
+                check_range(&store, a, Set::Entries, &ranks, None, None, 1);
+            }
+            assert!(is_gone(key.id()) || !store.sync().unwrap().ready(a).unwrap());
+            if tc.draw(gs::booleans()) {
+                relist(&mut store, &mut lost);
+            }
+        }
+        let db = store.sync().unwrap();
+        assert!(db.ready(a).unwrap());
+        let count = i64::try_from(read.len()).unwrap();
+        assert!(db.high_water(a).unwrap() >= 3 + count);
+        for p in [&winner, &other] {
+            let row = db.record(a, p.id()).unwrap().unwrap();
+            assert_eq!(row.raw, p.envelope.as_bytes());
+            let origin = is_gone(p.id()).then(|| session(a));
+            if read.contains(&p.id()) || is_gone(p.id()) {
+                assert_eq!(row.origin, origin);
+                assert!(row.sequence.unwrap() > 3);
+            }
+        }
+        let ranks = [winner.rank, other.rank];
+        check_range(&store, a, Set::Entries, &ranks, None, None, 1);
+        assert_eq!(small_snapshot(&store), repaired);
         shares.finish(&mut store);
     });
 }

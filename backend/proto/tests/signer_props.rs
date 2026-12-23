@@ -95,7 +95,7 @@ impl Ask {
         let below = |n: u8| tc.draw(gs::integers::<u8>().max_value(n - 1));
         let person = below(PEOPLE);
         Self {
-            kind: below(12),
+            kind: below(13),
             person,
             device: below(DEVICES),
             // Seldom the proof of another person.
@@ -141,6 +141,7 @@ impl Ask {
             10 => Wish::Request(RevokeDevice {
                 device_id: newcomer(0, self.device, 0).device,
             }),
+            12 => Wish::LetIn(member_id),
             _ => Wish::Request(SetRole {
                 member_id,
                 role: if self.on { Role::Admin } else { Role::Member },
@@ -172,6 +173,13 @@ fn allowed(body: &RosterBody, actor: MemberId, ask: Ask) -> bool {
             (Some(_), _) => false,
         };
     }
+    // A login never brings back somebody who was removed.
+    if let Wish::Admit(newcomer) = &wish
+        && role(newcomer.member).is_none()
+        && body.members.iter().any(|m| m.member_id == newcomer.member)
+    {
+        return false;
+    }
     match (role(actor), wish) {
         (None, _) => false,
         (Some(Role::Founder), _) => true,
@@ -181,8 +189,8 @@ fn allowed(body: &RosterBody, actor: MemberId, ask: Ask) -> bool {
             let person = body.members.iter().find(|m| m.member_id == member_id);
             person.is_none_or(|m| m.role == Role::Member)
         }
-        (Some(Role::Admin), Wish::Channel(_) | Wish::Request(_)) => true,
-        (Some(_), Wish::Channel(_)) => false,
+        (Some(Role::Admin), Wish::Channel(_) | Wish::Request(_) | Wish::LetIn(_)) => true,
+        (Some(_), Wish::Channel(_) | Wish::LetIn(_)) => false,
         (Some(_), Wish::Request(_)) => false,
         // Only a further device of their own. An admin could otherwise become
         // the founder.

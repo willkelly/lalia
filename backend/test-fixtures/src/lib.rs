@@ -435,6 +435,16 @@ pub enum DiskCorruption {
         id: EntryHash,
         bytes: Vec<u8>,
     },
+    /// Lose the inclusion sequence of a record, leaving its comparison key.
+    LoseSyncSequence {
+        audience_id: AudienceId,
+        id: EntryHash,
+    },
+    /// Lose a saved record, leaving its comparison key.
+    LoseSyncRecord {
+        audience_id: AudienceId,
+        id: EntryHash,
+    },
     /// Damage a present DM body without changing any membership slots.
     CorruptDmBody {
         audience_id: AudienceId,
@@ -494,6 +504,8 @@ pub fn apply_disk_corruption(db_path: &Path, fault: DiskCorruption) -> Result<us
         DiskCorruption::BulkInsertAcceptedEntries(rows) => rows.len(),
         DiskCorruption::CorruptEnvelope { .. }
         | DiskCorruption::CorruptSyncRecord { .. }
+        | DiskCorruption::LoseSyncSequence { .. }
+        | DiskCorruption::LoseSyncRecord { .. }
         | DiskCorruption::CorruptDmBody { .. }
         | DiskCorruption::MisdirectAttestation { .. }
         | DiskCorruption::DeleteSyncWinner { .. }
@@ -515,6 +527,14 @@ pub fn apply_disk_corruption(db_path: &Path, fault: DiskCorruption) -> Result<us
         DiskCorruption::CorruptSyncRecord { audience_id, id, bytes } => conn.execute(
             "UPDATE sync_records SET raw=?3 WHERE a=?1 AND id=?2 AND raw<>?3",
             params![audience_id.as_bytes(), id.as_bytes(), bytes],
+        )?,
+        DiskCorruption::LoseSyncSequence { audience_id, id } => conn.execute(
+            "UPDATE sync_records SET seq=NULL,origin=NULL WHERE a=? AND id=? AND seq IS NOT NULL",
+            params![audience_id.as_bytes(), id.as_bytes()],
+        )?,
+        DiskCorruption::LoseSyncRecord { audience_id, id } => conn.execute(
+            "DELETE FROM sync_records WHERE a=? AND id=?",
+            params![audience_id.as_bytes(), id.as_bytes()],
         )?,
         DiskCorruption::CorruptDmBody { audience_id, bytes } => conn.execute(
             "UPDATE sync_bodies SET body=?2 WHERE a=?1 AND body<>?2",

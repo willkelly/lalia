@@ -1,108 +1,245 @@
-// Deploy only the prebuilt output whose source download was exercised.
-import { execFileSync } from "node:child_process";
-import { createPrivateKey, createPublicKey } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+// Puts this service live, in place of whatever has its name. It takes the
+// settings from the version that is live now, and the keys from `pass`.
+//
+//   node deploy.mjs --founder DISCORD_ID     the first time
+//   node deploy.mjs                          later
+//   node deploy.mjs --delete-old-data        deletes what the old service kept
+//
+// With --check it stops before it changes anything at Cloudflare.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { revision, sourceLink, stamp } from "./notices.mjs";
+import { copy, entry, read } from "./keys.mjs";
+import { cloudflare, database, elsewhere, environment, folder, installed, list, must, name, run, signIn, text, tool, Unknown, worker } from "./live.mjs";
 
-const args = process.argv.slice(2);
-// Local acknowledgement only. Never forward this switch to cf.
-const recovery = args[0] === "--with-recovery";
-if (recovery) args.shift();
-const check = args[0] === "--check";
-if (check) args.shift();
-if (!(check && args.length === 0) && !(args.length === 2 && args[0] === "--secrets-file" && isAbsolute(args[1]))) {
-  throw new Error("Usage: node deploy.mjs [--with-recovery] [--check] [--secrets-file /absolute/path/to/secrets.json]");
-}
-if (args.length) {
-  args[1] = realpathSync(args[1]);
-  if (!relative("..", args[1]).startsWith(`..${sep}`) || !args[1].endsWith(".json")) {
-    throw new Error("Use a private JSON file outside the checkout.");
+const carried = ["PUBLIC_ORIGIN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "DISCORD_ROLE_ID", "RELAY_TOKEN_SHA256"];
+const own = ["MEMBER_KEY", "ROSTER_SIGNING_KEY"];
+const secrets = ["DISCORD_CLIENT_SECRET", ...own];
+const discordEntry = "lalia/discord-client-secret";
+const usage = "Usage: node deploy.mjs [--founder DISCORD_ID | --delete-old-data] [--discord-secret-from-pass] [--check]";
+
+// A reason to stop that the person can read as it is.
+export class Stop extends Error {}
+const need = (value, why) => {
+  if (!value) throw new Stop(why);
+  return value;
+};
+
+export function options(args) {
+  const wanted = { founder: null, deleting: false, discordSecret: false, check: false };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--founder" && /^[1-9]\d{16,19}$/.test(args[i + 1])) wanted.founder = args[++i];
+    else if (args[i] === "--delete-old-data") wanted.deleting = true;
+    else if (args[i] === "--discord-secret-from-pass") wanted.discordSecret = true;
+    else if (args[i] === "--check") wanted.check = true;
+    else throw new Stop(usage);
   }
+  need(!(wanted.deleting && (wanted.founder || wanted.discordSecret)), usage);
+  return wanted;
 }
 
-const source = revision();
-const build = existsSync(stamp) ? JSON.parse(readFileSync(stamp)) : null;
-if (!source || build?.source !== source || build.sourceURL !== sourceLink(source, build.verifier)) {
-  throw new Error("Release requires a matching clean build with a source download.");
+// What is live, as far as it matters here.
+function now(cf) {
+  const { ask, only } = cloudflare(cf, () => {});
+  const version = only();
+  const texts = Object.fromEntries(version.bindings.filter(b => b.type === "plain_text").map(b => [b.name, text(b.text)]));
+  return {
+    id: version.id, texts, secrets: list(ask("secrets")).map(s => name(s.name)),
+    classes: list(ask("objects")).filter(o => o.script === worker).map(o => name(o.class)),
+  };
 }
-const config = JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json"));
-const object = { type: "durable-object", storage: "sqlite" };
-const publicBindings = ["PUBLIC_ORIGIN", "RELAY_TOKEN_SHA256", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID",
-  "DISCORD_ROLE_ID", "DISCORD_ADMISSION", "GOOGLE_CLIENT_ID", "RESET_FROM"];
-const types = new Map(publicBindings.map(name => [name, "text"]));
-types.set("SOURCE", "assets");
-types.set("AUTH_DB", "d1");
-types.set("AUTH_BURST", "rate-limit");
-types.set("BETTER_AUTH_SECRET", "secret");
-types.set("DISCORD_CLIENT_SECRET", "secret");
-if (process.env.GOOGLE_CLIENT_ID) types.set("GOOGLE_CLIENT_SECRET", "secret");
-if (process.env.RESET_FROM) types.set("EMAIL", "send-email");
-if (recovery) {
-  const pin = process.env.RECOVERY_SERVICE;
-  if (!/^[0-9a-f]{64}$/.test(pin ?? "") ||
-      !isDeepStrictEqual(config.exports?.Recovery, object) ||
-      !isDeepStrictEqual(config.env.RECOVERY_SERVICE, { type: "text", value: pin }) ||
-      !isDeepStrictEqual(config.env.RECOVERY_SIGNING_KEY, { type: "secret" })) {
-    throw new Error("Recovery requires a matching public pin, signing secret binding and SQLite object.");
+
+// The settings of the next version, all out of the live one, the keys and the
+// one ID that nobody else knows.
+export function settle(live, keys, { founder, discordSecret, deleting }) {
+  const settings = {};
+  for (const key of carried) {
+    settings[key] = need(live.texts[key], `The live version has no ${key}. Run node look.mjs, and do not go on before that is clear.`);
   }
-  types.set("RECOVERY_SERVICE", "text");
-  types.set("RECOVERY_SIGNING_KEY", "secret");
-  if (args.length) {
-    // Match the canonical Ed25519 seed encoding used by the Worker. Never
-    // propagate JSON parser excerpts, key bytes or OpenSSL diagnostics.
-    let matches = false;
+  const { NETWORK_ID, SIGNER, FOUNDER_DISCORD_ID } = live.texts;
+  need(!deleting || NETWORK_ID, "The old service is still live. First put the new one live: node deploy.mjs --founder YOUR_DISCORD_ID");
+  need(!NETWORK_ID || (NETWORK_ID === keys.network && SIGNER === keys.signer),
+    `Another network is live than the one whose keys are in pass as ${entry}. Nothing was changed.`);
+  need(!founder || !FOUNDER_DISCORD_ID || founder === FOUNDER_DISCORD_ID,
+    "The live network has another founder, and that cannot change. Nothing was changed.");
+  settings.FOUNDER_DISCORD_ID = need(FOUNDER_DISCORD_ID ?? founder,
+    "Say once who makes the network: node deploy.mjs --founder YOUR_DISCORD_ID");
+  Object.assign(settings, { NETWORK_ID: keys.network, SIGNER: keys.signer });
+  need(live.secrets.includes("DISCORD_CLIENT_SECRET") || discordSecret, `The Discord secret is not at Cloudflare any more. Make a new one at \
+https://discord.com/developers/applications (your application, OAuth2, Reset Secret), save it with
+    pass insert ${discordEntry}
+and then add --discord-secret-from-pass to this command.`);
+  const old = live.classes.filter(c => c !== "Network").sort();
+  need(old.every(c => c === "Registration" || c === "Recovery"), "The live service has objects that this one does not know.");
+  return { settings, old };
+}
+
+// What was built must be what was meant, before anything is sent.
+export function verify(built, settings, old, deleting) {
+  const texts = Object.fromEntries(Object.entries(built.env).filter(([, b]) => b.type === "text").map(([key, b]) => [key, b.value]));
+  const object = { type: "durable-object", storage: "sqlite" };
+  const gone = { type: "durable-object", state: "deleted" };
+  need(built.name === worker && built.workersDev === false && built.previewUrls === false
+    && isDeepStrictEqual(built.domains, [new URL(settings.PUBLIC_ORIGIN).hostname])
+    && !("route" in built) && !("routes" in built) && !("triggers" in built)
+    && isDeepStrictEqual(texts, settings)
+    && isDeepStrictEqual(Object.keys(built.env).filter(key => built.env[key].type === "secret").sort(), secrets)
+    && isDeepStrictEqual(built.exports, { Network: object, ...Object.fromEntries(old.map(c => [c, deleting ? gone : object])) }),
+  "What was built is not what was meant. Nothing was changed.");
+}
+
+// Shown before anything of the old service is deleted, and what does it.
+function leftovers(cf, live, old) {
+  const { ask, usersOf } = cloudflare(cf, () => {});
+  const objects = list(ask("objects")).filter(o => o.script === worker && old.includes(o.class));
+  const found = list(ask("databases")).filter(d => d.name === database);
+  must(found.length < 2, "two databases have the same name");
+  const users = usersOf(new Set([...objects.map(o => text(o.id)), ...found.map(d => text(d.uuid))]));
+  need(!users.length, `Something else uses the old data: ${users.join(", ")}. Nothing was deleted.`);
+  return { database: found[0] && text(found[0].uuid), secrets: live.secrets.filter(s => !secrets.includes(s)) };
+}
+
+// `io` is everything outside: cf reads, act changes, build, keys, pass, say, sure.
+export async function deploy(args, io) {
+  const wanted = options(args);
+  const files = io.files().filter(f => /^\.(env|dev\.vars)/.test(f));
+  need(!files.length, `The Cloudflare tool would take its account from ${files.join(" and ")} in this folder. Move that away first. Nothing was changed.`);
+  const keys = need(io.keys(), `The keys are not in pass as ${entry}, or cannot be read. Make them first: node keys.mjs`);
+  const live = now(io.cf);
+  const { settings, old } = settle(live, keys, wanted);
+  settings.SOURCE_COMMIT = io.commit();
+  const rest = wanted.deleting ? leftovers(io.cf, live, old) : null;
+  const variables = { ...settings, OLD_CLASSES: old.join(","), DELETE_OLD_CLASSES: wanted.deleting ? "yes" : "no" };
+  const built = io.build(variables);
+  verify(built, settings, old, wanted.deleting);
+  io.say(`Checked: ${worker} at ${settings.PUBLIC_ORIGIN}, with the settings of the live version.`);
+  if (rest) {
+    const all = [...old.map(c => `the objects ${c} of ${worker}`), ...rest.database ? [`the database ${database}`] : [],
+      ...rest.secrets.map(s => `the secret ${s} of ${worker}`)];
+    if (!all.length) return io.say("Nothing of the old service is left.");
+    io.say(`This deletes for good, and nothing else:\n${all.map(line => `    ${line}`).join("\n")}`);
+  } else if (!live.texts.NETWORK_ID) {
+    io.say(`This replaces the old service. There is no way back to it afterwards.
+From the moment you make the new network, your relays turn away every device of the old one.`);
+  }
+  if (wanted.check) return io.say("Only checked. Nothing was changed.");
+  if (!live.texts.NETWORK_ID) {
+    io.say(`From now on the network depends on the keys in pass. They need a second copy, on another machine or disk, and so does
+the GPG key that opens them. To copy the entry, still encrypted:
+    ${io.copy()}`);
+    if (!await io.sure("copied")) return io.say("Nothing was changed.");
+  }
+  if (!await io.sure(rest ? "delete" : "deploy")) return io.say("Nothing was changed.");
+
+  if (!rest || old.length) {
+    // A key goes there once. The old service may have had others by these names.
+    const missing = own.filter(s => !live.texts.NETWORK_ID || !live.secrets.includes(s));
+    const sent = { ...Object.fromEntries(missing.map(s => [s, keys.secrets[s]])), ...wanted.discordSecret && { DISCORD_CLIENT_SECRET: need(io.pass(discordEntry),
+      `There is no ${discordEntry} in pass. Nothing was changed.`) } };
+    const worked = io.upload(sent, variables);
+    let after;
     try {
-      const value = JSON.parse(readFileSync(args[1])).RECOVERY_SIGNING_KEY;
-      if (typeof value === "string" && /^302e020100300506032b657004220420[0-9a-f]{64}$/.test(value)) {
-        const key = createPrivateKey({ key: Buffer.from(value, "hex"), format: "der", type: "pkcs8" });
-        const { x } = createPublicKey(key).export({ format: "jwk" });
-        matches = Buffer.from(x, "base64url").toString("hex") === pin;
-      }
+      after = now(io.cf);
     } catch {
-      // Fail closed below without including any input.
+      throw new Stop("Cloudflare does not say what is live now. Run the same command again: it looks first, and can be repeated.");
     }
-    if (!matches) throw new Error("Recovery signing key unavailable or does not match the public pin.");
+    if (after.id === live.id) {
+      throw new Stop("The upload did not work. What was live is still live, unchanged. Run the same command again.");
+    }
+    need(isDeepStrictEqual(after.texts, settings) && secrets.every(s => after.secrets.includes(s)) && after.classes.includes("Network"),
+      "A new version is live, but not as it was meant. Run the same command again.");
+    need(!wanted.deleting || !after.classes.some(c => old.includes(c)),
+      "The new version is live, but the old objects are still there. Run the same command again.");
+    io.say(`Live. The relays' check value is the same as before, and the three secrets are there.`);
+    if (!worked) return io.say("But the tool reported an error after that, see above. Run the same command once more.");
   }
-} else if (Object.hasOwn(config.exports ?? {}, "Recovery") || "RECOVERY_SERVICE" in config.env ||
-           "RECOVERY_SIGNING_KEY" in config.env || process.env.RECOVERY_SERVICE) {
-  throw new Error("Recovery deployment requires explicit --with-recovery.");
-}
-for (const key of publicBindings) {
-  if (config.env[key]?.value !== (process.env[key] || undefined)) {
-    throw new Error(`Build does not match the deployment setting ${key}.`);
+  if (rest) {
+    if (rest.database) need(io.act(["d1", "delete", rest.database, "--force"]), "The database is still there. Run the same command again.");
+    for (const secret of rest.secrets) {
+      need(io.act(["workers", "secrets", "delete", secret, `--worker=${worker}`, "--force"]),
+        `The secret ${secret} is still there. Run the same command again.`);
+    }
+    return io.say("The data of the old service is deleted.");
   }
+  io.say(await io.answers(settings.PUBLIC_ORIGIN) ? `It answers at ${settings.PUBLIC_ORIGIN}. Now sign in from Lalia.`
+    : `It does not answer yet at ${settings.PUBLIC_ORIGIN}. Open that address in a moment: it must say "Lalia is a chat between friends."`);
 }
-const origin = URL.parse(process.env.PUBLIC_ORIGIN);
-if (origin?.protocol !== "https:" || origin.port || origin.origin !== process.env.PUBLIC_ORIGIN) {
-  throw new Error("Set PUBLIC_ORIGIN to the canonical HTTPS origin without a port or trailing slash.");
-}
-// Only the string form of a custom domain is allowed; objects can enable previews.
-if (!Array.isArray(config.domains) || config.domains.length !== 1 || config.domains[0] !== origin.hostname) {
-  throw new Error("Build must have exactly the PUBLIC_ORIGIN hostname as its sole custom domain.");
-}
-if (config.workersDev !== false || config.previewUrls !== false) {
-  throw new Error("Build must explicitly disable workersDev and previewUrls.");
-}
-if ("route" in config || "routes" in config || "triggers" in config) {
-  throw new Error("Build must not declare additional routes or triggers.");
-}
-if (!isDeepStrictEqual(config.env.AUTH_BURST, {
-  type: "rate-limit", namespace: "1763452881", simple: { limit: 80, period: 10 },
-})) {
-  throw new Error("Build must bind AUTH_BURST to the registration rate limit.");
-}
-if (!isDeepStrictEqual(config.exports, { Registration: object, ...recovery && { Recovery: object } }) ||
-    Object.entries(config.env).some(([name, binding]) => !types.has(name) || types.get(name) !== binding?.type) ||
-    [...types].some(([name, type]) => type !== "text" && !Object.hasOwn(config.env, name))) {
-  throw new Error("Unexpected Worker exports or bindings.");
-}
-const options = { stdio: "inherit" };
-if (recovery && !build.verifier) throw new Error("Recovery export requires verifier provenance.");
-execFileSync(process.execPath, ["check-runtime.mjs", "--release"], options);
-if (recovery) execFileSync("npm", ["run", "test:rebuild"], options);
-execFileSync(process.execPath, ["notices.mjs", "--check"], options);
-if (!check) {
-  execFileSync("node_modules/.bin/cf", ["deploy", "--prebuilt", ...args], options);
+
+const git = args => spawnSync("git", args, { cwd: folder, encoding: "utf8" });
+
+export const outside = {
+  cf: run,
+  keys: read,
+  copy,
+  commit: () => need(git(["rev-parse", "HEAD"]).stdout?.trim(), "This folder is not a checkout of Lalia. Nothing was changed."),
+  say: line => console.log(line),
+  act: args => spawnSync(tool, args, { cwd: elsewhere, env: environment, stdio: "inherit" }).status === 0,
+  pass(what) {
+    const { status, stdout } = spawnSync("pass", ["show", what], { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] });
+    return status === 0 ? stdout.split("\n")[0] : null;
+  },
+  build(variables) {
+    const changes = git(["status", "--porcelain", "--", ".", "../backend", "../tool", "../Cargo.toml", "../Cargo.lock",
+      "../channels.scm", "../manifest.scm"]);
+    need(changes.status === 0 && !changes.stdout, "This folder has changes that are not committed. Nothing was changed.");
+    console.log(`Building ${git(["log", "-1", "--format=%h %s"]).stdout.trim()}`);
+    const step = (command, args) => need(spawnSync(command, args, { cwd: folder, stdio: "inherit",
+      env: { ...environment, ...variables } }).status === 0, "The build failed. Nothing was changed.");
+    step("../tool/service-rules", []);
+    step(tool, ["build"]);
+    return JSON.parse(readFileSync(`${folder}.cloudflare/output/v1/workers/default/worker.config.json`));
+  },
+  async sure(word) {
+    const lines = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await lines.question(`Type ${word} to go on: `);
+    lines.close();
+    return answer.trim() === word;
+  },
+  files: () => readdirSync(folder),
+  // Secrets are in a file only while the tool runs, in the user's runtime
+  // folder, which is in memory, and only this user can read it.
+  upload(sent, variables) {
+    const send = more => spawnSync(tool, ["deploy", "--prebuilt", ...more],
+      { cwd: folder, env: { ...environment, ...variables }, stdio: "inherit" }).status === 0;
+    if (!Object.keys(sent).length) return send([]);
+    const runtime = need(process.env.XDG_RUNTIME_DIR,
+      "XDG_RUNTIME_DIR is not set, so there is no safe place for the keys. Run this in an ordinary session. Nothing was changed.");
+    // These may end the tool. This goes on, to remove the file and to look.
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+    const wait = () => {};
+    signals.forEach(s => process.on(s, wait));
+    let place;
+    try {
+      place = mkdtempSync(join(runtime, "lalia-"));
+      const file = join(place, "secrets.json");
+      writeFileSync(file, JSON.stringify(sent), { mode: 0o600, flag: "wx" });
+      return send(["--secrets-file", file]);
+    } finally {
+      try {
+        if (place) rmSync(place, { recursive: true });
+      } catch {
+        console.log(`THE KEYS ARE STILL IN A FILE. Delete it now: rm -r '${place}'`);
+      }
+      signals.forEach(s => process.off(s, wait));
+    }
+  },
+  async answers(origin) {
+    const reply = await fetch(origin).catch(() => null);
+    return Boolean(reply?.ok && (await reply.text()).includes("Lalia is a chat between friends."));
+  },
+};
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!installed()) process.exit(1);
+  try {
+    await deploy(process.argv.slice(2), outside);
+  } catch (error) {
+    console.log(error instanceof Stop ? error.message
+      : error instanceof Unknown ? `Cloudflare's answer is unclear: ${error.message}. Nothing was changed. ${error.way ?? `Is the tool signed in? ${signIn}`}`
+        : `This was not expected: ${error.message}\nnode look.mjs says what is live now. After that, run the same command again.`);
+    process.exitCode = 1;
+  }
 }

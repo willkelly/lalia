@@ -168,7 +168,8 @@ impl History {
                 device: row.signer,
                 event_id: row.event.unwrap(),
             };
-            self.features.stands_for(p, (entry.room.a(), id))
+            let counting = self.counting(p, entry.room);
+            self.features.stands_for(p, (entry.room.a(), id), &counting)
         })
     }
 

@@ -71,7 +71,7 @@ pub fn decode<'a, T: Decode<'a, ()>>(bytes: &'a [u8]) -> Result<T, WireError> {
     minicbor::decode(bytes).map_err(|e| WireError::Decode(e.to_string()))
 }
 
-fn domain_message(domain: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn domain_message(domain: &str, payload: &[u8]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(domain.len() + 1 + payload.len());
     msg.extend_from_slice(domain.as_bytes());
     msg.push(0);

@@ -10,8 +10,13 @@ blake3 = { version = "1", features = ["zeroize"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 ed25519-dalek = { version = "3", features = ["zeroize"] }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
-ring = "0.17"
+ring = { version = "0.17", optional = true }
 zeroize = { version = "1", features = ["derive"] }
+
+[features]
+default = ["keys"]
+# Sender keys and what is sealed with them. The service has no use for them.
+keys = ["dep:ring"]
 
 [dev-dependencies]
 hegeltest = "0.54.5"

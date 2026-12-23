@@ -713,6 +713,27 @@ pub fn prepare_join(
     Profile::inspect(data_dir.into())?.prepare(member_name, existing_member_id_hex, &join)
 }
 
+/// What the service at sign-in needs to let this folder's device in. Its keys
+/// are saved first, so asking again after any fault asks for the same device.
+/// Nothing if the folder holds another person, another network or something
+/// that cannot be read: then it stays as it is, and the app takes another one.
+pub fn prepare_sign_in(
+    data_dir: String,
+    member_name: String,
+    member_id_hex: String,
+    network_id_hex: String,
+    service_signer_hex: String,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let member = MemberId::from_bytes(parse_hex32("member_id", &member_id_hex)?);
+    let network = NetworkId::from_bytes(parse_hex32("network_id", &network_id_hex)?);
+    let service = DeviceId::from_bytes(parse_hex32("service_signer", &service_signer_hex)?);
+    match Profile::inspect(data_dir.into()) {
+        Ok(profile) => profile.sign_in(member_name, member, network, service),
+        Err(ApiError::InvalidIdentity | ApiError::IncompatibleStore(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Add a device to the signed roster and to every channel.
 pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError> {
     let rt = get_session(session_id)?;

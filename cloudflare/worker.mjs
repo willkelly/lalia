@@ -1,96 +1,154 @@
-import { handle, json, rejectDeviceRequest } from "./http.mjs";
-import { Registry } from "./registration.mjs";
-import { isId } from "./proof.mjs";
-import { registry } from "./registry-client.mjs";
-import { relayRoute } from "./recovery-enrollment.mjs";
+// auth.wilk.dev: who may join the network, and the signature under its roster.
+// The tables are in doc/design/membership.md, section 2. The rules are Rust,
+// run by network.mjs; this is the way in.
+import { env } from "cloudflare:workers";
+import { base64url, digest, hex, same } from "./bytes.mjs";
+import { authorizeURL, visitor } from "./discord.mjs";
+import { limited } from "./limit.mjs";
+import notices from "./notices.mjs";
 
-async function registration(env, ctx, endpoint) {
-  if (env.RECOVERY_SERVICE) {
-    if (!isId(env.RECOVERY_SERVICE) || !ctx.exports?.Recovery) return json(503, false);
-    const route = await relayRoute(env.AUTH_DB, env.RECOVERY_SERVICE, endpoint);
-    if (route === false) return json(403, false);
-    if (route) {
-      const { observers = [], ...owner } = route;
-      const { network, account, link } = owner;
-      // An unavailable object cannot overrule a live denial elsewhere.
-      const check = async (id, path, body) => {
-        if (!isId(id)) return null;
-        try {
-          const object = ctx.exports.Recovery.getByName(`${env.PUBLIC_ORIGIN}:${network}:${id}`);
-          const reply = await object.fetch(new Request(`${env.PUBLIC_ORIGIN}/internal/${path}`, {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-          }));
-          const value = await reply.text();
-          if (reply.status === 200 && value === "true") return true;
-          if (reply.status === 403 && value === "false") return false;
-        } catch {
-          // Consult the remaining authorities before reporting an outage.
-        }
-        return null;
-      };
-      const decision = await check(account, "relay", owner);
-      if (decision === false) return json(403, false);
-      let unavailable = decision === null;
-      for (const observer of observers) {
-        const clear = await check(observer, "relay-removal", { network, account: observer, target: account, link });
-        if (clear === false) return json(403, false);
-        if (clear === null) unavailable = true;
-      }
-      return unavailable ? json(503, false) : json(200, true);
-    }
-  }
-  return registry(ctx, env.PUBLIC_ORIGIN, "relay", { endpoint });
+export { Network } from "./network.mjs";
+
+const cookieName = "__Host-lalia-join";
+const callback = "/api/auth/callback/discord";
+const word = /^[\w-]{43}$/;
+// A roster has at most 256 KiB, and travels as base64 inside JSON.
+const largest = 400_000;
+
+const security = {
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  "Referrer-Policy": "no-referrer",
+  "Strict-Transport-Security": "max-age=31536000",
+  "X-Content-Type-Options": "nosniff",
+};
+const json = (status, body, extra) => Response.json(body, { status, headers: { ...security, ...extra } });
+const source = "https://github.com/willkelly/lalia";
+const page = (status, text, extra) => new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Lalia</title><h1>Lalia</h1><p>${text}</p>
+<p><small>Free software under the GNU Affero General Public License, version 3 or later. Source: <a href="${source}">${source}</a>\
+${env.SOURCE_COMMIT ? `, built from ${env.SOURCE_COMMIT}` : ""}. <a href="/notices">Parts by others</a></small></p></html>`,
+{ status, headers: { ...security, "Content-Type": "text/html; charset=utf-8", ...extra } });
+const redirect = (to, cookie) => new Response(null, { status: 302, headers: { ...security, Location: to, "Set-Cookie": cookie } });
+const setCookie = (value, age) => `${cookieName}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
+const cookie = request => request.headers.get("Cookie")?.split("; ")
+  .find(part => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? "";
+const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
+const network = (env, ctx) => ctx.exports.Network.getByName(env.NETWORK_ID);
+
+// What the app sent to /join, or null. Checked again when it is back.
+function started([port, state, challenge]) {
+  return /^[1-9]\d{3,4}$/.test(port) && Number(port) < 65536 && word.test(state) && word.test(challenge)
+    ? { port, state, challenge } : null;
 }
 
-// Iroh authenticates the endpoint; the independent bearer authenticates
-// the relay to us. Only its SHA-256 digest belongs in Worker configuration.
-export async function relayAccess(request, env, ctx) {
-  const endpoint = request.headers.get("X-Iroh-Endpoint-Id");
-  const token = request.headers.get("Authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
-  const denied = () => json(403, false);
-  if (request.method !== "POST" || request.url !== `${env.PUBLIC_ORIGIN}/relay-auth`
-      || !request.url.startsWith("https://") || request.headers.has("Origin")
-      || request.headers.has("Cookie") || !isId(endpoint) || !token || !isId(env.RELAY_TOKEN_SHA256)) {
-    return denied();
-  }
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  if (new Uint8Array(hash).toHex() !== env.RELAY_TOKEN_SHA256) return denied();
-  if (request.body) {
-    for await (const chunk of request.body) if (chunk.length) return denied();
-  }
-  const result = await registration(env, ctx, endpoint);
-  // A registry outage must not evict a previously authorized endpoint.
-  const body = await result.text();
-  const allowed = result.status === 200 && body === "true";
-  if (!allowed && !(result.status === 403 && body === "false")) return json(503, false);
-  const reply = json(result.status, allowed);
-  reply.headers.set("X-Lalia-Endpoint", endpoint);
-  return reply;
+async function begin(url, env) {
+  const values = ["port", "state", "challenge"].map(key => url.searchParams.get(key));
+  if (!started(values)) return page(400, "Start signing in from Lalia.");
+  const value = [...values, random()].join(".");
+  const state = base64url(await digest(value));
+  return redirect(authorizeURL(env, env.PUBLIC_ORIGIN + callback, state), setCookie(value, 600));
 }
 
-export class Registration {
-  constructor(ctx, env) {
-    this.env = env;
-    this.registry = new Registry(ctx.storage);
+async function finish(request, url, env, ctx) {
+  const value = cookie(request);
+  const app = started(value.split("."));
+  if (!app || !same(url.searchParams.get("state") ?? "", base64url(await digest(value)))) {
+    return page(400, "This sign-in has expired. Start it again in Lalia.");
   }
+  // Always to this machine, whatever was asked for.
+  const back = answer => redirect(`http://127.0.0.1:${app.port}/lalia?${new URLSearchParams({ state: app.state, ...answer })}`,
+    setCookie("", 0));
+  if (url.searchParams.get("error") === "access_denied") return back({ error: "cancelled" });
+  const person = await visitor(env, env.PUBLIC_ORIGIN + callback, url.searchParams.get("code") ?? "");
+  if (!person) return back({ error: "unavailable" });
+  const code = random();
+  const refused = await network(env, ctx).login(hex(await digest(code)), app.challenge, person);
+  return back(refused ? { error: refused } : { code });
+}
 
-  fetch(request) {
-    return handle(request, this.env, this.registry);
+// The JSON object in the body, or null. Never reads more than the largest.
+async function read(request) {
+  if (request.headers.get("Content-Type") !== "application/json" || !request.body) return null;
+  const parts = [];
+  let size = 0;
+  for await (const part of request.body) {
+    size += part.length;
+    if (size > largest) return null;
+    parts.push(part);
   }
+  try {
+    const value = JSON.parse(await new Blob(parts).text());
+    return typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
 
-  alarm() {
-    return this.registry.alarm(Date.now());
+function bytes(text) {
+  try {
+    return Uint8Array.fromBase64(text);
+  } catch {
+    return null;
+  }
+}
+
+async function ask(kind, request, env, ctx) {
+  // Only the app asks here. A browser would send one of these.
+  if (request.headers.has("Origin") || request.headers.has("Cookie")) return json(403, { error: "wrong_origin" });
+  const input = await read(request);
+  const login = kind === "ask" || kind === "join";
+  const message = kind === "ask" ? new Uint8Array() : bytes(input?.request);
+  if (!input || !message || (login && !(word.test(input.code) && word.test(input.secret)))) {
+    return json(400, { error: "invalid_request" });
+  }
+  const code = login ? { id: hex(await digest(input.code)), challenge: base64url(await digest(input.secret)) } : null;
+  return json(200, await network(env, ctx).ask(kind, code, message));
+}
+
+// The question and both answers have the form that the relays know.
+async function relay(request, env, ctx) {
+  const device = request.headers.get("X-Iroh-Endpoint-Id");
+  const token = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get("Authorization"))?.[1];
+  if (!/^[0-9a-f]{64}$/.test(device) || !token || !same(hex(await digest(token)), env.RELAY_TOKEN_SHA256)) {
+    return json(403, false);
+  }
+  const listed = await network(env, ctx).listed(device);
+  return json(listed ? 200 : 403, listed, { "X-Lalia-Endpoint": device });
+}
+
+async function route(request, env, ctx) {
+  const url = new URL(request.url);
+  if (url.origin !== env.PUBLIC_ORIGIN) return json(403, { error: "wrong_origin" });
+  const action = `${request.method} ${url.pathname}`;
+  if (action === "POST /relay-auth") return relay(request, env, ctx);
+  if (await limited(request, env)) {
+    const wait = { "Retry-After": "10" };
+    return request.method === "GET" ? page(429, "Too many requests. Wait a moment, then start again in Lalia.", wait)
+      : json(429, { error: "rate_limited" }, wait);
+  }
+  switch (action) {
+    case "GET /": return page(200, "Lalia is a chat between friends. Start signing in from the app.");
+    case "GET /notices": return new Response(notices, { headers: { ...security, "Content-Type": "text/plain; charset=utf-8" } });
+    case "GET /join": return begin(url, env);
+    case `GET ${callback}`: return finish(request, url, env, ctx);
+    case "POST /network/ask":
+    case "POST /network/join":
+    case "POST /network/change":
+    case "POST /network/read": return ask(url.pathname.slice("/network/".length), request, env, ctx);
+    default: return json(404, { error: "not_found" });
   }
 }
 
 export default {
   async fetch(request, env, ctx) {
-    const response = rejectDeviceRequest(request, env);
-    if (response) return response;
     try {
-      return await ctx.exports.Registration.getByName(env.PUBLIC_ORIGIN).fetch(request);
+      return await route(request, env, ctx);
     } catch {
-      return json(503, { error: "unavailable" });
+      // Without the reason: it could hold a code or a name.
+      console.error("The service could not answer");
+      return request.method === "GET" ? page(503, "Lalia cannot answer now. Try again later.")
+        : json(503, { error: "unavailable" });
     }
   },
 };

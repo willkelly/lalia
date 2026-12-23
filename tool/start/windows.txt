@@ -15,11 +15,10 @@ Control). Do not switch that off for Lalia. Tell the person who invited you.
 The first start may ask whether Lalia may use the network. Allow private
 networks. Without it Lalia still works, but more often through a relay.
 
-Your messages and keys are in %LOCALAPPDATA%\Lalia\profile. Never send that
-folder to anyone. If something does not work, send this file instead:
-%LOCALAPPDATA%\Lalia\profile-log.txt
-It holds times, numbers and places in the program, but no messages, names,
-keys or addresses.
+Your messages and keys are in %LOCALAPPDATA%\lalia-profiles. Never send the
+folders in it to anyone. If something does not work, send only the newest file
+there whose name ends in -log.txt. It holds times, numbers and places in the
+program, but no messages, names, keys or addresses.
 
 Lalia is free software under the GNU AGPL, version 3 or later, without any
 warranty. See LICENSE.txt. The source code and all other parts are named in

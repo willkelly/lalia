@@ -20,7 +20,7 @@ struct Batch {
     rows: Vec<Row>,
 }
 
-fn scan(p: &Peer, range: Range) -> Vec<Key> {
+fn scan(p: &Peer, range: Range) -> Vec<(Key, i64)> {
     let mut keys: Vec<_> = p
         .saved
         .rows
@@ -30,7 +30,7 @@ fn scan(p: &Peer, range: Range) -> Vec<Key> {
                 && range.lower().is_none_or(|lo| lo <= r.key)
                 && range.upper().is_none_or(|hi| r.key < hi)
         })
-        .map(|r| r.key)
+        .map(|r| (r.key, r.seq))
         .collect();
     keys.sort_unstable_by(|a, b| b.cmp(a));
     // These histories fit a single page and frame per run. The separate
@@ -39,15 +39,28 @@ fn scan(p: &Peer, range: Range) -> Vec<Key> {
     keys
 }
 
-fn plan(ends: &[Peer; 2], keys: &[Vec<Key>; 2]) -> VecDeque<Batch> {
-    let union: BTreeSet<_> = keys.iter().flatten().copied().collect();
+fn names(rows: &[(Key, i64)]) -> Vec<Key> {
+    rows.iter().map(|row| row.0).collect()
+}
+
+/// The keys which this end may send in the walk. Except for membership,
+/// records after its cut are left to push.
+fn due(p: &Peer, set: Set, rows: &[(Key, i64)]) -> Vec<Key> {
+    let cut = p.start().cut;
+    let due = |&&(_, seq): &&(Key, i64)| set == Set::Membership || seq <= cut;
+    rows.iter().filter(due).map(|row| row.0).collect()
+}
+
+/// L compares all it has with the keys that H names.
+fn plan(ends: &[Peer; 2], set: Set, low: &[(Key, i64)], ids: &[Key]) -> VecDeque<Batch> {
+    let (held, due) = (names(low), due(&ends[0], set, low));
+    let union: BTreeSet<_> = held.iter().chain(ids).copied().collect();
     let mut batches = VecDeque::<Batch>::new();
     for key in union.into_iter().rev() {
-        let from = match keys.each_ref().map(|v| v.contains(&key)) {
-            [true, true] => continue,
-            [true, false] => 0,
+        let from = match [held.contains(&key), ids.contains(&key)] {
+            [true, false] if due.contains(&key) => 0,
             [false, true] => 1,
-            [false, false] => unreachable!(),
+            _ => continue,
         };
         let row = ends[from].saved.rows.iter().find(|r| r.key == key).unwrap();
         // These rows fit one frame per direction, however they interleave.
@@ -232,7 +245,8 @@ impl Comparison {
 
     fn select(&mut self, ends: &[Peer; 2], t: &mut Trace) {
         let r = Range::whole(self.set);
-        let keys = ends.each_ref().map(|p| scan(p, r));
+        let rows = ends.each_ref().map(|p| scan(p, r));
+        let keys = rows.each_ref().map(|v| names(v));
         let [local, remote] = keys.each_ref().map(|v| summary(v));
         self.drivers[0].step(&ends[0], Input::Fingerprint(local));
         self.frame(ends, 0, Message::Select(r, local));
@@ -246,7 +260,9 @@ impl Comparison {
             return;
         }
         assert!(matches!(high.work, Work::Keys(x,None) if x == r));
-        high.step(&ends[1], Input::Keys(keys[1].clone()));
+        let [low_rows, high_rows] = rows;
+        let ids = due(&ends[1], self.set, &high_rows);
+        high.step(&ends[1], Input::Keys(high_rows));
         if self.set == Set::Membership {
             for &key in &keys[1] {
                 assert!(matches!(high.work,Work::Original(k) if k == key));
@@ -258,15 +274,15 @@ impl Comparison {
                 high.step(&ends[1], Input::Original(Some(row.env.clone())));
             }
         }
-        self.frame(ends, 1, Message::Ids(keys[1].clone()));
+        self.frame(ends, 1, Message::Ids(ids.clone()));
         let low = &mut self.drivers[0];
         assert!(matches!(low.work, Work::Keys(x,None) if x == r));
-        if keys[1].len() <= 1 {
+        if ids.len() <= 1 {
             t.observed(
                 "R",
                 "select",
                 "pending",
-                if keys[1].is_empty() {
+                if ids.is_empty() {
                     "unequalZero"
                 } else {
                     "unequalOne"
@@ -274,15 +290,16 @@ impl Comparison {
                 "ids",
             );
         }
-        self.batches = plan(ends, &keys);
-        low.step(&ends[0], Input::Keys(keys[0].clone()));
+        self.batches = plan(ends, self.set, &low_rows, &ids);
+        low.step(&ends[0], Input::Keys(low_rows));
         self.next_batch();
-        if keys[0].first() == keys[1].first() {
+        if let Some(&common) = keys[0].first()
+            && ids.first() == Some(&common)
+            && let Some(batch) = self.batches.front()
+        {
             // Unequal pages with a common maximum. The next load or
             // request must skip it and match the first difference.
-            let common = keys[0][0];
-            let first = &self.batches[0].rows[0];
-            assert!(first.key < common);
+            assert!(batch.rows[0].key < common);
             t.observed("R", "merge", "comparing", "common", "comparing");
         }
     }
@@ -352,7 +369,7 @@ impl Comparison {
             let r = Range::whole(Set::Membership);
             let suffix: Vec<_> = scan(&ends[0], r)
                 .into_iter()
-                .filter(|&k| k < before)
+                .filter(|&(k, _)| k < before)
                 .collect();
             if !suffix.is_empty() {
                 let l = &mut self.drivers[0];
@@ -542,18 +559,10 @@ impl Live {
                 if let Some(f) = &flight {
                     for row in &f.sent {
                         assert!(row.seq > p.start().cut);
-                        if let Some(outcome) = self.walked[i].get(&row.key) {
-                            t.observed(
-                                "R",
-                                "push",
-                                "ready",
-                                match outcome {
-                                    Outcome::Stored => "postCutWalkStored",
-                                    Outcome::RefusedCap => "postCutWalkRefused",
-                                    Outcome::Superseded => unreachable!(),
-                                },
-                                "outstanding",
-                            );
+                        if let Some(&outcome) = self.walked[i].get(&row.key) {
+                            // Only the walk of the membership is live.
+                            assert_eq!((row.set, outcome), (Set::Membership, Outcome::Stored));
+                            t.observed("R", "push", "ready", "postCutWalkStored", "outstanding");
                         }
                     }
                 }

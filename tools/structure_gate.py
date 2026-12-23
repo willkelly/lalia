@@ -38,6 +38,7 @@ ALLOWED_INTERNAL_DEPS: Dict[str, Set[str]] = {
     "lalia-node": {"lalia-proto", "lalia-contract", "lalia-core", "lalia-features"},
     "lalia-api": {"lalia-node"},
     "lalia-voice": set(),
+    "lalia-service": {"lalia-proto"},
     "lalia-bridge": {"lalia-node"},
     "lalia-test-fixtures": {"lalia-core", "lalia-proto"},
 }
@@ -50,6 +51,12 @@ FORBIDDEN_EXTERNAL_DEPS: Dict[str, Tuple[str, ...]] = {
     "lalia-core": ("iroh",),
     "lalia-node": ("rusqlite", "libsqlite3-sys"),
     "lalia-api": ("rusqlite", "libsqlite3-sys", "iroh"),
+}
+
+# Crates that may use only these external crates (normal/build/optional/target-specific). They run
+# in the Worker, so they also take workspace crates without default features.
+ONLY_EXTERNAL_DEPS: Dict[str, Set[str]] = {
+    "lalia-service": {"minicbor"},
 }
 
 # Allowed production timer modules (4c) — exact suffixes relative to repo root
@@ -499,6 +506,7 @@ def check_a_dependencies(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bo
     for cr in crates:
         allowed_int = ALLOWED_INTERNAL_DEPS.get(cr.name)
         forbidden_ext = FORBIDDEN_EXTERNAL_DEPS.get(cr.name, ())
+        only_ext = ONLY_EXTERNAL_DEPS.get(cr.name)
         if allowed_int is None:
             failures.append(
                 f"  FAIL {rel_path(ws_root, cr.manifest_path)}:1: unknown workspace crate `{cr.name}` not in §1 table"
@@ -537,7 +545,14 @@ def check_a_dependencies(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bo
                         f"  FAIL {loc}: forbidden internal edge {edge_desc} "
                         f"(allowed: {sorted(allowed_int) or 'none'})"
                     )
+                elif only_ext is not None and dep["uses_default_features"]:
+                    failures.append(f"  FAIL {loc}: {edge_desc} must not use default features")
             else:
+                if only_ext is not None and dep_name not in only_ext:
+                    failures.append(
+                        f"  FAIL {loc}: forbidden external dependency {edge_desc} "
+                        f"(allowed: {sorted(only_ext)})"
+                    )
                 for bad in forbidden_ext:
                     if dep_name == bad or dep_name.startswith(bad + "-") or dep_name.startswith(bad + "_"):
                         failures.append(

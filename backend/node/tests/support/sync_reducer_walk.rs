@@ -9,6 +9,11 @@ mod rounds;
 #[path = "sync_reducer_push.rs"]
 mod transfer;
 
+/// Keys of records from before every cut.
+fn saved(keys: Vec<Key>) -> Input {
+    Input::Keys(keys.into_iter().map(|key| (key, 1)).collect())
+}
+
 struct Side {
     local: DeviceId,
     trust: Trust,
@@ -323,7 +328,7 @@ fn ids(l: &mut Side, h: &mut Side, set: Set, keys: Vec<Key>, trace: &mut Trace) 
     select(l, h, &[r], summary(&[]));
     h.step(Input::Fingerprint(summary(&keys)), &[r]);
     assert!(matches!(h.work, Work::Keys(x,None) if x == r));
-    h.step(Input::Keys(keys.clone()), &[r]);
+    h.step(saved(keys.clone()), &[r]);
     let msg = h.send(Message::Ids(keys.clone()), &[r]);
     l.frame(msg, &[r]);
     assert!(matches!(l.work, Work::Keys(x,None) if x == r));
@@ -337,7 +342,7 @@ fn ids(l: &mut Side, h: &mut Side, set: Set, keys: Vec<Key>, trace: &mut Trace) 
     let full = keys.len() == 256;
     let cursor = keys.last().copied();
     l.step(
-        Input::Keys(keys),
+        saved(keys),
         if full { std::slice::from_ref(&r) } else { &[] },
     );
     if full {
@@ -552,7 +557,7 @@ fn reject_unsettled_or_discontinuous_ranges() {
             return;
         }
         assert!(matches!(h.work, Work::Keys(x,None) if x == other));
-        h.step(Input::Keys(keys.clone()), &[other]);
+        h.step(saved(keys.clone()), &[other]);
         h.send(Message::Ids(keys.clone()), &[other]);
         match fault {
             4 => h.reject(Message::End(r), trace, "stack", "ids", "wrongEnd"),

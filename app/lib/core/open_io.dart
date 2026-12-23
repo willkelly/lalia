@@ -7,28 +7,26 @@ import 'frb/api.dart' show StartStateDto, waitForProfile;
 import 'frb_core.dart';
 import 'protocol.dart';
 
-/// Where a plain start keeps its profile on [system], one of the names of
-/// [Platform.operatingSystem]. On Linux the folder `lalia` next to it belongs
-/// to earlier versions and is never touched.
-String defaultProfile(Map<String, String> environment, String system) {
-  final home = environment['HOME'];
-  final data = environment['XDG_DATA_HOME'];
-  return switch (system) {
-    'windows' => switch (environment['LOCALAPPDATA']) {
-      final base? when base.isNotEmpty => '$base\\Lalia\\profile',
-      _ => throw const CoreFailure('Set LOCALAPPDATA to a folder.'),
-    },
-    'macos' when home != null && home.startsWith('/') =>
-      '$home/Library/Application Support/Lalia/profile',
+/// Where the profiles are on [system], one of the names of
+/// [Platform.operatingSystem]: one folder for each sign-in. On Linux the folder
+/// `lalia` next to it belongs to earlier versions and is never touched.
+String profiles(Map<String, String> environment, [String? system]) {
+  final home = environment['HOME'] ?? '';
+  final data = environment['XDG_DATA_HOME'] ?? '';
+  final local = environment['LOCALAPPDATA'] ?? '';
+  final base = switch (system ?? Platform.operatingSystem) {
+    // Not the roaming folder, which Windows may copy to other computers.
+    'windows' when local.isNotEmpty => local,
+    'windows' => throw const CoreFailure('Set LOCALAPPDATA to a folder.'),
+    'macos' when home.startsWith('/') => '$home/Library/Application Support',
     'macos' => throw const CoreFailure('Set HOME to an absolute path.'),
-    _ when data != null && data.startsWith('/') =>
-      '$data/lalia-profiles/default',
-    _ when home != null && home.startsWith('/') =>
-      '$home/.local/share/lalia-profiles/default',
+    _ when data.startsWith('/') => data,
+    _ when home.startsWith('/') => '$home/.local/share',
     _ => throw const CoreFailure(
       'Set HOME or XDG_DATA_HOME to an absolute path.',
     ),
   };
+  return '$base/lalia-profiles';
 }
 
 /// Opens [profile], after the other Lalia that has it open, if there is one.
@@ -51,8 +49,81 @@ Future<Core?> _openWhenFree(
   }
 }
 
-/// Opens the profile in `LALIA_V2_PROFILE`, or the default one. Null means
-/// that it has not joined a network yet.
+/// A folder that somebody chose for this start.
+String? chosenProfile(Map<String, String> environment) {
+  final chosen = environment['LALIA_V2_PROFILE'] ?? '';
+  return chosen.isEmpty ? null : chosen;
+}
+
+File _current(Map<String, String> environment) =>
+    File('${profiles(environment)}/current');
+
+/// The name of a folder that `current` can hold.
+const _name = '[a-z0-9-]{1,80}';
+
+/// Whether there are keys of a device in [folder].
+bool hasKeys(String folder) => File('$folder/identity.cbor').existsSync();
+
+/// The profiles beside each other. Whatever else lies there is not ours.
+List<String> savedProfiles(Map<String, String> environment) {
+  final all = profiles(environment);
+  final form = RegExp('^$_name\$');
+  final names = [
+    if (Directory(all).existsSync())
+      for (final entry in Directory(all).listSync(followLinks: false))
+        if (entry is Directory)
+          entry.uri.pathSegments.lastWhere((s) => s != ''),
+  ]..sort();
+  // Built as in [startProfile]: Windows lists them with another separator.
+  return [
+    for (final name in names)
+      if (form.hasMatch(name) && hasKeys('$all/$name')) '$all/$name',
+  ];
+}
+
+/// The profile that a start opens: the one that joined last. A plain line in
+/// `current` names its folder; without that file it is `default`.
+String startProfile(Map<String, String> environment) {
+  if (chosenProfile(environment) case final chosen?) return chosen;
+  final all = profiles(environment);
+  final file = _current(environment);
+  final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return '$all/default';
+  String? name;
+  if (type == FileSystemEntityType.file) {
+    try {
+      final line = RegExp('^($_name)\n\$');
+      name = line.firstMatch(file.readAsStringSync())?[1];
+    } on FileSystemException {
+      // Said below.
+    }
+  }
+  // Never an empty new profile beside the one that this should have named.
+  if (name == null || !Directory('$all/$name').existsSync()) {
+    throw CoreFailure(
+      'Lalia cannot tell which profile to open, because ${file.path} is '
+      'damaged. Nothing was changed. Write the name of one of the folders '
+      'beside it into that file.',
+    );
+  }
+  return '$all/$name';
+}
+
+/// The next start opens [folder]. The change is one step: a crash leaves the
+/// old name or the new one.
+Future<void> chooseProfile(
+  Map<String, String> environment,
+  String folder,
+) async {
+  if (folder == startProfile(environment)) return;
+  final file = _current(environment);
+  final next = File('${file.path}.new');
+  await next.writeAsString('${folder.split('/').last}\n', flush: true);
+  await next.rename(file.path);
+}
+
+/// Opens the profile in `LALIA_V2_PROFILE`, or the last one. Null means that
+/// it has not joined a network yet.
 Future<Core?> openCore({
   Map<String, String>? environment,
   void Function()? onDraining,
@@ -60,10 +131,7 @@ Future<Core?> openCore({
   final env = environment ?? Platform.environment;
   AppLog? log;
   try {
-    final chosen = env['LALIA_V2_PROFILE'] ?? '';
-    final profile = chosen.isEmpty
-        ? defaultProfile(env, Platform.operatingSystem)
-        : chosen;
+    final profile = startProfile(env);
     log = AppLog(logPath(profile));
     await ensureFrbInitialized();
     log.includeBackend();

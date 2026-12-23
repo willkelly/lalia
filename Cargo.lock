@@ -1804,6 +1804,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lalia-service"
+version = "0.2.0"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "lalia-proto",
+ "minicbor",
+]
+
+[[package]]
 name = "lalia-test-fixtures"
 version = "0.2.0"
 dependencies = [

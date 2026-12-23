@@ -97,10 +97,10 @@ Future<void> exercise(
       final frame = (await reader.next())!.frame;
       expect(frame.showNumber, greaterThanOrEqualTo(show));
       expect(frame.stateRev, greaterThanOrEqualTo(state));
-      expect(
-        (frame.showNumber, frame.stateRev),
-        isNot((last?.showNumber, last?.stateRev)),
-      );
+      expect((
+        frame.showNumber,
+        frame.stateRev,
+      ), isNot((last?.showNumber, last?.stateRev)));
       if (frame.showNumber >= number) return;
     }
   }
@@ -184,7 +184,8 @@ Future<void> exercise(
       expect(window.limit, limits[i]);
       expect(window.hasMore, isFalse);
       final floor = saved.where((c) => c.rev <= frame.stateRev).length;
-      final now = rows[(chatIdHex: chat, feature: FeatureDto.chat, item: null)]!;
+      final now =
+          rows[(chatIdHex: chat, feature: FeatureDto.chat, item: null)]!;
       final actual = now.length;
       count('window $i');
       if (actual > floor) count('ahead of floor $i');
@@ -197,10 +198,9 @@ Future<void> exercise(
       );
       expect(actual, greaterThanOrEqualTo(alreadySeen));
       alreadySeen = actual;
-      expect(
-        now.map((r) => (r.clientId, r.id, r.body.chat!.text)),
-        [for (final c in saved.take(actual)) (c.client, c.id, c.client)],
-      );
+      expect(now.map((r) => (r.clientId, r.id, r.body.chat!.text)), [
+        for (final c in saved.take(actual)) (c.client, c.id, c.client),
+      ]);
       // The node signs its own clock, not the time that the app gives.
       for (final (n, r) in now.indexed) {
         final c = saved[n];
@@ -242,10 +242,7 @@ void main() {
           ),
         ],
       );
-      final first = (await nextFrame(
-        sessionId: sid,
-        lastNumber: BigInt.zero,
-      ))!;
+      final first = (await nextFrame(sessionId: sid, lastNumber: BigInt.zero))!;
       expect(first.showNumber, BigInt.one);
       expect(first.windows.single.rows!.single.id, saved.item);
       expect(first.stateRev, greaterThanOrEqualTo(saved.stateRev));

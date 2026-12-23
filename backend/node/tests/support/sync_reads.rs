@@ -41,6 +41,7 @@ fn ordered(
     let db = store.sync().unwrap();
     let (page, work) = measured(store, || db.keys(a, Range::whole(set), None, K).unwrap());
     assert_eq!(work.rows, u64::try_from(ranks.len()).unwrap());
+    let page: Vec<_> = page.into_iter().map(|(key, _)| key).collect();
     assert_eq!(
         page,
         ranks.iter().rev().copied().map(key).collect::<Vec<_>>()
@@ -239,7 +240,7 @@ fn invalid_read_bounds_do_not_advance_or_truncate_a_page() {
         for limit in [1, K - 1, K] {
             let (rest, _) = measured(&store, || db.keys(a, range, Some(mid), limit).unwrap());
             if set == Set::Entries {
-                assert_eq!(rest, [lo]);
+                assert_eq!(rest.iter().map(|r| r.0).collect::<Vec<_>>(), [lo]);
             } else {
                 assert!(rest.is_empty());
             }

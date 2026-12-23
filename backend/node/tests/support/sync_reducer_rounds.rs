@@ -243,7 +243,7 @@ fn advertise(l: &mut Side, h: &mut Side, r: Range, pages: &[Page; 2], t: &mut Tr
     select(l, h, &[r], summary(&local));
     h.step(Input::Fingerprint(summary(&remote)), &[r]);
     assert!(matches!(h.work,Work::Keys(x,None) if x==r));
-    h.step(Input::Keys(remote.clone()), &[r]);
+    h.step(saved(remote.clone()), &[r]);
     if r.set() == Set::Membership {
         for &k in &remote {
             assert!(matches!(h.work,Work::Original(x) if x==k));
@@ -255,7 +255,7 @@ fn advertise(l: &mut Side, h: &mut Side, r: Range, pages: &[Page; 2], t: &mut Tr
     if remote.is_empty() {
         t.observed("R", "select", "pending", "unequalZero", "ids");
     }
-    l.step(Input::Keys(local), &[r]);
+    l.step(saved(local), &[r]);
 }
 
 fn records(
@@ -489,7 +489,7 @@ fn run_page(
             assert!(matches!(l.work,Work::Keys(x,Some(k)) if x==r && k==rows[0].0));
             let end = keys(local) == keys(remote);
             l.step(
-                Input::Keys(keys(local)),
+                saved(keys(local)),
                 if end { &[] } else { std::slice::from_ref(&r) },
             );
             if let Some(new) = replaced {
@@ -711,7 +711,7 @@ pub(super) fn invalid(tc: &TestCase, t: &mut Trace) {
     select(&mut l, &mut h, &[r], summary(&[]));
     h.step(Input::Fingerprint(summary(&advertised)), &[r]);
     assert!(matches!(h.work,Work::Keys(x,None) if x==r));
-    h.step(Input::Keys(advertised.clone()), &[r]);
+    h.step(saved(advertised.clone()), &[r]);
     l.frame(h.send(Message::Ids(advertised.clone()), &[r]), &[r]);
     assert!(matches!(l.work,Work::Keys(x,None) if x==r));
     l.step(Input::Keys(vec![]), &[r]);

@@ -12,8 +12,10 @@ use crate::wire::{self, SignedEnvelope, WireError};
 
 /// Asking for the same again finds it in the roster and signs nothing.
 pub enum Wish {
-    /// This device and, if they are new, its member, into every channel.
+    /// A login for this person, made on the device of the founder.
     Admit(Newcomer),
+    /// Somebody who was removed, into every channel again.
+    LetIn(MemberId),
     Channel(ChannelChange),
     Request(TypedRosterRequest),
 }
@@ -79,6 +81,25 @@ impl From<WireError> for Refusal {
     }
 }
 
+/// One line that can be seen, for people and channels.
+pub fn good_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(char::is_control)
+}
+
+/// People write "#" before a channel and "@" before a person, General is there
+/// already, and "native-" begins the IDs that the app gives to channels.
+pub fn good_channel_name(name: &str) -> bool {
+    let bare = name.trim();
+    let starts = |with: &str| {
+        bare.get(..with.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(with))
+    };
+    good_name(name)
+        && !bare.starts_with(['#', '@'])
+        && !bare.eq_ignore_ascii_case("general")
+        && !starts("native-")
+}
+
 /// The roster to sign for this wish, or nothing if it holds already. `body`
 /// is the verified content of `saved`, the newest roster.
 pub fn propose(
@@ -95,7 +116,25 @@ pub fn propose(
     {
         return Err(RosterError::UnauthorizedActor.into());
     }
-    let next = match propose_requests(body, requests(body, actor, wish)?) {
+    decide(saved, body, requests(body, actor, wish)?)
+}
+
+/// The same for a login: this device and, if they are new, its member, into
+/// every channel. The person needs no right and nobody lends them one.
+pub fn login(
+    saved: &SignedEnvelope,
+    body: &RosterBody,
+    newcomer: Newcomer,
+) -> Result<Option<RosterBody>, Refusal> {
+    decide(saved, body, admit(body, newcomer))
+}
+
+fn decide(
+    saved: &SignedEnvelope,
+    body: &RosterBody,
+    requests: Vec<(RosterActor, TypedRosterRequest)>,
+) -> Result<Option<RosterBody>, Refusal> {
+    let next = match propose_requests(body, requests) {
         Err(RosterError::NoOpChange) => return Ok(None),
         next => next?,
     };
@@ -114,11 +153,34 @@ pub fn requests(
     body: &RosterBody,
     actor: MemberId,
     wish: Wish,
-) -> Result<Vec<(RosterActor, TypedRosterRequest)>, ChannelRefusal> {
+) -> Result<Vec<(RosterActor, TypedRosterRequest)>, Refusal> {
     use TypedRosterRequest::{AddDevice, AddMember};
     let by = |request| (RosterActor::Member(actor), request);
+    let member = |id| body.members.iter().find(|m| m.member_id == id);
     Ok(match wish {
-        Wish::Admit(newcomer) => admit(body, actor, newcomer),
+        Wish::Admit(newcomer) => {
+            // The proof shows that the device agrees, not that its owner does.
+            let founder = member(actor).is_some_and(|m| m.active && m.role == Role::Founder);
+            if !founder && newcomer.member != actor {
+                return Err(RosterError::UnauthorizedActor.into());
+            }
+            admit(body, newcomer)
+        }
+        Wish::LetIn(id) => {
+            let known = member(id).ok_or(RosterError::UnknownMember(id))?;
+            if known.active {
+                return Ok(Vec::new());
+            }
+            let add = AddMember {
+                member_id: id,
+                display_name: None,
+            };
+            [add]
+                .into_iter()
+                .chain(into_channels(body, id))
+                .map(by)
+                .collect()
+        }
         Wish::Channel(change) => channel(body, change)?.into_iter().map(by).collect(),
         Wish::Request(mut request) => {
             // The proof may come beside the record. Compare what is stored.
@@ -154,35 +216,32 @@ pub fn requests(
     })
 }
 
-fn admit(
-    body: &RosterBody,
-    actor: MemberId,
-    newcomer: Newcomer,
-) -> Vec<(RosterActor, TypedRosterRequest)> {
+fn into_channels(body: &RosterBody, member: MemberId) -> impl Iterator<Item = TypedRosterRequest> {
+    let missing =
+        move |a: &&AudienceRecord| a.audience_id.is_channel_id() && !a.members.contains(&member);
+    body.audiences.iter().filter(missing).map(move |channel| {
+        TypedRosterRequest::SetChannelMembers {
+            audience_id: channel.audience_id,
+            members: channel.members.iter().copied().chain([member]).collect(),
+        }
+    })
+}
+
+fn admit(body: &RosterBody, newcomer: Newcomer) -> Vec<(RosterActor, TypedRosterRequest)> {
     let member = newcomer.member;
     let mut requests = Vec::new();
+    // For a removed person this is refused.
     if !body
         .members
         .iter()
         .any(|m| m.member_id == member && m.active)
     {
-        let add = TypedRosterRequest::AddMember {
+        requests.push(TypedRosterRequest::AddMember {
             member_id: member,
             display_name: newcomer.name,
-        };
-        requests.push((RosterActor::Member(actor), add));
+        });
     }
-    for channel in &body.audiences {
-        if channel.audience_id.is_channel_id() && !channel.members.contains(&member) {
-            let mut members = channel.members.clone();
-            members.push(member);
-            let add = TypedRosterRequest::SetChannelMembers {
-                audience_id: channel.audience_id,
-                members,
-            };
-            requests.push((RosterActor::Member(actor), add));
-        }
-    }
+    requests.extend(into_channels(body, member));
     let device = DeviceRecord {
         device_id: newcomer.device,
         active: true,
@@ -194,20 +253,13 @@ fn admit(
         },
     };
     if !body.devices.contains(&device) {
-        let add = TypedRosterRequest::AddDevice {
+        requests.push(TypedRosterRequest::AddDevice {
             device,
             enrollment_proof: None,
-        };
-        // The proof shows that the device agrees, not that its owner does. So
-        // only the founder adds one for somebody else.
-        let founder = body
-            .members
-            .iter()
-            .any(|m| m.member_id == actor && m.active && m.role == Role::Founder);
-        let by = if founder { member } else { actor };
-        requests.push((RosterActor::Member(by), add));
+        });
     }
-    requests
+    let by = |request| (RosterActor::Login(member), request);
+    requests.into_iter().map(by).collect()
 }
 
 fn channel(
@@ -221,10 +273,9 @@ fn channel(
     };
     let named = |a: &AudienceRecord| a.initial_name.clone().unwrap_or_default();
     let check = |name: &str| {
-        let good = !name.trim().is_empty()
-            && name.len() <= MAX_NAME_BYTES
-            && !name.contains(char::is_control);
-        good.then_some(()).ok_or(ChannelRefusal::Name)
+        good_channel_name(name)
+            .then_some(())
+            .ok_or(ChannelRefusal::Name)
     };
     let update = |id, initial_name, archived| TypedRosterRequest::UpdateChannel {
         audience_id: id,

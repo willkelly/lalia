@@ -21,7 +21,7 @@ impl DirectoryHistory {
         let (keys, work) =
             order::measured(&self.store, || db.keys(self.chat, range, None, 2).unwrap());
         assert_eq!(work.rows, u64::try_from(keys.len()).unwrap());
-        assert!(keys.is_empty() || keys == [key]);
+        assert!(keys.iter().all(|&(k, _)| k == key) && keys.len() < 2);
         !keys.is_empty()
     }
 

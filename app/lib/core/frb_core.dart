@@ -30,6 +30,10 @@ const Set<String> supportedFrbOps = {
 
 bool isSupportedFrbOp(String op) => supportedFrbOps.contains(op);
 
+/// What a device shows that the newest roster does not list.
+const notInNetwork =
+    'This device is not in the network any more. What is saved here stays.';
+
 /// What a window shows. Two windows of one chat are different windows.
 typedef WindowAddress = ({String chatIdHex, FeatureDto feature, String? item});
 
@@ -474,6 +478,9 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
         networkId: dto.networkIdHex,
         networkNames: networkNames,
         networkMembers: networkMembers,
+        networkReadOnly: networkMembers.containsKey(dto.localEndpoint)
+            ? null
+            : notInNetwork,
         routes: routes,
         extensions: snapExtensions,
       );
@@ -529,6 +536,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
         networkId: base.networkId,
         networkNames: base.networkNames,
         networkMembers: base.networkMembers,
+        networkReadOnly: base.networkReadOnly,
         routes: base.routes,
         extensions: {
           ...baseExt,
@@ -609,6 +617,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     networkId: base.networkId,
     networkNames: base.networkNames,
     networkMembers: base.networkMembers,
+    networkReadOnly: base.networkReadOnly,
     routes: base.routes,
     extensions: {
       ..._withTimelineBounds(
@@ -766,6 +775,22 @@ class FrbCore implements DraftStore {
     return (found.state, session == null ? null : FrbCore._(dataDir, session));
   }
 
+  /// Joins the network of [join] with the keys that are in [dataDir].
+  static Future<FrbCore> join({
+    required String dataDir,
+    required Join join,
+    bool localOnly = false,
+    int limit = 200,
+  }) async {
+    await ensureFrbInitialized();
+    final opened = await openJoinedSession(
+      dataDir: dataDir,
+      join: join,
+      localOnly: localOnly,
+    );
+    return FrbCore._(dataDir, opened, limit: limit);
+  }
+
   final String dataDir;
   final SessionOpenDto opened;
   final int _defaultLimit;
@@ -779,7 +804,14 @@ class FrbCore implements DraftStore {
 
   final Map<WindowAddress, int> _limits = {};
   FrbAdapterState _state;
-  final _out = StreamController<Snapshot>.broadcast();
+
+  /// Frames come from the moment that the profile is open. Whoever starts to
+  /// listen later begins with the newest one.
+  late final StreamController<Snapshot> _out = StreamController.broadcast(
+    onListen: () {
+      if (_state.rev > 0) _out.add(_state.lastSnapshot);
+    },
+  );
   late final Future<void> _reading;
   final List<_FrameWaiter> _waiters = [];
 

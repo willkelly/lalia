@@ -20,7 +20,7 @@ enum Input {
     Sent,
     Fingerprint(Fingerprint),
     Children([Fingerprint; 2]),
-    Keys(Vec<Key>),
+    Keys(Vec<(Key, i64)>),
     Original(Option<SignedEnvelope>),
     Committed(Vec<Outcome>),
 }
@@ -170,7 +170,7 @@ impl Walk<'_> {
     // An inclusion sequence is never reused. When the prefix is intact
     // and nothing in the requested range was added between the two cuts,
     // the final rows identify the exact read even across process restarts.
-    fn keys(&self, r: Range, before: Option<Key>) -> Option<Vec<Key>> {
+    fn keys(&self, r: Range, before: Option<Key>) -> Option<Vec<(Key, i64)>> {
         let prefix = self.rows.get(..usize::try_from(self.end).unwrap())?;
         if prefix.last().is_some_and(|row| row.sequence != self.end) {
             return None; // Withdrawal or relisting left a hole.
@@ -181,7 +181,7 @@ impl Walk<'_> {
                 if row.sequence > self.cut {
                     return None;
                 }
-                keys.push(row.key);
+                keys.push((row.key, row.sequence));
             }
         }
         keys.sort_unstable_by(|a, b| b.cmp(a));
@@ -191,7 +191,7 @@ impl Walk<'_> {
     fn fingerprint(&self, r: Range) -> Option<Fingerprint> {
         let keys = self.keys(r, None)?;
         let mut sum = [0u8; 2048];
-        for key in &keys {
+        for (key, _) in &keys {
             let mut raw = [0; 2048];
             blake3::Hasher::new()
                 .update(key.id().as_bytes())
@@ -251,7 +251,18 @@ impl Walk<'_> {
     ) {
         let session = self.binding.id;
         let mut stored = false;
+        // Every key it has read, with the sequence of that moment.
+        let mut read = BTreeMap::new();
         loop {
+            if let Output::Send(Message::Records(batch)) = effect {
+                for env in batch.records() {
+                    let (set, sequence) = read[&entry_envelope_hash(env)];
+                    assert!(
+                        set == Set::Membership || sequence <= self.cut,
+                        "a walk sent a new record"
+                    );
+                }
+            }
             if let Output::Complete(scope, complete) = effect {
                 let Some(Fact::Done(key, state, _, negotiated, finished)) = steps.next() else {
                     panic!("missing Pair Done for {session:?}");
@@ -274,10 +285,16 @@ impl Walk<'_> {
             let Some(fact) = steps.next() else {
                 // A Link loss can strand Read. A membership transaction
                 // can cancel this binding instead of returning Committed.
-                assert!(matches!(
-                    effect,
-                    Output::Read | Output::Commit(..) | Output::Original(_)
-                ));
+                assert!(match effect {
+                    Output::Read | Output::Commit(..) | Output::Original(_) => true,
+                    // A further page waits for its own turn. The first one
+                    // only fails at a key whose record was lost or moved.
+                    Output::Keys(r, before) => before.is_some() || self.keys(*r, *before).is_none(),
+                    Output::Send(_)
+                    | Output::Fingerprint(_)
+                    | Output::Children(_)
+                    | Output::Complete(..) => false,
+                });
                 return;
             };
             let (Fact::Input(input), Some(Fact::Result(next))) = (fact, steps.next()) else {
@@ -345,6 +362,8 @@ impl Walk<'_> {
                     }
                 }
                 (Output::Keys(r, before), Input::Keys(keys)) => {
+                    let set = r.set();
+                    read.extend(keys.iter().map(|&(key, n)| (key.id(), (set, n))));
                     if let Some(mut expected) = self.keys(*r, *before) {
                         expected.truncate(T);
                         assert_eq!(*keys, expected);

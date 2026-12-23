@@ -1,0 +1,367 @@
+// A drawn history of people who sign in, against the tables "At the service"
+// and "The login at the service" in doc/design/membership.md. The rules of the
+// roster have their own history, backend/proto/tests/service_props.rs.
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, readdirSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import fc from "fast-check";
+import { Response } from "miniflare";
+import { app, describe, devices, logged, origin, service, settings } from "./runtime.mjs";
+
+// 0 is the founder.
+const seen = new Map();
+/** Whether a relay asked before there was a roster. Only that writes to the log. */
+let failed = false;
+const PEOPLE = 4;
+const DEVICES = 6;
+const discordId = p => String(1000 + p);
+const member = p => createHmac("sha256", Buffer.from(settings.MEMBER_KEY, "hex"))
+  .update(`lalia/member/v1\n${settings.NETWORK_ID}\n${discordId(p)}\n`).digest("hex");
+
+class World {
+  // What Discord says about each person.
+  discord = Array(PEOPLE).fill("role");
+  down = null;
+  version = 0;
+  members = new Map();
+  devices = new Map();
+  roster = null;
+  // Every login that was given out. Only the last of a person counts.
+  logins = [];
+
+  constructor() {
+    this.folder = mkdtempSync(join(tmpdir(), "service-"));
+    this.start();
+  }
+
+  start() {
+    this.mf = service(this.folder, request => this.answer(request));
+    this.app = app(this.mf);
+  }
+
+  async restart(aged) {
+    await this.mf.dispose();
+    if (aged) {
+      for (const file of readdirSync(this.folder, { recursive: true }).filter(f => f.endsWith(".sqlite"))) {
+        const db = new DatabaseSync(join(this.folder, file));
+        const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'logins'").get();
+        if (has) db.exec("UPDATE logins SET ends = ends - 600000");
+        db.close();
+      }
+      this.logins.forEach(login => { login.over = true; });
+    }
+    this.start();
+  }
+
+  async close() {
+    await this.mf.dispose();
+    rmSync(this.folder, { recursive: true });
+  }
+
+  // Discord. The person at the browser is the code that it gave.
+  async answer(request) {
+    const { pathname } = new URL(request.url);
+    const step = { "/api/v10/oauth2/token": "token", "/api/v10/users/@me": "user",
+      "/api/v10/users/@me/guilds/111/member": "member" }[pathname];
+    assert.ok(step, `asked ${request.url}`);
+    if (this.down === step) return new Response("not JSON", { status: 200 });
+    if (this.down === `${step} error`) return new Response("{}", { status: 500 });
+    if (step === "token") {
+      const form = new URLSearchParams(await request.text());
+      assert.equal(form.get("client_secret"), settings.DISCORD_CLIENT_SECRET);
+      assert.equal(form.get("redirect_uri"), `${origin}/api/auth/callback/discord`);
+      return Response.json({ access_token: form.get("code") });
+    }
+    const p = Number(/^Bearer person-(\d)$/.exec(request.headers.get("Authorization"))[1]);
+    if (step === "user") return Response.json({ id: discordId(p), username: `person-${p}` });
+    const state = this.discord[p];
+    return state === "away" ? new Response("{}", { status: 404 })
+      : Response.json({ roles: state === "none" ? ["333"] : ["333", "222"], pending: state === "pending" });
+  }
+
+  // The table: the reason why this person may not come in, or null. The role
+  // is what Discord said when they signed in.
+  refusal(p, role = this.discord[p]) {
+    const known = this.members.get(p);
+    if (known) return known.active ? null : "person_removed";
+    if (p === 0) return null;
+    if (role !== "role") return "needs_role";
+    return this.version ? null : "not_set_up";
+  }
+
+  async signIn(p, fault) {
+    const { state, secret, link } = this.app.start();
+    const begun = await this.app.get(link);
+    assert.equal(begun.status, 302);
+    const to = new URL(begun.headers.get("Location"));
+    assert.equal(to.origin + to.pathname, "https://discord.com/oauth2/authorize");
+    assert.equal(to.searchParams.get("prompt"), "consent");
+    const line = begun.headers.get("Set-Cookie");
+    assert.match(line, /^__Host-[^;]+; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/);
+    let cookie = line.split(";")[0];
+    const back = new URLSearchParams({ state: to.searchParams.get("state") });
+    if (fault === "cancel") back.set("error", "access_denied");
+    else back.set("code", `person-${p}`);
+    if (fault === "other browser") cookie = null;
+    if (fault === "second sign-in") {
+      cookie = (await this.app.get(this.app.start().link)).headers.get("Set-Cookie").split(";")[0];
+    }
+    if (fault === "other state") back.set("state", state);
+    const done = await this.app.get(`/api/auth/callback/discord?${back}`, cookie);
+    if (["other browser", "second sign-in", "other state"].includes(fault)) {
+      assert.equal(done.status, 400);
+      assert.equal(done.headers.get("Location"), null);
+      assert.match(await done.text(), /This sign-in has expired/);
+      return null;
+    }
+    const answer = new URL(done.headers.get("Location"));
+    assert.equal(answer.origin + answer.pathname, "http://127.0.0.1:41234/lalia");
+    assert.match(done.headers.get("Set-Cookie"), /^__Host-lalia-join=; .*Max-Age=0;/);
+    const { state: same, ...rest } = Object.fromEntries(answer.searchParams);
+    assert.equal(same, state);
+    const down = this.down && !(p === 0 && this.down.startsWith("member"));
+    const error = fault === "cancel" ? "cancelled" : down ? "unavailable" : this.refusal(p);
+    this.count("sign in", error);
+    if (error) {
+      assert.deepEqual(rest, { error });
+      return null;
+    }
+    assert.deepEqual(Object.keys(rest), ["code"]);
+    const login = { p, role: this.discord[p], secret, code: rest.code, device: null, over: false };
+    this.logins.filter(other => other.p === p).forEach(other => { other.over = true; });
+    this.logins.push(login);
+    return login;
+  }
+
+  async ask(login, secret = login.secret) {
+    const { status, body } = await this.app.post("/network/ask", { code: login.code, secret });
+    assert.equal(status, 200);
+    const refused = login.over || secret !== login.secret ? "expired" : this.refusal(login.p, login.role);
+    assert.deepEqual(body, refused ? { refused } : { network: settings.NETWORK_ID, signer: settings.SIGNER,
+      member: member(login.p), account: `person-${login.p}`, name: this.members.get(login.p)?.name ?? null });
+  }
+
+  // What each request came to, to see that a history reaches every answer.
+  count(what, answer) {
+    const key = `${what}: ${answer ?? "done"}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+
+  // True if the device is in afterwards.
+  async join(login, d, { secret = login.secret, name = `name ${login.p}`, proofFor = login.p } = {}) {
+    const request = devices.join(d, member(proofFor), name);
+    const { status, body } = await this.app.post("/network/join", { code: login.code, secret, request });
+    assert.equal(status, 200);
+    const known = this.devices.get(d);
+    let refused = null;
+    if (login.over || secret !== login.secret || (login.device !== null && login.device !== d)) refused = "expired";
+    else if (this.refusal(login.p, login.role)) refused = this.refusal(login.p, login.role);
+    else if (!name) refused = "name";
+    else if (known && known.owner !== login.p) refused = "device_taken";
+    else if (known && !known.active) refused = "device_removed";
+    else if (proofFor !== login.p) refused = "wrong";
+    this.count("join", refused);
+    if (refused) {
+      assert.deepEqual(body, { refused });
+      return false;
+    }
+    login.device = d;
+    if (!known) {
+      this.version++;
+      if (!this.members.has(login.p)) this.members.set(login.p, { name, active: true });
+      this.devices.set(d, { owner: login.p, active: true });
+    }
+    this.check(body.roster);
+    return true;
+  }
+
+  async change(kind, by, p, behind) {
+    const request = devices[kind](by, this.version - behind, member(p));
+    const { status, body } = await this.app.post("/network/change", { request });
+    assert.equal(status, 200);
+    const from = this.devices.get(by);
+    const known = this.members.get(p);
+    const holds = known && known.active === (kind === "letIn");
+    let refused = null;
+    if (!this.version) refused = "not_set_up";
+    else if (!from) refused = "device_unknown";
+    else if (!this.members.get(from.owner).active) refused = "person_removed";
+    else if (!from.active) refused = "device_removed";
+    else if (from.owner === 0 && holds) refused = null;
+    else if (behind) refused = "stale";
+    else if (!known) refused = "unknown_member";
+    else if (from.owner !== 0 && !(kind === "letIn" && holds)) refused = "not_allowed";
+    this.count(kind, refused);
+    if (refused === "stale" && holds) {
+      // What holds for a plain member is up to the rules, not to this history.
+      assert.ok(!body.refused || ["stale", "not_allowed"].includes(body.refused));
+      return;
+    }
+    if (refused) {
+      assert.equal(body.refused, refused);
+      if (refused !== "stale") assert.equal(body.roster, undefined);
+      else this.check(body.roster);
+      return;
+    }
+    if (!holds) {
+      this.version++;
+      known.active = kind === "letIn";
+      if (kind === "remove") this.devices.forEach(d => { if (d.owner === p) d.active = false; });
+    }
+    this.check(body.roster);
+  }
+
+  async read(d, roster) {
+    const { status, body } = await this.app.post("/network/read", { request: devices.read(d, roster) });
+    assert.equal(status, 200);
+    const from = this.devices.get(d);
+    const refused = !this.version ? "not_set_up" : !from ? "device_unknown"
+      : !this.members.get(from.owner).active ? "person_removed" : !from.active ? "device_removed" : null;
+    this.count("read", refused);
+    if (refused) assert.deepEqual(body, { refused });
+    else this.check(body.roster);
+  }
+
+  async relay(d) {
+    const id = devices.id(d);
+    const reply = await this.app.relay(id);
+    if (!this.version) {
+      failed = true;
+      assert.equal(reply.status, 503, "without a roster the relays go on with what they know");
+      return;
+    }
+    const from = this.devices.get(d);
+    const listed = Boolean(from?.active && this.members.get(from.owner).active);
+    this.count("relay", listed);
+    assert.equal(reply.status, listed ? 200 : 403);
+    assert.equal(await reply.text(), String(listed));
+    assert.equal(reply.headers.get("X-Lalia-Endpoint"), id);
+  }
+
+  // Every answer has the newest roster, and a device would take it.
+  check(roster) {
+    const said = describe(roster);
+    assert.ok(said, "a device refuses this roster");
+    assert.equal(said.version, this.version);
+    assert.deepEqual(said.members, new Map([...this.members].map(([p, { active, name }]) => [member(p), { active, name }])));
+    assert.deepEqual(said.devices, new Map([...this.devices]
+      .map(([d, { active, owner }]) => [devices.id(d), { active, owner: member(owner) }])));
+    // A removed person stays in the list of a channel, and may read nothing.
+    const readers = said.readers.filter(id => said.members.get(id).active);
+    assert.deepEqual(readers.sort(), [...this.members].filter(([, m]) => m.active).map(([p]) => member(p)).sort());
+    this.roster = roster;
+  }
+}
+
+const person = fc.nat(PEOPLE - 1);
+const device = fc.nat(DEVICES - 1);
+const often = (value, ...others) => fc.oneof({ weight: 6, arbitrary: fc.constant(value) },
+  { weight: 2, arbitrary: fc.constantFrom(...others) });
+const faults = ["cancel", "other browser", "second sign-in", "other state"];
+const step = fc.oneof(
+  { weight: 6, arbitrary: fc.record({ op: fc.constant("sign in"), p: person, fault: often(null, ...faults), join: fc.boolean(), d: device }) },
+  { weight: 5, arbitrary: fc.record({ op: fc.constant("join"), pick: fc.nat(), d: device, how: often("right", "wrong secret", "no name", "foreign proof") }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant("ask"), pick: fc.nat(), right: often(true, false) }) },
+  { weight: 4, arbitrary: fc.record({ op: fc.constant("discord"), p: person, state: fc.constantFrom("role", "none", "pending", "away") }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant("down"), step: fc.constantFrom(null, "token", "user", "member", "token error", "user error", "member error") }) },
+  { weight: 5, arbitrary: fc.record({ op: fc.constant("change"), kind: fc.constantFrom("remove", "letIn"), pick: fc.nat(), by: device, p: often(1, 2, 3), behind: often(0, 1) }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant("read"), d: device, brings: fc.boolean() }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant("relay"), d: device }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant("restart"), aged: fc.boolean() }) },
+);
+
+const runs = Number(process.env.RUNS ?? 30);
+// The tests of the app run the same cases against their model of the logins.
+for (const [name, steps] of Object.entries(JSON.parse(readFileSync("tests/logins.json", "utf8")))) {
+  test(name, async () => {
+    const w = new World();
+    try {
+      w.discord.fill("role");
+      const logins = {};
+      for (const [what, ...rest] of steps) {
+        if (what === "expire") {
+          await w.restart(true);
+        } else if (what === "login") {
+          const [login, p] = rest;
+          logins[login] = await w.signIn(p);
+        } else {
+          const [p, d] = rest.filter(Number.isInteger);
+          const { code, secret } = logins[rest[0]];
+          const { body } = await w.app.post(`/network/${what}`, { code, secret: rest.includes("wrong secret") ? "x".repeat(43) : secret,
+            ...what === "join" && { request: devices.join(d, member(p), rest.includes("no name") ? "" : "name") } });
+          assert.equal(body.refused ?? "yes", rest.at(-1), `${what} ${rest}`);
+          if (what === "join" && !body.refused) w.version ||= 1;
+        }
+      }
+    } finally {
+      await w.close();
+    }
+  });
+}
+
+test("signing in follows its tables", async () => {
+  // Mostly some people are in already.
+  const begun = often(2, 0, 1, 3);
+  await fc.assert(fc.asyncProperty(begun, fc.array(step, { minLength: 10, maxLength: 45 }), async (people, steps) => {
+    const w = new World();
+    try {
+      for (let p = 0; p < people; p++) await w.join(await w.signIn(p), p);
+      for (const s of steps) {
+        const login = w.logins.length && s.pick !== undefined ? w.logins[s.pick % w.logins.length] : null;
+        switch (s.op) {
+          case "sign in": {
+            const own = await w.signIn(s.p, s.fault);
+            if (own && s.join) await w.join(own, s.d);
+            break;
+          }
+          case "ask": if (login) await w.ask(login, s.right ? undefined : "x".repeat(43)); break;
+          case "join": if (login) {
+            await w.join(login, s.d, { "wrong secret": { secret: "x".repeat(43) }, "no name": { name: "" },
+              "foreign proof": { proofFor: (login.p + 1) % PEOPLE } }[s.how]);
+          } break;
+          case "discord": w.discord[s.p] = s.state; break;
+          case "down": w.down = s.step; break;
+          // Mostly a device that is in, and often one of the founder.
+          case "change": {
+            const known = [...w.devices].flatMap(([d, { owner }]) => owner ? [d] : [d, d]);
+            await w.change(s.kind, known.length && s.by ? known[s.pick % known.length] : s.by, s.p, w.version > 1 ? s.behind : 0);
+            break;
+          }
+          case "read": await w.read(s.d, s.brings ? w.roster : null); break;
+          case "relay": await w.relay(s.d); break;
+          case "restart": await w.restart(s.aged); break;
+        }
+      }
+      // From here everybody who was not removed gets in, all at once.
+      w.down = null;
+      w.discord.fill("role");
+      const founder = await w.signIn(0);
+      assert.ok(founder);
+      assert.ok(await w.join(founder, DEVICES));
+      for (let p = 1; p < PEOPLE; p++) if (w.members.get(p)?.active === false) await w.change("letIn", DEVICES, p, 0);
+      const late = [];
+      for (let p = 1; p < PEOPLE; p++) late.push(await w.signIn(p));
+      const replies = await Promise.all(late.map((login, i) => w.app.post("/network/join", { code: login.code,
+        secret: login.secret, request: devices.join(DEVICES + 1 + i, member(login.p), "late") })));
+      late.forEach((login, i) => {
+        w.version++;
+        if (!w.members.has(login.p)) w.members.set(login.p, { name: "late", active: true });
+        w.devices.set(DEVICES + 1 + i, { owner: login.p, active: true });
+        login.device = DEVICES + 1 + i;
+        assert.equal(replies[i].body.refused, undefined);
+      });
+      await w.read(DEVICES, null);
+      for (let d = 0; d <= DEVICES + late.length; d++) await w.relay(d);
+    } finally {
+      await w.close();
+    }
+  }), { numRuns: runs, seed: Number(process.env.SEED ?? Date.now() % 1e9),
+    // To see a failure at once, and again without the runs before it.
+    endOnFailure: Boolean(process.env.QUICK || process.env.PATH_OF), path: process.env.PATH_OF ?? "" });
+  assert.deepEqual([...new Set(logged)], failed ? ["The service could not answer"] : []);
+  console.log(Object.fromEntries(seen));
+});

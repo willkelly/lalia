@@ -5,7 +5,7 @@ use lalia_proto::ids::{AudienceId, EntryHash};
 use lalia_proto::sync::{Fingerprint, Key, Range, Set};
 use rusqlite::{OptionalExtension, params};
 
-use super::Read;
+use super::{Damaged, Read, Target};
 
 const K: usize = 1_000;
 // Strictly above every possible key, including the all-ones id.
@@ -217,13 +217,18 @@ impl Directory<'_> {
         ensure!(self.set.contains(key), "wrong comparison set");
         let k = key.bytes();
         let sql = if insert {
-            "INSERT INTO sync_keys(a,s,k) VALUES(?,?,?)"
+            "INSERT OR IGNORE INTO sync_keys(a,s,k) VALUES(?,?,?)"
         } else {
             "DELETE FROM sync_keys WHERE a=? AND s=? AND k=?"
         };
         let changed = self
             .db
             .execute(sql, params![self.a.as_bytes(), self.set as u8, k])?;
+        if insert && changed == 0 {
+            // The record had lost its sequence, or itself. Its key stayed
+            // and still counts here.
+            return Ok(());
+        }
         ensure!(changed == 1, "missing comparison key");
         let mut lo = self.set.minimum();
         let mut total = Total::empty();
@@ -325,14 +330,15 @@ impl Read<'_> {
         }
     }
 
-    /// The cursor is the last returned full key, excluded from the next page.
+    /// Keys with the sequence of their records, descending. The cursor is
+    /// the last returned full key, excluded from the next page.
     pub fn keys(
         &self,
         a: AudienceId,
         range: Range,
         before: Option<Key>,
         limit: usize,
-    ) -> Result<Vec<Key>> {
+    ) -> Result<Vec<(Key, i64)>> {
         ensure!(
             (1..=K).contains(&limit) && before.is_none_or(|k| range.contains(k)),
             "invalid key page"
@@ -343,7 +349,8 @@ impl Read<'_> {
             .or(range.upper())
             .map_or_else(|| END.to_vec(), Key::bytes);
         let mut stmt = self.db.prepare(
-            "SELECT k FROM sync_keys WHERE a=? AND s=? AND k>=? AND k<? ORDER BY k DESC LIMIT ?",
+            "SELECT k,(SELECT seq FROM sync_records r WHERE r.a=c.a AND r.id=substr(c.k,-32))
+             FROM sync_keys c WHERE a=? AND s=? AND k>=? AND k<? ORDER BY k DESC LIMIT ?",
         )?;
         let mut rows = stmt.query(params![
             a.as_bytes(),
@@ -354,7 +361,16 @@ impl Read<'_> {
         ])?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next()? {
-            keys.push(Key::parse(set, row.get_ref(0)?.as_blob()?).context("bad comparison key")?);
+            let key = Key::parse(set, row.get_ref(0)?.as_blob()?).context("bad comparison key")?;
+            let Some(sequence) = row.get(1)? else {
+                return Err(Damaged {
+                    audience: a,
+                    target: Target::Key(set, key),
+                    raw_hash: *blake3::hash(&key.bytes()).as_bytes(),
+                }
+                .into());
+            };
+            keys.push((key, sequence));
         }
         Ok(keys)
     }

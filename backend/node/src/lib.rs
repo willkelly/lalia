@@ -65,6 +65,7 @@ pub use lalia_proto::roster::{
     step as roster_step, step_mut as roster_step_mut,
 };
 pub use lalia_proto::sender_keys::X25519Secret;
+pub use lalia_proto::service::Request as ServiceJoin;
 pub use lalia_proto::sync_gate::FeatureLabel;
 pub use lalia_proto::trust::{Change, DmBody, TrustError};
 pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};

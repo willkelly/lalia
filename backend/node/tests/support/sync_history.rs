@@ -233,6 +233,10 @@ enum Step {
     Withdraw(AudienceId),
     Damage(EntryHash),
     StaleDamage(EntryHash),
+    /// Records that lost their sequence, or with the flag also themselves.
+    /// Their keys stay. The last flag runs the job of the first report
+    /// before the second key is read.
+    Lose(AudienceId, Vec<(EntryHash, bool)>, bool),
     Authority {
         roster: bool,
         keys: bool,
@@ -496,7 +500,8 @@ impl History {
             .filter(|(_, c)| c.a == a && m.listed(c.env.signer))
             .map(|(&id, _)| id)
             .collect();
-        match tc.draw(gs::integers::<u8>().max_value(41)) {
+        match tc.draw(gs::integers::<u8>().max_value(43)) {
+            42 | 43 => self.draw_lost(tc),
             36 | 37 => {
                 let chats: Vec<_> = audiences()
                     .into_iter()
@@ -643,6 +648,108 @@ impl History {
             }
             _ => self.batch(tc, s, turn),
         }
+    }
+
+    fn draw_lost(&self, tc: &TestCase) -> Step {
+        let m = &self.model;
+        let chats = audiences().into_iter().collect::<Vec<_>>();
+        let a = chats[pick(tc, &chats)];
+        let entries = m.saved.iter().filter(|(_, r)| r.slot().0 == a);
+        let entries = entries.map(|(&id, r)| (id, r.inclusion, false));
+        let controls = m.controls.iter().filter(|(_, c)| c.a == a);
+        let controls = controls.map(|(&id, c)| {
+            let wrap = matches!(c.fact, ControlFact::Wrap(..));
+            (id, c.inclusion, wrap)
+        });
+        let mut listed: Vec<_> = entries
+            .chain(controls)
+            .filter(|(_, inclusion, _)| inclusion.is_some())
+            .collect();
+        let mut lost = Vec::new();
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)) {
+            if listed.is_empty() {
+                break;
+            }
+            let (id, _, wrap) = listed.swap_remove(pick(tc, &listed));
+            lost.push((id, wrap && tc.draw(gs::booleans())));
+        }
+        if lost.is_empty() {
+            return Step::Reopen;
+        }
+        Step::Lose(a, lost, tc.draw(gs::booleans()))
+    }
+
+    fn lose(
+        &self,
+        mut store: CoreStore,
+        next: &mut Model,
+        a: AudienceId,
+        lost: &[(EntryHash, bool)],
+        mut early: bool,
+    ) -> CoreStore {
+        drop(store);
+        for &(id, gone) in lost {
+            let audience_id = a;
+            if gone {
+                corrupt(
+                    &self.core,
+                    DiskCorruption::LoseSyncRecord { audience_id, id },
+                );
+                // Its charge stays until all signers here are counted again.
+                for d in (1..=4).map(seed_dev) {
+                    let charge = next.charge(a, d);
+                    if charge.records > 0 {
+                        next.frozen.insert((a, d), charge);
+                    }
+                }
+                next.controls.remove(&id).unwrap();
+            } else {
+                corrupt(
+                    &self.core,
+                    DiskCorruption::LoseSyncSequence { audience_id, id },
+                );
+                if let Some(r) = next.saved.get_mut(&id) {
+                    r.inclusion = None;
+                } else {
+                    next.controls.get_mut(&id).unwrap().inclusion = None;
+                }
+            }
+        }
+        store = open_at(&self.core, next.limits);
+        for set in [Set::Membership, Set::Keys, Set::Entries] {
+            let whole = lalia_proto::sync::Range::whole(set);
+            while let Err(error) = { store.sync().unwrap().keys(a, whole, None, K) } {
+                let report = error.downcast::<Damaged>().unwrap();
+                let Target::Key(_, key) = report.target else {
+                    panic!("unexpected report {report:?}")
+                };
+                assert!(lost.iter().any(|(id, _)| *id == key.id()));
+                let result = store
+                    .commit_tx_plan(&action(Action::Damage(report)))
+                    .unwrap();
+                assert!(result.applied);
+                assert_eq!(result.sync.damaged, BTreeSet::from([a]));
+                let row = store.sync().unwrap().record(a, key.id()).unwrap();
+                let Some(row) = row.filter(|_| std::mem::take(&mut early)) else {
+                    continue;
+                };
+                let due = Due::Inclusion(a, row.signer);
+                let db = store.sync().unwrap();
+                let job = db.job(
+                    lalia_core::sync::JobKind::Inclusion,
+                    Some(a),
+                    Some(row.signer),
+                );
+                let page = Action::Page {
+                    position: job.unwrap().unwrap().position,
+                    opened: vec![],
+                    seal: None,
+                };
+                store.commit_tx_plan(&action(page)).unwrap();
+                next.page(due, &[], None);
+            }
+        }
+        store
     }
 
     fn repair_step(&self, tc: &TestCase, mut s: Session, turn: i64) -> Step {
@@ -944,6 +1051,7 @@ impl History {
             }
             Step::Command(_)
             | Step::Reopen
+            | Step::Lose(..)
             | Step::Rebuild(_)
             | Step::Denied(..)
             | Step::Stale
@@ -1049,6 +1157,12 @@ impl History {
                 self.staged = None;
                 self.retired.clear();
                 unchanged = true;
+            }
+            Step::Lose(a, lost, early) => {
+                store = self.lose(store, &mut next, *a, lost, *early);
+                self.before_leave = None;
+                self.staged = None;
+                self.retired.clear();
             }
             Step::StalePage(key, position) => {
                 assert_ne!(self.seen.jobs.get(key).map(|j| &j.position), Some(position));
@@ -1436,7 +1550,10 @@ impl History {
                     .collect()
             );
         }
-        if !matches!(step, Step::Command(_) | Step::Reopen | Step::Rebuild(_)) {
+        if !matches!(
+            step,
+            Step::Command(_) | Step::Reopen | Step::Lose(..) | Step::Rebuild(_)
+        ) {
             for (a, old) in audiences().into_iter().zip(tokens) {
                 assert_eq!(store.chat_token(a), old + u64::from(wake.contains(&a)));
             }
@@ -1567,6 +1684,7 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
         };
         let finish = match &step {
             Step::Reopen
+            | Step::Lose(..)
             | Step::Rebuild(_)
             | Step::Denied(..)
             | Step::Dm(

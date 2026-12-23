@@ -17,6 +17,7 @@ use crate::ids::{
     X25519Public,
 };
 use crate::roster::{DeviceKind, RosterState};
+#[cfg(feature = "keys")]
 use crate::sender_keys::X25519Secret;
 
 /// Single canonical FIDO2 Relying Party ID used across enrollment, recovery, and UI (F9).
@@ -25,6 +26,7 @@ pub const DEFAULT_FIDO2_RP_ID: &str = "lalia.local";
 const KDF_DIRECT_DM_ID: &str = "lalia/dm-1to1/v1";
 const KDF_GROUP_DM_ID: &str = "lalia/dm-group/v2";
 const KDF_FIDO2_SALT: &str = "lalia/fido2-salt/v1";
+#[cfg(feature = "keys")]
 const KDF_FIDO2_READER_SECRET: &str = "lalia/fido2-reader-x25519/v1";
 const KDF_FIDO2_READER_DEVICE_ID: &str = "lalia/fido2-reader-id/v1";
 
@@ -99,6 +101,7 @@ pub fn derive_fido2_salt(network_id: NetworkId, member_id: MemberId) -> [u8; 32]
 
 /// Derive a FIDO2 reader's X25519 private key strictly in RAM from the direct `libfido2`
 /// `hmac-secret` output (zeroizing all intermediate stack buffers; never crosses the UI seam).
+#[cfg(feature = "keys")]
 pub fn derive_fido2_reader_secret(
     network_id: NetworkId,
     member_id: MemberId,
@@ -206,6 +209,7 @@ impl RosterState {
 }
 
 /// Consume the assertion and match the derived key against today's roster.
+#[cfg(feature = "keys")]
 pub fn verify_fido2_reader(
     roster: &RosterState,
     local_device: DeviceId,
@@ -228,6 +232,7 @@ pub enum EnrollmentError {
 }
 
 /// Validate FIDO2 enrollment prerequisites BEFORE touching the hardware key (F2).
+#[cfg(feature = "keys")]
 pub fn check_fido2_enroll_eligibility(
     device_active: bool,
     signer_available: bool,

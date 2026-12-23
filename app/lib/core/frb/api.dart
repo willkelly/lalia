@@ -58,6 +58,24 @@ Future<JoinRequest> prepareJoin({
   join: join,
 );
 
+/// What the service at sign-in needs to let this folder's device in. Its keys
+/// are saved first, so asking again after any fault asks for the same device.
+/// Nothing if the folder holds another person, another network or something
+/// that cannot be read: then it stays as it is, and the app takes another one.
+Future<Uint8List?> prepareSignIn({
+  required String dataDir,
+  required String memberName,
+  required String memberIdHex,
+  required String networkIdHex,
+  required String serviceSignerHex,
+}) => RustLib.instance.api.crateApiPrepareSignIn(
+  dataDir: dataDir,
+  memberName: memberName,
+  memberIdHex: memberIdHex,
+  networkIdHex: networkIdHex,
+  serviceSignerHex: serviceSignerHex,
+);
+
 /// Add a device to the signed roster and to every channel.
 Future<Join> admitMemberDevice({
   required BigInt sessionId,

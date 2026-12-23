@@ -16,7 +16,8 @@ pub enum Event {
     Sent,
     Fingerprint(Fingerprint),
     Children([Fingerprint; 2]),
-    Keys(Vec<Key>),
+    /// Each key with the local sequence of its record.
+    Keys(Vec<(Key, i64)>),
     Original(Option<SignedEnvelope>),
     Committed(Vec<Outcome>),
 }
@@ -84,7 +85,7 @@ struct Page {
     ids: VecDeque<Key>,
     slots: BTreeMap<Key, Slot>,
     before: Option<Key>,
-    local: VecDeque<Key>,
+    local: VecDeque<(Key, i64)>,
     more: bool,
     wanted: VecDeque<Key>,
     asked: Option<Key>,
@@ -287,16 +288,33 @@ impl Walk {
         )
     }
 
-    fn keys(&mut self, keys: Vec<Key>) -> Result<Effect> {
+    /// The walk compares wraps before entries, but a command can save both
+    /// in between. Its entry must not overtake its wraps, so all records
+    /// after the cut are left to push, which sends in the order of sequence.
+    /// Membership decides the scope of the session and stays current.
+    fn through(&self) -> i64 {
+        if self.set == Set::Membership {
+            i64::MAX
+        } else {
+            self.start.cut
+        }
+    }
+
+    fn keys(&mut self, rows: Vec<(Key, i64)>) -> Result<Effect> {
+        let keys: Vec<_> = rows.iter().map(|&(key, _)| key).collect();
         if self.phase != Phase::Keys || self.validate_keys(&keys, self.page.before).is_err() {
             return Err(Reason::Local);
         }
         if self.low {
-            self.page.more = keys.len() == T;
-            self.page.local = keys.into();
+            // The length of the read, not of what may be sent, tells
+            // whether older keys follow.
+            self.page.more = rows.len() == T;
+            self.page.local = rows.into();
             self.merge()
         } else {
-            self.page.ids = keys.into();
+            let through = self.through();
+            let due = rows.into_iter().filter(|&(_, seq)| seq <= through);
+            self.page.ids = due.map(|(key, _)| key).collect();
             self.advertise(0)
         }
     }
@@ -368,9 +386,10 @@ impl Walk {
 
     fn merge(&mut self) -> Result<Effect> {
         let range = self.range()?;
+        let through = self.through();
         loop {
             let page = &mut self.page;
-            let local = page.local.front().copied();
+            let (local, sequence) = page.local.front().copied().unzip();
             let remote = page.ids.front().copied();
             if local.is_some() && local == remote {
                 page.local.pop_front();
@@ -385,6 +404,11 @@ impl Walk {
             if let Some(key) = local
                 && local > remote
             {
+                if sequence > Some(through) {
+                    page.local.pop_front();
+                    page.before = local;
+                    continue;
+                }
                 return Ok(self.load(key));
             }
             if let Some(key) = remote {

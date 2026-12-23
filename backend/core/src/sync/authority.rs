@@ -456,6 +456,40 @@ impl Batch<'_, '_> {
                 Arc::make_mut(&mut self.state.trust).lose_body(a);
                 self.authority_jobs(a, &before, Cause::Membership)?;
             }
+            Target::Key(set, key) => {
+                let row = self.read().record(a, key.id())?;
+                if row.as_ref().is_some_and(|r| r.sequence.is_some())
+                    || !self
+                        .tx
+                        .prepare("SELECT 1 FROM sync_keys WHERE a=? AND s=? AND k=?")?
+                        .exists(params![a.as_bytes(), set as u8, key.bytes()])?
+                {
+                    self.pending.skip = true;
+                    return Ok(());
+                }
+                directory::change(self.tx, a, set, key, false)?;
+                // An intact record is listed again from here, and a peer
+                // sends one that is gone.
+                if let Some(row) = row {
+                    self.queue(JobKind::Inclusion, Some(a), Some(row.signer))?;
+                } else {
+                    // Its charge still counts, and nobody can tell for whom.
+                    let charged = self
+                        .tx
+                        .prepare("SELECT signer FROM sync_charges WHERE a=? AND n>0")?
+                        .query_map([a.as_bytes()], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    for signer in charged {
+                        let signer = DeviceId::from_bytes(signer);
+                        self.queue(JobKind::Recount, Some(a), Some(signer))?;
+                    }
+                    if set == Set::Keys {
+                        // Perhaps it was a wrap that reached a reader.
+                        self.pending.channels_changed |= a.is_dm_or_personal();
+                        self.pending.share.insert(a);
+                    }
+                }
+            }
             Target::Record(id) => {
                 let Some(row) = self
                     .read()

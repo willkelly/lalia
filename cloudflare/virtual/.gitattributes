@@ -1,3 +1,0 @@
-# Compare with the generators byte for byte, including template indentation.
-*.js -text
-cloudflare-*.js whitespace=-blank-at-eol,-blank-at-eof

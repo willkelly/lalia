@@ -1,0 +1,24 @@
+{
+  "one device for each sign-in": [
+    ["login", "a", 0], ["ask", "a", "yes"],
+    ["join", "a", 0, 9, "yes"], ["join", "a", 0, 9, "yes"],
+    ["join", "a", 0, 8, "expired"], ["ask", "a", "yes"]
+  ],
+  "the wrong secret opens nothing and spoils nothing": [
+    ["login", "a", 0], ["ask", "a", "wrong secret", "expired"],
+    ["join", "a", 0, 9, "wrong secret", "expired"], ["join", "a", 0, 9, "yes"]
+  ],
+  "a later sign-in ends the one before, only of the same person": [
+    ["login", "a", 0], ["join", "a", 0, 9, "yes"],
+    ["login", "b", 1], ["login", "c", 2], ["login", "d", 1],
+    ["ask", "b", "expired"], ["join", "b", 1, 7, "expired"],
+    ["ask", "c", "yes"], ["ask", "d", "yes"], ["join", "d", 1, 7, "yes"]
+  ],
+  "time ends it, also after the join": [
+    ["login", "a", 0], ["join", "a", 0, 9, "yes"], ["login", "b", 1], ["expire"],
+    ["ask", "a", "expired"], ["join", "a", 0, 9, "expired"], ["join", "b", 1, 7, "expired"]
+  ],
+  "a refused join binds no device": [
+    ["login", "a", 0], ["join", "a", 0, 9, "no name", "name"], ["join", "a", 0, 8, "yes"]
+  ]
+}

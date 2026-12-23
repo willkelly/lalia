@@ -686,7 +686,9 @@ impl Change<'_> {
     fn entries(&self, t: &mut Trace) {
         for (&id, old) in &self.before.rows {
             let Some(new) = self.after.rows.get(&id) else {
-                assert!(matches!(old.kind, Kind::Attestation | Kind::Left));
+                let lost =
+                    matches!(self.step, Step::Lose(_, lost, _) if lost.contains(&(id, true)));
+                assert!(lost || matches!(old.kind, Kind::Attestation | Kind::Left));
                 continue;
             };
             let listing_page = matches!(self.step,Step::Page(Due::Inclusion(a,d)) if (*a,*d)==(old.audience,old.signer));

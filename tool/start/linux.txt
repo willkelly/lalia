@@ -19,12 +19,11 @@ Close Lalia, delete the folder "lalia" and unpack the new archive in its place.
 Your messages and keys stay, because they are not in that folder.
 
 YOUR DATA
-Your messages and keys are in ~/.local/share/lalia-profiles/default. Never send that
-folder to anyone, and never delete it: nobody can make your keys again.
-If something does not work, send this file instead:
-~/.local/share/lalia-profiles/default-log.txt
-It holds times, numbers and places in the program, but no messages, names,
-keys or addresses.
+Your messages and keys are in ~/.local/share/lalia-profiles. Never send the folders
+in it to anyone, and never delete them: nobody can make your keys again.
+If something does not work, send only the newest file there whose name ends in
+-log.txt. It holds times, numbers and places in the program, but no messages,
+names, keys or addresses.
 
 Lalia is free software under the GNU AGPL, version 3 or later, without any
 warranty. See LICENSE.txt. The source code and all other parts are named in

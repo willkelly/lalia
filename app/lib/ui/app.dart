@@ -79,7 +79,11 @@ class LaliaApp extends StatelessWidget {
     this.onRecoveryFolder,
     this.onReconnectVoice,
     this.networks,
+    this.around,
   });
+
+  /// Drawn around the whole window, also around its dialogs.
+  final TransitionBuilder? around;
 
   final Store store;
   final bool demo;
@@ -99,6 +103,7 @@ class LaliaApp extends StatelessWidget {
     title: 'Lalia',
     debugShowCheckedModeBanner: false,
     theme: Lalia.theme(),
+    builder: around,
     home: Shell(
       key: ObjectKey(store),
       store: store,

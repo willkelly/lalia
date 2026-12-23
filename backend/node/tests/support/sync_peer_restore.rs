@@ -95,12 +95,31 @@ pub(super) fn draw<T>(
             }
         }
     }
+    // In the rounds above, a first version seldom comes back and wins while
+    // its command is saved again. Here nothing can come between: the others
+    // get both posts, and the second one has a higher number than its new
+    // version.
+    if up_to(2) == 0 {
+        let last = (devices - 1).min(*writers.end());
+        let i = writers.start() + up_to(last - writers.start());
+        let room = SHARED[up_to(3)];
+        let mut round = vec![Step::Apart, Step::Copy(i)];
+        round.extend([Step::Post(i, room), Step::Post(i, room)]);
+        // The hub does not know here which leaf it will meet.
+        let leaves = if i == 0 { 1..=2 } else { i..=i };
+        round.extend(leaves.map(Step::Meet));
+        round.extend([Step::PutBack(i), Step::Late(i, coin(), up_to(4))]);
+        let at = from + up_to(steps.len() - from);
+        steps.splice(at..at, round.into_iter().map(wrap));
+    }
 }
 
 /// Another version is confirmed, but not the one that stands for the event.
-pub(super) const OWNED: [[&str; 5]; 2] = [
+/// Or a higher version is here and still waits for its key.
+pub(super) const OWNED: [[&str; 5]; 3] = [
     ["N", "window", "pending", "nonwinner", "pending"],
     ["N", "window", "tick", "replaceWithUnconfirmed", "pending"],
+    ["N", "window", "shown", "higherWaitsForKey", "shown"],
 ];
 
 struct Saved {
@@ -122,6 +141,8 @@ struct Sample {
     winner: EntryHash,
     tick: Option<bool>,
     delivered: BTreeMap<EntryHash, bool>,
+    /// A higher version is here without its key.
+    waits: bool,
 }
 
 type Event = (Room, DeviceId, EventId);
@@ -310,6 +331,7 @@ impl History {
         if up {
             self.disconnect(t).await;
         }
+        self.check_order();
         // What the file held until now, with the event of each entry.
         let held: BTreeMap<_, _> = self
             .originals
@@ -680,6 +702,21 @@ impl History {
         ))
     }
 
+    /// Of the versions of one event, the highest admitted one counts. A higher
+    /// one that waits for its key does not (sync-tables-d5.md, Winners).
+    pub(super) fn counting(&self, p: &Peer, r: Room) -> BTreeSet<EntryHash> {
+        let mut best = BTreeMap::new();
+        for (&(room, hash), v) in &self.restored.versions {
+            let row = p.node.record(room.a(), hash).unwrap();
+            if room == r && row.is_some_and(|row| row.status == Status::Admitted) {
+                let order = rank(v.sequence, hash);
+                let highest = best.entry(v.event).or_insert(order);
+                *highest = (*highest).max(order);
+            }
+        }
+        best.into_values().map(|(_, hash)| hash.0).collect()
+    }
+
     // The winner's own flag, read before and after the tick, says what the
     // tick must be. Skip the tick only if one of the two moved meanwhile.
     fn version(&self, i: usize, r: Room, event: EventId) -> Option<Sample> {
@@ -697,11 +734,11 @@ impl History {
                     Some((hash, row.delivered))
                 })
                 .collect();
-            Some((winner, delivered))
+            Some((winner, delivered, self.counting(p, r)))
         };
-        let (winner, delivered) = read()?;
+        let (winner, delivered, counting) = read()?;
         let name = (r.a(), p.message(event));
-        let stands = || self.features.stands_for(p, name);
+        let stands = || self.features.stands_for(p, name, &counting);
         let tick = stands().and_then(|item| {
             let page = features::first_page(&p.node, &item);
             let row = page.rows.into_iter().find_map(|row| match row {
@@ -715,15 +752,27 @@ impl History {
             // In a Slot a later entry can have taken over since.
             row.filter(|_| stands().as_ref() == Some(&item))
         });
-        let (last, flags) = read()?;
-        let steady = last == winner && flags.get(&winner) == delivered.get(&winner);
+        let (last, flags, now) = read()?;
+        let steady = last == winner && now == counting;
+        let contested = self.restored.contested(r, winner);
+        assert!(!steady || !contested || now.contains(&winner));
+        let steady = steady && flags.get(&winner) == delivered.get(&winner);
         let tick = tick.filter(|_| steady);
         if let Some(tick) = tick {
             assert_eq!(tick, flags[&winner], "tick of another version");
         }
+        let above = |hash| {
+            let v = &self.restored.versions;
+            rank(v[&(r, hash)].sequence, hash) > rank(v[&(r, last)].sequence, last)
+        };
+        let waits = |&hash: &EntryHash| {
+            let row = p.node.record(r.a(), hash).unwrap();
+            row.is_some_and(|row| row.status == Status::Key) && above(hash)
+        };
         Some(Sample {
             winner: last,
             tick,
+            waits: flags.keys().any(waits),
             delivered: flags,
         })
     }
@@ -760,6 +809,9 @@ impl History {
             );
         }
         let events = &mut self.restored.events;
+        if now.winner == before.winner && now.waits && now.tick.is_some() {
+            events.push(["window", "shown", "higherWaitsForKey", "shown"]);
+        }
         if now.winner != before.winner {
             let rank = |hash| rank(self.restored.versions[&(slot.0, hash)].sequence, hash);
             assert!(rank(now.winner) > rank(before.winner));

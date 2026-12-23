@@ -6,7 +6,7 @@ channel Feature: The channels could not be changed. Nothing was saved.
 channel Feature: This channel cannot be changed.
 channel Feature: This network has no room for another channel.
 channel Feature: This network was changed by a newer Lalia. Update Lalia first.
-channel Feature: Use one line of 1 to 128 bytes for the name.
+channel Feature: Use one line of 1 to 128 bytes for the name. It cannot be General, or start with #, @ or native-.
 message Conflict: This was already saved with other content.
 message Feature: A deleted message cannot be changed.
 message Feature: Only the author can change a message.

@@ -279,7 +279,12 @@ pub fn check_range(
     let mut cursors = Vec::new();
     let mut first_steps = None;
     for page in expected.rchunks(limit).chain([&[][..]]) {
-        let (actual, work) = measured(store, || db.keys(chat, range, cursor, limit).unwrap());
+        let (rows, work) = measured(store, || db.keys(chat, range, cursor, limit).unwrap());
+        for &(key, sequence) in rows.first().into_iter().chain(rows.last()) {
+            let there = db.inclusions(chat, sequence - 1, 1).unwrap();
+            assert_eq!((there[0].key, there[0].sequence), (key, sequence));
+        }
+        let actual: Vec<_> = rows.into_iter().map(|(key, _)| key).collect();
         assert_eq!(
             actual,
             page.iter().rev().copied().map(key).collect::<Vec<_>>()

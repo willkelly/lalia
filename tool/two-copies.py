@@ -304,13 +304,13 @@ def main():
     clean = {"LALIA_V2_LOCAL_ONLY": "1", "HOME": str(data), "XDG_DATA_HOME": str(data / "share"), "LOCALAPPDATA": native(data)}
     if wine or sys.platform == "win32":
         del clean["HOME"], clean["XDG_DATA_HOME"]
-        plain = data / "Lalia/profile"
+        plain = data / "lalia-profiles/default"
         if wine:  # It always sets this folder itself.
             path = subprocess.check_output(["wine", "cmd", "/c", "echo %LOCALAPPDATA%"], text=True).strip()
-            plain = Path(subprocess.check_output(["winepath", "-u", path], text=True).strip()) / "Lalia/profile"
+            plain = Path(subprocess.check_output(["winepath", "-u", path], text=True).strip()) / "lalia-profiles/default"
     elif sys.platform == "darwin":
         (data / "Library/Application Support").mkdir(parents=True)
-        plain = data / "Library/Application Support/Lalia/profile"
+        plain = data / "Library/Application Support/lalia-profiles/default"
     else:
         plain = data / "share/lalia-profiles/default"
 
@@ -370,6 +370,16 @@ def main():
             if run == 1:
                 for copy in pair:
                     copy.stop()
+        # A second start of a profile waits, and opens it when the first has ended.
+        first_app = pair[0].process
+        pair[0].start()
+        pair[0].logged("app start")
+        time.sleep(3)
+        if "app open" in pair[0].log()[pair[0].seen:]:
+            raise SystemExit("FAILED: two apps have the same profile open")
+        first_app.kill()
+        first_app.wait()
+        pair[0].logged("connected 1 direct 1")
         # The other copy vanishes, so the goodbye to it takes long. Meanwhile
         # the person starts the app again.
         stays, vanishes = pair

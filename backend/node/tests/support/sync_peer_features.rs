@@ -1569,7 +1569,8 @@ impl Kit {
     /// The item whose tick is about this entry, if there is one now. A
     /// Create stands for its item. In a Slot, the last entry does. A change can
     /// come back before the Create that it names. Then no window shows it.
-    pub fn stands_for(&self, p: &Peer, id: Id) -> Option<Key> {
+    /// `counting` are the versions of contested events that count here now.
+    pub fn stands_for(&self, p: &Peer, id: Id, counting: &BTreeSet<EntryHash>) -> Option<Key> {
         let item = self.facts[&id].item.as_ref()?;
         // Nobody can read it, or it changes another item.
         let feature = self.features.iter().find(|f| f.ops().label == item.1);
@@ -1583,11 +1584,12 @@ impl Kit {
         let held = snap.accepted_ids(id.0, 1000).unwrap();
         let entries = held.into_iter().filter_map(|(device, event_id)| {
             let other = MessageRef { device, event_id };
-            let fact = &self.facts[&(id.0, other)];
-            (fact.item.as_ref() == Some(item)).then(|| {
-                let stamp = self.stamps[&(id.0, other)];
-                (item.clone(), stamp, other)
-            })
+            let mut losers = counting.iter().filter_map(|hash| self.losers.get(hash));
+            let (fact, stamp) = match losers.find(|w| w.fact.id == (id.0, other)) {
+                Some(w) => (&w.fact, w.stamp),
+                None => (&self.facts[&(id.0, other)], self.stamps[&(id.0, other)]),
+            };
+            (fact.item.as_ref() == Some(item)).then(|| (item.clone(), stamp, other))
         });
         let (_, _, last) = primaries(entries).remove(item)?;
         (last == id.1).then(|| item.clone())
