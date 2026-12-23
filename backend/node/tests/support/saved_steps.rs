@@ -781,7 +781,6 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
             mark: i64::from(departure),
             author: !departure,
             signed: (!departure).then_some(stamp),
-            received: if departure { 0 } else { stamp },
             payload: PayloadKind::Known,
         };
         let mut cells = vec![(
@@ -1092,6 +1091,8 @@ fn changed_extraction_refolds_both_ends_including_no_item() {
             assert_eq!(store.max_nr().unwrap(), if crossed < 3 { 3 } else { 5 });
         });
         tape.record(&current, false);
+        // It was signed as a post of the first hour.
+        tape.hours.insert((chat, moving), Some(0));
         let expected = model::view(&tape.facts);
         let snapshot = sql::read(sql::collect(snapshot(&store, None).unwrap()));
         let actual: Vec<_> = snapshot

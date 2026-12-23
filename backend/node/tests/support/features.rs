@@ -5,9 +5,7 @@ use super::personal;
 use super::sql::{self, Action};
 use super::submit::{self, EPOCH, common::*, profile::fixture_author};
 use hegel::{TestCase, generators as gs};
-use lalia_node::{
-    ChatFeature, CommandRequest, FeatureDef, ItemStatus, PersonalFeature, derive_command_event_id,
-};
+use lalia_node::{ChatFeature, CommandRequest, FeatureDef, ItemStatus, PersonalFeature};
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -121,7 +119,13 @@ pub trait Generate: FeatureDef<Command = Payload, Refuse = std::convert::Infalli
     // An operation on this item that these writers may apply, if any.
     fn on(key: &[u8], who: saved::Who) -> Option<Payload>;
     const NEVER: &'static [(&'static str, &'static str)];
-    fn value(values: impl Iterator<Item = i64>) -> Vec<u8>;
+    fn value(place: i64, values: impl Iterator<Item = i64>) -> Vec<u8>;
+    fn place(data: &[u8]) -> i64;
+    // Where a payload stands that the feature cannot read: at the time in
+    // it, else at its public hour.
+    fn damaged_at(payload: &[u8]) -> Option<i64>;
+    // The command that writes this payload.
+    fn asked(payload: &[u8]) -> Payload;
     fn stamped(payload: &[u8], stamp: i64) -> Payload;
 }
 
@@ -136,14 +140,19 @@ impl Sample {
 pub fn selected_value<'a, F: Generate>(
     group: impl IntoIterator<Item = &'a Sample>,
 ) -> Option<Payload> {
-    let mut selected = saved::ordered(
+    let selected: Vec<_> = saved::ordered(
         group
             .into_iter()
-            .map(|e| ((e.stamp, e.id), (e.aim.clone(), e.author, e.contribution)))
+            .map(|e| ((e.stamp, e.id), (e.aim.clone(), e.author, e)))
             .collect(),
     )
-    .peekable();
-    selected.peek().is_some().then(|| F::value(selected))
+    .collect();
+    // The winning Create or the last Slot places the item. An On never does.
+    let place = selected
+        .iter()
+        .rfind(|e| !matches!(e.aim, saved::Aim::On(..)))?
+        .stamp;
+    Some(F::value(place, selected.iter().map(|e| e.contribution)))
 }
 
 pub enum InputStep<C> {
@@ -162,6 +171,9 @@ pub struct Proposal {
     pub allow_deleted: bool,
     pub content: Payload,
     pub write: Fact<Payload>,
+    pub stamp: i64,
+    // The last possible time is already taken.
+    pub overflow: bool,
 }
 
 pub trait DecodeRow: FeatureDef<Command: Send> {
@@ -200,7 +212,6 @@ pub fn fingerprint<F: FeatureDef>(stamp: i64, data: Vec<u8>) -> [u8; 32] {
     F::view_fingerprint(&lalia_node::ItemRowView {
         status: ItemStatus::Shown,
         stamp,
-        own: stamp,
         time: stamp,
         after: None,
         unread: 0,
@@ -247,6 +258,7 @@ impl<F: Generate> DecodeRow for F {
     }
     fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Payload {
         assert_eq!(r.status, ItemStatus::Shown);
+        assert_eq!([r.place, r.stamp, r.time], [F::place(&r.data); 3]);
         r.data.clone()
     }
 }
@@ -254,37 +266,18 @@ impl<F: Generate> DecodeRow for F {
 // The device that writes. One device alone has fixed values. Several
 // devices have their own clocks, and the history names each event.
 #[derive(Clone, Copy)]
-pub struct Writer<'a> {
+pub struct Writer {
     pub author: AuthorId,
     pub now: i64,
     pub id: Option<MessageRef>,
-    pub receiver: Option<Receiver<'a>>,
 }
 
-// A device receives the entries of others at its own clock, and its own
-// entries at their stamp. With no receiver, all arrive at their stamp.
-#[derive(Clone, Copy)]
-pub struct Receiver<'a> {
-    pub device: DeviceId,
-    pub now: i64,
-    // Its own entries that another device returned after a loss.
-    pub returned: &'a BTreeSet<MessageRef>,
-}
-
-pub fn received(receiver: Option<Receiver>, id: MessageRef, stamp: i64) -> i64 {
-    match receiver {
-        Some(r) if r.device != id.device || r.returned.contains(&id) => r.now,
-        _ => stamp,
-    }
-}
-
-impl Writer<'_> {
+impl Writer {
     pub fn local() -> Self {
         Self {
             author: AuthorId::Member(seed_member(1)),
             now: EPOCH,
             id: None,
-            receiver: None,
         }
     }
 }
@@ -353,15 +346,15 @@ pub trait Exchange: DecodeRow {
         seen: &Inputs,
         by: Writer,
     ) -> Self::Request;
+    // The same request, if the event id that it gets is part of it.
+    fn named(request: Self::Request, _: Writer) -> Self::Request {
+        request
+    }
     // The request that wrote this entry. With `changed` it may ask for
     // something else under the same name.
     fn again(fact: &Fact<Payload>, changed: bool) -> Self::Request;
     fn propose_by(tape: &Inputs, request: &Self::Request, by: Writer) -> Proposal;
-    fn project_at(
-        tape: &Inputs,
-        local: Option<AuthorId>,
-        receiver: Option<Receiver>,
-    ) -> Projection<Self::Row>;
+    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row>;
     // An operation on an item that another entry creates.
     fn changes(fact: &Fact<Payload>) -> bool;
     // The Create that this entry needs. It can arrive after the entry.
@@ -372,10 +365,11 @@ pub trait Exchange: DecodeRow {
         let key = fact.item.as_ref()?;
         Some((key.0, personal::message(&key.2).unwrap()))
     }
-    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row> {
-        Self::project_at(tape, local, None)
-    }
     fn read_mark(_: &Self::Request) -> Option<(AudienceId, personal::Item)> {
+        None
+    }
+    // The place of an entry that the feature cannot read.
+    fn damage(_: &[u8]) -> Option<i64> {
         None
     }
 }
@@ -415,6 +409,9 @@ pub fn primaries(
 fn samples<F: Generate>(tape: &Inputs) -> BTreeMap<Key, Vec<Sample>> {
     let mut groups = BTreeMap::<Key, Vec<Sample>>::new();
     for ((_, id), key, payload) in of_feature(tape, F::LABEL) {
+        if F::damaged_at(payload).is_some() {
+            continue;
+        }
         let sample = F::sample(id, fixture_author(id.device), payload.clone());
         assert_eq!(sample.key(), key.2);
         groups.entry(key.clone()).or_default().push(sample);
@@ -427,6 +424,9 @@ impl<F: Generate> Exchange for F {
     const COMMANDS: &'static [&'static str] = F::OPERATIONS;
     fn changes(fact: &Fact<Payload>) -> bool {
         let id = fact.id.1;
+        if F::damaged_at(&fact.value).is_some() {
+            return false;
+        }
         let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
         matches!(sample.aim, saved::Aim::On(..))
     }
@@ -453,45 +453,66 @@ impl<F: Generate> Exchange for F {
             .filter(|s| matches!(s.aim, saved::Aim::Create(_)))
             .map(|s| s.id);
         let value = F::choose(pick, id.device, items.collect());
-        let sample = F::sample(id, by.author, value.clone());
-        GeneratedRequest {
-            operation: sample.operation,
+        let request = GeneratedRequest {
+            operation: F::command_op(&value),
             fact: Fact {
                 id: (chat, id),
-                item: Some(Key(chat, F::LABEL, sample.key().to_vec())),
+                item: None,
                 value,
+            },
+            base: None,
+        };
+        Self::named(request, by)
+    }
+    fn named(mut request: GeneratedRequest, by: Writer) -> GeneratedRequest {
+        let fact = &mut request.fact;
+        fact.id.1 = by.id.unwrap();
+        let sample = F::sample(fact.id.1, by.author, fact.value.clone());
+        fact.item = Some(Key(fact.id.0, F::LABEL, sample.key().to_vec()));
+        request
+    }
+    fn again(fact: &Fact<Payload>, _: bool) -> GeneratedRequest {
+        let value = F::asked(&fact.value);
+        GeneratedRequest {
+            operation: F::command_op(&value),
+            fact: Fact {
+                value,
+                ..fact.clone()
             },
             base: None,
         }
     }
-    fn again(fact: &Fact<Payload>, _: bool) -> GeneratedRequest {
-        GeneratedRequest {
-            operation: F::command_op(&fact.value),
-            fact: fact.clone(),
-            base: None,
-        }
+    fn damage(payload: &[u8]) -> Option<i64> {
+        F::damaged_at(payload)
     }
     fn propose_by(tape: &Inputs, req: &GeneratedRequest, by: Writer) -> Proposal {
-        use saved::{Aim, Target};
+        use saved::{Aim, Target, Who};
         let fact = &req.fact;
         let mut key = fact.item.clone().unwrap();
         let sample = F::sample(fact.id.1, by.author, fact.value.clone());
         let groups = samples::<F>(tape);
         let group = groups.get(&key).map_or(&[][..], Vec::as_slice);
         let create = group.iter().find(|s| matches!(s.aim, Aim::Create(_)));
-        // The last authorized write on the item sets the clock.
+        // The latest write that this one competes with sets the clock: what
+        // only the creator may write, or the author's own of the same kind.
         let prior = group
             .iter()
-            .filter(|s| match s.aim {
-                Aim::Create(_) | Aim::On(_, saved::Who::Anyone) | Aim::Slot(_) => true,
-                Aim::On(_, saved::Who::Creator) => create.is_some_and(|c| c.author == s.author),
+            .filter(|s| match (&sample.aim, &s.aim) {
+                (Aim::On(_, Who::Creator), Aim::Create(_)) => true,
+                (Aim::On(_, Who::Creator), Aim::On(_, Who::Creator)) => {
+                    create.is_some_and(|c| c.author == s.author)
+                }
+                (Aim::On(_, Who::Anyone), Aim::On(_, Who::Anyone))
+                | (Aim::Slot(_), Aim::Slot(_)) => by.author == s.author,
+                _ => false,
             })
             .map(|s| s.stamp)
             .max();
         let original = req.base.as_ref().and_then(|(n, _)| {
             tape.base(&key, *n)?;
             let before = samples::<F>(&tape.prefix(*n));
-            Some(fingerprint::<F>(0, selected_value::<F>(before.get(&key)?)?))
+            let data = selected_value::<F>(before.get(&key)?)?;
+            Some(fingerprint::<F>(F::place(&data), data))
         });
         let target = match sample.aim {
             Aim::Create(_) => {
@@ -504,7 +525,27 @@ impl<F: Generate> Exchange for F {
                 deleted: false,
             }),
         };
-        let stamp = saved::stamp(by.now, None, prior).unwrap();
+        let rule = if let Target::New = target
+            && key.2.is_empty()
+        {
+            // Nothing in the same chat may be shown after a new item.
+            let here = groups.iter().filter(|(k, _)| k.0 == key.0);
+            let places = here.filter_map(|(_, g)| Some(F::place(&selected_value::<F>(g)?)));
+            // What nobody can read is shown at its place as well.
+            let damage = of_feature(tape, F::LABEL)
+                .filter(|(_, k, _)| k.0 == key.0)
+                .filter_map(|(_, _, payload)| F::damaged_at(payload));
+            saved::Rule::Follow(saved::top(by.now, places.chain(damage)))
+        } else {
+            saved::Rule::Beat(prior)
+        };
+        let next = saved::stamp(by.now, rule);
+        let stamp = next.unwrap_or(saved::MAX_STAMP);
+        let value = F::stamped(&fact.value, stamp);
+        let mut item = fact.item.clone();
+        if F::damaged_at(&value).is_some() {
+            item.as_mut().unwrap().2.clear();
+        }
         Proposal {
             key,
             target,
@@ -515,17 +556,23 @@ impl<F: Generate> Exchange for F {
             allow_deleted: false,
             content: fact.value.clone(),
             write: Fact {
-                value: F::stamped(&fact.value, stamp),
+                item,
+                value,
                 ..fact.clone()
             },
+            stamp,
+            overflow: next.is_none(),
         }
     }
-    fn project_at(tape: &Inputs, _: Option<AuthorId>, _: Option<Receiver>) -> Projection<Payload> {
+    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
         let mut rows = Items::new();
         for (key, group) in samples::<F>(tape) {
             if let Some(value) = selected_value::<F>(&group) {
                 rows.entry(key.0).or_default().push((key, value));
             }
+        }
+        for list in rows.values_mut() {
+            list.sort_by_key(|(k, data)| (F::place(data), k.clone()));
         }
         Projection {
             rows,

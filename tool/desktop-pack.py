@@ -7,7 +7,6 @@
 OUT gets the archive, its .sha256 and, in OUT/tools, lalia-profile.
 """
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +15,8 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+
+import desktop_notices
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -126,48 +127,9 @@ def check_fonts(app):
         refuse(f"other fonts than in the source: {sorted(found.items() ^ sums.items())}")
 
 
-def notices(system):
-    """The licenses of every Rust crate inside the library of this system."""
-    targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
-               "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
-    found = {}
-    for target in targets:
-        about = json.loads(output("cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target,
-                                  "--manifest-path", ROOT / "backend/api/Cargo.toml",
-                                  "--no-default-features", "--features", "bundled-sqlite"))
-        packages = {p["id"]: p for p in about["packages"]}
-        nodes = {n["id"]: n for n in about["resolve"]["nodes"]}
-        todo = [about["resolve"]["root"]]
-        while todo:
-            package = packages[todo.pop()]
-            if (package["name"], package["version"]) in found:
-                continue
-            found[package["name"], package["version"]] = package
-            # Tools for the build and the tests are not inside the library.
-            todo += [d["pkg"] for d in nodes[package["id"]]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    yield "The Rust libraries inside Lalia and their licenses. The other parts are listed in the app.\n"
-    for (name, version), package in sorted(found.items()):
-        if package["source"] is None:
-            continue
-        yield (f"\n{'=' * 70}\n{name} {version}\nLicense: {package['license'] or package['license_file']}\n"
-               f"Source: {package['repository'] or 'https://crates.io/crates/' + name}\n")
-        home = Path(package["manifest_path"]).parent
-        texts = [p for p in sorted(home.iterdir()) if p.is_file()
-                 and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", p.name)]
-        extra = ROOT / f"tool/notice-supplements/cargo/{name}-{version}.txt"
-        if extra.exists():
-            texts.append(extra)
-        if not texts:
-            if not package["license"]:
-                refuse(f"{name} {version} names no license")
-            yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. It comes without a text.\n"
-        for text in texts:
-            yield f"\n--- {text.name}\n{text.read_text('utf-8', 'replace').strip()}\n"
-
-
 def check_hooks(app):
     """No library with the hooks for our tests: one of them ends the process."""
-    mark = re.search(r'TEST_SUPPORT: &str = "(.+)"', (ROOT / "backend/core/src/lib.rs").read_text())[1]
+    mark = re.search(r'TEST_SUPPORT: &str = "(.+)"', (ROOT / "backend/core/src/fault.rs").read_text())[1]
     library, = [p for p in app.rglob("*lalia_api.*") if p.suffix in (".so", ".dll", ".dylib")]
     if mark.encode() in library.read_bytes():
         refuse(f"{library.name} was built with the feature test-support")
@@ -212,7 +174,8 @@ def pack(system, out):
     beside = stage if system == "macos" else app
     shutil.copy(ROOT / f"tool/start/{system}.txt", beside / "READ ME.txt")
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
-    (beside / "THIRD-PARTY.txt").write_text("".join(notices(system)), "utf-8")
+    shutil.copy(desktop_notices.rust_notices() / "COPYRIGHT-library.html", beside / "RUST-LIBRARY.html")
+    (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(system, app)), "utf-8")
     archive = out / f"lalia-{system}{suffix}"
     if system == "linux":
         archive_linux(app, archive)

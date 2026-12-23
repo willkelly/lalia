@@ -350,7 +350,6 @@ impl World {
         self.close(at);
         self.sql(at, sql);
         self.reopen(at);
-        self.connect();
     }
 
     /// The settings cannot be read for a while. The next commit after that
@@ -609,8 +608,10 @@ fn an_id_names_one_item_everywhere(tc: TestCase) {
                 w.post(at, None);
             }
             1 => w.unreadable(at, event, 0),
-            2 => w.restart(at, ""),
-            3 => w.restart(at, REBUILD),
+            how @ 2..=3 => {
+                w.restart(at, if how == 2 { "" } else { REBUILD });
+                w.connect();
+            }
             4 => drop(w.devices[at].frames.lose()),
             _ => w.change(&tc, at),
         }
@@ -664,6 +665,8 @@ fn a_command_has_one_answer(tc: TestCase) {
     let bob = MemberId::from_bytes(bytes(&other.member_id_hex));
     admit_member_device(founder, other).unwrap();
     let mut saved = Vec::new();
+    // The other device stays away after the first restart. To close while the
+    // two connect takes 3 seconds, until QUIC gives up on an answer.
     for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
         let (action, ask) = (w.action(), w.draw(&tc));
         let setting = matches!(ask, Ask::Mute(_) | Ask::Dim(_));

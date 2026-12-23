@@ -16,6 +16,10 @@ pub struct Request {
     pub action: &'static str,
     pub base: Option<saved::Base>,
     pub payload: ChatPayload,
+    // An unresolved UI reference has no wire MessageRef. It still
+    // distinguishes command content before the target lookup.
+    // Written now. Otherwise a post is an import at the time in its payload.
+    pub native: bool,
 }
 
 impl Request {
@@ -31,7 +35,7 @@ impl Request {
     pub fn id(&self) -> MessageRef {
         MessageRef {
             device: seed_dev(1),
-            event_id: derive_command_event_id(self.chat, self.operation(), self.action),
+            event_id: submit::event::<ChatFeature>(&ChatFeature::request(self)),
         }
     }
 }
@@ -46,10 +50,11 @@ pub fn effective_request(chat: AudienceId, target: MessageRef, act: Act) -> Requ
         action: "effective",
         base: None,
         payload: act.payload(target),
+        native: false,
     }
 }
 
-fn chat_view(tape: &Inputs, receiver: Option<Receiver>) -> plain::View {
+fn chat_view(tape: &Inputs) -> plain::View {
     let arrivals = tape.live_numbers();
     let facts = tape
         .winners()
@@ -63,7 +68,6 @@ fn chat_view(tape: &Inputs, receiver: Option<Receiver>) -> plain::View {
                     feature: FeatureLabel::Chat,
                     author: fixture_author(id.1.device),
                     stamp_ms,
-                    received_ms: received(receiver, id.1, stamp_ms),
                     payload_cbor: e.value.clone(),
                     arrival: arrivals[&id],
                 },
@@ -71,6 +75,34 @@ fn chat_view(tape: &Inputs, receiver: Option<Receiver>) -> plain::View {
         })
         .collect();
     plain::view(&facts)
+}
+
+/// The message that this entry answers.
+pub fn parent(e: &sql::Entry) -> Option<MessageRef> {
+    match (e.feature, decode(&e.payload)) {
+        (FeatureLabel::Chat, Ok(ChatPayload::Post { reply_to, .. })) => reply_to,
+        _ => None,
+    }
+}
+
+/// An import whose own time lies after the clock of the importer.
+pub fn from_ahead(fact: &Fact<Payload>, now: i64) -> bool {
+    let key = fact.item.as_ref();
+    key.is_some_and(|k| k.1 == FeatureLabel::Chat)
+        && matches!(
+            decode(&fact.value).unwrap(),
+            ChatPayload::Post { sent_ms: Some(sent), .. } if sent > now
+        )
+}
+
+// Every place this device holds in the chat's timeline, damage included.
+// A damaged post has no readable time, and these stores have no public hour.
+fn places(tape: &Inputs, chat: AudienceId) -> Vec<i64> {
+    chat_view(tape)
+        .iter()
+        .filter(|((c, _), _)| *c == chat)
+        .map(|(_, m)| m.as_ref().map_or(0, |m| m.stamp))
+        .collect()
 }
 
 impl Registered for ChatFeature {
@@ -240,6 +272,7 @@ impl Registered for ChatFeature {
                     author: AuthorId::Member(seed_member(1)),
                     stamp: 1,
                     place: 1,
+                    time: 1,
                     text: text.into(),
                     edited: n == 2,
                     deleted: false,
@@ -248,7 +281,7 @@ impl Registered for ChatFeature {
                 },
             )
         };
-        (7, input, vec![row(1, "p1"), row(2, "edited"), row(3, "p3")])
+        (8, input, vec![row(1, "p1"), row(2, "edited"), row(3, "p3")])
     }
     fn operations(tc: &TestCase, chat: AudienceId) -> Vec<InputStep<Request>> {
         let text = match tc.draw(gs::integers::<u8>().max_value(2)) {
@@ -261,6 +294,7 @@ impl Registered for ChatFeature {
             action: "root",
             base: None,
             payload: post(text, None),
+            native: false,
         };
         let create = new(text);
         let root = create.id();
@@ -296,6 +330,7 @@ impl Registered for ChatFeature {
                 action: "send",
                 base: Some((3, [0; 32])),
                 payload: Act::Edit("draft 0").payload(root),
+                native: false,
             }));
         }
         // Requests carry time 1. Two delivered edits have
@@ -311,6 +346,7 @@ impl Registered for ChatFeature {
             action: "missing",
             base: None,
             payload: Edit("new").payload(missing),
+            native: false,
         }));
         // Reuse an event ID across writers. A local edit and deletion
         // of this live remote Create must both fail for the creator rule.
@@ -329,6 +365,7 @@ impl Registered for ChatFeature {
                 action: "other",
                 base: None,
                 payload: op.payload(remote),
+                native: false,
             }));
         }
         if chat == seed_aud(2) {
@@ -350,6 +387,7 @@ impl Registered for ChatFeature {
                 action: "other",
                 base: None,
                 payload: Remove.payload(remote),
+                native: false,
             }));
         }
         // Shuffle within target states. Every trace must save an edit and
@@ -384,6 +422,63 @@ impl Registered for ChatFeature {
                     action,
                     base: None,
                     payload: act.payload(root),
+                    native: false,
+                }));
+            }
+        }
+        // Posts by devices whose clocks differ, and what this device
+        // writes after each: a new post, then an import of that time.
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const ACTIONS: [[&str; 2]; 3] =
+            [["new 0", "old 0"], ["new 1", "old 1"], ["new 2", "old 2"]];
+        let count = tc.draw(gs::integers::<usize>().max_value(ACTIONS.len()));
+        for (n, [new, old]) in (200..).zip(ACTIONS).take(count) {
+            let offset = tc.draw(gs::sampled_from(vec![
+                0,
+                1,
+                1000,
+                59 * 60_000,
+                DAY - 1,
+                DAY,
+                DAY + 1,
+                365 * DAY,
+            ]));
+            let stamp = match tc.draw(gs::integers::<u8>().max_value(9)) {
+                0 => saved::MAX_STAMP,
+                1 => saved::MAX_STAMP - 1,
+                2 => 0,
+                3..=5 => EPOCH - offset,
+                _ => EPOCH + offset,
+            };
+            let mut remote = post("other clock".into(), None);
+            let ChatPayload::Post {
+                posted_time_ms,
+                sent_ms,
+                ..
+            } = &mut remote
+            else {
+                unreachable!()
+            };
+            *posted_time_ms = stamp;
+            // The shown time never sorts. One beyond the range is ignored.
+            *sent_ms = [None, Some(-stamp), Some(saved::MAX_STAMP + 1)]
+                [usize::from(offset > 0) + usize::from(offset > 1000)];
+            let id = MessageRef {
+                device: seed_dev(2),
+                event_id: seed_event(n),
+            };
+            steps.push(InputStep::Receive(Fact {
+                id: (chat, id),
+                item: Some(Key(chat, Self::LABEL, plain::item(id))),
+                value: encode(&remote).unwrap(),
+            }));
+            for (action, native) in [(new, true), (old, false)] {
+                steps.push(InputStep::Submit(Request {
+                    chat,
+                    action,
+                    base: None,
+                    payload: remote.clone(),
+                    native,
                 }));
             }
         }
@@ -423,7 +518,7 @@ impl Exchange for ChatFeature {
         by: Writer,
     ) -> Request {
         use ChatPayload::{Edit, Post, Reaction, Withdraw};
-        let view = chat_view(seen, by.receiver);
+        let view = chat_view(seen);
         let pool = |allowed: &dyn Fn(&plain::Message) -> bool| -> Vec<_> {
             view.iter()
                 .filter(|((c, _), m)| *c == chat && m.as_ref().is_some_and(allowed))
@@ -442,6 +537,11 @@ impl Exchange for ChatFeature {
         let target = pick.target(pool, by.id.unwrap().device);
         let posted_time_ms = by.now;
         let text = format!("{kind} {}", pick.0);
+        // Some posts are imports from before this device's clock.
+        let age = match (kind, target) {
+            (0..=2, _) | (_, None) => i64::try_from(pick.next(3)).unwrap() * 1_200_000,
+            _ => 0,
+        };
         let payload = match (kind, target) {
             (3 | 4, Some(target)) => Edit {
                 posted_time_ms,
@@ -460,8 +560,8 @@ impl Exchange for ChatFeature {
                 target,
             },
             (_, reply_to) => Post {
-                // Some posts are older than this device's clock.
-                posted_time_ms: by.now - i64::try_from(pick.next(3)).unwrap() * 1_200_000,
+                posted_time_ms: by.now.saturating_sub(age),
+                sent_ms: None,
                 text,
                 reply_to,
                 attachments: None,
@@ -475,9 +575,18 @@ impl Exchange for ChatFeature {
             action: "exchange",
             base: None,
             payload,
+            native: age == 0,
         };
         let fields = ["preview", "mentions", "bridge", "edit preview", "", ""];
-        Self::changed(&request, fields[pick.next(fields.len())]).unwrap_or(request)
+        let field = fields[pick.next(fields.len())];
+        let mut request = Self::changed(&request, field).unwrap_or(request);
+        // Others come from a computer whose clock is ahead of this one.
+        if let (false, 1, Post { posted_time_ms, .. }) =
+            (request.native, pick.next(3), &mut request.payload)
+        {
+            *posted_time_ms = by.now.saturating_add(age);
+        }
+        request
     }
     fn again(fact: &Fact<Payload>, changed: bool) -> Request {
         let mut payload = decode(&fact.value).unwrap();
@@ -491,6 +600,7 @@ impl Exchange for ChatFeature {
             action: "exchange",
             base: None,
             payload,
+            native: true,
         }
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
@@ -521,14 +631,13 @@ impl Exchange for ChatFeature {
             Unknown(_) => unreachable!(),
         };
         let key = |r| Key(req.chat, Self::LABEL, plain::item(r));
-        let mut prior = None;
+        let mut winner = None;
         let target = if let Some(r) = reference {
-            if let Some(Some(m)) = chat_view(tape, by.receiver).get(&(req.chat, r)) {
-                prior = Some(if matches!(req.payload, Post { .. }) {
-                    m.order
-                } else {
-                    m.max_stamp
-                });
+            if let Some(Some(m)) = chat_view(tape).get(&(req.chat, r)) {
+                winner = match &req.payload {
+                    Reaction { emoji, .. } => m.reacted.get(&(by.author, emoji.clone())).copied(),
+                    Post { .. } | Edit { .. } | Withdraw { .. } | Unknown(_) => Some(m.chain),
+                };
                 Target::Item {
                     creator: m.author == by.author,
                     deleted: m.withdrawn,
@@ -539,8 +648,34 @@ impl Exchange for ChatFeature {
         } else {
             Target::New
         };
-        let requested = matches!(req.payload, Post { .. }).then_some(*clock);
-        *clock = saved::stamp(by.now, requested, prior).unwrap();
+        let rule = match req.payload {
+            Post { .. } if req.native => {
+                saved::Rule::Follow(saved::top(by.now, places(tape, req.chat)))
+            }
+            Post { .. } => saved::Rule::Import(*clock),
+            Edit { .. } | Reaction { .. } | Withdraw { .. } | Unknown(_) => {
+                saved::Rule::Beat(winner)
+            }
+        };
+        let next = saved::stamp(by.now, rule);
+        *clock = next.unwrap_or(saved::MAX_STAMP);
+        let signed = *clock;
+        if let Post {
+            posted_time_ms,
+            sent_ms,
+            ..
+        } = &mut payload
+        {
+            // The sender's own clock is only shown. An import shows the
+            // original time, which may even lie in the future.
+            *sent_ms = Some(match req.payload {
+                Post { posted_time_ms, .. } if !req.native => posted_time_ms,
+                Post { .. } | Edit { .. } | Reaction { .. } | Withdraw { .. } | Unknown(_) => {
+                    saved::reading(by.now)
+                }
+            });
+            assert_eq!(*posted_time_ms, signed);
+        }
         let destination = if matches!(payload, Post { .. }) {
             id
         } else {
@@ -551,7 +686,7 @@ impl Exchange for ChatFeature {
             base: req.base,
             original: req.base.as_ref().and_then(|(n, _)| {
                 tape.base(&key(reference?), *n)?;
-                let view = chat_view(&tape.prefix(*n), by.receiver);
+                let view = chat_view(&tape.prefix(*n));
                 let m = view.get(&(req.chat, reference?))?.as_ref()?;
                 let mut reactions = BTreeMap::<_, Vec<_>>::new();
                 for (author, emoji) in &m.reactions {
@@ -571,8 +706,7 @@ impl Exchange for ChatFeature {
                         ItemStatus::Shown
                     },
                     stamp: m.stamp,
-                    own: m.order,
-                    time: m.order,
+                    time: m.shown,
                     after: m.parent.map(plain::item),
                     unread: 0,
                     changed: tape
@@ -600,6 +734,8 @@ impl Exchange for ChatFeature {
                 item: Some(key(destination)),
                 value: encode(&payload).unwrap(),
             },
+            stamp: signed,
+            overflow: next.is_none(),
         }
     }
     fn changes(fact: &Fact<Payload>) -> bool {
@@ -620,14 +756,10 @@ impl Exchange for ChatFeature {
         };
         Some((fact.id.0, target))
     }
-    fn project_at(
-        tape: &Inputs,
-        local: Option<AuthorId>,
-        receiver: Option<Receiver>,
-    ) -> Projection<Visible> {
+    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Visible> {
         let mut rows = Items::new();
         let mut unread = BTreeMap::new();
-        for ((chat, id), msg) in chat_view(tape, receiver) {
+        for ((chat, id), msg) in chat_view(tape) {
             let Some(m) = msg else { continue };
             let key = Key(chat, Self::LABEL, plain::item(id));
             if !m.withdrawn && Some(m.author) != local {
@@ -658,10 +790,16 @@ impl DecodeRow for ChatFeature {
         (req.chat, req.operation().into(), req.action.into())
     }
     fn request(req: &Request) -> CommandRequest<Self::Command> {
-        with_base(
+        let mut request = with_base(
             submit::request(req.chat, req.action, req.payload.clone()),
             &req.base,
-        )
+        );
+        if req.native
+            && let lalia_node::ChatCommand::Post { requested_ms, .. } = &mut request.command
+        {
+            *requested_ms = None;
+        }
+        request
     }
     fn base_mut(req: &mut Request) -> &mut Option<saved::Base> {
         &mut req.base

@@ -22,13 +22,13 @@ fn fixture(label: FeatureLabel) -> (Vec<(u8, Vec<u8>)>, u32, &'static str) {
     match label {
         FeatureLabel::Chat => (
             chat(),
-            1,
-            "36b42d9fcdbb8ff950b786af3c25e5a77a25faf2dd08be7b67bd82e604c6f309",
+            2,
+            "8d75cf124ba6c988cadf7665a3f8487b570007b8dfbbe8db729b519b168df9ab",
         ),
         FeatureLabel::Personal => (
             personal(),
-            1,
-            "e9a82514a01cd594cb1c57c50553e3afe89ee9a89f4b627d54f8b0a8dc36af81",
+            2,
+            "299282baea9126b136cb32afbc84e3b54d287fbccff5289976bc3d8b6310debf",
         ),
         FeatureLabel::Calendar
         | FeatureLabel::Folders
@@ -75,6 +75,7 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         link_preview: Some(preview.clone()),
         mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
         bridge_author: Some("Ada".into()),
+        sent_ms: Some(900),
     };
     let edit = |target, text: &str| ChatPayload::Edit {
         posted_time_ms: 2_000,
@@ -155,7 +156,6 @@ fn changed_view_needs_a_higher_version() {
                 event_id,
                 author: Some(member(*author)),
                 stamp_ms,
-                received_ms: 1_500,
                 nr: i64::try_from(index).unwrap() + 1,
                 mark: false,
                 payload,

@@ -1,8 +1,9 @@
 //! Personal: decoded input facts, independent of the feature and of SQLite.
 //! The shared history chooses live copies. The shared T4 model chooses Slots.
 use super::model::{
-    Actions, Aim, Answer, Conditions, Entry, History, Refusal, Target, Worker, ordered,
+    Actions, Aim, Answer, Conditions, Entry, History, Refusal, Rule, Target, Worker, ordered,
 };
+use lalia_node::{CommandRequest, ItemRef, PersonalCommand, PersonalFeature};
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -15,6 +16,24 @@ pub const LABEL: FeatureLabel = FeatureLabel::from_tag(6);
 
 pub fn key((_, id): Item) -> Vec<u8> {
     [id.device.as_bytes().as_slice(), id.event_id.as_bytes()].concat()
+}
+
+/// The event id of a read mark. Its bytes only have to be stable.
+pub fn read_event(home: AudienceId, chat: AudienceId, item: Item, action: &str) -> EventId {
+    super::submit::event::<PersonalFeature>(&CommandRequest {
+        chat: home,
+        action_id: action.into(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command: PersonalCommand::MarkRead(
+            chat,
+            ItemRef {
+                feature: item.0,
+                item: key(item),
+            },
+        ),
+    })
 }
 
 pub fn message(key: &[u8]) -> Option<MessageRef> {
@@ -191,8 +210,10 @@ impl Reads {
         } else {
             Target::Missing
         };
-        let stamp =
-            super::model::stamp(now, None, slots.get(&(chat, Field::Read)).map(|s| s.stamp));
+        let stamp = super::model::stamp(
+            now,
+            Rule::Beat(slots.get(&(chat, Field::Read)).map(|s| s.stamp)),
+        );
         let error = stamp.is_none().then_some(Refusal::StampOverflow);
         let answer = self.actions.command(
             chat,

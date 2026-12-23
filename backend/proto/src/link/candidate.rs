@@ -56,7 +56,6 @@ impl Keeper {
         handle: Handle,
         frame: Network,
         now: u64,
-        clock_ms: i64,
     ) -> Result<Action, Failure> {
         let candidate = self.candidates.remove(&handle).ok_or(Failure::Inactive)?;
         if now >= candidate.due {
@@ -78,7 +77,7 @@ impl Keeper {
                 if !self.head().is_some_and(|h| above((version, body_hash), h)) {
                     return Err(Failure::Inactive);
                 }
-                Action::Reply(self.local_hello(clock_ms)?)
+                Action::Reply(self.local_hello()?)
             }
             // The dialer sends its Presence before its roster.
             (Stage::Roster, Network::Link(Frame::Presence { .. })) => Action::Wait,

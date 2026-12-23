@@ -36,7 +36,7 @@ impl History {
             return;
         };
         let event = self.next_event();
-        let sent = self.send(i, r, event, Ask::Later(pick), totals).await;
+        let sent = self.send(i, r, Some(event), Ask::Later(pick), totals).await;
         assert!(sent.is_some());
     }
 
@@ -49,7 +49,7 @@ impl History {
     ) {
         let up = self.connected.is_some();
         if !up {
-            self.connect(t).await;
+            self.connect().await;
         }
         self.drain(first).await;
         // Mostly the two devices of one person. Only they share its settings,
@@ -60,8 +60,11 @@ impl History {
             1 => [1, 2],
             _ => [0, 2],
         };
-        // Both must continue from the later of the two clocks.
+        // A change need not beat the one of another person. Only with the same
+        // clock do both get the same stamp in every case.
         pair.sort_by_key(|&i| std::cmp::Reverse(self.peers[i].now));
+        let now = self.peers[pair[0]].now;
+        self.peers[pair[1]].set_clock(now);
         let room = pick.next(SHARED.len());
         let mut items = Vec::new();
         for (home, rooms) in [(false, &SHARED[..]), (true, &[Personal])] {
@@ -83,24 +86,27 @@ impl History {
                 let version = features::Version::of(q);
                 let ask = Ask::Shared(label, (id(q.seed), q.now), &version);
                 let event = self.next_event();
-                let (_, written, _) = self.send(i, r, event, ask, totals).await.unwrap();
+                let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
                 items.push((r, written.fact.item.unwrap()));
             }
         }
         self.drain(first).await;
         self.disconnect(t).await;
         for (r, item) in items {
+            let peers = pair.map(|i| &self.peers[i]);
+            let (rooms, event) = (SHARED.map(Room::a), self.next_event());
+            let stamp = self.features.tie(peers, &rooms, &item, event, pick);
             let mut stamps = Vec::new();
             for i in pair {
-                let ask = Ask::Change(&item);
+                let ask = Ask::Change(&item, stamp);
                 let event = self.next_event();
-                let (_, written, _) = self.send(i, r, event, ask, totals).await.unwrap();
+                let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
                 stamps.push(written.stamp);
             }
             assert_eq!(stamps[0], stamps[1], "{item:?} on {pair:?}");
         }
         if up {
-            self.connect(t).await;
+            self.connect().await;
         }
     }
 }

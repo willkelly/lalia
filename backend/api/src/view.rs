@@ -41,7 +41,7 @@ impl View for ChatFeature {
         Ok(BodyDto {
             chat: Some(ChatBodyDto {
                 text: item.text.unwrap_or_default(),
-                posted_ms: item.stamp,
+                posted_ms: item.time,
                 edited: data.edited,
                 reply_to: item.after.as_deref().map(id).transpose()?,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
@@ -176,7 +176,7 @@ pub(crate) fn item_row<F: View>(row: WindowRow, read: &Window, me: MemberId) -> 
         author_device_hex: hex::encode(device.as_bytes()),
         mine,
         // Holding a sibling's entry already proves a second copy.
-        delivered: (mine && !read.clock_bad).then_some(device != names.local || delivered),
+        delivered: mine.then_some(device != names.local || delivered),
         client_id,
         reason: None,
         body,

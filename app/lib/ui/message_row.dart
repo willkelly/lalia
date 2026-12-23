@@ -28,7 +28,6 @@ bool _continues(Row previous, Row row) {
       r.replyEvent == null &&
       !r.replyUnavailable &&
       !r.late &&
-      !r.clockSkew &&
       !r.disputed &&
       r.status != 'rejected' &&
       r.status != 'unconfirmed';
@@ -384,12 +383,6 @@ class _MessageLineState extends State<MessageLine> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (above) author,
-                    if (network && row.clockSkew)
-                      const Text(
-                        'Check the clock',
-                        strutStyle: logStrut,
-                        style: TextStyle(fontSize: 12, color: Lalia.amber),
-                      ),
                     if (network && row.disputed)
                       Text(
                         'Disputed order: '

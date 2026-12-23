@@ -44,6 +44,7 @@ fn write(store: &mut CoreStore, n: u64) {
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
+        sent_ms: None,
     })
     .unwrap();
     let input = AcceptedInput {

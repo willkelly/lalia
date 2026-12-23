@@ -204,7 +204,7 @@ impl Entry<'_> {
                 self.chat,
                 self.feature,
                 nr,
-                destination.stamp.unwrap_or(received),
+                destination.stamp.unwrap_or_default(),
                 "damaged payload",
             )?;
             changes.notice_changed(self.chat, nr);
@@ -284,7 +284,6 @@ pub(crate) struct OwnedEntryRow {
     pub(crate) event_id: EventId,
     pub(crate) author: Option<AuthorId>,
     pub(crate) stamp_ms: i64,
-    pub(crate) received_ms: i64,
     pub(crate) nr: i64,
     pub(crate) mark: bool,
     pub(crate) payload: Vec<u8>,
@@ -297,7 +296,6 @@ impl OwnedEntryRow {
             event_id: self.event_id,
             author: self.author,
             stamp_ms: self.stamp_ms,
-            received_ms: self.received_ms,
             nr: self.nr,
             mark: self.mark,
             payload: &self.payload,
@@ -319,22 +317,6 @@ pub(crate) enum ClassifiedRow {
         place: i64,
         reason: String,
     },
-}
-
-/// Compute T3 damage placement timestamp: signed time if readable, else `received_ms`.
-pub(crate) fn damage_place_ms(
-    registry: &FeatureRegistry,
-    label: FeatureLabel,
-    payload: &[u8],
-    explicit_signed: Option<i64>,
-    stored_stamp: Option<i64>,
-    received_ms: i64,
-) -> i64 {
-    explicit_signed
-        .or_else(|| registry.readable_signed_time(label, payload))
-        .or(stored_stamp)
-        .and_then(lalia_contract::checked_stamp)
-        .unwrap_or(received_ms)
 }
 
 /// Both the walk and item histories apply T3's structural checks in order.
@@ -373,7 +355,6 @@ pub(crate) fn classify_raw_row(
     nr: i64,
     author_cbor: &[u8],
     stored_stamp: Option<i64>,
-    received_ms: i64,
     payload: &[u8],
     transfer: Option<(lalia_proto::sync::Hour, bool)>,
 ) -> Result<ClassifiedRow> {
@@ -382,7 +363,14 @@ pub(crate) fn classify_raw_row(
         Err(reason) => {
             return Ok(ClassifiedRow::Damaged {
                 nr,
-                place: damage_place_ms(registry, label, payload, None, stored_stamp, received_ms),
+                // The place of T3 damage: its signed time if readable, else
+                // its public hour. Only an old entry can have neither.
+                place: registry
+                    .readable_signed_time(label, payload)
+                    .or(stored_stamp)
+                    .and_then(lalia_contract::checked_stamp)
+                    .or(transfer.map(|(hour, _)| hour.placement()))
+                    .unwrap_or_default(),
                 reason,
             });
         }
@@ -429,10 +417,10 @@ pub(crate) fn upsert_damage_row_tx(
         reason: reason.to_owned(),
     })?;
     let _ = tx.execute(
-        "INSERT INTO items(chat, feature, is_damage, item, status, stamp, own, place, time, after, unread, changed, data, generation)
-         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?5, ?5, ?5, NULL, 0, ?6, ?7, (SELECT generation FROM chats WHERE chat=?1))
+        "INSERT INTO items(chat, feature, is_damage, item, status, stamp, place, time, after, unread, changed, data, generation)
+         VALUES (?1, ?2, 1, ?3, ?4, ?5, ?5, ?5, NULL, 0, ?6, ?7, (SELECT generation FROM chats WHERE chat=?1))
          ON CONFLICT(chat, feature, is_damage, item) DO UPDATE SET
-             status=excluded.status, stamp=excluded.stamp, own=excluded.own, place=excluded.place,
+             status=excluded.status, stamp=excluded.stamp, place=excluded.place,
              time=excluded.time, after=NULL, unread=0, changed=excluded.changed, data=excluded.data,
              generation=excluded.generation",
         params![
@@ -499,8 +487,8 @@ pub(crate) fn move_entry_out_tx(
 }
 
 pub(crate) fn map_entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<OwnedEntryRow>> {
-    let nr: i64 = r.get(5)?;
-    let mark_raw: i64 = r.get(6)?;
+    let nr: i64 = r.get(4)?;
+    let mark_raw: i64 = r.get(5)?;
     if nr < 1 {
         return Ok(None);
     }
@@ -514,9 +502,8 @@ pub(crate) fn map_entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Ow
         event_id,
         author,
         stamp_ms: stamp_opt.unwrap_or(0),
-        received_ms: r.get(4)?,
         nr,
         mark: mark_raw == 1,
-        payload: r.get(7)?,
+        payload: r.get(6)?,
     }))
 }

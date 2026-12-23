@@ -2,6 +2,7 @@
 use super::*;
 use crate::publish::{self, StageEntryParams};
 use crate::{ChatAuthorId, CommandActor, CommandOutcome, CommandRequest, StageError};
+use lalia_contract::EventKey;
 use lalia_proto::ids::Nonce;
 use lalia_proto::sync::Hour;
 use lalia_proto::wire::WireError;
@@ -34,6 +35,7 @@ impl State {
                 .local_author()
                 .unwrap_or(ChatAuthorId::Device(self.local)),
             device: self.local,
+            event_key: EventKey::of(self.signing.as_bytes()),
             action_id: request.action_id.clone(),
         };
         // T2 checks the receipt before access. Only consult these inputs
@@ -52,8 +54,7 @@ impl State {
                 let (readers, keys) = inputs
                     .as_ref()
                     .map_err(|e| WireError::Decode(e.to_string()))?;
-                // Includes imported timestamps and the parent/previous-stamp
-                // floor chosen by the feature transaction.
+                // The stamp was chosen by the feature transaction.
                 let hour = Hour::from_stamp(F::aim(plaintext).1)
                     .ok_or_else(|| WireError::Decode("invalid assigned timestamp".into()))?;
                 publish::stage(StageEntryParams {

@@ -23,7 +23,6 @@ pub enum Frame {
     Hello {
         network: NetworkId,
         start: [u8; 16],
-        clock_ms: i64,
         version: u64,
         body_hash: [u8; 32],
     },
@@ -87,14 +86,13 @@ impl Frame {
             Self::Hello {
                 network,
                 start,
-                clock_ms,
                 version,
                 body_hash,
             } => {
-                out.u8(0)?.u8(2)?.map(5)?;
+                out.u8(0)?.u8(2)?.map(4)?;
                 out.u8(0)?.encode(network)?;
                 out.u8(1)?.bytes(start)?;
-                out.u8(2)?.i64(*clock_ms)?;
+                // Key 2 was the sender's clock. Do not use it again.
                 out.u8(3)?.u64(*version)?;
                 out.u8(4)?.bytes(body_hash)?;
             }
@@ -138,7 +136,6 @@ impl Frame {
                 Ok(Self::Hello {
                     network: body.get(0)?,
                     start: body.get::<ByteArray<16>>(1)?.into(),
-                    clock_ms: body.get(2)?,
                     version: body.get(3)?,
                     body_hash: body.get::<ByteArray<32>>(4)?.into(),
                 })

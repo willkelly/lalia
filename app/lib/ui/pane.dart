@@ -1111,6 +1111,9 @@ class _FindBarState extends State<_FindBar> {
           else
             const SizedBox(width: 12),
           Expanded(
+            // What is beside the field changes with what is typed. A field
+            // made anew has the focus, but gets no more letters.
+            key: const ValueKey('query'),
             child: Focus(
               canRequestFocus: false,
               onKeyEvent: (_, event) {

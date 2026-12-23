@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 impl Node {
-    /// Apply clock and session changes under the writer. A new peer start
+    /// Apply session changes under the writer. A new peer start
     /// supersedes the old handles without a separate Ended notification.
     pub(crate) fn with_links<T>(
         &self,
@@ -26,8 +26,8 @@ impl Node {
         let before = s.store.observe_state(false);
         let result = apply(&mut s.devices, &mut change);
         if let Some((h, change)) = change {
-            if let device_links::Change::Connected(remote) = change {
-                s.connected(remote);
+            if matches!(change, device_links::Change::Connected) {
+                s.work_ready();
             }
             s.contact_changed(h.peer);
             s.store.finish_observation(before, true);
@@ -42,10 +42,7 @@ impl Node {
     ) -> Result<Option<Frame>, Failure> {
         let mut s = self.state.lock().unwrap();
         let now = self.driver.clock.now();
-        let step = s
-            .devices
-            .keeper
-            .candidate_frame(h, frame, now, self.now_ms())?;
+        let step = s.devices.keeper.candidate_frame(h, frame, now)?;
         match step {
             Step::Reply(hello) => Ok(Some(hello)),
             Step::Wait => Ok(None),

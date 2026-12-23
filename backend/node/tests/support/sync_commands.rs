@@ -2,9 +2,7 @@
 //! or rollback. The expected sequence includes unprojected own originals.
 use super::*;
 use lalia_core::{AcceptedEntryWrite, StagedEnvelopeWrite};
-use lalia_node::{
-    CommandActor, CommandOutcome, CommandRefusal, CommandRequest, derive_command_event_id,
-};
+use lalia_node::{CommandActor, CommandOutcome, CommandRefusal, CommandRequest};
 
 #[derive(Clone, Debug)]
 pub(super) struct Request {
@@ -31,6 +29,7 @@ impl Request {
         let actor = CommandActor {
             author: AuthorId::Member(seed_member(1)),
             device: seed_dev(1),
+            event_key: lalia_node::EventKey::of(seed_sk(1).as_bytes()),
             action_id: self.action.clone(),
         };
         let text = if self.changed { "different" } else { "saved" };
@@ -42,7 +41,12 @@ impl Request {
             explicit_event_id: None,
             command: chat_command::post_body(text.into(), None, self.stamp),
         };
-        let event_id = derive_command_event_id(self.a, "post", &self.action);
+        let event_id = lalia_node::command_identity::<ChatFeature>(
+            &lalia_node::EventKey::of(seed_sk(1).as_bytes()),
+            &req,
+        )
+        .unwrap()
+        .0;
         let mut staged = None;
         let (answer, post, result) = store.execute_command_tx::<ChatFeature, _>(
             &req,
@@ -61,6 +65,7 @@ impl Request {
                     link_preview: None,
                     mentioned_member_ids: None,
                     bridge_author: None,
+                    sent_ms: Some(self.stamp),
                 };
                 assert_eq!(payload, encode(&expected).unwrap());
                 let post = Post::signed(

@@ -19,7 +19,7 @@ use crate::sync::Node;
 use crate::sync::profile::Relays;
 
 pub(crate) enum Change {
-    Connected(i64),
+    Connected,
     Ended,
 }
 
@@ -252,31 +252,41 @@ impl Driver {
             },
         );
         let weak = Arc::downgrade(node);
-        let transport = driver.transport.clone();
+        let outgoing = inbound.is_none();
+        let socket = inbound.ok_or_else(|| {
+            let (transport, cancel) = (driver.transport.clone(), cancel.clone());
+            // A dial that is cancelled must not take a connection any more.
+            node.tasks.network(async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err((Failure::Cancelled, false)),
+                    socket = transport.dial(handle, addrs) => socket.map_err(|error| {
+                        tracing::debug!(?handle, ?error, "link dial failed");
+                        (Failure::Transport, crate::link_io::unreachable(&error))
+                    }),
+                }
+            })
+        });
         node.tasks.spawn(async move {
-            let mut unreachable = false;
             // Losing rights cancels the handle and publishes the new head
             // together. Never let a ready writer win that wake over close.
-            let failure = tokio::select! {
+            // Until this attempt ends the peer cannot connect to us, so do
+            // not wait here for a cancelled dial.
+            let (failure, unreachable) = tokio::select! {
                 biased;
-                () = cancel.cancelled() => Failure::Cancelled,
-                reason = async {
-                    let outgoing = inbound.is_none();
-                    let socket = match inbound {
-                        Some(s) => s,
-                        None => match transport.dial(handle, addrs).await {
-                            Ok(s) => s,
-                            Err(error) => {
-                                unreachable = crate::link_io::unreachable(&error);
-                                tracing::debug!(?handle, ?error, "link dial failed");
-                                return Failure::Transport;
-                            }
+                () = cancel.cancelled() => (Failure::Cancelled, false),
+                end = async {
+                    let socket = match socket {
+                        Ok(socket) => socket,
+                        Err(dial) => match dial.await.unwrap_or(Err((Failure::Transport, false))) {
+                            Ok(socket) => socket,
+                            Err(missed) => return missed,
                         },
                     };
                     let failure = run_link(&weak, handle, &socket, outgoing, &cancel).await;
                     socket.close();
-                    failure
-                } => reason,
+                    (failure, false)
+                } => end,
             };
             if let Some(node) = weak.upgrade() {
                 let driver = &node.driver;
@@ -364,12 +374,8 @@ async fn run_link(
     let local = |incoming: Option<&Frame>| {
         let node = weak.upgrade().ok_or(Failure::Inactive)?;
         node.with_links(|links, _| match incoming {
-            Some(hello) => {
-                links
-                    .keeper
-                    .reply(handle, hello, node.driver.clock.now(), node.now_ms())
-            }
-            None => links.keeper.hello(handle, node.now_ms()),
+            Some(hello) => links.keeper.reply(handle, hello, node.driver.clock.now()),
+            None => links.keeper.hello(handle),
         })
     };
     if outgoing {
@@ -405,9 +411,7 @@ async fn run_link(
             links.set_route(handle, socket.route());
             links.cancel(close);
             links.publish();
-            if let Frame::Hello { clock_ms, .. } = hello {
-                *change = Some((handle, Change::Connected(clock_ms)));
-            }
+            *change = Some((handle, Change::Connected));
             driver.wake.notify_one();
             Ok(links.presence.subscribe())
         })

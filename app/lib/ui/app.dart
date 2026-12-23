@@ -150,7 +150,7 @@ class ShellState extends State<Shell> {
 
   Store get store => widget.store;
   UiState get state => store.state;
-  bool _closingForSetup = false;
+  bool _closing = false;
   String? _closeError;
   bool _switching = false;
 
@@ -158,7 +158,7 @@ class ShellState extends State<Shell> {
     final networks = widget.networks!;
     final source = friendProfile(networks.profiles.profile, state);
     final dialog = state.dialog;
-    if (_closingForSetup ||
+    if (_closing ||
         source == null ||
         !state.inFriends ||
         dialog is! MembersDialog ||
@@ -168,12 +168,14 @@ class ShellState extends State<Shell> {
         store.usingMedia) {
       return;
     }
-    setState(() => _switching = _closingForSetup = true);
+    _switching = true;
+    _stopInput();
     try {
       final closed = await store.requestExit(forSetup: true);
       if (!mounted) return;
       if (!closed) {
-        setState(() => _switching = _closingForSetup = false);
+        _switching = false;
+        _resumeInput();
         return;
       }
       await networks.switchTo(source, target, recipient, dialog.query);
@@ -189,7 +191,7 @@ class ShellState extends State<Shell> {
 
   Future<void> _openSetup({bool reconnectVoice = false}) async {
     final dialog = state.dialog;
-    if (_closingForSetup || dialog is! NetworkSetupDialog) return;
+    if (_closing || dialog is! NetworkSetupDialog) return;
     if (reconnectVoice &&
         (dialog.alerts || state.voiceLink != VoiceLink.unavailable)) {
       return;
@@ -201,16 +203,30 @@ class ShellState extends State<Shell> {
     );
   }
 
+  /// From here on the window takes nothing that could not be saved, and it
+  /// shows that. A field would take letters until the next frame.
+  void _stopInput() {
+    setState(() => _closing = true);
+    FocusManager.instance
+      ..primaryFocus?.unfocus()
+      ..applyFocusChangesIfNeeded();
+  }
+
+  void _resumeInput() {
+    setState(() => _closing = false);
+    _onState();
+  }
+
   Future<void> _closeForSetup(VoidCallback afterClose) async {
-    if (_closingForSetup) return;
-    setState(() => _closingForSetup = true);
+    if (_closing) return;
+    _stopInput();
     try {
       final closed = await store.requestExit(forSetup: true);
       if (!mounted) return;
       if (closed) {
         afterClose();
       } else {
-        setState(() => _closingForSetup = false);
+        _resumeInput();
       }
     } on Exception catch (error) {
       _failedClose(error);
@@ -220,7 +236,7 @@ class ShellState extends State<Shell> {
   void _failedClose(Exception error) {
     if (!mounted) return;
     setState(() {
-      _closingForSetup = true;
+      _closing = true;
       _closeError = switch (error) {
         CoreFailure(:final reason) => reason,
         _ when state.core.recoveryHold =>
@@ -232,10 +248,14 @@ class ShellState extends State<Shell> {
 
   Future<AppExitResponse> _requestExit() async {
     if (_switching && _closeError == null) return AppExitResponse.cancel;
+    final wasClosing = _closing;
+    if (!wasClosing) _stopInput();
     try {
-      return await store.requestExit(closeWindow: _closeWindow)
-          ? AppExitResponse.exit
-          : AppExitResponse.cancel;
+      if (await store.requestExit(closeWindow: _closeWindow)) {
+        return AppExitResponse.exit;
+      }
+      if (mounted && !wasClosing) _resumeInput();
+      return AppExitResponse.cancel;
     } on Exception catch (error) {
       _failedClose(error);
       return AppExitResponse.cancel;
@@ -316,7 +336,7 @@ class ShellState extends State<Shell> {
   }
 
   Future<void> _desktopEvent(MethodCall call) async {
-    if (_closingForSetup) return;
+    if (_closing) return;
     if (call.method == 'timeZoneChanged') {
       store.timeZoneChanged();
       return;
@@ -562,7 +582,7 @@ class ShellState extends State<Shell> {
       if (e.key != _leaving) _show(e.key, e.value);
     }
     if (moved) _arrived = target != null && focusNode(target).hasFocus;
-    if (target != null && _onTop) {
+    if (target != null && _onTop && !_closing) {
       final node = focusNode(target);
       // Focus follows the active conversation.  Otherwise it is only
       // brought back from nowhere or from another composer: a button the
@@ -711,7 +731,7 @@ class ShellState extends State<Shell> {
   }
 
   KeyEventResult _onKey(KeyEvent event) {
-    if (_closingForSetup) return KeyEventResult.handled;
+    if (_closing) return KeyEventResult.handled;
     if (store.historyRecovery case final notice?
         when notice.status != RecoveryStatus.restored) {
       return KeyEventResult.ignored;
@@ -764,20 +784,36 @@ class ShellState extends State<Shell> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => Stack(
+    children: [
+      // It stays below, so that all is as it was after a refused close. And
+      // Flutter asks every text field about the exit, one after the other:
+      // none may go meanwhile.
+      ExcludeSemantics(
+        excluding: _closing,
+        child: ExcludeFocus(excluding: _closing, child: _content()),
+      ),
+      if (_closing)
+        Positioned.fill(
+          child: Material(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            child: Center(
+              child: switch (_closeError) {
+                final message? => Text(message),
+                null => const CircularProgressIndicator(),
+              },
+            ),
+          ),
+        ),
+    ],
+  );
+
+  Widget _content() => Scaffold(
     body: LayoutBuilder(
       builder: (context, box) {
         if (store.historyRecovery case final notice?
             when notice.status != RecoveryStatus.restored) {
           return _historyRecovery(notice);
-        }
-        if (_closingForSetup) {
-          return Center(
-            child: switch (_closeError) {
-              final message? => Text(message),
-              null => const CircularProgressIndicator(),
-            },
-          );
         }
         final fit = fitFor(box.maxWidth);
         final drawer = box.maxWidth <= drawerWidth;

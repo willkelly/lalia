@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
-    ItemStatus, Reduction, ReductionPlan, WriteWho, decode_default_item_key, default_item_key,
+    ItemStatus, Reduction, ReductionPlan, WriteWho, checked_stamp, decode_default_item_key,
+    default_item_key,
 };
 use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
@@ -46,7 +47,7 @@ pub struct ChatItemState {
     pub target: MessageRef,
     pub creator: AuthorId,
     pub post_stamp: i64,
-    pub post_received: i64,
+    pub sent_ms: i64,
     pub post_nr: i64,
     pub reply_to: Option<MessageRef>,
     pub text: String,
@@ -91,7 +92,8 @@ pub enum ChatCommand {
     Post {
         text: String,
         reply_to: Option<MessageRef>,
-        posted_time_ms: i64,
+        /// The original time of an imported message. A native post has none.
+        requested_ms: Option<i64>,
         attachments: Option<Vec<AttachmentRef>>,
         link_preview: Option<LinkPreview>,
         mentioned_member_ids: Option<Vec<MemberId>>,
@@ -113,7 +115,7 @@ pub enum ChatCommand {
 }
 
 /// Canonical CBOR projection of ALL content fields for `S6` command fingerprinting (never includes
-/// `posted_time_ms`, so retries at a new wall-clock ms still produce the identical fingerprint).
+/// a time, so retries at a new wall-clock ms still produce the identical fingerprint).
 #[derive(Encode)]
 #[cbor(map)]
 struct PostFingerprintBody<'a> {
@@ -155,7 +157,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 1;
+    const VIEW_VERSION: u32 = 2;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -217,6 +219,7 @@ impl FeatureDef for ChatFeature {
             link_preview: _,
             mentioned_member_ids: _,
             bridge_author: _,
+            sent_ms,
         }) = &entry.decoded
         else {
             return None;
@@ -228,7 +231,7 @@ impl FeatureDef for ChatFeature {
             },
             creator: entry.author,
             post_stamp: *posted_time_ms,
-            post_received: entry.received_ms,
+            sent_ms: sent_ms.and_then(checked_stamp).unwrap_or(*posted_time_ms),
             post_nr: entry.nr,
             reply_to: *reply_to,
             text: text.clone(),
@@ -280,7 +283,6 @@ impl FeatureDef for ChatFeature {
     }
 
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView {
-        let own = state.post_stamp.min(state.post_received);
         let status = if state.deleted {
             ItemStatus::Deleted
         } else {
@@ -307,8 +309,7 @@ impl FeatureDef for ChatFeature {
         ItemRowView {
             status,
             stamp: state.post_stamp,
-            own,
-            time: own,
+            time: state.sent_ms,
             after: state.reply_to.map(chat_item_key),
             unread,
             changed: state.post_nr,
@@ -358,14 +359,14 @@ impl FeatureDef for ChatFeature {
                 draft_scope: Vec::new(),
             },
             ChatCommand::Edit { target, .. }
-            | ChatCommand::Delete { target, .. }
+            | ChatCommand::Delete { target }
             | ChatCommand::React { target, .. } => CommandTarget::Existing(chat_item_key(*target)),
         }
     }
 
     fn requested_time_ms(cmd: &Self::Command) -> Option<i64> {
         match cmd {
-            ChatCommand::Post { posted_time_ms, .. } => Some(*posted_time_ms),
+            ChatCommand::Post { requested_ms, .. } => *requested_ms,
             ChatCommand::Edit { .. } | ChatCommand::Delete { .. } | ChatCommand::React { .. } => {
                 None
             }
@@ -379,7 +380,7 @@ impl FeatureDef for ChatFeature {
             ChatCommand::Post {
                 text,
                 reply_to: _,
-                posted_time_ms: _,
+                requested_ms: _,
                 attachments,
                 link_preview,
                 mentioned_member_ids,
@@ -420,7 +421,7 @@ impl FeatureDef for ChatFeature {
             ChatCommand::Post {
                 text,
                 reply_to,
-                posted_time_ms: _,
+                requested_ms: _,
                 attachments,
                 link_preview,
                 mentioned_member_ids,
@@ -440,6 +441,7 @@ impl FeatureDef for ChatFeature {
                     link_preview: link_preview.clone(),
                     mentioned_member_ids: mentioned_member_ids.clone(),
                     bridge_author: bridge_author.clone(),
+                    sent_ms: Some(context.sent_ms),
                 }
             }
             ChatCommand::Edit {
@@ -463,7 +465,7 @@ impl FeatureDef for ChatFeature {
                     link_preview: link_preview.clone(),
                 }
             }
-            ChatCommand::Delete { target, .. } => {
+            ChatCommand::Delete { target } => {
                 let Some(st) = now else {
                     return DecideResult::Refuse(ChatRefuse::TargetMissing);
                 };

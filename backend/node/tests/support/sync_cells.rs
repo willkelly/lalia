@@ -113,7 +113,6 @@ struct Change<'a> {
     after: &'a Observed,
     step: &'a Step,
     finish: Finish,
-    clock: bool,
 }
 
 // A departure takes rights and sessions. It touches no post, seal or key,
@@ -815,10 +814,8 @@ impl Change<'_> {
                     if self.before.visible.contains_key(&id) {
                         let event = if old.delivered {
                             "duplicate"
-                        } else if self.clock {
-                            "visibleOwnClockOK"
                         } else {
-                            "visibleOwnClockBad"
+                            "visibleOwn"
                         };
                         t.observed("S", "primary", credit(old), event, credit(new));
                     }
@@ -886,7 +883,6 @@ pub(super) fn record(
     after: &Observed,
     step: &Step,
     finish: Finish,
-    clock: bool,
     stale: Option<(bool, bool)>,
     outcomes: &[Outcome],
 ) {
@@ -895,7 +891,6 @@ pub(super) fn record(
         after,
         step,
         finish,
-        clock,
     };
     match step {
         Step::Batch(_, posts, _) => change.batch(t, posts, outcomes),

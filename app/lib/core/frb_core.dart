@@ -17,6 +17,7 @@ const Set<String> supportedFrbOps = {
   'withdraw_post',
   'react',
   'displayed',
+  'set_flag',
   'create_dm',
   'leave_dm',
   'enroll_fido2',
@@ -66,6 +67,7 @@ const _features = {
   'replies': true,
   'native_channels': true,
   'chat_windows': true,
+  'chat_flags': true,
   'changes_posts': true,
   'reacts_everywhere': true,
   'answers_actions': true,
@@ -370,6 +372,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             name: c.name,
             kind: c.kind,
             encrypted: true,
+            muted: c.muted,
+            dimmed: c.dimmed,
           ),
       ];
       final pendingReshares = [
@@ -411,7 +415,6 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       });
       final baseExtensions = Map<String, Object?>.unmodifiable({
         ..._features,
-        'clock_skew_seconds': ?dto.clockSkewSeconds?.toInt(),
         'messages_waiting': [
           for (final w in dto.waiting)
             {
@@ -696,7 +699,7 @@ class FrbCore implements DraftStore {
       rows = event.rows;
       try {
         final before = _state.defaultChatIdHex;
-        _personalChat = frame.channels.personalChatIdHex;
+        _personalChatHex = frame.channels.personalChatIdHex;
         _apply(event);
         _followDefaultChat(before);
       } on Object catch (error, trace) {
@@ -735,7 +738,14 @@ class FrbCore implements DraftStore {
   final String dataDir;
   final SessionOpenDto opened;
   final int _defaultLimit;
-  String _personalChat = '';
+  String _personalChatHex = '';
+
+  /// The chat with the person's own settings. The first frame names it.
+  Future<String> get _personalChat async {
+    await _waitForFrame((_) => _personalChatHex.isNotEmpty);
+    return _personalChatHex;
+  }
+
   final Map<WindowAddress, int> _limits = {};
   FrbAdapterState _state;
   final _out = StreamController<Snapshot>.broadcast();
@@ -991,12 +1001,22 @@ class FrbCore implements DraftStore {
           final evId = command.args['event_id']! as String;
           final answer = await doMarkRead(
             sessionId: opened.sessionId,
-            personalChatIdHex: _personalChat,
+            personalChatIdHex: await _personalChat,
             chatIdHex: chat,
             opId: newActionId(),
             targetUiIdHex: evId,
           );
           await _finishSaved(seq, answer);
+        case 'set_flag':
+          Future<AnswerDto> set() async => doSetFlag(
+            sessionId: opened.sessionId,
+            personalChatIdHex: await _personalChat,
+            chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
+            opId: newActionId(),
+            flag: ChatFlagDto.values.byName(command.args['flag']! as String),
+            on_: command.args['on']! as bool,
+          );
+          await _finishSaved(seq, await _saving(set()));
         case 'create_dm':
           final members = [
             for (final m in (command.args['members']! as List<Object?>))
@@ -1091,13 +1111,13 @@ class FrbCore implements DraftStore {
   }
 
   /// Actions of the person that have no answer yet.
-  final Set<Future<void>> _saves = {};
+  final Set<Future<bool>> _saves = {};
   String? _unsaved;
 
   /// Remember that [answer] is awaited, and [text] if nobody else learns
   /// that it was not saved.
   Future<AnswerDto> _saving(Future<AnswerDto> answer, {String? text}) async {
-    final done = Completer<void>();
+    final done = Completer<bool>();
     _saves.add(done.future);
     var saved = false;
     try {
@@ -1108,9 +1128,13 @@ class FrbCore implements DraftStore {
       _saves.remove(done.future);
       // The screens are gone, so closing has to tell it.
       if (!saved && !_out.hasListener) _unsaved = text ?? 'Your last change';
-      done.complete();
+      done.complete(saved);
     }
   }
+
+  @override
+  Future<bool> settled() async =>
+      !(await Future.wait([..._saves])).contains(false);
 
   /// Everything the person did is saved when this returns, and nothing
   /// more is taken: the process may end at any moment. Needs no network.

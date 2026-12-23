@@ -319,20 +319,13 @@ impl Edges {
     }
 }
 
-// Restrict negative observations to a singleton Ack with a good clock.
+// Restrict negative observations to a singleton Ack.
 // The turn also checks the exact wake set and the chat token delta.
-pub(super) fn primary(
-    t: &mut Trace,
-    before: &Observed,
-    after: &Observed,
-    step: &Step,
-    clock: bool,
-) {
+pub(super) fn primary(t: &mut Trace, before: &Observed, after: &Observed, step: &Step) {
     let Step::Credit(s, ids) = step else { return };
     let [id] = ids.as_slice() else { return };
     let old = &before.rows[id];
-    if !clock
-        || old.delivered
+    if old.delivered
         || old.damaged
         || old.status != Status::Admitted
         || !before.writers.contains(&(s.audience, s.peer))

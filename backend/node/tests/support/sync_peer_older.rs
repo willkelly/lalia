@@ -118,15 +118,10 @@ fn drain(store: &mut CoreStore) {
 impl Kit {
     fn receive(&self, store: &mut CoreStore, record: &Record, now: i64) {
         let (key, hash, raw) = record;
-        let (a, message) = *key;
-        let device = Receiver {
-            device: id(1),
-            now,
-            returned: &BTreeSet::new(),
-        };
-        let (stamp, value) = match self.losers.get(hash) {
-            Some(w) => (w.stamp, &w.fact.value),
-            None => (self.stamps[key], &self.facts[key].value),
+        let a = key.0;
+        let value = match self.losers.get(hash) {
+            Some(w) => &w.fact.value,
+            None => &self.facts[key].value,
         };
         // With no other reader, the entries can only be the device's own.
         let full = |&d: &u8| {
@@ -145,7 +140,7 @@ impl Kit {
                 start: [7; 16],
                 counter: 1,
             }),
-            received_ms: received(Some(device), message, stamp),
+            received_ms: now,
         };
         sync(store, action);
     }

@@ -253,7 +253,6 @@ impl State {
 
     pub(super) fn commit(&mut self, mut plan: TxPlan) -> Result<CommitPlanResult> {
         ensure!(!self.stopped, "writer stopped");
-        plan.clock_ok = self.clock_skew_seconds.is_none();
         if let Some(Action::Trust { staged, .. } | Action::Leave { staged, .. }) = &plan.sync {
             let trust = staged.trust();
             let roster = trust.roster();

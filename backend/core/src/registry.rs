@@ -109,7 +109,10 @@ impl FeatureRegistry {
                 ));
             }
         }
-        let (aim, stamp, rank) = self.extract(label, device, event_id, payload);
+        let (mut aim, stamp, rank) = self.extract(label, device, event_id, payload);
+        if let (AimOutcome::Damaged { signed_time_ms }, Some((hour, _))) = (&mut aim, transfer) {
+            signed_time_ms.get_or_insert(hour.placement());
+        }
         let Some(mut rank) = rank else {
             return Ok((aim, stamp, None));
         };

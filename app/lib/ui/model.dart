@@ -1258,9 +1258,11 @@ class UiState {
 
   bool canCustomizeChannel(String id) => chat(id)?.kind == 'channel';
   bool muted(String id) =>
-      channelPrefs.muted.contains(id) && canCustomizeChannel(id);
+      canCustomizeChannel(id) &&
+      (core.keepsFlags ? chat(id)!.muted : channelPrefs.muted.contains(id));
   bool dimmed(String id) =>
-      channelPrefs.dimmed.contains(id) && canCustomizeChannel(id);
+      canCustomizeChannel(id) &&
+      (core.keepsFlags ? chat(id)!.dimmed : channelPrefs.dimmed.contains(id));
 
   /// The last choice wins even if muted or dimmed. Only use the current
   /// directory: a draft for a missing channel cannot make it a destination.
@@ -2624,6 +2626,15 @@ class ToggleChannelOption extends ChannelInput {
   /// The choice offered when the menu opened, even if the initial load
   /// finishes before the person chooses it.
   final bool? target;
+}
+
+/// Mute or dim a chat in a core that keeps this, see [Snapshot.keepsFlags].
+class SetChatFlag extends UiEvent {
+  const SetChatFlag(this.scope, this.chat, this.option, {required this.on});
+  final ChannelScope scope;
+  final String chat;
+  final ChannelOption option;
+  final bool on;
 }
 
 class SetExternalMedia extends ChannelInput {
@@ -4480,6 +4491,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
                     s.doc(generalChannel.id, chat) != null
               : s.canCustomizeChannel(chat))) {
         s.channelPrefs = s.channelPrefs.toggle(chat, option, target: target);
+      }
+    case SetChatFlag(:final scope, :final chat, :final option, :final on):
+      // No second copy here: the next snapshot shows it, or a refusal.
+      if (scope == s.channelScope && s.canCustomizeChannel(chat)) {
+        final flag = option == ChannelOption.mute ? 'muted' : 'dimmed';
+        _send(s, effects, Command.setFlag(chat, flag, on: on));
       }
     case ChannelPreferencesReceived(:final scope, :final choices, :final error):
       if (!s.baseline || scope != s.channelScope) return;

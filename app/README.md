@@ -117,10 +117,9 @@ whole stack. Cards indicate unsent drafts without showing their text.
 
 Choose **Licenses and source** in Settings or on the pairing
 screen to read Lalia's [AGPL-3.0-or-later license](LICENSE) and the
-package and font notices offline. Look beside each release for its
-matching `<release>-src.tar.gz` source archive. After unpacking, start
-with `materials/notices/THIRD-PARTY.txt`. For Linux build details see
-[release materials](../doc/linux-materials.md).
+package and font notices offline. It links the source of the build. Each
+download also holds `THIRD-PARTY.txt`, see
+[Desktop apps](../doc/desktop-apps.md#licenses-and-source).
 
 The keyboard follows the active item at
 the start of the next frame, before the frame is built, so that in a

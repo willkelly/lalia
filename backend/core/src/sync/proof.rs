@@ -91,13 +91,7 @@ impl Batch<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn credit(
-        &self,
-        a: AudienceId,
-        id: EntryHash,
-        clock_ok: bool,
-        changes: &mut Changes,
-    ) -> Result<()> {
+    pub(super) fn credit(&self, a: AudienceId, id: EntryHash, changes: &mut Changes) -> Result<()> {
         if self.tx.execute(
             "UPDATE sync_records SET delivered=1 WHERE a=? AND id=? AND own=1 AND delivered=0",
             params![a.as_bytes(), id.as_bytes()],
@@ -117,7 +111,7 @@ impl Batch<'_, '_> {
         if !a.is_personal_id() {
             changes.channels_changed();
         }
-        if clock_ok && self.visible(a, id)? {
+        if self.visible(a, id)? {
             changes.capture(self.tx, a)?;
             changes.removed_row(a);
         }

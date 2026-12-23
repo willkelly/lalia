@@ -214,8 +214,8 @@ impl History {
         count
     }
 
-    pub(super) async fn only(&mut self, leaf: usize, t: &mut Trace) {
-        let cut = Some(self.connect_edge(leaf, false, t).await);
+    pub(super) async fn only(&mut self, leaf: usize) {
+        let cut = Some(self.connect_edge(leaf, false).await);
         if leaf == 1 {
             self.connected = cut;
         } else {
@@ -242,7 +242,7 @@ impl History {
 pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mut Totals) {
     eprintln!("peer-limits {plan:?}");
     if h.peers.len() == 2 {
-        h.add_peer(0, plan.now, t).await;
+        h.add_peer(0, plan.now).await;
         h.settle_edges(&[1, 2], &[]).await;
     }
     let w = plan.writer;
@@ -274,7 +274,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
             .collect(),
     });
 
-    h.only(w, t).await;
+    h.only(w).await;
     for &r in &plan.posts {
         h.post(w, r, totals).await;
     }
@@ -286,7 +286,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
     let before = SHARED.map(|r| h.used(h.tight.as_ref().unwrap(), r).unwrap());
 
     // The hub keeps its seals for later. Whatever arrives now is held.
-    h.only(x, t).await;
+    h.only(x).await;
     h.settle_edges(&[x], &[0]).await;
     h.within(&before);
     let refused = h.behind(x);
@@ -300,7 +300,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
             if plan.restarts[0] {
                 h.restart_offline(x).await;
             }
-            h.only(x, t).await;
+            h.only(x).await;
         }
         h.settle_edges(&[x], &[]).await;
         h.within(&before);
@@ -330,7 +330,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
         h.restart_offline(x).await;
     }
     totals.returned += behind;
-    h.connect(t).await;
+    h.connect().await;
     h.settle_edges(&[1, 2], &[]).await;
     assert_eq!(h.waiters(), 0);
     h.tight = None;

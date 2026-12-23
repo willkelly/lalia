@@ -16,7 +16,6 @@ pub type Facts = BTreeMap<ScopedKey, Input>;
 pub struct Input {
     pub feature: FeatureLabel,
     pub author: AuthorId,
-    pub received_ms: i64,
     pub stamp_ms: i64,
     pub payload_cbor: Vec<u8>,
     pub arrival: u64,
@@ -26,8 +25,11 @@ pub struct Input {
 pub struct Message {
     pub author: AuthorId,
     pub stamp: i64,
-    pub max_stamp: i64,
-    pub order: i64,
+    pub shown: i64,
+    // The latest signed time of what only the creator may write, and of the
+    // reactions of each person with each emoji. Ignored writes count.
+    pub chain: i64,
+    pub reacted: BTreeMap<(AuthorId, String), i64>,
     pub arrival: u64,
     pub text: String,
     pub parent: Option<MessageRef>,
@@ -41,7 +43,8 @@ impl From<&Message> for super::sql::Visible {
         Self {
             author: m.author,
             stamp: m.stamp,
-            place: m.order,
+            place: m.stamp,
+            time: m.shown,
             text: m.text.clone(),
             edited: m.edited,
             deleted: m.withdrawn,
@@ -106,7 +109,6 @@ pub fn view(facts: &Facts) -> View {
             nr: i64::try_from(f.arrival).unwrap(),
             mark: 0,
             author: true,
-            received: f.received_ms,
             signed: payload.is_ok().then_some(f.stamp_ms),
             payload: match &payload {
                 Ok(ChatPayload::Unknown(_)) => PayloadKind::Unknown,
@@ -139,13 +141,14 @@ pub fn view(facts: &Facts) -> View {
     }
 
     // A reply link is display data. Even a self-link or cycle leaves
-    // placement entirely determined by the Create's own two timestamps.
+    // placement entirely determined by the Create's own stamp.
     for (chat, key, f, payload) in ordered(inputs) {
         match payload {
             ChatPayload::Post {
                 posted_time_ms: stamp,
                 text,
                 reply_to: parent,
+                sent_ms,
                 ..
             } => {
                 rows.insert(
@@ -153,8 +156,11 @@ pub fn view(facts: &Facts) -> View {
                     Some(Message {
                         author: f.author,
                         stamp,
-                        max_stamp: stamp,
-                        order: stamp.min(f.received_ms),
+                        chain: stamp,
+                        reacted: BTreeMap::new(),
+                        shown: sent_ms
+                            .filter(|&ms| ms <= super::saved::MAX_STAMP)
+                            .unwrap_or(stamp),
                         arrival: f.arrival,
                         text,
                         parent,
@@ -166,7 +172,7 @@ pub fn view(facts: &Facts) -> View {
             }
             ChatPayload::Edit { target, text, .. } => {
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
-                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                m.chain = m.chain.max(f.stamp_ms);
                 if !m.withdrawn {
                     m.text = text;
                     m.edited = true;
@@ -174,7 +180,7 @@ pub fn view(facts: &Facts) -> View {
             }
             ChatPayload::Withdraw { target, .. } => {
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
-                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                m.chain = m.chain.max(f.stamp_ms);
                 m.withdrawn = true;
             }
             ChatPayload::Reaction {
@@ -185,7 +191,8 @@ pub fn view(facts: &Facts) -> View {
             } => {
                 let author = f.author;
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
-                m.max_stamp = m.max_stamp.max(f.stamp_ms);
+                let last = m.reacted.entry((author, emoji.clone())).or_insert(i64::MIN);
+                *last = f.stamp_ms.max(*last);
                 match desired {
                     ReactionState::Present => {
                         m.reactions.insert((author, emoji));

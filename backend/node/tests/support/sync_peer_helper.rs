@@ -248,6 +248,14 @@ impl Run<'_> {
                 self.h.settle_edges(&[leaf], &[]).await;
                 self.check_edge(leaf);
             }
+            Step::Restore(restore::Step::Late(i, changed, pick)) => {
+                self.unlink(t).await;
+                self.h.hold = true;
+                self.link(i, None).await;
+                self.h.late(i, i, changed, pick, self.totals).await;
+                self.h.settle_edges(&[i], &[]).await;
+                self.check_edge(i);
+            }
             Step::Restore(step) => {
                 if matches!(step, restore::Step::Copy(_) | restore::Step::PutBack(_)) {
                     self.unlink(t).await;
@@ -382,7 +390,7 @@ impl Run<'_> {
             (person, hub)
         };
         let release = CancellationToken::new();
-        if self.h.early {
+        if self.h.early && !self.h.hold {
             release.cancel();
         }
         let lost = from
@@ -400,7 +408,7 @@ impl Run<'_> {
         {
             self.totals.introduction_cuts[cut.part as usize] += 1;
         } else if up {
-            release.cancel();
+            self.h.pass(release);
             self.learn(leaf);
             return;
         } else {

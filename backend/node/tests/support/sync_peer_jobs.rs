@@ -347,8 +347,8 @@ async fn settle(h: &History) {
 
 async fn run(h: &mut History, posts: &[(usize, Room)], acts: &[Act], tail: &[Act], t: &mut Trace) {
     let mut totals = Totals::default();
-    h.connect(t).await;
-    h.add_peer(0, 3_600_000, t).await;
+    h.connect().await;
+    h.add_peer(0, 3_600_000).await;
     for &(i, r) in posts {
         h.post(i, r, &mut totals).await;
     }
@@ -376,7 +376,7 @@ async fn run(h: &mut History, posts: &[(usize, Room)], acts: &[Act], tail: &[Act
     if missing != [false; 2] {
         jobs.flip(missing, t).await;
     }
-    jobs.h.connect(t).await;
+    jobs.h.connect().await;
     jobs.check();
     for &act in tail {
         jobs.act(act, t).await;
@@ -493,12 +493,12 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     let r = Group;
     let a = r.a();
     let mut totals = Totals::default();
-    h.connect(t).await;
-    h.add_peer(0, 3_600_000, t).await;
+    h.connect().await;
+    h.add_peer(0, 3_600_000).await;
     h.post(2, r, &mut totals).await;
     h.drain(0).await;
     h.disconnect(t).await;
-    h.secondary = Some(h.connect_edge(2, false, t).await);
+    h.secondary = Some(h.connect_edge(2, false).await);
     let mut offered = Vec::new();
     for _ in 0..plan.posts {
         h.post(2, r, &mut totals).await;
@@ -521,7 +521,7 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     if plan.recounted {
         while h.peers[1].node.step_due(None).await.unwrap() {}
     }
-    h.connected = Some(h.connect_edge(1, false, t).await);
+    h.connected = Some(h.connect_edge(1, false).await);
     let full = h.walked(r).await;
     assert!(full.iter().all(|s| matches!(
         s,
@@ -569,7 +569,7 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
         if restart {
             h.relimit(1, limits).await;
         }
-        h.connected = Some(h.connect_edge(1, false, t).await);
+        h.connected = Some(h.connect_edge(1, false).await);
         let controls = Stage::Push {
             scope: SyncScope::Controls,
             complete: true,

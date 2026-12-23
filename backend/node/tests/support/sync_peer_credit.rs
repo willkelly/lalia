@@ -119,10 +119,7 @@ impl Entry {
             .unwrap()
             .unwrap();
         assert_eq!(winner, row.raw);
-        assert_eq!(
-            tick,
-            Some(delivered && p.node.clock_skew_seconds().is_none())
-        );
+        assert_eq!(tick, Some(delivered));
         tick
     }
 
@@ -272,68 +269,6 @@ impl History {
     }
 }
 
-pub(super) struct Clock {
-    entry: Entry,
-    tick: bool,
-}
-
-impl History {
-    pub(super) fn before_hello(&self, p: &Peer, skew: u64) -> Option<Clock> {
-        let writer = usize::from(p.seed) - 1;
-        for (entry, _) in self
-            .credit
-            .earned
-            .iter()
-            .filter(|(e, _)| e.writer == writer)
-        {
-            let row = if self.unreadable(p.seed, entry.room) {
-                p.node.record(entry.room.a(), entry.hash).unwrap().unwrap()
-            } else {
-                entry.own(p)
-            };
-            assert!(row.delivered);
-        }
-        let good = p.node.clock_skew_seconds().is_none();
-        if good == (skew <= 300_000) {
-            return None;
-        }
-        ROOMS.into_iter().find_map(|room| {
-            if self.unreadable(p.seed, room) {
-                return None;
-            }
-            let (_, _, rows) = p.node.inclusion_page(room.a(), 0, 1000).unwrap();
-            rows.iter().rev().find_map(|row| {
-                let hash = row.key.id();
-                if row.signer != id(p.seed)
-                    || row.set != Set::Entries
-                    || self.restored.contested(room, hash)
-                    || !p.node.record(room.a(), hash).unwrap().unwrap().delivered
-                {
-                    return None;
-                }
-                let entry = Entry { writer, room, hash };
-                Some(Clock {
-                    entry,
-                    tick: self.tick(entry, true)?,
-                })
-            })
-        })
-    }
-}
-
-impl Clock {
-    pub(super) fn after_hello(self, h: &History, t: &mut Trace) {
-        if let Some(tick) = h.tick(self.entry, true) {
-            assert_ne!(tick, self.tick);
-            if tick {
-                t.observed("N", "window", "pending", "clockRecoversAfterCredit", "tick");
-            } else {
-                t.observed("N", "window", "tick", "clockLost", "pending");
-            }
-        }
-    }
-}
-
 pub(super) struct Page {
     generation: i64,
     reader: usize,
@@ -342,7 +277,6 @@ pub(super) struct Page {
     covered: Vec<(Entry, i64, Status)>,
     returned: u64,
     visible: Option<Entry>,
-    clock_ok: bool,
 }
 
 impl History {
@@ -435,7 +369,6 @@ impl History {
                     covered,
                     returned,
                     visible,
-                    clock_ok: p.node.clock_skew_seconds().is_none(),
                 });
             }
         }
@@ -471,12 +404,10 @@ impl Page {
         if let Some(entry) = self.visible
             && let Some(tick) = h.tick(entry, true)
         {
-            assert_eq!(tick, self.clock_ok);
-            h.credit.events.push(if self.clock_ok {
-                ["window", "pending", "currentWinnerClockOK", "tick"]
-            } else {
-                ["window", "pending", "clockBad", "pending"]
-            });
+            assert!(tick);
+            h.credit
+                .events
+                .push(["window", "pending", "currentWinner", "tick"]);
         }
     }
 }

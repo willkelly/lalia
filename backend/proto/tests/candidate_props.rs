@@ -178,7 +178,7 @@ impl World {
     }
 
     fn frame(&mut self, handle: Handle, frame: Network) -> Result<Action, Failure> {
-        self.keeper.candidate_frame(handle, frame, self.now, 77)
+        self.keeper.candidate_frame(handle, frame, self.now)
     }
 
     fn hello(&mut self, d: u8, theirs: Signed, foreign: bool) {
@@ -192,7 +192,6 @@ impl World {
                 network()
             },
             start: [d; 16],
-            clock_ms: 5,
             version: theirs.head.0,
             body_hash: theirs.head.1,
         });
@@ -222,7 +221,6 @@ impl World {
         let expected = Frame::Hello {
             network: network(),
             start: LOCAL,
-            clock_ms: 77,
             version: head.0,
             body_hash: head.1,
         };

@@ -62,22 +62,16 @@ String _bidiWord(TestCase tc) {
   return tc.draw(booleans()) ? '$rtl-$latin' : '$latin-$rtl';
 }
 
-Row _post(
-  String id, {
-  String chat = _chat,
-  bool late = false,
-  String? event,
-  bool skew = false,
-}) => Row(
-  chat: chat,
-  id: '$_author:$id',
-  author: _author,
-  text: 'From the original author: $id',
-  status: 'received',
-  late: late,
-  eventId: event,
-  clockSkew: skew,
-);
+Row _post(String id, {String chat = _chat, bool late = false, String? event}) =>
+    Row(
+      chat: chat,
+      id: '$_author:$id',
+      author: _author,
+      text: 'From the original author: $id',
+      status: 'received',
+      late: late,
+      eventId: event,
+    );
 
 Row _disputed(Row post) => Row.fromJson({...post.toJson(), 'disputed': true});
 
@@ -336,7 +330,6 @@ void main() {
           ..._post('one').toJson(),
           'gap': null,
           'event_id': null,
-          'clock_skew': null,
           'disputed': null,
           'late': null,
         },
@@ -4259,17 +4252,14 @@ void main() {
     });
   }
 
-  testWidgets('clock skew is advisory; covered or unfocused logs wait', (
-    tester,
-  ) async {
+  testWidgets('covered or unfocused logs wait', (tester) async {
     final driver = _Driver()
       ..chats = const [_private, safeChannel]
-      ..history = [_post('future', event: _author, skew: true)];
+      ..history = [_post('future', event: _author)];
     final store = await pumpApp(tester, core: driver);
     store.dispatch(const WindowFocusChanged(false));
     store.dispatch(const SelectChat(_chat));
     await tester.pumpAndSettle();
-    expect(find.text('Check the clock'), findsOneWidget);
     expect(driver.ops('displayed'), isEmpty);
     store.dispatch(const OpenPicker());
     store.dispatch(const WindowFocusChanged(true));
@@ -4290,7 +4280,6 @@ void main() {
     await chord(tester, LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(driver.ops('submit').single['text'], 'hello');
-    expect(store.state.core.rows.first.toJson()['clock_skew'], isTrue);
     expect(driver.ops('displayed'), hasLength(1));
   });
 
@@ -4395,7 +4384,7 @@ void main() {
   ) async {
     final driver = _Driver()
       ..network = null
-      ..history = [_disputed(_post('paired', event: _author, skew: true))];
+      ..history = [_disputed(_post('paired', event: _author))];
     final store = await pumpApp(tester, core: driver);
     store.dispatch(const SelectChat(_chat));
     await tester.pumpAndSettle();

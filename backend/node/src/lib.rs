@@ -6,6 +6,7 @@ pub mod fido2;
 
 mod api_support;
 mod device_links;
+mod fault;
 pub mod link_io;
 mod link_timer;
 pub use link_timer::LinkClock;
@@ -22,9 +23,9 @@ pub use api_support::{blake3_hash, decode_cbor, encode_cbor};
 pub use ed25519_dalek::SigningKey;
 pub use lalia_contract::{
     AcceptedInput, AimOutcome, ChatStatus, CommandActor, CommandContext, CommandOutcome,
-    CommandRefusal, CommandRequest, CommandTarget, DraftRecord, FeatureDef, FeatureOps, ItemAim,
-    ItemRowView, ItemStatus, StageError, StoreDamageRow, UnreadCount, WindowCursor, WindowPage,
-    WindowReadError, WindowRow, derive_command_event_id,
+    CommandRefusal, CommandRequest, CommandTarget, DraftRecord, EventKey, FeatureDef, FeatureOps,
+    ItemAim, ItemRowView, ItemStatus, StageError, StoreDamageRow, UnreadCount, WindowCursor,
+    WindowPage, WindowReadError, WindowRow, command_identity,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use lalia_core::fault::StoreFault;
@@ -69,8 +70,6 @@ pub use lalia_proto::trust::{Change, DmBody, TrustError};
 pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::Arc;
-
-pub(crate) const CLOCK_SKEW_WARN_US: u64 = 5 * 60 * 1_000_000;
 
 pub fn os_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];

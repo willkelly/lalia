@@ -1024,9 +1024,7 @@ Neither arrival order nor `ts` orders the log.
   `disputed:true` flags a signed General or Safe mode text where the device
   signed different posts at one position. Show both texts and warn on each, without
   marking unrelated later messages.
-  `clock_skew:true` separately flags a signed time more than five minutes
-  ahead of first local receipt. This is advisory only. These flags
-  default to false.
+  This flag defaults to false.
 
 ## Paired profiles
 

@@ -160,6 +160,9 @@ struct PostWire {
     /// Reserved additive field for Doc 11 Discord bridge origin author display name (#86 / K8).
     #[n(6)]
     bridge_author: Option<String>,
+    /// The sender's own clock, only shown. The stamp above orders.
+    #[n(7)]
+    sent_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -215,6 +218,8 @@ pub enum ChatPayload {
         mentioned_member_ids: Option<Vec<MemberId>>,
         /// Reserved additive field for Doc 11 Discord bridge origin author display name (#86 / K8).
         bridge_author: Option<String>,
+        /// The sender's own clock, only shown. Absent means the stamp.
+        sent_ms: Option<i64>,
     },
     Edit {
         posted_time_ms: i64,
@@ -252,6 +257,7 @@ impl<C> Encode<C> for ChatPayload {
                 link_preview,
                 mentioned_member_ids,
                 bridge_author,
+                sent_ms,
             } => {
                 e.array(2)?.u32(0)?;
                 PostWire {
@@ -262,6 +268,7 @@ impl<C> Encode<C> for ChatPayload {
                     link_preview: link_preview.clone(),
                     mentioned_member_ids: mentioned_member_ids.clone(),
                     bridge_author: bridge_author.clone(),
+                    sent_ms: *sent_ms,
                 }
                 .encode(e, ctx)
             }
@@ -341,6 +348,7 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     link_preview: w.link_preview,
                     mentioned_member_ids: w.mentioned_member_ids,
                     bridge_author: w.bridge_author,
+                    sent_ms: w.sent_ms,
                 })
             }
             1 => {

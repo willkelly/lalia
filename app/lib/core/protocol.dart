@@ -79,10 +79,17 @@ class Chat {
     this.encrypted,
     this.searchKey,
     this.creationKey,
+    this.muted = false,
+    this.dimmed = false,
   });
 
   final String id;
   final String name;
+
+  /// The person's own settings, the same on all their devices. See
+  /// [Snapshot.keepsFlags].
+  final bool muted;
+  final bool dimmed;
 
   /// `channel` or `dm`; other values are kept so they survive display.
   final String kind;
@@ -114,12 +121,16 @@ class Chat {
       final bool value => value,
       _ => null,
     },
+    muted: j['muted'] == true,
+    dimmed: j['dimmed'] == true,
   );
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
     'kind': kind,
+    if (muted) 'muted': true,
+    if (dimmed) 'dimmed': true,
     'encrypted': ?encrypted,
     'search_key': ?searchKey,
     'creation_key': ?creationKey,
@@ -248,7 +259,6 @@ class Row {
     this.late = false,
     this.alreadyDisplayed = false,
     this.eventId,
-    this.clockSkew = false,
     this.disputed = false,
     this.discord,
   }) : _directGap = directGap;
@@ -271,7 +281,6 @@ class Row {
   /// Signed network event, distinct from the author's client ID. The
   /// core judges the timestamp once, when it first receives the event.
   final String? eventId;
-  final bool clockSkew;
 
   /// A native signing device forked at this sequence, or bridge claims
   /// disagree about the imported message.
@@ -360,7 +369,6 @@ class Row {
       final id? => _networkKey(id),
       null => null,
     },
-    clockSkew: _opt<bool>(j, 'clock_skew') ?? false,
     disputed: j['origin'] == null
         ? _opt<bool>(j, 'disputed') ?? false
         : _need<bool>(j, 'disputed'),
@@ -415,7 +423,6 @@ class Row {
     if (late) 'late': true,
     if (alreadyDisplayed) 'already_displayed': true,
     'event_id': ?eventId,
-    if (clockSkew) 'clock_skew': true,
     if (disputed || discord != null) 'disputed': disputed,
     ...?discord?.toJson(),
     'reply': reply,
@@ -1670,6 +1677,10 @@ class Snapshot {
   bool get nativeChannels =>
       networkId != null && _extensions['native_channels'] == true;
 
+  /// Whether the core keeps [Chat.muted] and [Chat.dimmed]. Else the app has
+  /// them in a file of its own.
+  bool get keepsFlags => _extensions['chat_flags'] == true;
+
   /// Whether the core reads only the messages of the chats it was asked for,
   /// each once with [Command.openWindow]. Others send the rows of every chat.
   bool get opensWindows => _extensions['chat_windows'] == true;
@@ -2922,6 +2933,10 @@ class Command {
 
   Command.displayed(String chat, String eventId)
     : this('displayed', {'chat': chat, 'event_id': eventId});
+
+  /// See [Chat.muted]. [flag] is `muted` or `dimmed`.
+  Command.setFlag(String chat, String flag, {required bool on})
+    : this('set_flag', {'chat': chat, 'flag': flag, 'on': on});
 
   /// [id] identifies this request; [name] is the bare label without `#`.
   factory Command.createChannel(String id, String name) =>

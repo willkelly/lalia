@@ -497,7 +497,7 @@ impl Batch<'_, '_> {
                     .query_map(params![a.as_bytes(),after,cut],|r|Ok((r.get::<_,i64>(0)?,EntryHash::from_bytes(r.get(1)?))))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 for &(_, id) in &rows {
-                    self.credit(a, id, plan.clock_ok, changes)?;
+                    self.credit(a, id, changes)?;
                 }
                 rows.get(K - 1).map(|(seq, _)| seq.to_be_bytes().to_vec())
             }

@@ -1,4 +1,0 @@
-libtiff: retain both LZW notices and the Berkeley acknowledgment
-checkout  a416z3y7ssvhb7bgvrqy0fn79zzj0006-libtiff-4.7.2-checkout
-0e27c2382d7b8147972bbb746e04059a1152c8d0fda9d03ef1399d1a433c4ade  LICENSE.md
-0ac039f61abea74743cd0b072ac925418a85f01c1194ede22c6259c7b0c31968  libtiff/tif_lzw.c  1241,46845:47829  d313ba3ff2e358e9a516f7c5e7ce9b2f86ef12f505e667b2c6526da1a5085099

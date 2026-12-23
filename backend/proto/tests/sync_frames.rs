@@ -216,7 +216,6 @@ fn networks(tc: &TestCase) -> [Network; 8] {
         Network::Link(Frame::Hello {
             network: NetworkId::from_bytes(bytes32(tc)),
             start: start(tc),
-            clock_ms: number(tc, 0).cast_signed(),
             version: number(tc, 0),
             body_hash: bytes32(tc),
         }),

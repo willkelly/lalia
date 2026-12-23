@@ -251,7 +251,6 @@ impl SessionRuntime {
             .collect();
         ChannelsViewDto {
             online,
-            clock_skew_seconds: snapshot.clock_skew_seconds,
             local_endpoint: self.node.endpoint().id().to_string(),
             network_id_hex: hex::encode(self.network_id.as_bytes()),
             default_chat_id_hex: self.default_chat_id_hex(directory),
@@ -399,7 +398,7 @@ pub struct ItemRowDto {
     pub author: String,
     pub author_device_hex: String,
     pub mine: bool,
-    /// Absent for other members and while the authenticated clock disagrees.
+    /// Absent for other members.
     pub delivered: Option<bool>,
     pub client_id: Option<String>,
     /// Why the row is damaged.
@@ -410,6 +409,7 @@ pub struct ItemRowDto {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatBodyDto {
     pub text: String,
+    /// The clock of the sender. Only shown, never sorted by.
     pub posted_ms: i64,
     pub edited: bool,
     pub reply_to: Option<String>,
@@ -622,7 +622,6 @@ pub struct PeerRouteDto {
 #[derive(Debug, Clone)]
 pub struct ChannelsViewDto {
     pub online: bool,
-    pub clock_skew_seconds: Option<u64>,
     pub local_endpoint: String,
     pub network_id_hex: String,
     pub default_chat_id_hex: String,
@@ -1008,7 +1007,8 @@ pub fn do_send_post(
     client_msg_id: String,
     text: String,
     reply_to_ui_id_hex: Option<String>,
-    posted_ms: i64,
+    // Kept for the generated bridge. The node supplies the signed clock.
+    _posted_ms: i64,
 ) -> Result<AnswerDto, ApiError> {
     let reply_to = reply_to_ui_id_hex
         .as_deref()
@@ -1018,15 +1018,15 @@ pub fn do_send_post(
         session_id,
         &chat_id_hex,
         client_msg_id,
-        post_command(text, reply_to, posted_ms),
+        post_command(text, reply_to),
     )
 }
 
-fn post_command(text: String, reply_to: Option<MessageRef>, posted_time_ms: i64) -> ChatCommand {
+fn post_command(text: String, reply_to: Option<MessageRef>) -> ChatCommand {
     ChatCommand::Post {
         text,
         reply_to,
-        posted_time_ms,
+        requested_ms: None,
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
@@ -1152,7 +1152,7 @@ pub fn do_save_drafts(
             let base_fp = hex::decode(&d.base_fp_hex).map_err(|e| format!("base_fp_hex: {e}"))?;
             let command = match item {
                 Some(target) if !base_fp.is_empty() => edit_command(target, d.text.clone()),
-                reply_to => post_command(d.text.clone(), reply_to, 0),
+                reply_to => post_command(d.text.clone(), reply_to),
             };
             let draft = DraftRecord {
                 feature: FeatureLabel::Chat,

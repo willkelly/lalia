@@ -16,7 +16,15 @@ const epoch = 1700000000000;
 // fresh query after the run contains every earlier prefix in order. A frame
 // may include commits newer than its announced floor, but must include ALL
 // commits up to that floor. No read of the node can race this comparison.
-typedef Commit = ({BigInt rev, String id, String client});
+typedef Commit = ({
+  BigInt rev,
+  String id,
+  String client,
+  int before,
+  int after,
+});
+
+int clockNow() => DateTime.now().millisecondsSinceEpoch;
 
 /// The app's reading loop: it keeps the rows that it is not sent again.
 class Reader {
@@ -103,6 +111,7 @@ Future<void> exercise(
     final chat = chats[i];
     final index = commits[chat]!.length;
     final client = 'chat-$i-post-$index';
+    final before = clockNow();
     final answer = await doSendPost(
       sessionId: sid,
       chatIdHex: chat,
@@ -114,6 +123,8 @@ Future<void> exercise(
       rev: answer.stateRev,
       id: answer.item!,
       client: client,
+      before: before,
+      after: clockNow(),
     ));
     if (answer.stateRev > saved) saved = answer.stateRev;
     count('post $i');
@@ -190,14 +201,14 @@ Future<void> exercise(
       expect(actual, greaterThanOrEqualTo(alreadySeen));
       alreadySeen = actual;
       expect(
-        now.map(
-          (r) => (r.clientId, r.id, r.body.chat!.text, r.body.chat!.postedMs),
-        ),
-        [
-          for (final (n, c) in saved.take(actual).indexed)
-            (c.client, c.id, c.client, epoch + n),
-        ],
+        now.map((r) => (r.clientId, r.id, r.body.chat!.text)),
+        [for (final c in saved.take(actual)) (c.client, c.id, c.client)],
       );
+      // The node signs its own clock, not the time that the app gives.
+      for (final (n, r) in now.indexed) {
+        final c = saved[n];
+        expect(r.body.chat!.postedMs, inInclusiveRange(c.before, c.after));
+      }
     }
     expect(lastRev >= saved.last.rev, isTrue);
     expect(alreadySeen, saved.length);

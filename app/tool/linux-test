@@ -2,10 +2,7 @@
 # Run frontend properties or paired stores headlessly, or build and exercise
 # the desktop app on a display. See the repository README.
 set -eu
-# A checked linux-build already holds this lock on the same open file.
-if ! [ "$(dirname "$0")/.." -ef /proc/self/fd/9 ]; then
-    exec 9<"$(dirname "$0")/.."
-fi
+exec 9<"$(dirname "$0")/.."
 flock 9
 # Only the bundled core, and no state from outside the test.
 unset LALIA_CORE LALIA_STATE LALIA_PEER LALIA_NEXT_PEER LALIA_PROFILE LALIA_SIMULATE_SETUP

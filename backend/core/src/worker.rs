@@ -75,8 +75,6 @@ pub struct RebuildWorker {
 impl RebuildWorker {
     /// Initialize from persisted pending rebuilds on store open (`T1` open-app row).
     pub fn from_store(store: &CoreStore) -> Result<Self> {
-        #[cfg(feature = "test-support")]
-        std::hint::black_box(crate::TEST_SUPPORT);
         let mut w = Self::default();
         w.on_access_change(store, store.pending_rebuild_chats()?)?;
         Ok(w)

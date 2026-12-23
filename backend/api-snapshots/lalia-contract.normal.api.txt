@@ -27,8 +27,10 @@
   pub field lalia_contract::CommandActor.action_id: String
   pub field lalia_contract::CommandActor.author: lalia_proto::chat::AuthorId
   pub field lalia_contract::CommandActor.device: lalia_proto::ids::DeviceId
+  pub field lalia_contract::CommandActor.event_key: EventKey
   pub field lalia_contract::CommandContext.actor: &'a CommandActor
   pub field lalia_contract::CommandContext.read: Option<ReadContext>
+  pub field lalia_contract::CommandContext.sent_ms: i64
   pub field lalia_contract::CommandContext.stamp_ms: i64
   pub field lalia_contract::CommandRequest.action_id: String
   pub field lalia_contract::CommandRequest.base_fingerprint: Option<[u8; 32]>
@@ -64,12 +66,10 @@
   pub field lalia_contract::ItemEntry.event_id: lalia_proto::ids::EventId
   pub field lalia_contract::ItemEntry.nr: i64
   pub field lalia_contract::ItemEntry.payload: &'a [u8]
-  pub field lalia_contract::ItemEntry.received_ms: i64
   pub field lalia_contract::ItemEntry.stamp_ms: i64
   pub field lalia_contract::ItemRowView.after: Option<Vec<u8>>
   pub field lalia_contract::ItemRowView.changed: i64
   pub field lalia_contract::ItemRowView.data: Vec<u8>
-  pub field lalia_contract::ItemRowView.own: i64
   pub field lalia_contract::ItemRowView.stamp: i64
   pub field lalia_contract::ItemRowView.status: ItemStatus
   pub field lalia_contract::ItemRowView.text: Option<String>
@@ -89,7 +89,6 @@
   pub field lalia_contract::RawEntryRow.mark: bool
   pub field lalia_contract::RawEntryRow.nr: i64
   pub field lalia_contract::RawEntryRow.payload: &'a [u8]
-  pub field lalia_contract::RawEntryRow.received_ms: i64
   pub field lalia_contract::RawEntryRow.stamp_ms: i64
   pub field lalia_contract::ReadContext.prior: Option<(lalia_proto::personal::ItemRef, i64)>
   pub field lalia_contract::ReadContext.requested_nr: i64
@@ -155,6 +154,9 @@
   variant lalia_contract::StageError::Crypto(lalia_proto::sender_keys::CryptoError)
   variant lalia_contract::StageError::EntropyUnavailable
   variant lalia_contract::StageError::Wire(lalia_proto::wire::WireError)
+  variant lalia_contract::StampRule::Beat(Option<i64>)
+  variant lalia_contract::StampRule::Follow(Option<i64>)
+  variant lalia_contract::StampRule::Import(i64)
   variant lalia_contract::SummaryEffect::Flag(lalia_proto::ids::AudienceId, SummaryFlag, bool)
   variant lalia_contract::SummaryEffect::ReadThrough(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
   variant lalia_contract::SummaryFlag::Dimmed
@@ -180,6 +182,7 @@ impl Clone for lalia_contract::CommandTarget
 impl Clone for lalia_contract::DamageItemData
 impl Clone for lalia_contract::DecideResult
 impl Clone for lalia_contract::DraftRecord
+impl Clone for lalia_contract::EventKey
 impl Clone for lalia_contract::FeatureOps
 impl Clone for lalia_contract::ItemAim
 impl Clone for lalia_contract::ItemEntry
@@ -190,6 +193,7 @@ impl Clone for lalia_contract::RawEntryRow
 impl Clone for lalia_contract::ReadContext
 impl Clone for lalia_contract::Reduction
 impl Clone for lalia_contract::StageError
+impl Clone for lalia_contract::StampRule
 impl Clone for lalia_contract::StoreDamageRow
 impl Clone for lalia_contract::SummaryEffect
 impl Clone for lalia_contract::SummaryFlag
@@ -205,6 +209,7 @@ impl Copy for lalia_contract::ItemStatus
 impl Copy for lalia_contract::Primary
 impl Copy for lalia_contract::RawEntryRow
 impl Copy for lalia_contract::Reduction
+impl Copy for lalia_contract::StampRule
 impl Copy for lalia_contract::SummaryFlag
 impl Copy for lalia_contract::UnreadCount
 impl Copy for lalia_contract::WriteWho
@@ -220,6 +225,7 @@ impl Debug for lalia_contract::CommandTarget
 impl Debug for lalia_contract::DamageItemData
 impl Debug for lalia_contract::DecideResult
 impl Debug for lalia_contract::DraftRecord
+impl Debug for lalia_contract::EventKey
 impl Debug for lalia_contract::ItemAim
 impl Debug for lalia_contract::ItemEntry
 impl Debug for lalia_contract::ItemRowView
@@ -229,6 +235,7 @@ impl Debug for lalia_contract::RawEntryRow
 impl Debug for lalia_contract::ReadContext
 impl Debug for lalia_contract::Reduction
 impl Debug for lalia_contract::StageError
+impl Debug for lalia_contract::StampRule
 impl Debug for lalia_contract::StoreDamageRow
 impl Debug for lalia_contract::SummaryEffect
 impl Debug for lalia_contract::SummaryFlag
@@ -258,6 +265,7 @@ impl Eq for lalia_contract::CommandTarget
 impl Eq for lalia_contract::DamageItemData
 impl Eq for lalia_contract::DecideResult
 impl Eq for lalia_contract::DraftRecord
+impl Eq for lalia_contract::EventKey
 impl Eq for lalia_contract::ItemAim
 impl Eq for lalia_contract::ItemRowView
 impl Eq for lalia_contract::ItemStatus
@@ -265,6 +273,7 @@ impl Eq for lalia_contract::Primary
 impl Eq for lalia_contract::ReadContext
 impl Eq for lalia_contract::Reduction
 impl Eq for lalia_contract::StageError
+impl Eq for lalia_contract::StampRule
 impl Eq for lalia_contract::StoreDamageRow
 impl Eq for lalia_contract::SummaryEffect
 impl Eq for lalia_contract::SummaryFlag
@@ -290,6 +299,7 @@ impl PartialEq for lalia_contract::CommandTarget
 impl PartialEq for lalia_contract::DamageItemData
 impl PartialEq for lalia_contract::DecideResult
 impl PartialEq for lalia_contract::DraftRecord
+impl PartialEq for lalia_contract::EventKey
 impl PartialEq for lalia_contract::ItemAim
 impl PartialEq for lalia_contract::ItemRowView
 impl PartialEq for lalia_contract::ItemStatus
@@ -297,6 +307,7 @@ impl PartialEq for lalia_contract::Primary
 impl PartialEq for lalia_contract::ReadContext
 impl PartialEq for lalia_contract::Reduction
 impl PartialEq for lalia_contract::StageError
+impl PartialEq for lalia_contract::StampRule
 impl PartialEq for lalia_contract::StoreDamageRow
 impl PartialEq for lalia_contract::SummaryEffect
 impl PartialEq for lalia_contract::SummaryFlag
@@ -317,6 +328,7 @@ impl StructuralPartialEq for lalia_contract::CommandTarget
 impl StructuralPartialEq for lalia_contract::DamageItemData
 impl StructuralPartialEq for lalia_contract::DecideResult
 impl StructuralPartialEq for lalia_contract::DraftRecord
+impl StructuralPartialEq for lalia_contract::EventKey
 impl StructuralPartialEq for lalia_contract::ItemAim
 impl StructuralPartialEq for lalia_contract::ItemRowView
 impl StructuralPartialEq for lalia_contract::ItemStatus
@@ -324,6 +336,7 @@ impl StructuralPartialEq for lalia_contract::Primary
 impl StructuralPartialEq for lalia_contract::ReadContext
 impl StructuralPartialEq for lalia_contract::Reduction
 impl StructuralPartialEq for lalia_contract::StageError
+impl StructuralPartialEq for lalia_contract::StampRule
 impl StructuralPartialEq for lalia_contract::StoreDamageRow
 impl StructuralPartialEq for lalia_contract::SummaryEffect
 impl StructuralPartialEq for lalia_contract::SummaryFlag
@@ -333,6 +346,8 @@ impl StructuralPartialEq for lalia_contract::WindowPage
 impl StructuralPartialEq for lalia_contract::WindowReadError
 impl StructuralPartialEq for lalia_contract::WindowRow
 impl StructuralPartialEq for lalia_contract::WriteWho
+pub const lalia_contract::CLOCK_CEILING_MS: i64
+pub const lalia_contract::FOLLOW_LIMIT_MS: i64
 pub enum lalia_contract::AimOutcome
 pub enum lalia_contract::ChatStatus
 pub enum lalia_contract::CommandOutcome<R>
@@ -343,6 +358,7 @@ pub enum lalia_contract::ItemAim
 pub enum lalia_contract::ItemStatus
 pub enum lalia_contract::Reduction
 pub enum lalia_contract::StageError
+pub enum lalia_contract::StampRule
 pub enum lalia_contract::SummaryEffect
 pub enum lalia_contract::SummaryFlag
 pub enum lalia_contract::UnreadCount
@@ -350,18 +366,23 @@ pub enum lalia_contract::WindowReadError
 pub enum lalia_contract::WindowRow
 pub enum lalia_contract::WriteWho
 pub fn lalia_contract::checked_stamp(stamp: i64) -> Option<i64>
-pub fn lalia_contract::command_item<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> Option<(<F>::State, i64)>
-pub fn lalia_contract::command_stamp(now: i64, previous: Option<i64>) -> Option<i64>
+pub fn lalia_contract::clock_reading(now: i64) -> i64
+pub fn lalia_contract::command_identity<F: FeatureDef>(key: &EventKey, req: &CommandRequest<<F>::Command>) -> Result<(lalia_proto::ids::EventId, [u8; 32]), <F>::Refuse>
+pub fn lalia_contract::command_stamp(now: i64, rule: StampRule) -> Option<i64>
 pub fn lalia_contract::decode_default_item_key(bytes: &[u8]) -> Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>
 pub fn lalia_contract::default_item_key(device: lalia_proto::ids::DeviceId, event_id: lalia_proto::ids::EventId) -> Vec<u8>
 pub fn lalia_contract::default_view_fingerprint(view: &ItemRowView) -> [u8; 32]
-pub fn lalia_contract::derive_command_event_id(chat: lalia_proto::ids::AudienceId, operation: &str, action_id: &str) -> lalia_proto::ids::EventId
+pub fn lalia_contract::derive_command_event_id(key: &EventKey, chat: lalia_proto::ids::AudienceId, operation: &str, action_id: &str, fingerprint: &[u8; 32]) -> lalia_proto::ids::EventId
 pub fn lalia_contract::derive_request_fingerprint(chat: lalia_proto::ids::AudienceId, operation: &str, target: &CommandTarget, base_nr: Option<i64>, base_fingerprint: Option<&[u8; 32]>, content: &[u8]) -> [u8; 32]
 pub fn lalia_contract::fold_feature_row<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<lalia_proto::chat::AuthorId>) -> Option<ItemRowView>
-pub fn lalia_contract::fold_feature_state<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> (Option<<F>::State>, i64, bool, i64)
+pub fn lalia_contract::fold_feature_state<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> (Option<<F>::State>, i64, bool)
+pub fn lalia_contract::follow_limit(now: i64) -> i64
+pub fn lalia_contract::request_fingerprint<F: FeatureDef>(req: &CommandRequest<<F>::Command>) -> Result<[u8; 32], <F>::Refuse>
+pub fn lalia_contract::stamp_to_beat<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>], chain: Option<i64>, author: lalia_proto::chat::AuthorId, payload: &[u8]) -> Option<i64>
 pub lalia_contract::CommandTarget::fn item_bytes(self: &Self) -> &[u8]
 pub lalia_contract::CommandTarget::fn needs_existing_item(self: &Self) -> bool
 pub lalia_contract::CommandTarget::fn saved_item(self: Self, device: DeviceId, event: EventId) -> Vec<u8>
+pub lalia_contract::EventKey::fn of(signing_key: &[u8; 32]) -> Self
 pub lalia_contract::FeatureOps::const fn of<F: FeatureDef>() -> Self
 pub lalia_contract::FeatureOps::const fn roles(self: &Self) -> &'static [Reduction]
 pub lalia_contract::ItemStatus::fn from_i64(v: i64) -> Option<Self>
@@ -374,6 +395,7 @@ pub struct lalia_contract::CommandContext<'a>
 pub struct lalia_contract::CommandRequest<C>
 pub struct lalia_contract::DamageItemData
 pub struct lalia_contract::DraftRecord
+pub struct lalia_contract::EventKey
 pub struct lalia_contract::FeatureOps
 pub struct lalia_contract::FoldPage<'a>
 pub struct lalia_contract::ItemEntry<'a, T>

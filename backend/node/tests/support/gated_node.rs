@@ -293,7 +293,7 @@ impl Device {
             command: ChatCommand::Post {
                 text: text.to_owned(),
                 reply_to: None,
-                posted_time_ms: NOW,
+                requested_ms: None,
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,

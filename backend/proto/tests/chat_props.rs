@@ -160,7 +160,6 @@ struct TestEvent {
     author_device: DeviceId,
     event_id: EventId,
     author: AuthorId,
-    received_ms: i64,
     arrival: u64,
     payload: ChatPayload,
     payload_cbor: Vec<u8>,
@@ -202,17 +201,16 @@ fn fold_via_chat_feature(target: MessageRef, events: &[TestEvent]) -> FoldedMsg 
             event_id: e.event_id,
             author: Some(e.author),
             stamp_ms: payload_posted_ms(&e.payload),
-            received_ms: e.received_ms,
             nr: e.arrival as i64,
             mark: false,
             payload: &e.payload_cbor,
         })
         .collect();
     let item_k = chat_item_key(target);
-    let (st_opt, _, _, _) = fold_feature_state::<ChatFeature>(&item_k, &raw);
+    let (st_opt, _, _) = fold_feature_state::<ChatFeature>(&item_k, &raw);
     match st_opt {
         Some(state) => {
-            let clamped = ChatFeature::show(&state, None).own;
+            let clamped = ChatFeature::show(&state, None).stamp;
             FoldedMsg::Shown {
                 state,
                 timeline_order: TimelineOrderKey {
@@ -272,8 +270,7 @@ impl FoldChat {
         audience_id: AudienceId,
         author_device: DeviceId,
         event_id: EventId,
-        arrival_time_ms: i64,
-        persisted: Option<(i64, u64)>,
+        persisted: Option<u64>,
         payload: ChatPayload,
     ) -> Vec<ChatEffect> {
         if persisted.is_none() && !roster.can_author(author_device, audience_id) {
@@ -285,17 +282,17 @@ impl FoldChat {
         if !self.seen.insert((audience_id, author_device, event_id)) {
             return vec![ChatEffect::Ignored(ChatIgnoreReason::DuplicateEvent)];
         }
-        let (clamped_ms, arrival) = match (&payload, persisted) {
-            (ChatPayload::Post { .. }, Some((cm, arr))) => {
+        let arrival = match (&payload, persisted) {
+            (ChatPayload::Post { .. }, Some(arr)) => {
                 self.next_arrival = self.next_arrival.max(arr + 1);
-                (cm, arr)
+                arr
             }
             (ChatPayload::Post { .. }, None) => {
                 let arr = self.next_arrival;
                 self.next_arrival += 1;
-                (arrival_time_ms, arr)
+                arr
             }
-            _ => (arrival_time_ms, 0),
+            _ => 0,
         };
         let prev = self
             .folded
@@ -308,7 +305,6 @@ impl FoldChat {
             author_device,
             event_id,
             author: lalia_proto::chat::author_of(roster, author_device),
-            received_ms: clamped_ms,
             arrival,
             payload,
             payload_cbor,
@@ -418,6 +414,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             }),
             mentioned_member_ids: Some(vec![mem_id(2)]),
             bridge_author: Some("discord-alice".to_owned()),
+            sent_ms: Some(-ts),
         },
         ChatPayload::Edit {
             posted_time_ms: ts,
@@ -520,7 +517,6 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         aud_id(1),
         dev_id(2),
         ev_id(99),
-        1000,
         None,
         decoded_future,
     );
@@ -530,27 +526,28 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     );
 }
 
+/// Whether it is deleted, its text and its reactions.
+type VisibleMessage = (bool, Option<String>, BTreeMap<String, BTreeSet<AuthorId>>);
+
 #[derive(Debug, PartialEq, Eq)]
 struct VisibleSnapshot {
-    messages: BTreeMap<
-        (AudienceId, MessageRef),
-        (bool, Option<String>, BTreeMap<String, BTreeSet<AuthorId>>),
-    >,
+    /// In the order of the timeline, which is the same on every replica.
+    messages: Vec<((AudienceId, MessageRef), VisibleMessage)>,
 }
 
 fn snapshot_visible(state: &FoldChat) -> VisibleSnapshot {
-    let mut messages = BTreeMap::new();
+    let mut messages = Vec::new();
     for aud in [aud_id(1), aud_id(2)] {
         for m in state.timeline(aud) {
             match m {
                 FoldedMsg::Shown { state, .. } if !state.deleted => {
-                    messages.insert(
+                    messages.push((
                         (aud, state.target),
                         (false, Some(state.text.clone()), state.visible_reactions()),
-                    );
+                    ));
                 }
                 FoldedMsg::Shown { state, .. } => {
-                    messages.insert((aud, state.target), (true, None, BTreeMap::new()));
+                    messages.push(((aud, state.target), (true, None, BTreeMap::new())));
                 }
                 FoldedMsg::Absent | FoldedMsg::Held => unreachable!(),
             }
@@ -562,7 +559,8 @@ fn snapshot_visible(state: &FoldChat) -> VisibleSnapshot {
 /// Central convergence property:
 /// Feed two replicas ANY two permutations of the same event set — with randomly placed duplicates,
 /// skewed clocks, out-of-order edits/withdrawals/reactions, multiple audiences, mid-stream roster
-/// changes and Discord bridge authors. Both replicas converge to the same messages.
+/// changes and Discord bridge authors. Both replicas converge to the same messages
+/// in the same order.
 #[hegel::test]
 fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_changes(tc: TestCase) {
     let roster_v1 = make_roster_ex(1, true, true, false, true, true);
@@ -619,6 +617,7 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                         link_preview: None,
                         mentioned_member_ids: None,
                         bridge_author: None,
+                        sent_ms: None,
                     },
                 });
             }
@@ -715,43 +714,30 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
 
     let mut replica_a = FoldChat::new();
     let mut replica_b = FoldChat::new();
-    let mut clock_a = if test_skew {
-        tc.draw(gs::integers::<i64>().min_value(100).max_value(500))
-    } else {
-        5_000
-    };
-    let mut clock_b = if test_skew {
-        tc.draw(gs::integers::<i64>().min_value(5_000).max_value(9_000))
-    } else {
-        6_000
-    };
-
-    let deliver = |st: &mut FoldChat, r: &RosterState, clock: i64, e: &SpecEvent| {
-        st.ingest(r, e.aud, e.dev, e.ev, clock, None, e.payload.clone());
+    let deliver = |st: &mut FoldChat, r: &RosterState, e: &SpecEvent| {
+        st.ingest(r, e.aud, e.dev, e.ev, None, e.payload.clone());
     };
 
     for (pos, &idx) in order_a.iter().enumerate() {
-        clock_a += tc.draw(gs::integers::<i64>().min_value(0).max_value(20));
         let r = if pos < split_a {
             &roster_v1
         } else {
             &roster_v2
         };
-        deliver(&mut replica_a, r, clock_a, &batch[idx]);
+        deliver(&mut replica_a, r, &batch[idx]);
     }
     for (pos, &idx) in order_b.iter().enumerate() {
-        clock_b += tc.draw(gs::integers::<i64>().min_value(0).max_value(20));
         let r = if pos < split_b {
             &roster_v1
         } else {
             &roster_v2
         };
-        deliver(&mut replica_b, r, clock_b, &batch[idx]);
+        deliver(&mut replica_b, r, &batch[idx]);
     }
     // Reconcile under final roster v2 (any event rejected pre-promotion is retried cleanly).
     for item in &batch {
-        deliver(&mut replica_a, &roster_v2, clock_a + 100, item);
-        deliver(&mut replica_b, &roster_v2, clock_b + 100, item);
+        deliver(&mut replica_a, &roster_v2, item);
+        deliver(&mut replica_b, &roster_v2, item);
     }
 
     assert_eq!(snapshot_visible(&replica_a), snapshot_visible(&replica_b));
@@ -817,7 +803,6 @@ impl ChatMachine {
             aud,
             dev,
             ev,
-            self.now_ms,
             None,
             ChatPayload::Post {
                 posted_time_ms: posted,
@@ -827,6 +812,7 @@ impl ChatMachine {
                 link_preview: None,
                 mentioned_member_ids: None,
                 bridge_author: None,
+                sent_ms: None,
             },
         );
         if !allowed {
@@ -864,7 +850,6 @@ impl ChatMachine {
             aud,
             dev_id(3),
             react_ev,
-            self.now_ms,
             None,
             ChatPayload::Reaction {
                 posted_time_ms: self.now_ms,
@@ -882,7 +867,6 @@ impl ChatMachine {
             aud,
             dev_id(3),
             post_ev,
-            self.now_ms + 1,
             None,
             ChatPayload::Post {
                 posted_time_ms: self.now_ms,
@@ -892,6 +876,7 @@ impl ChatMachine {
                 link_preview: None,
                 mentioned_member_ids: None,
                 bridge_author: None,
+                sent_ms: None,
             },
         );
         self.known_targets.push((aud, target));
@@ -935,7 +920,6 @@ impl ChatMachine {
             aud,
             actor,
             ev,
-            self.now_ms,
             None,
             ChatPayload::Withdraw {
                 posted_time_ms: self.now_ms,
@@ -1031,7 +1015,6 @@ fn unknown_target_device_edit_held_until_post() {
         aud_id(1),
         dev_id(3),
         ev_id(41),
-        1000,
         None,
         ChatPayload::Edit {
             posted_time_ms: 1010,
@@ -1058,14 +1041,13 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
     let roster = make_roster(1, true, true);
     let mut s1 = FoldChat::new();
 
-    // Post A (posted 9000, arrived at 1000 -> clamped to 1000, arrival 1).
-    // Post B (posted 2000, arrived at 2000 -> clamped to 2000, arrival 2).
+    // Post A (posted 9000, arrival 1) and post B (posted 2000, arrival 2).
+    // The stamps order them, not the arrivals.
     s1.ingest(
         &roster,
         aud_id(1),
         dev_id(2),
         ev_id(1),
-        1000,
         None,
         ChatPayload::Post {
             posted_time_ms: 9000,
@@ -1075,6 +1057,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         },
     );
     s1.ingest(
@@ -1082,7 +1065,6 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         aud_id(1),
         dev_id(2),
         ev_id(2),
-        2000,
         None,
         ChatPayload::Post {
             posted_time_ms: 2000,
@@ -1092,6 +1074,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         },
     );
     let mut s2 = FoldChat::new();
@@ -1100,8 +1083,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         aud_id(1),
         dev_id(2),
         ev_id(2),
-        2000,
-        Some((2000, 2)),
+        Some(2),
         ChatPayload::Post {
             posted_time_ms: 2000,
             text: "B".to_owned(),
@@ -1110,6 +1092,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         },
     );
     s2.ingest(
@@ -1117,8 +1100,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         aud_id(1),
         dev_id(2),
         ev_id(1),
-        1000,
-        Some((1000, 1)),
+        Some(1),
         ChatPayload::Post {
             posted_time_ms: 9000,
             text: "A".to_owned(),
@@ -1127,6 +1109,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         },
     );
 
@@ -1140,7 +1123,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         .into_iter()
         .map(|m| m.live_state().unwrap().target.event_id)
         .collect();
-    assert_eq!(order_before, vec![ev_id(1), ev_id(2)]);
+    assert_eq!(order_before, vec![ev_id(2), ev_id(1)]);
     assert_eq!(order_after, order_before);
 }
 
@@ -1239,12 +1222,11 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         [2, 1, 0],
     ];
     let author1 = AuthorId::Member(mem_id(1));
-    let mk_test_ev = |dev, ev, rec, arr, payload: ChatPayload| TestEvent {
+    let mk_test_ev = |dev, ev, arr, payload: ChatPayload| TestEvent {
         payload_cbor: encode(&payload).unwrap(),
         author_device: dev,
         event_id: ev,
         author: author1,
-        received_ms: rec,
         arrival: arr,
         payload,
     };
@@ -1256,41 +1238,38 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
+        sent_ms: None,
     };
     // The chain and cycles preserve their links in any arrival order.
-    // Placement depends only on the individual post's stamp and receipt.
+    // Placement depends only on the individual post's stamp.
     let chain = [
-        (m_a, 5_000, 5_000, None),
-        (m_b, 5_001, 1_000, Some(m_a)),
-        (m_c, 5_002, 500, Some(m_b)),
+        (m_a, 5_000, None),
+        (m_b, 1_000, Some(m_a)),
+        (m_c, 500, Some(m_b)),
     ];
     let cycles = [
-        (m_a, 100, 100, Some(m_b)),
-        (m_b, 200, 200, Some(m_a)),
-        (m_c, 300, 300, Some(m_c)),
-        (m_d, 201, 50, Some(m_b)),
+        (m_a, 100, Some(m_b)),
+        (m_b, 200, Some(m_a)),
+        (m_c, 300, Some(m_c)),
+        (m_d, 50, Some(m_b)),
     ];
     let roster = make_roster(1, true, true);
-    let check = |rows: &[(MessageRef, i64, i64, Option<MessageRef>)]| {
+    let check = |rows: &[(MessageRef, i64, Option<MessageRef>)]| {
         let mut chat = FoldChat::new();
-        for &(id, posted, received, parent) in rows {
+        for &(id, posted, parent) in rows {
             chat.ingest(
                 &roster,
                 aud_id(1),
                 id.device,
                 id.event_id,
-                received,
                 None,
                 post(posted, parent),
             );
         }
-        for &(id, posted, received, parent) in rows {
+        for &(id, posted, parent) in rows {
             let folded = chat.message_state(aud_id(1), id);
             assert_eq!(folded.live_state().unwrap().reply_to, parent);
-            assert_eq!(
-                folded.timeline_order().unwrap().clamped_time_ms,
-                posted.min(received)
-            );
+            assert_eq!(folded.timeline_order().unwrap().clamped_time_ms, posted);
         }
     };
     for order in perms {
@@ -1298,11 +1277,10 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
     }
     check(&cycles);
     let b_events = [
-        mk_test_ev(m_b.device, m_b.event_id, 1_000, 2, post(1_000, Some(m_a))),
+        mk_test_ev(m_b.device, m_b.event_id, 2, post(1_000, Some(m_a))),
         mk_test_ev(
             dev_id(1),
             ev_id(20),
-            1_100,
             0,
             ChatPayload::Edit {
                 posted_time_ms: 1_100,
@@ -1314,7 +1292,6 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         mk_test_ev(
             dev_id(1),
             ev_id(21),
-            1_200,
             0,
             ChatPayload::Withdraw {
                 posted_time_ms: 1_200,

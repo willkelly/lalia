@@ -6,6 +6,8 @@ mod test_common;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::Arc;
 
+use iroh::endpoint::{QuicTransportConfig, VarInt, presets};
+use iroh::{Endpoint, EndpointAddr, SecretKey};
 use lalia_node::sync::Node;
 use lalia_node::sync::profile::{Member, Reach, Writer};
 use lalia_node::{
@@ -43,7 +45,7 @@ async fn post(node: &Node, chat: AudienceId, text: &str) {
         command: ChatCommand::Post {
             text: text.into(),
             reply_to: None,
-            posted_time_ms: 1_000,
+            requested_ms: None,
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
@@ -104,4 +106,79 @@ async fn copies_reach_each_other_by_port() {
     }
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
+}
+
+/// Both the node and a call of the app wait for the lock here. If packets
+/// were read on a thread of either, connections would time out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn packets_do_not_wait_for_a_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let roster = TestRosterBuilder::new(network(), SERVICE)
+        .version(1)
+        .member(1, Role::Founder, true)
+        .device(1, 1, true)
+        .sign();
+    let reach = Reach::Local {
+        port: Some(0),
+        peers: Vec::new(),
+    };
+    let app = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let path = dir.path().to_owned();
+    let node = app.spawn(async move { open(&path, 1, reach, roster).await });
+    let node = node.await.unwrap();
+    let limit = QuicTransportConfig::builder()
+        .max_idle_timeout(Some(VarInt::from_u32(5_000).into()))
+        .build();
+    let caller = Endpoint::builder(presets::Minimal)
+        .transport_config(limit)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .secret_key(SecretKey::from_bytes(&[9; 32]))
+        .bind()
+        .await
+        .unwrap();
+    let [addr] = node.endpoint().bound_sockets()[..] else {
+        panic!("one address")
+    };
+    let addr = EndpointAddr::new(node.endpoint().id()).with_ip_addr(addr);
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let held = node.clone();
+    let commit = std::thread::spawn(move || {
+        held.while_locked(|| {
+            locked.send(()).unwrap();
+            wait.recv().ok();
+        });
+    });
+    ready.await.unwrap();
+    let (waiting, ready) = tokio::sync::oneshot::channel();
+    let asked = node.clone();
+    let call = app.spawn(async move {
+        waiting.send(()).unwrap();
+        asked.while_locked(|| {});
+    });
+    ready.await.unwrap();
+    let mut calls = Vec::new();
+    let mut missed = None;
+    for _ in 0..4 {
+        match caller
+            .connect(addr.clone(), lalia_node::link_io::ALPN)
+            .await
+        {
+            Ok(call) => calls.push(call),
+            Err(error) => missed = Some(error),
+        }
+    }
+    drop(done);
+    commit.join().unwrap();
+    call.await.unwrap();
+    assert!(missed.is_none(), "after {} calls: {missed:?}", calls.len());
+    caller.close().await;
+    node.shutdown().await.unwrap();
+    app.shutdown_background();
 }

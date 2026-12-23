@@ -185,8 +185,8 @@ impl OfferingHolder {
         let to = k.incoming(self.holder).unwrap();
         self.keeper.quic_up(from, 0).unwrap();
         k.quic_up(to, 0).unwrap();
-        let greeting = k.hello(to, 0).unwrap();
-        let response = self.keeper.hello(from, 0).unwrap();
+        let greeting = k.hello(to).unwrap();
+        let response = self.keeper.hello(from).unwrap();
         assert!(
             self.keeper
                 .connected(from, &greeting, 0)

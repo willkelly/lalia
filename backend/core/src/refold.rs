@@ -357,7 +357,7 @@ impl Turn<'_> {
                 i64::try_from(limit)?
             ])?;
             while let Some(row) = rows.next()? {
-                cursor = row.get(5)?;
+                cursor = row.get(4)?;
                 self.visits.history += 1;
                 match map_entry_row(row)? {
                     Some(row) => owned.push(row),

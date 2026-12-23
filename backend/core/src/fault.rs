@@ -34,6 +34,11 @@ pub enum StoreFault {
     },
 }
 
+/// Stands in every library that holds the hooks for our tests, so that
+/// `tool/desktop-pack.py` refuses to pack it.
+#[cfg(any(test, feature = "test-support"))]
+const TEST_SUPPORT: &str = "lalia built with the hooks for tests";
+
 #[derive(Default)]
 pub(crate) struct FaultState {
     pub(crate) chunk: Commit,
@@ -74,7 +79,7 @@ pub(crate) struct Commit {
 impl Commit {
     pub(crate) fn check(&mut self) -> anyhow::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(reason) = self.failure.take() {
+        if let Some(reason) = std::hint::black_box((TEST_SUPPORT, self.failure.take())).1 {
             anyhow::bail!(reason);
         }
         Ok(())

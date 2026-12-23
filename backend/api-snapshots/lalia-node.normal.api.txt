@@ -42,7 +42,6 @@
   pub field lalia_node::sync::app::Channel.summary: lalia_core::Summary
   pub field lalia_node::sync::app::Channel.unconfirmed: u64
   pub field lalia_node::sync::app::Channel.unconfirmed_at_leave: Option<u64>
-  pub field lalia_node::sync::app::Channels.clock_skew_seconds: Option<u64>
   pub field lalia_node::sync::app::Channels.directory: Directory
   pub field lalia_node::sync::app::Channels.list: ChatList
   pub field lalia_node::sync::app::Channels.problem: Option<String>
@@ -54,8 +53,6 @@
   pub field lalia_node::sync::app::ChatList.waiting: std::collections::BTreeSet<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId)>
   pub field lalia_node::sync::app::Directory.local: lalia_proto::ids::DeviceId
   pub field lalia_node::sync::app::TimelineToken.chat: u64
-  pub field lalia_node::sync::app::TimelineToken.clock_bad: bool
-  pub field lalia_node::sync::app::Window.clock_bad: bool
   pub field lalia_node::sync::app::Window.directory: Directory
   pub field lalia_node::sync::app::Window.page: lalia_contract::WindowPage
   pub field lalia_node::sync::profile::Member.encryption: lalia_proto::sender_keys::X25519Secret
@@ -93,7 +90,7 @@
   variant lalia_node::sync::profile::Admin::Admit { member: lalia_proto::ids::MemberId, name: Option<String>, device: lalia_proto::ids::DeviceId, key: lalia_proto::ids::X25519Public, proof: lalia_proto::roster::DeviceEnrollmentProof }
   variant lalia_node::sync::profile::Admin::Reader(lalia_proto::ids::MemberId, lalia_proto::ids::X25519Public)
   variant lalia_node::sync::profile::Admin::Request(lalia_proto::roster::TypedRosterRequest)
-  variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<u16> }
+  variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<std::net::SocketAddrV4> }
   variant lalia_node::sync::profile::Reach::Relays(Relays)
   variant lalia_node::sync::profile::Refusal::Audience(lalia_proto::ids::AudienceId, lalia_proto::roster::RosterError)
   variant lalia_node::sync::profile::Refusal::Failed(anyhow::Error)
@@ -179,7 +176,6 @@ pub lalia_node::sync::Node::async fn stop(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
 pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
 pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId]) -> Channels
-pub lalia_node::sync::Node::fn clock_skew_seconds(self: &Self) -> Option<u64>
 pub lalia_node::sync::Node::fn device_id(self: &Self) -> DeviceId
 pub lalia_node::sync::Node::fn device_registered(self: &Self)
 pub lalia_node::sync::Node::fn directory(self: &Self) -> Directory
@@ -273,6 +269,7 @@ pub use lalia_node::DraftRecord (= lalia_contract::DraftRecord)
 pub use lalia_node::EnrollmentError (= lalia_proto::dm::EnrollmentError)
 pub use lalia_node::EntryHash (= lalia_proto::ids::EntryHash)
 pub use lalia_node::EventId (= lalia_proto::ids::EventId)
+pub use lalia_node::EventKey (= lalia_contract::EventKey)
 pub use lalia_node::FeatureDef (= lalia_contract::FeatureDef)
 pub use lalia_node::FeatureLabel (= lalia_proto::sync_gate::FeatureLabel)
 pub use lalia_node::FeatureOps (= lalia_contract::FeatureOps)
@@ -328,11 +325,11 @@ pub use lalia_node::blake3_hash (= api_support::blake3_hash)
 pub use lalia_node::builtin_features (= lalia_features::builtin_features)
 pub use lalia_node::chat_item_key (= lalia_features::chat_item_key)
 pub use lalia_node::check_fido2_enroll_eligibility (= lalia_proto::dm::check_fido2_enroll_eligibility)
+pub use lalia_node::command_identity (= lalia_contract::command_identity)
 pub use lalia_node::create_initial_roster (= lalia_proto::roster::create_initial_roster)
 pub use lalia_node::decode_cbor (= api_support::decode_cbor)
 pub use lalia_node::decode_chat_item_key (= lalia_features::decode_chat_item_key)
 pub use lalia_node::derive_channel_id (= lalia_proto::ids::derive_channel_id)
-pub use lalia_node::derive_command_event_id (= lalia_contract::derive_command_event_id)
 pub use lalia_node::derive_fido2_reader_device_id (= lalia_proto::dm::derive_fido2_reader_device_id)
 pub use lalia_node::derive_fido2_reader_secret (= lalia_proto::dm::derive_fido2_reader_secret)
 pub use lalia_node::derive_fido2_salt (= lalia_proto::dm::derive_fido2_salt)

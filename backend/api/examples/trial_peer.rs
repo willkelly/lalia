@@ -123,7 +123,7 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
         }))
     };
     format!(
-        "{{\"t\":{},\"rev\":{},\"show\":{},\"online\":{},\"routes\":{},\"skew\":{},\"problem\":{},\
+        "{{\"t\":{},\"rev\":{},\"show\":{},\"online\":{},\"routes\":{},\"problem\":{},\
          \"waiting\":{},\"pending\":{},\"chats\":{chats},\"windows\":{windows}}}",
         now_ms(),
         f.state_rev,
@@ -134,7 +134,6 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
                 .iter()
                 .map(|r| list([&r.device_hex, &r.path].map(|s| text(s)).into_iter()))
         ),
-        opt(c.clock_skew_seconds),
         opt(c.last_error.as_deref().map(text)),
         pairs(&c.waiting),
         pairs(&c.pending_readers),

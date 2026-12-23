@@ -65,17 +65,16 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
         let is_dmg = r.get::<_, i64>(0)? != 0;
         let item_b: Vec<u8> = r.get(1)?;
-        let place = r.get::<_, i64>(5)?;
+        let place = r.get::<_, i64>(4)?;
         let view = ItemRowView {
             status: ItemStatus::from_i64(r.get(2)?).unwrap_or(ItemStatus::Damaged),
             stamp: r.get(3)?,
-            own: r.get(4)?,
-            time: r.get(6)?,
-            after: r.get(7)?,
-            unread: r.get(8)?,
-            changed: r.get(9)?,
-            data: r.get(10)?,
-            text: r.get(11)?,
+            time: r.get(5)?,
+            after: r.get(6)?,
+            unread: r.get(7)?,
+            changed: r.get(8)?,
+            data: r.get(9)?,
+            text: r.get(10)?,
         };
         if is_dmg {
             let dmg_nr = <[u8; 8]>::try_from(item_b.as_slice())
@@ -109,11 +108,11 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     place,
                     view,
                     entry: r
-                        .get::<_, Option<_>>(12)?
+                        .get::<_, Option<_>>(11)?
                         .map(DeviceId::from_bytes)
-                        .zip(r.get::<_, Option<_>>(13)?.map(EventId::from_bytes)),
+                        .zip(r.get::<_, Option<_>>(12)?.map(EventId::from_bytes)),
                     author: r
-                        .get::<_, Option<Vec<u8>>>(14)?
+                        .get::<_, Option<Vec<u8>>>(13)?
                         .and_then(|author| decode(&author).ok()),
                     client_id: None,
                     delivered: false,
@@ -134,7 +133,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     macro_rules! page {
         ($rows:literal) => {
             concat!(
-                "SELECT i.is_damage, i.item, i.status, i.stamp, i.own, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author
+                "SELECT i.is_damage, i.item, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author
                  FROM items i LEFT JOIN item_texts t ON t.row = i.row
                  LEFT JOIN entries e ON e.chat = i.chat AND e.device = i.primary_device AND e.event = i.primary_event AND e.mark = 0
                  WHERE i.chat = ?1 AND i.feature = ?2 AND ",
@@ -421,7 +420,7 @@ impl crate::CoreStore {
             )?;
             for (d, request) in drafts {
                 let operation = F::command_op(&request.command);
-                if let Ok(fp) = crate::tx::request_fingerprint::<F>(request)
+                if let Ok(fp) = lalia_contract::request_fingerprint::<F>(request)
                     && sent.exists(params![
                         chat.as_bytes(),
                         operation,

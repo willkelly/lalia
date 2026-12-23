@@ -18,7 +18,6 @@
   pub field lalia_api::api::ChannelViewDto.unconfirmed_at_leave: Option<u64>
   pub field lalia_api::api::ChannelViewDto.unread_count: Option<u32>
   pub field lalia_api::api::ChannelsViewDto.channels: Vec<ChannelViewDto>
-  pub field lalia_api::api::ChannelsViewDto.clock_skew_seconds: Option<u64>
   pub field lalia_api::api::ChannelsViewDto.default_chat_id_hex: String
   pub field lalia_api::api::ChannelsViewDto.last_error: Option<String>
   pub field lalia_api::api::ChannelsViewDto.local_endpoint: String
@@ -414,7 +413,6 @@ impl StructuralPartialEq for lalia_api::api::StartStateDto
 impl StructuralPartialEq for lalia_api::api::StateDto
 impl StructuralPartialEq for lalia_api::api::StatusDto
 impl StructuralPartialEq for lalia_api::api::WindowRequestDto
-pub fn lalia_api::api::log_line(text: String)
 pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Option<SessionFrameDto>
 pub enum lalia_api::api::ApiError
 pub enum lalia_api::api::ChatFlagDto
@@ -439,13 +437,14 @@ pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: Strin
 pub fn lalia_api::api::do_recover_dms(session_id: u64, rp_id: Option<String>, pin: String) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_recover_dms_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_save_drafts(session_id: u64, chat_id_hex: String, drafts: Vec<DraftDto>) -> Result<(), String>
-pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>, posted_ms: i64) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>, _posted_ms: i64) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_flag(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, flag: ChatFlagDto, on: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, emoji: String, present: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::error_message(error: ApiError) -> String
 pub fn lalia_api::api::export_join(session_id: u64) -> Result<Join, ApiError>
 pub fn lalia_api::api::handshake_ping(message: String) -> String
+pub fn lalia_api::api::log_line(text: String)
 pub fn lalia_api::api::message_error(message: String) -> ApiError
 pub fn lalia_api::api::open_joined_session(data_dir: String, join: Join, local_only: bool) -> Result<SessionOpenDto, ApiError>
 pub fn lalia_api::api::open_local_session(data_dir: String, local_only: bool) -> Result<SessionOpenDto, ApiError>

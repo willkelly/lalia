@@ -31,6 +31,7 @@ pub fn post(text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
+        sent_ms: None,
     }
 }
 
@@ -108,10 +109,11 @@ pub fn request(
             link_preview,
             mentioned_member_ids,
             bridge_author,
+            sent_ms: _,
         } => ChatCommand::Post {
             text,
-            reply_to: reply_to.map(Into::into),
-            posted_time_ms,
+            reply_to,
+            requested_ms: Some(posted_time_ms),
             attachments,
             link_preview,
             mentioned_member_ids,
@@ -123,23 +125,21 @@ pub fn request(
             posted_time_ms: _,
             link_preview,
         } => ChatCommand::Edit {
-            target: target.into(),
+            target,
             text,
             link_preview,
         },
         ChatPayload::Withdraw {
             target,
             posted_time_ms: _,
-        } => ChatCommand::Delete {
-            target: target.into(),
-        },
+        } => ChatCommand::Delete { target },
         ChatPayload::Reaction {
             target,
             emoji,
             desired,
             posted_time_ms: _,
         } => ChatCommand::React {
-            target: target.into(),
+            target,
             emoji,
             desired,
         },
@@ -152,6 +152,19 @@ pub fn request(
         base_fingerprint: None,
         explicit_event_id: None,
         command,
+    }
+}
+
+/// The secret of a fixture device behind the event ids of its commands.
+pub fn event_key(device: u8) -> lalia_contract::EventKey {
+    lalia_contract::EventKey::of(common::seed_sk(device).as_bytes())
+}
+
+/// The event id that the first fixture device gives this request.
+pub fn event<F: lalia_contract::FeatureDef>(req: &CommandRequest<F::Command>) -> EventId {
+    match lalia_contract::command_identity::<F>(&event_key(1), req) {
+        Ok((event, _)) => event,
+        Err(_) => panic!("fixture without a fingerprint"),
     }
 }
 

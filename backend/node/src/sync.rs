@@ -26,13 +26,11 @@ mod stream;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, protocol::Router};
-use lalia_contract::{
-    ChatStatus, FeatureDef, WindowCursor, WindowPage, WindowReadError, WindowRow,
-};
+use lalia_contract::{ChatStatus, FeatureDef, WindowCursor, WindowPage, WindowReadError};
 pub use lalia_core::sync::Confirmation;
 use lalia_core::sync::{Action, Config, Damaged, Limits, Waiting};
 use lalia_core::{
@@ -48,7 +46,7 @@ use lalia_proto::wire::SignedEnvelope;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::device_links::{Driver, Links};
-use crate::tasks::NodeTasks;
+use crate::tasks::{NodeLock, NodeTasks};
 use crate::{LinkClock, RouterShutdown, SigningKey, builtin_features, link_io, os_bytes};
 pub use recovery::{ReaderReport, RecoveredDm, RecoveryRun};
 pub use work::{Class, WorkItem};
@@ -69,7 +67,7 @@ pub struct Setup {
 type Input = Box<dyn FnOnce(&mut State) + Send>;
 
 pub struct Node {
-    pub(crate) state: Mutex<State>,
+    pub(crate) state: NodeLock<State>,
     pub(crate) tasks: Arc<NodeTasks>,
     pub(crate) driver: Driver,
     endpoint: Endpoint,
@@ -96,7 +94,6 @@ pub(crate) struct State {
     pub(crate) worker: RebuildWorker,
     pub(crate) work: work::Work,
     clock: Arc<dyn Clock>,
-    clock_skew_seconds: Option<u64>,
     progress: watch::Sender<()>,
     link_wake: Arc<Notify>,
     stopped: bool,
@@ -169,7 +166,6 @@ impl Node {
                 work: work::Work::default(),
                 store,
                 clock: setup.clock.clone(),
-                clock_skew_seconds: None,
                 progress: watch::Sender::default(),
                 link_wake: driver.wake.clone(),
                 stopped: false,
@@ -179,11 +175,14 @@ impl Node {
             state.restore_rooms()?;
             let (inputs, mut rx) = mpsc::channel::<Input>(64);
             let handler = Arc::new(link_io::Handler::default());
-            let router = Router::builder(setup.endpoint.clone())
-                .accept(link_io::ALPN, handler.clone())
-                .spawn();
+            let router = {
+                let _network = crate::tasks::network().enter();
+                Router::builder(setup.endpoint.clone())
+                    .accept(link_io::ALPN, handler.clone())
+                    .spawn()
+            };
             let node = Arc::new(Self {
-                state: Mutex::new(state),
+                state: NodeLock::new(state),
                 tasks,
                 driver,
                 endpoint: setup.endpoint,
@@ -332,10 +331,6 @@ impl Node {
         self.state.lock().unwrap().store.watch_state()
     }
 
-    pub fn clock_skew_seconds(&self) -> Option<u64> {
-        self.state.lock().unwrap().clock_skew_seconds
-    }
-
     pub fn timeline_token(&self, a: AudienceId) -> Result<app::TimelineToken> {
         self.state.lock().unwrap().timeline_token(a)
     }
@@ -349,7 +344,7 @@ impl Node {
         Ok(self.window_with_names::<F>(chat, None, before, limit)?.page)
     }
 
-    /// Page, names and clock come from one lock acquisition.
+    /// Page and names come from one lock acquisition.
     pub fn window_with_names<F: FeatureDef>(
         &self,
         chat: AudienceId,
@@ -382,34 +377,16 @@ impl Node {
                 }
             }
         }
-        let mut page = result?;
-        if s.clock_skew_seconds.is_some() {
-            for row in &mut page.rows {
-                if let WindowRow::Item { delivered, .. } = row {
-                    *delivered = false;
-                }
-            }
-        }
+        let page = result?;
         s.work.window_failed = failed;
         Ok(app::Window {
             page,
-            clock_bad: s.clock_skew_seconds.is_some(),
             directory: s.directory(),
         })
     }
 }
 
 impl State {
-    /// Apply the authenticated Hello sample on Change::Connected.
-    pub(super) fn connected(&mut self, remote: i64) {
-        let skew = remote.abs_diff(self.clock.now_ms());
-        let next = (skew > crate::CLOCK_SKEW_WARN_US / 1000).then_some(skew / 1000);
-        let before = self.store.observe_state(self.clock_skew_seconds);
-        self.clock_skew_seconds = next;
-        self.store.finish_observation(before, next);
-        self.work_ready();
-    }
-
     // A failed post-commit read must never leave the old selection usable.
     // The next key operation then loads directly from the committed book.
     fn reload_keys(&mut self) {

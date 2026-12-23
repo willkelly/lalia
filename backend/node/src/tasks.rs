@@ -1,12 +1,61 @@
 //! Lifetime of work owned by a node, including work spawned by another task.
-use std::sync::Arc;
+use std::cell::Cell;
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::task::JoinHandle;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 // Reuse the executor's threads and allocator arenas across node lifetimes.
 static RUNTIME: tokio::sync::OnceCell<Runtime> = tokio::sync::OnceCell::const_new();
+
+thread_local! {
+    static CARRIES_PACKETS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Where endpoints and connections run: iroh keeps the work of each in the
+/// runtime that made it. Tasks of a node wait here and there for its lock,
+/// also while it commits. Packets must not wait with them, so nothing that is
+/// spawned here may take that lock. `NodeLock` checks this.
+pub(crate) fn network() -> &'static Handle {
+    static NETWORK: OnceLock<Runtime> = OnceLock::new();
+    NETWORK
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("lalia-network")
+                .on_thread_start(|| CARRIES_PACKETS.set(true))
+                .enable_all()
+                .build()
+                .expect("threads for the network")
+        })
+        .handle()
+}
+
+/// The other direction of the check in `NodeLock`: what carries packets must
+/// not run on a thread that waits.
+pub(crate) fn assert_network() {
+    if !CARRIES_PACKETS.get() {
+        crate::fault::wrong_thread("a connection was accepted on a thread that waits");
+    }
+}
+
+/// The node's state, which stays locked during a commit.
+pub(crate) struct NodeLock<T>(Mutex<T>);
+
+impl<T> NodeLock<T> {
+    pub(crate) fn new(state: T) -> Self {
+        Self(Mutex::new(state))
+    }
+
+    pub(crate) fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
+        if CARRIES_PACKETS.get() {
+            crate::fault::wrong_thread("the node's lock was taken on a network thread");
+        }
+        self.0.lock()
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct NodeTasks {
@@ -47,6 +96,15 @@ impl NodeTasks {
         if !self.tracker.is_closed() {
             self.handle.spawn(tracked);
         }
+    }
+
+    /// Run a job in the network runtime. Shutdown waits for its end, also
+    /// when the handle was dropped before.
+    pub(crate) fn network<T: Send + 'static>(
+        &self,
+        job: impl Future<Output = T> + Send + 'static,
+    ) -> AbortOnDropHandle<T> {
+        AbortOnDropHandle::new(network().spawn(self.tracker.track_future(job)))
     }
 
     /// A running blocking job cannot be aborted with its async parent.

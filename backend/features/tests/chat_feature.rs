@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use lalia_contract::{
-    CommandActor, DecideResult, FeatureDef, derive_command_event_id, derive_request_fingerprint,
+    CommandActor, DecideResult, EventKey, FeatureDef, derive_command_event_id,
+    derive_request_fingerprint,
 };
 use lalia_features::{ChatCommand, ChatFeature, ChatItemState};
 use lalia_proto::chat::{AttachmentRef, AuthorId, LinkPreview, MessageRef, ReactionState};
@@ -9,13 +10,18 @@ use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
 
 #[test]
 fn command_event_id_and_fingerprint_format_pinned() {
+    let key = EventKey::of(&[9; 32]);
     let chat1 = AudienceId::from_bytes([0x11; 32]);
     let chat2 = AudienceId::from_bytes([0x22; 32]);
-    let id1 = derive_command_event_id(chat1, "post", "act-1");
-    let id2 = derive_command_event_id(chat2, "post", "act-1");
+    let id1 = derive_command_event_id(&key, chat1, "post", "act-1", &[7; 32]);
+    let id2 = derive_command_event_id(&key, chat2, "post", "act-1", &[7; 32]);
     assert_ne!(id1, id2);
+    assert_ne!(
+        id1,
+        derive_command_event_id(&key, chat1, "post", "act-1", &[8; 32])
+    );
     let actual_hex: String = id1.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(actual_hex, "0305d41e9c1d5e381d3f0197752c96df");
+    assert_eq!(actual_hex, "a3fbcfc2d20b92c8660d81b857faf8a8");
 
     let target = lalia_contract::CommandTarget::Existing(b"target".to_vec());
     let fp1 = derive_request_fingerprint(chat1, "edit", &target, Some(4), None, b"hello");
@@ -41,21 +47,25 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     let act_alice = CommandActor {
         author: alice,
         device: dev1,
+        event_key: EventKey::of(&[1; 32]),
         action_id: "a1".into(),
     };
     let act_bob = CommandActor {
         author: bob,
         device: DeviceId::from_bytes([2; 32]),
+        event_key: EventKey::of(&[2; 32]),
         action_id: "b1".into(),
     };
     let act_alice = lalia_contract::CommandContext {
         actor: &act_alice,
         stamp_ms: 0,
+        sent_ms: 0,
         read: None,
     };
     let act_bob = lalia_contract::CommandContext {
         actor: &act_bob,
         stamp_ms: 0,
+        sent_ms: 0,
         read: None,
     };
 
@@ -63,7 +73,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         target,
         creator: alice,
         post_stamp: 1_000,
-        post_received: 1_000,
+        sent_ms: 1_000,
         post_nr: 1,
         reply_to: None,
         text: "hi".into(),
@@ -161,7 +171,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     let rep = ChatCommand::Post {
         text: "reply".into(),
         reply_to: Some(target),
-        posted_time_ms: 2_000,
+        requested_ms: Some(2_000),
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
@@ -187,7 +197,7 @@ fn chat_command_fingerprint_covers_all_post_and_edit_fields() {
     let base_post = ChatCommand::Post {
         text: "same".into(),
         reply_to: None,
-        posted_time_ms: 1_000,
+        requested_ms: Some(1_000),
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,

@@ -154,7 +154,7 @@
   variant lalia_proto::chat::AuthorId::Device(crate::ids::DeviceId)
   variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
   variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview> }
-  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String>, sent_ms: Option<i64> }
   variant lalia_proto::chat::ChatPayload::Reaction { posted_time_ms: i64, target: MessageRef, emoji: String, desired: ReactionState }
   variant lalia_proto::chat::ChatPayload::Unknown(UnknownPayload)
   variant lalia_proto::chat::ChatPayload::Withdraw { posted_time_ms: i64, target: MessageRef }
@@ -186,7 +186,7 @@
   variant lalia_proto::link::Failure::Protocol
   variant lalia_proto::link::Failure::StaleStart
   variant lalia_proto::link::Failure::Transport
-  variant lalia_proto::link::Frame::Hello { network: crate::ids::NetworkId, start: [u8; 16], clock_ms: i64, version: u64, body_hash: [u8; 32] }
+  variant lalia_proto::link::Frame::Hello { network: crate::ids::NetworkId, start: [u8; 16], version: u64, body_hash: [u8; 32] }
   variant lalia_proto::link::Frame::Presence { start: [u8; 16], number: u64, devices: std::collections::BTreeSet<crate::ids::DeviceId>, version: u64, body_hash: [u8; 32] }
   variant lalia_proto::link::FrameError::Malformed
   variant lalia_proto::link::FrameError::TooLarge
@@ -1394,12 +1394,12 @@ pub lalia_proto::link::Frame::fn decode(raw: &[u8]) -> Result<Self, FrameError>
 pub lalia_proto::link::Frame::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
 pub lalia_proto::link::Keeper::fn admit(self: &mut Self, device: DeviceId, now: u64) -> Option<Handle>
 pub lalia_proto::link::Keeper::fn agreed(self: &Self, handle: Handle) -> bool
-pub lalia_proto::link::Keeper::fn candidate_frame(self: &mut Self, handle: Handle, frame: Network, now: u64, clock_ms: i64) -> Result<Action, Failure>
+pub lalia_proto::link::Keeper::fn candidate_frame(self: &mut Self, handle: Handle, frame: Network, now: u64) -> Result<Action, Failure>
 pub lalia_proto::link::Keeper::fn configure(self: &mut Self, roster: &RosterState, usable: impl Fn(DeviceId) -> bool) -> Vec<Handle>
 pub lalia_proto::link::Keeper::fn connected(self: &mut Self, handle: Handle, hello: &Frame, now: u64) -> Result<Vec<Handle>, Failure>
 pub lalia_proto::link::Keeper::fn ended(self: &mut Self, handle: Handle, now: u64, jitter: u8, failure: Failure)
 pub lalia_proto::link::Keeper::fn expire(self: &mut Self, now: u64, jitter: impl FnMut() -> u8) -> Vec<Handle>
-pub lalia_proto::link::Keeper::fn hello(self: &Self, handle: Handle, clock_ms: i64) -> Result<Frame, Failure>
+pub lalia_proto::link::Keeper::fn hello(self: &Self, handle: Handle) -> Result<Frame, Failure>
 pub lalia_proto::link::Keeper::fn incoming(self: &mut Self, device: DeviceId) -> Option<Handle>
 pub lalia_proto::link::Keeper::fn is_candidate(self: &Self, handle: Handle) -> bool
 pub lalia_proto::link::Keeper::fn new(local: DeviceId, network: NetworkId, start: [u8; 16]) -> Self
@@ -1410,7 +1410,7 @@ pub lalia_proto::link::Keeper::fn offer_roster(self: &Self, handle: Handle) -> b
 pub lalia_proto::link::Keeper::fn presence(self: &Self) -> Option<Frame>
 pub lalia_proto::link::Keeper::fn presence_number(self: &Self) -> u64
 pub lalia_proto::link::Keeper::fn quic_up(self: &mut Self, handle: Handle, now: u64) -> Result<(), Failure>
-pub lalia_proto::link::Keeper::fn reply(self: &Self, handle: Handle, hello: &Frame, now: u64, clock_ms: i64) -> Result<Frame, Failure>
+pub lalia_proto::link::Keeper::fn reply(self: &Self, handle: Handle, hello: &Frame, now: u64) -> Result<Frame, Failure>
 pub lalia_proto::link::Keeper::fn report(self: &mut Self, handle: Handle, frame: &Frame) -> bool
 pub lalia_proto::link::Keeper::fn routes(self: &Self) -> BTreeMap<DeviceId, bool>
 pub lalia_proto::link::Keeper::fn snapshot(self: &Self, device: DeviceId, now: u64) -> Option<Snapshot<'_>>

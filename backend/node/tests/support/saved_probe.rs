@@ -7,9 +7,24 @@ use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, ItemAim, ItemEntry, ItemRowView, WriteWho,
 };
 
+const CUT: u8 = 5;
+const WRONG: u8 = 6;
+
+fn written(cmd: &[u8], stamp: i64) -> Vec<u8> {
+    let time = stamp.to_be_bytes();
+    match cmd[0] {
+        CUT => [&[1][..], &time].concat(),
+        // Too short for the time of an operation. Only the model knows that
+        // these bytes are one.
+        WRONG => time.to_vec(),
+        op => [&[op][..], &time, &cmd[9..]].concat(),
+    }
+}
+
 pub struct Counter<const BROKEN_CREATE: bool = false, const PRIOR: bool = false>;
 impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN_CREATE, PRIOR> {
-    type State = i64;
+    /// The place and the sum.
+    type State = (i64, i64);
     type Decoded = ();
     type Command = Vec<u8>;
     type Refuse = std::convert::Infallible;
@@ -26,7 +41,11 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
                     // A truncated operation can still include its time.
                     signed_time_ms: stamp,
                 },
-                0,
+                // The device that writes it knows the time. It signs the
+                // public hour with it, and nobody can read it here.
+                stamp
+                    .or_else(|| Some(i64::from_be_bytes(bytes.try_into().ok()?)))
+                    .unwrap_or_default(),
                 (),
             );
         };
@@ -55,32 +74,36 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
             WriteWho::Anyone
         }
     }
-    fn start(create: Option<&ItemEntry<'_>>) -> Option<i64> {
+    fn start(create: Option<&ItemEntry<'_>>) -> Option<(i64, i64)> {
         assert!(
             !BROKEN_CREATE || create.is_none(),
             "synthetic Create fold panic"
         );
-        Some(create.map_or(0, |e| i64::from(e.payload[9])))
+        Some(create.map_or((0, 0), |e| (e.stamp_ms, i64::from(e.payload[9]))))
     }
-    fn add(state: &mut i64, entry: &ItemEntry<'_>) {
-        *state += i64::from(entry.payload[9]);
+    fn add((place, sum): &mut (i64, i64), entry: &ItemEntry<'_>) {
+        if entry.payload[0] == 3 {
+            *place = entry.stamp_ms;
+        }
+        *sum += i64::from(entry.payload[9]);
     }
-    fn show(state: &i64, _: Option<AuthorId>) -> ItemRowView {
+    fn show((place, sum): &(i64, i64), _: Option<AuthorId>) -> ItemRowView {
         ItemRowView {
             status: ItemStatus::Shown,
-            stamp: 0,
-            own: 0,
-            time: 0,
+            stamp: *place,
+            time: *place,
             after: None,
             unread: 0,
             changed: 0,
-            data: state.to_be_bytes().to_vec(),
+            data: [place.to_be_bytes(), sum.to_be_bytes()].concat(),
             text: None,
         }
     }
     fn command_op(cmd: &Vec<u8>) -> &'static str {
         match cmd[0] {
-            0 => "create",
+            // An app with a fault cuts off a new counter after its time, or
+            // writes something else in its place. Nobody can read these.
+            0 | CUT | WRONG => "create",
             3 => "label",
             _ => "increment",
         }
@@ -88,7 +111,7 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
     fn command_target(cmd: &Vec<u8>) -> CommandTarget {
         let key = cmd[10..].to_vec();
         match cmd[0] {
-            0 => CommandTarget::New { draft_scope: key },
+            0 | CUT | WRONG => CommandTarget::New { draft_scope: key },
             3 => CommandTarget::Slot {
                 name: key,
                 refers: None,
@@ -100,14 +123,12 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
         Ok(vec![cmd[0], cmd[9]])
     }
     fn decide(
-        _: Option<&i64>,
-        _: Option<&i64>,
+        _: Option<&(i64, i64)>,
+        _: Option<&(i64, i64)>,
         context: &CommandContext,
         cmd: &Vec<u8>,
     ) -> DecideResult<Self::Refuse> {
-        let mut payload = cmd.clone();
-        payload[1..9].copy_from_slice(&context.stamp_ms.to_be_bytes());
-        DecideResult::Write(payload)
+        DecideResult::Write(written(cmd, context.stamp_ms))
     }
 }
 
@@ -157,7 +178,7 @@ impl Generate for Counter {
     fn sample(id: MessageRef, author: AuthorId, payload: Payload) -> Sample {
         let target = payload[10..].to_vec();
         let (operation, aim) = match payload[0] {
-            0 => ("create", Aim::Create(personal::key((Self::LABEL, id)))),
+            0 | CUT | WRONG => ("create", Aim::Create(personal::key((Self::LABEL, id)))),
             1 => ("increment", Aim::On(target, Who::Anyone)),
             2 => ("increment", Aim::On(target, Who::Creator)),
             3 => ("label", Aim::Slot(target)),
@@ -190,6 +211,11 @@ impl Generate for Counter {
             (_, Some(id)) => (op, personal::key((Self::LABEL, id))),
             (_, None) => (0, Vec::new()),
         };
+        let op = match (op, pick.next(4)) {
+            (0, 1) => CUT,
+            (0, 2) => WRONG,
+            _ => op,
+        };
         [&[op][..], &[0; 8], &[value], &key].concat()
     }
     fn on(key: &[u8], who: Who) -> Option<Payload> {
@@ -206,10 +232,31 @@ impl Generate for Counter {
             "a counter refuses nothing, but ignores the entry",
         ),
     ];
-    fn value(values: impl Iterator<Item = i64>) -> Vec<u8> {
-        values.sum::<i64>().to_be_bytes().to_vec()
+    fn value(place: i64, values: impl Iterator<Item = i64>) -> Vec<u8> {
+        [place.to_be_bytes(), values.sum::<i64>().to_be_bytes()].concat()
+    }
+    fn place(data: &[u8]) -> i64 {
+        i64::from_be_bytes(data[..8].try_into().unwrap())
     }
     fn stamped(payload: &[u8], stamp: i64) -> Vec<u8> {
-        [&payload[..1], &stamp.to_be_bytes(), &payload[9..]].concat()
+        written(payload, stamp)
+    }
+    fn damaged_at(payload: &[u8]) -> Option<i64> {
+        const HOUR: i64 = 3_600_000;
+        let time = |bytes: &[u8]| Some(i64::from_be_bytes(bytes.try_into().ok()?));
+        match payload.len() {
+            10.. => None,
+            9 => time(&payload[1..]),
+            8 => time(payload).map(|time| time.div_euclid(HOUR) * HOUR),
+            _ => Some(0),
+        }
+    }
+    fn asked(payload: &[u8]) -> Payload {
+        let op = match payload.len() {
+            10.. => return payload.to_vec(),
+            9 => CUT,
+            _ => WRONG,
+        };
+        [&[op][..], &[0; 9]].concat()
     }
 }

@@ -124,6 +124,9 @@ pub fn receive_as(
     result
 }
 
+/// The public hour of a post that nobody can read.
+pub const DAMAGED_MS: i64 = 2 * 3_600_000;
+
 /// The same content signed again is the same entry.
 pub fn stage(
     chat: AudienceId,
@@ -135,8 +138,22 @@ pub fn stage(
 ) -> Result<AcceptedEntryWrite, lalia_proto::wire::WireError> {
     let stamp = match (feature, decode::<ChatPayload>(payload)) {
         (FeatureLabel::Chat, Ok(post)) => payload_posted_ms(&post),
+        (FeatureLabel::Chat, Err(_)) => DAMAGED_MS,
         _ => 0,
     };
+    stage_at(chat, signer, event_id, feature, payload, seq, stamp)
+}
+
+/// With the public hour of `stamp`, whatever the payload says.
+pub fn stage_at(
+    chat: AudienceId,
+    signer: DeviceId,
+    event_id: EventId,
+    feature: FeatureLabel,
+    payload: &[u8],
+    seq: u64,
+    stamp: i64,
+) -> Result<AcceptedEntryWrite, lalia_proto::wire::WireError> {
     let full = hash(
         "lalia/test/store-nonce",
         &[

@@ -8,7 +8,9 @@ use lalia_contract::{
     SummaryEffectFn,
 };
 use lalia_node::PersonalFeature;
+use lalia_proto::chat::ChatPayload;
 use lalia_proto::wire::{decode, encode};
+use std::marker::PhantomData;
 
 const OPERATION: &str = "later operation";
 const FIELD: &str = "later field";
@@ -58,6 +60,10 @@ impl<F: FeatureDef> FeatureDef for Later<F> {
             draft_scope: Vec::new(),
         }
     }
+    // The bytes are written before, so their time is the asked one.
+    fn requested_time_ms(payload: &Payload) -> Option<i64> {
+        Some(Self::aim(payload).1)
+    }
     fn command_fingerprint(payload: &Payload) -> Result<Vec<u8>, Self::Refuse> {
         Ok(payload.clone())
     }
@@ -96,16 +102,32 @@ async fn send<F: FeatureDef<Command: Send, Refuse: Send>>(node: &Node, w: &Writt
 
 impl Kit {
     pub(super) async fn later(&mut self, mut pick: Pick, p: &Peer, id: Id, home: bool) -> Written {
-        let mut w = Written::post(id, format!("later {}", self.facts.len()), p.now);
+        let stamp = model::reading(p.now);
+        let mut payload = submit::post(format!("later {}", self.facts.len()), None);
+        if let ChatPayload::Post { posted_time_ms, .. } = &mut payload {
+            *posted_time_ms = stamp;
+        }
+        let mut w = Written {
+            stamp,
+            feature: "Chat",
+            command: "post",
+            fact: Fact {
+                value: encode(&payload).unwrap(),
+                ..post(id, String::new())
+            },
+            early: false,
+            overtaken: false,
+            clocks: Vec::new(),
+        };
         if home || pick.next(2) == 0 {
             w.command = OPERATION;
             w.fact.item = None;
             w.fact.value = if home {
                 w.feature = "Personal";
-                let time = encode(&p.now).unwrap();
+                let time = encode(&stamp).unwrap();
                 [&[0xa2, 0], &time[..], &[1, 0x82, 0x18, 99, 0x80]].concat()
             } else {
-                encode(&(4u32, p.now)).unwrap()
+                encode(&(4u32, stamp)).unwrap()
             };
         } else {
             // One more field at the end of the map in `[0, {...}]`.

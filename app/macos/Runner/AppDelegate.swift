@@ -15,12 +15,14 @@ class AppDelegate: FlutterAppDelegate {
     leaving = false
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
+    configuration.environment = ProcessInfo.processInfo.environment
     NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
     return false
   }
 
+  // Hiding the window for the goodbye is not the end. Dart ends the process.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-    return true
+    return !leaving
   }
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {

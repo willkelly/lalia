@@ -9,6 +9,7 @@ publish.workspace = true
 blake3 = "1"
 lalia-proto = { path = "../proto" }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
+zeroize = "1"
 
 [lints]
 workspace = true

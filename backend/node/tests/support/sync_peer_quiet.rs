@@ -154,7 +154,7 @@ impl History {
                 let p = &mut self.peers[i];
                 assert!(p.node.trust().unwrap().body(a).is_none());
                 p.model.apply(&LoseBody(r), None, &[], p.now);
-                self.connect(t).await;
+                self.connect().await;
                 // The register still holds the same witness, so only the
                 // body itself is news when it returns.
                 let p = &mut self.peers[i];
@@ -176,11 +176,11 @@ impl History {
                 assert!(p.model.available(r));
                 assert!(p.node.record(a, hash).unwrap().is_none());
                 self.hole(d, r, hash);
-                self.connect(t).await;
+                self.connect().await;
             }
             Part::Entry | Part::Wrap => {
                 self.quiet.missing = Some((d, r, hash));
-                self.connect(t).await;
+                self.connect().await;
                 self.settle_edges(&leaves, &[i]).await;
                 let unread = self.peers[i].node.record(a, hash).unwrap().unwrap();
                 assert_eq!((unread.raw, unread.damage), (bytes.clone(), None));
@@ -280,7 +280,7 @@ impl History {
         let ready =
             |h: &Self, j: usize, r: Room| h.peers[j].node.inclusion_page(r.a(), 0, 1).unwrap().1;
         assert!(SHARED.iter().any(|&r| !ready(self, late, r)));
-        self.connect(t).await;
+        self.connect().await;
         for leaf in 1..self.peers.len() {
             let ends = [0, leaf];
             let mut progress = Moves::new(ends.map(|j| &self.peers[j].node));

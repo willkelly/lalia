@@ -185,7 +185,7 @@ async fn post(link: &Link, session: Session) {
         base_nr: None,
         base_fingerprint: None,
         explicit_event_id: Some(event),
-        command: chat_command::post_body(text.into(), None, sender.now_ms()),
+        command: chat_command::native(text.into(), None),
     };
     let result = sender.command::<ChatFeature>(request).await.unwrap();
     assert!(

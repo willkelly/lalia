@@ -10,8 +10,8 @@ use crate::db::{Connection, Transaction};
 use anyhow::{Result, anyhow, ensure};
 use lalia_contract::{
     AcceptedInput, CommandActor, CommandContext, CommandOutcome, CommandRefusal, CommandRequest,
-    CommandTarget, DecideResult, FeatureDef, StageError, StoreDamageRow, derive_command_event_id,
-    derive_request_fingerprint, fold_feature_state,
+    CommandTarget, DecideResult, FeatureDef, StageError, StampRule, StoreDamageRow,
+    command_identity, fold_feature_state,
 };
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
@@ -142,8 +142,6 @@ pub struct ReadArrival(AudienceId, i64);
 pub struct TxPlan {
     pub sync: Option<crate::sync::Action>,
     pub key_base: Option<crate::sync::KeyBase>,
-    /// Ephemeral clock fact, sampled under the same lock as the session.
-    pub clock_ok: bool,
     pub key_book: Option<PersistedKeyBook>,
     pub shared_records: Vec<(AudienceId, Vec<u8>)>,
     /// Canonical member audience and chat list derived from a signed roster.
@@ -427,20 +425,6 @@ impl crate::CoreStore {
     }
 }
 
-/// What one action ID stands for once it is saved.
-pub(crate) fn request_fingerprint<F: FeatureDef>(
-    req: &CommandRequest<F::Command>,
-) -> Result<[u8; 32], F::Refuse> {
-    Ok(derive_request_fingerprint(
-        req.chat,
-        F::command_op(&req.command),
-        &F::command_target(&req.command),
-        req.base_nr,
-        req.base_fingerprint.as_ref(),
-        &F::command_fingerprint(&req.command)?,
-    ))
-}
-
 fn execute_command_tx_inner<F: FeatureDef, R>(
     store: &mut crate::CoreStore,
     req: &CommandRequest<F::Command>,
@@ -459,13 +443,10 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     let cmd_target = F::command_target(&req.command);
     let target_bytes = cmd_target.item_bytes();
     let needs_existing_item = cmd_target.needs_existing_item();
-    let fp = match request_fingerprint::<F>(req) {
-        Ok(fp) => fp,
+    let (event_id, fp) = match command_identity::<F>(&actor.event_key, req) {
+        Ok(identity) => identity,
         Err(reason) => return refuse(CommandRefusal::Feature(reason)),
     };
-    let event_id = req
-        .explicit_event_id
-        .unwrap_or_else(|| derive_command_event_id(req.chat, operation, &req.action_id));
 
     let view_version = store.view_version();
     let local_author = store.local_author();
@@ -473,14 +454,37 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
 
     // T2 Step 1: check `sent(chat, operation, action_id)` BEFORE access / preparing / target!
     // Always returns the originally committed `(device, event, nr)` saved in `sent`!
-    match check_sent(
+    let mut saved = check_sent(
         &tx,
         req.chat,
         operation,
         &req.action_id,
         &fp,
         (actor.device, event_id),
-    )? {
+    )?;
+    if saved.is_none()
+        && let Some(nr) = tx
+            .query_row(
+                "SELECT nr FROM entries WHERE chat=?1 AND device=?2 AND event=?3 AND mark=0",
+                params![
+                    req.chat.as_bytes(),
+                    actor.device.as_bytes(),
+                    event_id.as_bytes()
+                ],
+                |r| r.get(0),
+            )
+            .optional()?
+    {
+        // A restored store got this entry back from a peer, but not its
+        // `sent` row. A derived id names the content, so it is a replay.
+        saved = Some(Some(Sent {
+            device: actor.device,
+            event: event_id,
+            nr,
+            same: req.explicit_event_id.is_none(),
+        }));
+    }
+    match saved {
         Some(None) => return refuse(CommandRefusal::Conflict(None)),
         Some(Some(Sent {
             device,
@@ -508,24 +512,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             let item = saved_item(&tx, req.chat, device, event)?;
             return refuse(CommandRefusal::Conflict(item));
         }
-        None => {
-            let dup = tx
-                .query_row(
-                    "SELECT 1 FROM accepted_entries WHERE audience_id=?1 AND author_device=?2 AND event_id=?3",
-                    params![
-                        req.chat.as_bytes().as_slice(),
-                        actor.device.as_bytes().as_slice(),
-                        event_id.as_bytes().as_slice()
-                    ],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            if dup {
-                let item = saved_item(&tx, req.chat, actor.device, event_id)?;
-                return refuse(CommandRefusal::Conflict(item));
-            }
-        }
+        None => {}
     }
 
     // T2 Step 2: access check (`DENIED` -> `NoAccess`).
@@ -561,9 +548,12 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     }
 
     // T2 Step 4: resolve & fold `now` for target item in `chat` for `F::LABEL`.
+    let requested = F::requested_time_ms(&req.command);
+    let reading = lalia_contract::clock_reading(now_ms);
     let mut context = CommandContext {
         actor,
-        stamp_ms: now_ms,
+        stamp_ms: reading,
+        sent_ms: requested.unwrap_or(reading),
         read: None,
     };
     let mut read_arrival = None;
@@ -580,15 +570,16 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         });
     }
     let mut reader = crate::effective::Statements::new(&tx);
+    let mut history = None;
     let current = if matches!(cmd_target, CommandTarget::New { .. }) {
         None
     } else {
         if needs_existing_item && target_bytes.is_empty() {
             return refuse(CommandRefusal::NotFound);
         }
-        let history = reader.load(&store.registry, req.chat, F::LABEL, target_bytes, None)?;
-        lalia_contract::command_item::<F>(target_bytes, &history.raw())
-            .map(|(state, stamp)| (state, history.latest_stamp.unwrap_or(stamp)))
+        let loaded = reader.load(&store.registry, req.chat, F::LABEL, target_bytes, None)?;
+        let history = history.insert(loaded);
+        fold_feature_state::<F>(target_bytes, &history.raw()).0
     };
     if needs_existing_item && current.is_none() {
         return refuse(CommandRefusal::NotFound);
@@ -608,7 +599,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             target_bytes,
             Some(base_nr),
         )?;
-        let (Some(st), _, _, _) = fold_feature_state::<F>(target_bytes, &history.raw()) else {
+        let (Some(st), _, _) = fold_feature_state::<F>(target_bytes, &history.raw()) else {
             return refuse(CommandRefusal::BaseGone { base_nr });
         };
         if let Some(exp_fp) = req.base_fingerprint {
@@ -624,29 +615,39 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
 
     drop(reader);
     // T2 Step 6: `decide(now, base, act, cmd)` -> Write or typed `Feature(R)` refusal.
-    let (clock, prior) = match cmd_target {
-        CommandTarget::New { .. } | CommandTarget::NewOn(_) => (
-            F::requested_time_ms(&req.command).map_or(now_ms, |requested| requested.min(now_ms)),
-            // Only NewOn has a parent. Use its local place, never the stamp
-            // of a later edit or reaction on that item.
-            current
-                .as_ref()
-                .map(|(parent, _)| F::show(parent, local_author).own),
-        ),
+    let decide =
+        |context: &_| F::decide(current.as_ref(), base_state.as_ref(), context, &req.command);
+    let rule = match cmd_target {
+        CommandTarget::New { .. } | CommandTarget::NewOn(_) => match requested {
+            Some(time) => StampRule::Import(time),
+            None => {
+                let limit = lalia_contract::follow_limit(now_ms);
+                StampRule::Follow(top_place(&tx, req.chat, F::LABEL, limit)?)
+            }
+        },
         CommandTarget::Existing(_) | CommandTarget::Slot { .. } => {
-            (now_ms, current.as_ref().map(|(_, stamp)| *stamp))
+            // Only the payload says which writes this one competes with. Its
+            // stamp is not known yet, and does not change that.
+            let draft = match decide(&context) {
+                DecideResult::Write(b) => b,
+                DecideResult::Refuse(why) => return refuse(CommandRefusal::Feature(why)),
+            };
+            StampRule::Beat(history.as_ref().and_then(|h| {
+                lalia_contract::stamp_to_beat::<F>(
+                    target_bytes,
+                    &h.raw(),
+                    h.chain,
+                    actor.author,
+                    &draft,
+                )
+            }))
         }
     };
-    let Some(stamp) = lalia_contract::command_stamp(clock, prior) else {
+    let Some(stamp) = lalia_contract::command_stamp(now_ms, rule) else {
         return refuse(CommandRefusal::StampOverflow);
     };
     context.stamp_ms = stamp;
-    let payload_bytes = match F::decide(
-        current.as_ref().map(|(state, _)| state),
-        base_state.as_ref(),
-        &context,
-        &req.command,
-    ) {
+    let payload_bytes = match decide(&context) {
         DecideResult::Write(b) => b,
         DecideResult::Refuse(why) => return refuse(CommandRefusal::Feature(why)),
     };
@@ -670,10 +671,8 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
                 device: actor.device,
                 event_id,
                 author: actor.author,
-                signed_time_ms: None,
-                // A local command is accepted at its signed time, including
-                // when the sender's clock is behind the parent.
-                received_ms: stamp,
+                signed_time_ms: Some(stamp),
+                received_ms: now_ms,
                 payload: payload_bytes,
             },
             staged.entry,
@@ -733,6 +732,24 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         Some(staged.extra),
         res,
     ))
+}
+
+/// The highest place below `limit` held in one chat and feature: one seek in the window's index.
+/// While the chat prepares, this covers only what it has read so far: posting never waits.
+fn top_place(
+    conn: &Connection,
+    chat: AudienceId,
+    feature: FeatureLabel,
+    limit: i64,
+) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT place FROM items WHERE chat=?1 AND feature=?2 AND place<?3
+             ORDER BY place DESC LIMIT 1",
+            params![chat.as_bytes(), feature.to_tag(), limit],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn author_count(conn: &Connection, aud: AudienceId, author: DeviceId) -> Result<i64> {

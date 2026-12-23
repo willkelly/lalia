@@ -41,6 +41,12 @@ impl Node {
         self.state.lock().unwrap().observer.0 = sink;
     }
 
+    /// As a slow commit does.
+    pub fn while_locked(&self, wait: impl FnOnce()) {
+        let _state = self.state.lock().unwrap();
+        wait();
+    }
+
     /// Announces every change of the jobs, of a pair and of its stream.
     pub fn watch_progress(&self) -> watch::Receiver<()> {
         self.state.lock().unwrap().progress.subscribe()

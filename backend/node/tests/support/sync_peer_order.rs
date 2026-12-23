@@ -357,6 +357,7 @@ impl Star {
         p.node.shutdown().await.unwrap();
         let mut reopened = Peer::open_with(p.seed, p.core.clone(), p.now, p.limits).await;
         reopened.model = p.model.clone();
+        reopened.clocks = p.clocks.clone();
         self.peers[i] = reopened;
     }
 }
@@ -484,9 +485,7 @@ async fn refuse(star: &mut Star, i: usize, posts: usize, t: &mut Trace) {
             device: id(d),
             event_id: event,
         };
-        let item = features::Written::post((a, post), String::new(), 0)
-            .fact
-            .item;
+        let item = features::post((a, post), String::new()).item;
         assert_eq!(tick(star, entry, false, &item), Some(false));
         entries.push((entry, item));
     }

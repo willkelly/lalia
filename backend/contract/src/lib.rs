@@ -24,6 +24,7 @@ use lalia_proto::sender_keys::CryptoError;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{RecordTooLarge, WireError};
 use minicbor::{Decode, Encode};
+use zeroize::Zeroizing;
 
 /// Where an entry belongs (`core-tables.md` T3 & T4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,15 +240,47 @@ pub fn checked_stamp(stamp: i64) -> Option<i64> {
     (stamp <= MAX_ORDER_TIMESTAMP_MS).then_some(stamp)
 }
 
-/// T2: start with the node clock (or an earlier requested creation time).
-/// A reply must beat its parent's local place; a replacement must beat the
-/// last authorized write, even if the clock has moved backwards.
-pub fn command_stamp(now: i64, previous: Option<i64>) -> Option<i64> {
-    let stamp = match previous {
-        Some(previous) => now.max(previous.checked_add(1)?),
-        None => now,
-    };
-    checked_stamp(stamp)
+/// A new item follows only places that are less than this ahead of its own clock.
+pub const FOLLOW_LIMIT_MS: i64 = 86_400_000;
+
+/// The year 3000. A device signs no later reading of its own clock, so that
+/// it can still change its own writes after its clock stood at the end.
+pub const CLOCK_CEILING_MS: i64 = 32_503_680_000_000;
+
+/// The reading of the own clock that a command works with.
+pub fn clock_reading(now: i64) -> i64 {
+    now.min(CLOCK_CEILING_MS)
+}
+
+/// The first place that a new item ignores.
+pub fn follow_limit(now: i64) -> i64 {
+    clock_reading(now).saturating_add(FOLLOW_LIMIT_MS)
+}
+
+/// What a command's stamp has to respect besides the sender's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampRule {
+    /// An import keeps its requested time, but never lies in the future.
+    Import(i64),
+    /// A new item lies above the highest place held below `follow_limit` in
+    /// its chat and feature.
+    Follow(Option<i64>),
+    /// A replacement beats the latest write that it competes with.
+    Beat(Option<i64>),
+}
+
+/// T2: the signed stamp of a write. Only the sender applies the limit, so
+/// receivers cannot disagree at its border, and one absurd stamp can
+/// neither drag a chat away nor stop new items. The ceiling cuts only the
+/// own clock: what a rule adds to another stamp may lie above it.
+pub fn command_stamp(now: i64, rule: StampRule) -> Option<i64> {
+    let now = clock_reading(now);
+    checked_stamp(match rule {
+        StampRule::Import(requested) => now.min(requested),
+        StampRule::Follow(Some(top)) => now.max(top.saturating_add(1).min(MAX_ORDER_TIMESTAMP_MS)),
+        StampRule::Beat(Some(winner)) => now.max(winner.checked_add(1)?),
+        StampRule::Follow(None) | StampRule::Beat(None) => now,
+    })
 }
 
 /// Generic command input for ONE shared `command<F>` route (`S1`/`C11`).
@@ -277,6 +310,7 @@ pub struct WindowCursor {
 pub enum WindowRow {
     Item {
         item_key: Vec<u8>,
+        /// The signed stamp that orders the item, equal on every device.
         place: i64,
         view: ItemRowView,
         /// Of the entry that made the item, or that set the slot.
@@ -435,6 +469,13 @@ impl<T> ReductionPlan<T> {
                 }
                 Reduction::First(_) | Reduction::LastPerGroup => {}
             }
+            // OPEN: where anyone may write the last version, a stamp at the
+            // maximum stops everybody. Such a feature needs its own rule.
+            assert!(
+                matches!(rule, Reduction::Identity | Reduction::LastPerGroup)
+                    || matches!(rule.who(), WriteWho::Creator),
+                "shared single winner without a rule for its stamps"
+            );
             i += 1;
         }
         assert!(identity || !needs_creator, "creator role requires identity");
@@ -468,7 +509,6 @@ pub struct ItemEntry<'a, T = ()> {
     pub event_id: EventId,
     pub author: AuthorId,
     pub stamp_ms: i64,
-    pub received_ms: i64,
     pub nr: i64,
     pub payload: &'a [u8],
     pub decoded: T,
@@ -483,7 +523,6 @@ pub struct RawEntryRow<'a> {
     pub event_id: EventId,
     pub author: Option<AuthorId>,
     pub stamp_ms: i64,
-    pub received_ms: i64,
     pub nr: i64,
     pub mark: bool,
     pub payload: &'a [u8],
@@ -493,8 +532,9 @@ pub struct RawEntryRow<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemRowView {
     pub status: ItemStatus,
+    /// The signed stamp of the winning Create or Slot, which places the item.
     pub stamp: i64,
-    pub own: i64,
+    /// The time shown to people. Order never depends on it.
     pub time: i64,
     pub after: Option<Vec<u8>>,
     /// `0` if this item does not count as unread; otherwise the highest counting entry `nr`.
@@ -512,6 +552,7 @@ pub struct ItemRowView {
 pub struct CommandActor {
     pub author: AuthorId,
     pub device: DeviceId,
+    pub event_key: EventKey,
     pub action_id: String,
 }
 
@@ -520,6 +561,8 @@ pub struct CommandActor {
 pub struct CommandContext<'a> {
     pub actor: &'a CommandActor,
     pub stamp_ms: i64,
+    /// The sender's own clock, or the requested time of an import.
+    pub sent_ms: i64,
     pub read: Option<ReadContext>,
 }
 
@@ -604,7 +647,7 @@ pub trait FeatureDef: 'static {
 
     fn command_op(cmd: &Self::Command) -> &'static str;
     fn command_target(cmd: &Self::Command) -> CommandTarget;
-    /// Optional imported creation time. T2 ignores this for replacements.
+    /// The original time of an imported item. Native commands have none.
     fn requested_time_ms(_cmd: &Self::Command) -> Option<i64> {
         None
     }
@@ -813,15 +856,46 @@ pub fn default_view_fingerprint(view: &ItemRowView) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-/// Canonical deterministic entry ID derived from `(chat, operation, action_id)` (`core-items.md` §3).
-pub fn derive_command_event_id(chat: AudienceId, operation: &str, action_id: &str) -> EventId {
-    let mut h = blake3::Hasher::new();
+/// The secret of one device behind the event ids of its commands. Everyone who
+/// holds an entry sees its event id, also a blind holder. Without this key
+/// it cannot test guesses of an action or a text against the id.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EventKey(Zeroizing<[u8; 32]>);
+
+impl EventKey {
+    /// Derived again whenever it is needed: a restored store of the same
+    /// device must give the same ids. Never save it.
+    pub fn of(signing_key: &[u8; 32]) -> Self {
+        Self(Zeroizing::new(blake3::derive_key(
+            "lalia/command-event-id/v1",
+            signing_key,
+        )))
+    }
+}
+
+impl std::fmt::Debug for EventKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EventKey(..)")
+    }
+}
+
+/// Canonical deterministic entry ID of a command. The request fingerprint keeps a draft
+/// that a restored store sends again with different text from replacing the first post.
+pub fn derive_command_event_id(
+    key: &EventKey,
+    chat: AudienceId,
+    operation: &str,
+    action_id: &str,
+    fingerprint: &[u8; 32],
+) -> EventId {
+    let mut h = blake3::Hasher::new_keyed(&key.0);
     h.update(b"lalia.command.event_id.v1\0");
     h.update(chat.as_bytes());
     h.update(&(operation.len() as u32).to_be_bytes());
     h.update(operation.as_bytes());
     h.update(&(action_id.len() as u32).to_be_bytes());
     h.update(action_id.as_bytes());
+    h.update(fingerprint);
     let out = h.finalize();
     let mut id = [0u8; 16];
     id.copy_from_slice(&out.as_bytes()[..16]);
@@ -870,6 +944,33 @@ pub fn derive_request_fingerprint(
     *h.finalize().as_bytes()
 }
 
+/// What one action ID stands for once it is saved.
+pub fn request_fingerprint<F: FeatureDef>(
+    req: &CommandRequest<F::Command>,
+) -> Result<[u8; 32], F::Refuse> {
+    Ok(derive_request_fingerprint(
+        req.chat,
+        F::command_op(&req.command),
+        &F::command_target(&req.command),
+        req.base_nr,
+        req.base_fingerprint.as_ref(),
+        &F::command_fingerprint(&req.command)?,
+    ))
+}
+
+/// T2: the event id and the fingerprint of one request.
+pub fn command_identity<F: FeatureDef>(
+    key: &EventKey,
+    req: &CommandRequest<F::Command>,
+) -> Result<(EventId, [u8; 32]), F::Refuse> {
+    let fingerprint = request_fingerprint::<F>(req)?;
+    let event = req.explicit_event_id.unwrap_or_else(|| {
+        let operation = F::command_op(&req.command);
+        derive_command_event_id(key, req.chat, operation, &req.action_id, &fingerprint)
+    });
+    Ok((event, fingerprint))
+}
+
 /// Core-driven fold over one item's raw `entries` rows (`core-tables.md` T3 & T4).
 ///
 /// The core handles ALL of:
@@ -883,26 +984,76 @@ pub fn derive_request_fingerprint(
 pub fn fold_feature_state<F: FeatureDef>(
     item_key: &[u8],
     rows: &[RawEntryRow<'_>],
-) -> (Option<F::State>, i64, bool, i64) {
-    let (state, changed, damaged, receipt) = fold::<F>(item_key, rows);
-    (state.map(|item| item.state), changed, damaged, receipt)
+) -> (Option<F::State>, i64, bool) {
+    let (state, changed, damaged) = fold::<F>(item_key, rows);
+    (state.map(|item| item.state), changed, damaged)
 }
 
 struct Folded<F: FeatureDef> {
     state: F::State,
     creator: Option<AuthorId>,
     primary: Option<Primary>,
-    latest_stamp: i64,
 }
 
-/// T2 needs the same winners as projection, even before a rebuild reaches this item.
-pub fn command_item<F: FeatureDef>(
+/// T2: the stamp of the latest write that this new one competes with. The
+/// fold compares the writes of the creator's chain with each other, and the
+/// last write of one author in a group or Slot with their earlier ones. No
+/// other write can change which of them counts, so no other author can
+/// block this one.
+///
+/// A reduced history has the last write of each group and Slot. `chain` is
+/// then the latest stamp of the creator's chain, also of ignored writes.
+pub fn stamp_to_beat<F: FeatureDef>(
     item_key: &[u8],
     rows: &[RawEntryRow<'_>],
-) -> Option<(F::State, i64)> {
-    fold::<F>(item_key, rows)
-        .0
-        .map(|item| (item.state, item.latest_stamp))
+    chain: Option<i64>,
+    author: AuthorId,
+    payload: &[u8],
+) -> Option<i64> {
+    let Selection {
+        create, on, slots, ..
+    } = select::<F>(item_key, rows);
+    let (aim, _, decoded) = classify::<F>(payload);
+    if matches!(aim, ItemAim::Slot(_)) {
+        return slots.get(&author).map(|e| e.stamp_ms);
+    }
+    let create = create?;
+    let mine = ItemEntry {
+        device: create.device,
+        event_id: create.event_id,
+        author,
+        stamp_ms: 0,
+        nr: 0,
+        payload,
+        decoded,
+    };
+    match F::who(&mine) {
+        WriteWho::Creator => on
+            .iter()
+            .filter(|e| e.author == create.author && matches!(F::who(e), WriteWho::Creator))
+            .map(|e| e.stamp_ms)
+            .chain([create.stamp_ms])
+            .chain(chain)
+            .max(),
+        WriteWho::Anyone => on
+            .iter()
+            .filter(|e| e.author == author && same_group::<F>(e, &mine))
+            .map(|e| e.stamp_ms)
+            .max(),
+    }
+}
+
+// Two writes that anyone may make. A plan puts each of them into a group. A
+// feature without a plan has only one.
+fn same_group<F: FeatureDef>(a: &ItemEntry<'_, F::Decoded>, b: &ItemEntry<'_, F::Decoded>) -> bool {
+    match F::REDUCTION {
+        Some(plan) => {
+            let [a, b] = [&a.decoded, &b.decoded];
+            let role = (plan.role)(a);
+            role == (plan.role)(b) && (plan.group)(a) == (plan.group)(b)
+        }
+        None => matches!(F::who(a), WriteWho::Anyone),
+    }
 }
 
 struct Selection<'a, T> {
@@ -911,14 +1062,13 @@ struct Selection<'a, T> {
     slots: BTreeMap<AuthorId, ItemEntry<'a, T>>,
     changed: i64,
     damaged: bool,
-    receipt: i64,
 }
 
 fn select<'a, F: FeatureDef>(
     item_key: &[u8],
     rows: &[RawEntryRow<'a>],
 ) -> Selection<'a, F::Decoded> {
-    let (mut changed, mut has_damaged, mut fallback_received) = (0i64, false, 0i64);
+    let (mut changed, mut has_damaged) = (0i64, false);
     let mut create_entry: Option<ItemEntry<'_, F::Decoded>> = None;
     let mut on_entries = Vec::new();
     let mut slot_winners: BTreeMap<AuthorId, ItemEntry<'_, F::Decoded>> = BTreeMap::new();
@@ -928,7 +1078,6 @@ fn select<'a, F: FeatureDef>(
             changed = changed.max(r.nr);
             continue;
         }
-        fallback_received = fallback_received.max(r.received_ms);
         let Some(author) = r.author else {
             has_damaged = true;
             continue;
@@ -940,7 +1089,6 @@ fn select<'a, F: FeatureDef>(
             event_id: r.event_id,
             author,
             stamp_ms,
-            received_ms: r.received_ms,
             nr: r.nr,
             payload: r.payload,
         };
@@ -980,7 +1128,6 @@ fn select<'a, F: FeatureDef>(
         slots: slot_winners,
         changed,
         damaged: has_damaged,
-        receipt: fallback_received,
     }
 }
 
@@ -990,7 +1137,6 @@ fn with_decoded<T, U>(entry: ItemEntry<'_, T>, decoded: U) -> ItemEntry<'_, U> {
         event_id: entry.event_id,
         author: entry.author,
         stamp_ms: entry.stamp_ms,
-        received_ms: entry.received_ms,
         nr: entry.nr,
         decoded,
         payload: entry.payload,
@@ -1018,7 +1164,6 @@ impl<F: FeatureDef> Folded<F> {
                 event: e.event_id,
                 create_nr: Some(e.nr),
             }),
-            latest_stamp: create.map_or(i64::MIN, |e| e.stamp_ms),
         })
     }
 
@@ -1033,7 +1178,6 @@ impl<F: FeatureDef> Folded<F> {
         if self.creator.is_none_or(|author| e.author == author)
             || matches!(F::who(e), WriteWho::Anyone)
         {
-            self.latest_stamp = self.latest_stamp.max(e.stamp_ms);
             F::add(&mut self.state, e);
         }
     }
@@ -1075,14 +1219,13 @@ impl<F: FeatureDef> RowFold for Folded<F> {
 fn fold<F: FeatureDef>(
     item_key: &[u8],
     rows: &[RawEntryRow<'_>],
-) -> (Option<Folded<F>>, i64, bool, i64) {
+) -> (Option<Folded<F>>, i64, bool) {
     let Selection {
         create,
         mut on,
         slots,
         changed,
         damaged,
-        receipt,
     } = select::<F>(item_key, rows);
     if create.is_none() {
         // On entries wait for their Create. Independent slots can start now.
@@ -1090,16 +1233,16 @@ fn fold<F: FeatureDef>(
     }
     on.extend(slots.into_values());
     if create.is_none() && on.is_empty() {
-        return (None, changed, damaged, receipt);
+        return (None, changed, damaged);
     }
     on.sort_by_key(|e| (e.stamp_ms, e.device, e.event_id));
     let Some(mut folded) = Folded::<F>::start(create.as_ref()) else {
-        return (None, changed, damaged || create.is_some(), receipt);
+        return (None, changed, damaged || create.is_some());
     };
     for entry in &on {
         folded.apply(entry);
     }
-    (Some(folded), changed, damaged, receipt)
+    (Some(folded), changed, damaged)
 }
 
 /// Core-driven fold + `show` (`core-tables.md` T3 & T4): damaged rows are NEVER folded into
@@ -1117,6 +1260,6 @@ fn project<F: FeatureDef>(
     rows: &[RawEntryRow<'_>],
     local_author: Option<AuthorId>,
 ) -> Option<Projection> {
-    let (state, changed, _, _) = fold::<F>(item_key, rows);
+    let (state, changed, _) = fold::<F>(item_key, rows);
     state?.projection(changed, local_author)
 }

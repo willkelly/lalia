@@ -71,12 +71,11 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
         panic!("aimed operation entered the fold");
     };
     let author = r.author.unwrap();
-    let own = posted_time_ms.min(r.received);
     ItemRowView {
         status: ItemStatus::Shown,
         stamp: posted_time_ms,
-        own,
-        time: own,
+        // These posts have no separate shown time.
+        time: posted_time_ms,
         after: None,
         unread: if author == AuthorId::Member(seed_member(1)) {
             0
@@ -163,14 +162,14 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
         assert_eq!(row.chat, e.chat);
         assert_eq!(row.feature, e.feature);
         assert!(row.after.is_none());
-        assert_eq!((row.place, row.time), (row.own, row.own));
+        assert_eq!((row.place, row.time), (row.stamp, row.stamp));
         if let Some(place) = r.post.notice() {
             assert!(e.item.is_empty());
             assert_eq!(e.stamp, Some(place));
             assert!(row.is_damage && row.text.is_none());
             assert_eq!(row.item, nr.to_be_bytes());
             assert_eq!(ItemStatus::from_i64(row.status), Some(ItemStatus::Damaged));
-            assert_eq!((row.stamp, row.own, row.unread), (place, place, 0));
+            assert_eq!((row.stamp, row.unread), (place, 0));
             assert_eq!(
                 decode::<DamageItemData>(&row.data).unwrap(),
                 DamageItemData {
@@ -185,10 +184,7 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
             assert_eq!(row.item, key);
             let view = post_view(r, nr);
             assert_eq!(ItemStatus::from_i64(row.status), Some(view.status));
-            assert_eq!(
-                (row.stamp, row.own, row.unread),
-                (view.stamp, view.own, view.unread)
-            );
+            assert_eq!((row.stamp, row.unread), (view.stamp, view.unread));
             assert_eq!(row.data, view.data);
             assert_eq!(row.text, view.text);
             if preparing != Some(slot.0) {
@@ -285,21 +281,21 @@ fn windows(
                     );
                 } else {
                     let view = post_view(saved, nr);
-                    let own = view.own;
+                    let place = view.stamp;
                     let client_id = m.receipts.iter().find_map(|((chat, action), &(event, _))| {
                         (*chat == a && d == seed_dev(1) && e == event).then(|| action.clone())
                     });
                     let key = item(d, e);
                     let row = WindowRow::Item {
                         item_key: key.clone(),
-                        place: own,
+                        place,
                         view,
                         author: Some(profile::fixture_author(d)),
                         entry: Some((d, e)),
                         client_id,
                         delivered: saved.delivered,
                     };
-                    assert!(expected.insert((own, false, key), row).is_none());
+                    assert!(expected.insert((place, false, key), row).is_none());
                 }
             }
         }

@@ -637,7 +637,7 @@ impl Batch<'_, '_> {
                 Action::Credit { session, ids } => {
                     if self.reader(*session) {
                         for &id in ids {
-                            self.credit(session.audience, id, plan.clock_ok, changes)?;
+                            self.credit(session.audience, id, changes)?;
                         }
                     }
                 }
@@ -712,7 +712,7 @@ impl Batch<'_, '_> {
             ensure!(
                 p.input.event_id == input.event_id
                     && p.feature == *feature
-                    && Some(p.hour) == Hour::from_stamp(input.received_ms),
+                    && Some(p.hour) == input.signed_time_ms.and_then(Hour::from_stamp),
                 "staged command binding"
             );
         }

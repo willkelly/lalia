@@ -4,13 +4,41 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_STAMP: i64 = 253_402_300_799_999;
 
-// Only Creates request a time. A reply must beat the parent's local
-// place; a replacement must beat the winning signed time on its target.
-pub fn stamp(now: i64, requested: Option<i64>, prior: Option<i64>) -> Option<i64> {
-    let clock = requested.map_or(now, |request| request.min(now));
-    let time = match prior {
-        Some(previous) => clock.max(previous.checked_add(1)?),
-        None => clock,
+pub const DAY: i64 = 24 * 60 * 60 * 1000;
+
+// The start of the year 3000. No device signs a later reading of its clock.
+pub const CEILING: i64 = 32_503_680_000_000;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Rule {
+    Import(i64),
+    Follow(Option<i64>),
+    Beat(Option<i64>),
+}
+
+pub fn reading(now: i64) -> i64 {
+    if now > CEILING { CEILING } else { now }
+}
+
+// The highest place that a new item follows. One that lies a day or more
+// ahead counts as if it was not there.
+pub fn top(now: i64, places: impl IntoIterator<Item = i64>) -> Option<i64> {
+    let now = reading(now);
+    let near = places.into_iter().filter(|p| *p < now || p - now < DAY);
+    near.max()
+}
+
+// An import has its own time, at most now. A new item goes above the
+// highest place that it follows. A replacement must beat the latest signed
+// time that it competes with.
+pub fn stamp(now: i64, rule: Rule) -> Option<i64> {
+    let now = reading(now);
+    let time = match rule {
+        Rule::Import(requested) if requested < now => requested,
+        Rule::Follow(Some(top)) if top >= now => (top + 1).min(MAX_STAMP),
+        Rule::Beat(Some(MAX_STAMP..)) => return None,
+        Rule::Beat(Some(previous)) if previous >= now => previous + 1,
+        Rule::Import(_) | Rule::Follow(_) | Rule::Beat(_) => now,
     };
     (time <= MAX_STAMP).then_some(time)
 }
@@ -42,7 +70,6 @@ pub struct RowShape {
     pub mark: i64,
     pub author: bool,
     pub signed: Option<i64>,
-    pub received: i64,
     pub payload: PayloadKind,
 }
 
@@ -52,7 +79,9 @@ impl RowShape {
             return Class::Global;
         }
         let damage = Class::Damage {
-            place: self.signed.unwrap_or(self.received),
+            // Without a time in the body only a public hour could place it.
+            // These stores have none.
+            place: self.signed.unwrap_or(0),
             nr: self.nr,
         };
         if self.device != 32 || self.event != 16 {
@@ -528,14 +557,18 @@ pub struct Conditions {
 // K includes feature and chat. Drafts omit the operation; saved actions
 // omit the item. Compare literal requests, excluding the clock.
 type SavedRequest<K, R> = (K, Option<Base>, R);
+type SavedAction<K, C, O, A, R> = ((C, O, A), SavedRequest<K, R>);
 pub struct Actions<K, C, O, A, R> {
     sent: BTreeMap<(C, O, A), SavedRequest<K, R>>,
+    // Entries whose saved answer was lost. Their ids name the content.
+    unanswered: Vec<SavedAction<K, C, O, A, R>>,
 }
 
 impl<K, C, O, A, R> Default for Actions<K, C, O, A, R> {
     fn default() -> Self {
         Self {
             sent: BTreeMap::new(),
+            unanswered: Vec::new(),
         }
     }
 }
@@ -554,6 +587,10 @@ pub fn commit<K: Ord, C: Ord, O: Ord, A: Ord + Clone, R, D>(
 }
 
 impl<K: Eq, C: Ord, O: Ord, A: Ord, R: Eq> Actions<K, C, O, A, R> {
+    // An older copy of the store got its own entries back from a peer.
+    pub fn restore(&mut self) {
+        self.unanswered.extend(std::mem::take(&mut self.sent));
+    }
     pub fn command(
         &mut self,
         item: K,
@@ -570,6 +607,15 @@ impl<K: Eq, C: Ord, O: Ord, A: Ord, R: Eq> Actions<K, C, O, A, R> {
                 Answer::Refuse(Refusal::Conflict)
             };
         }
+        let request = (item, base, content);
+        if self
+            .unanswered
+            .iter()
+            .any(|(a, r)| *a == action && *r == request)
+        {
+            return Answer::Retry;
+        }
+        let (item, base, content) = request;
         if !conditions.readable {
             return Answer::Refuse(Refusal::Denied);
         }

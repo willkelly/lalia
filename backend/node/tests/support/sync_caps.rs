@@ -161,9 +161,7 @@ impl Boundary {
     }
 
     fn apply(mut self, trace: &mut Trace, step: Step) -> Self {
-        self.store = self
-            .history
-            .turn(self.store, step, Finish::Commit, true, trace);
+        self.store = self.history.turn(self.store, step, Finish::Commit, trace);
         self
     }
 

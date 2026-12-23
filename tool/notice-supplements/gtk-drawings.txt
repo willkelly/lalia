@@ -5,8 +5,7 @@ for drive-harddisk, folder, media-optical and media-removable and the four
 pan arrows (up, end, down and start) in tool/gtk-icons.py, including
 their generated PNG and SVG images, are also available under the following
 terms (0BSD). This grant covers only those drawings. The generator code
-and the separate file chooser icons in tool/linux-icons remain under
-AGPL-3.0-or-later.
+remains under AGPL-3.0-or-later.
 
 Copyright (C) 2026 Will Kelly
 

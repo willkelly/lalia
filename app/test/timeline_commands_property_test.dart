@@ -84,12 +84,19 @@ extension on ItemRowDto {
   List<ReactionViewDto> get reactions => body.chat!.reactions;
 }
 
+int clockNow() => DateTime.now().millisecondsSinceEpoch;
+
 class Message {
-  Message(this.id, this.text, this.parent, this.stamp);
+  Message(this.id, this.text, this.parent);
   final String id;
   final Message? parent;
-  final int stamp;
   String text;
+
+  /// The clock before the command and after its answer. The node signs its own
+  /// time in between and ignores the time that a command brings.
+  late int before, after;
+  int? posted;
+  late int place;
   String? gesture;
   String? event;
   bool withdrawn = false, reacted = false, edited = false;
@@ -253,14 +260,18 @@ class Session {
     expect(query.rows.length, model.length);
     expect(query.rows.map((r) => r.event).toSet().length, model.length);
     // Learn a new event's identity by client ID, independently of placement.
-    // All these Creates are from one device and accepted at their signed time.
+    // Each new post stands above all before it, whatever the clocks say.
+    var top = 0;
     for (final msg in model) {
-      msg.event ??= query.rows.singleWhere((r) => r.clientId == msg.id).event;
+      final row = query.rows.singleWhere((r) => r.clientId == msg.id);
+      msg.event ??= row.event;
+      if (msg.posted == null) {
+        final posted = msg.posted = row.body.chat!.postedMs;
+        expect(posted, inInclusiveRange(msg.before, msg.after));
+        msg.place = max(posted, top + 1);
+      }
+      top = msg.place;
     }
-    model.sort((a, b) {
-      final time = a.stamp.compareTo(b.stamp);
-      return time != 0 ? time : a.event!.compareTo(b.event!);
-    });
     for (var i = 0; i < model.length; i++) {
       final msg = model[i], actual = query.rows[i];
       expect(actual.device, core.opened.deviceIdHex);
@@ -270,9 +281,10 @@ class Session {
       expect(actual.body.chat!.replyTo, msg.parent?.gesture);
       expect(
         actual.body.chat!.postedMs,
-        msg.stamp,
-        reason: 'signed stamp for ${msg.id}',
+        msg.posted,
+        reason: 'signed time of ${msg.id}',
       );
+      expect(actual.place, msg.place, reason: 'place of ${msg.id}');
       expect(
         (
           actual.clientId,
@@ -329,7 +341,7 @@ class Session {
       // of the messages are deleted.
       expect(
         dayAbove(rows, i, utcOffset) != null,
-        i == 0 || _day(msg.stamp) != _day(wanted[i - 1].stamp),
+        i == 0 || _day(msg.place) != _day(wanted[i - 1].place),
         reason: 'day line above row $i after command $seq',
       );
     }
@@ -337,23 +349,19 @@ class Session {
 
   Future<Message> post({Message? parent, String? alias, int? clock}) async {
     final n = model.length + 1;
-    final now = clock ?? epoch + seq;
-    final m = Message(
-      alias ?? 'client-$n',
-      'post $n',
-      parent,
-      parent == null ? now : max(now, parent.stamp + 1),
-    );
+    final m = Message(alias ?? 'client-$n', 'post $n', parent);
+    m.before = clockNow();
     await send(
       Command.submit(
         chat: chat,
         id: m.id,
         text: m.text,
         reply: parent?.gesture,
-        ts: now,
+        ts: clock ?? epoch + seq,
       ),
       target: m,
     );
+    m.after = clockNow();
     parent?.record('answered');
     model.add(m);
     await check();
@@ -649,8 +657,12 @@ void main() {
         text: 'first',
         ts: epoch,
       );
+      var before = clockNow();
       final first = (await send(post)).single;
       expect(first.text, 'first');
+      final posted = first.body.chat!.postedMs;
+      expect(posted, inInclusiveRange(before, clockNow()));
+      expect(first.place, posted);
       final target = first.id;
       final reply = Command.submit(
         chat: id,
@@ -681,8 +693,11 @@ void main() {
       });
       final displayed = Command.displayed(id, target);
       String? replyEvent;
+      int? replied;
       Future<ItemRowDto> update(Command command) async {
+        before = clockNow();
         final rows = await send(command);
+        final after = clockNow();
         expect(rows, hasLength(2));
         final root = rows.singleWhere((r) => r.id == target);
         final answer = rows.singleWhere((r) => r.clientId == 'answer');
@@ -690,8 +705,12 @@ void main() {
         expect(answer.event, isNot(first.event));
         expect(answer.body.chat!.replyTo, target);
         expect(answer.text, 'next');
-        expect(rows.map((r) => r.body.chat!.postedMs), [epoch, epoch + 1]);
-        expect(rows.map((r) => r.place), [epoch, epoch + 1]);
+        if (replied == null) {
+          replied = answer.body.chat!.postedMs;
+          expect(replied, inInclusiveRange(before, after));
+        }
+        expect(rows.map((r) => r.body.chat!.postedMs), [posted, replied]);
+        expect(rows.map((r) => r.place), [posted, max(replied!, posted + 1)]);
         expect(rows.map((r) => r.event), [first.event, replyEvent]);
         return root;
       }
@@ -801,7 +820,7 @@ void main() {
   );
 
   property(
-    'a reply gets a later signed stamp even after a clock rollback',
+    'the time that the app gives moves no reply from above its parent',
     (TestCase tc) => run((s) async {
       final root = await s.post();
       final skew = tc.draw(integers(min: 0, max: 86400000));
@@ -949,7 +968,7 @@ void main() {
             chat: dm,
             id: reuse ? first.id : 'distinct',
             text: 'elsewhere',
-            ts: first.stamp,
+            ts: first.posted!,
           ),
         );
         final other = (await s.read(2, scope: dm)).rows.single;
@@ -963,7 +982,7 @@ void main() {
   }
 
   test(
-    'two devices reuse one event id and receive distinct reactions and replies',
+    'two devices reuse one action id and receive distinct reactions and replies',
     () => peers((a, b) async {
       for (final s in [a, b]) {
         await s.send(
@@ -978,7 +997,8 @@ void main() {
       for (final s in [a, b]) {
         await s.observe((r) => r.text == (s == a ? 'two' : 'one'));
         final posts = (await s.read(3)).rows;
-        expect(posts.map((r) => r.event).toSet(), hasLength(1));
+        // The key of the device goes into the event ID.
+        expect(posts.map((r) => r.event).toSet(), hasLength(2));
         expect(posts.map((r) => r.device).toSet(), {
           a.core.opened.deviceIdHex,
           b.core.opened.deviceIdHex,

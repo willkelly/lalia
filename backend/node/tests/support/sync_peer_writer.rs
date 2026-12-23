@@ -111,9 +111,11 @@ impl History {
     }
 
     pub(super) fn last_post(&self, i: usize, r: Room) -> (EntryHash, EventId, Key) {
-        let event = seed_event(u64::try_from(self.posts.len()).unwrap());
         let p = &self.peers[i];
-        let key = self.posts[&(r, id(p.seed), event)].1;
+        let post = *self.order.last().unwrap();
+        let event = post.2;
+        assert_eq!(post, (r, id(p.seed), event));
+        let key = self.posts[&post].1;
         let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
         let row = rows
             .iter()
@@ -204,7 +206,7 @@ impl History {
             explicit_event_id: Some(seed_event(u64::MAX)),
             base_nr: None,
             base_fingerprint: None,
-            command: chat_command::post_body("denied".into(), None, n.now_ms()),
+            command: chat_command::native("denied".into(), None),
         };
         let before = n.inclusion_page(r.a(), 0, 1).unwrap().0;
         assert!(matches!(

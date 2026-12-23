@@ -153,7 +153,12 @@ fn wrap_fixture(core: &CoreConfig, a: AudienceId) -> EntryHash {
 fn single_post(node: &Node, req: &CommandRequest<ChatCommand>, broken: EntryHash) {
     let a = req.chat;
     let device = seed_dev(1);
-    let event = derive_command_event_id(a, "post", &req.action_id);
+    let event = lalia_node::command_identity::<ChatFeature>(
+        &lalia_node::EventKey::of(seed_sk(1).as_bytes()),
+        req,
+    )
+    .unwrap()
+    .0;
     check_original(node, a, broken, 2, true);
     let (cut, rows) = included(node, a);
     assert_eq!(cut, 4);
@@ -212,7 +217,12 @@ fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
         let req = request(a);
         let answer = |replayed| CommandOutcome::Done {
             device: seed_dev(1),
-            event_id: derive_command_event_id(a, "post", &req.action_id),
+            event_id: lalia_node::command_identity::<ChatFeature>(
+                &lalia_node::EventKey::of(seed_sk(1).as_bytes()),
+                &req,
+            )
+            .unwrap()
+            .0,
             nr: 1,
             replayed,
         };

@@ -905,3 +905,16 @@ fn kind(reason: &ApiError) -> String {
     };
     text.split('(').next().unwrap_or_default().to_owned()
 }
+
+/// `tool/desktop-pack.py` refuses a library that holds this mark, because the
+/// hooks for tests can end the app. This program holds the hooks too.
+#[test]
+fn a_build_with_the_hooks_for_tests_has_the_mark() {
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/src/fault.rs");
+    let source = std::fs::read_to_string(source).unwrap();
+    let (_, rest) = source.split_once("const TEST_SUPPORT: &str = \"").unwrap();
+    let (mark, _) = rest.split_once('"').unwrap();
+    let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let mark = mark.as_bytes();
+    assert!(program.windows(mark.len()).any(|part| part == mark));
+}

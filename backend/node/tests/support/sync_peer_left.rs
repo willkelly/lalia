@@ -92,7 +92,7 @@ impl Left<'_> {
             gate(self.h, |g| g.opens.cancel());
         } else {
             self.h.traffic.lock().unwrap().audience = None;
-            self.h.connect(t).await;
+            self.h.connect().await;
         }
         synced(self.h, ROOM).await;
         // The old session carried everything. The departure has to replace it
@@ -151,7 +151,7 @@ async fn run(h: &mut History, plan: &Plan, t: &mut Trace) {
     let mut hold = Gate::new(a, sender, Hold::Ack, None);
     hold.released = true;
     h.traffic.lock().unwrap().audience = Some(hold);
-    h.connect(t).await;
+    h.connect().await;
     release(h).await;
     synced(h, ROOM).await;
     for _ in 0..plan.acked {

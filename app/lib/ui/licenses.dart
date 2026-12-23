@@ -4,8 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'linux_notices_web.dart' if (dart.library.io) 'linux_notices_io.dart';
 import 'theme.dart';
+
+// The commit is known in every app that others get.
+const _build = String.fromEnvironment('LALIA_BUILD');
+const _source =
+    'https://github.com/willkelly/lalia${_build == '' ? '' : '/tree/$_build'}';
 
 /// Flutter registers NOTICES.Z (NOTICES on web), including app/LICENSE
 /// under the package name "lalia", when the binding starts.
@@ -18,8 +22,7 @@ void registerFontLicenses() {
       icons,
       'Copyright 2019 Google LLC. All Rights Reserved.\n\n'
       'MaterialIcons-Regular.otf from Flutter 3.41.4 is licensed under '
-      'CC BY 4.0. Lalia’s Linux release includes the unmodified font. '
-      'Other builds may remove unused icons.',
+      'CC BY 4.0. Lalia includes the unmodified font.',
     );
     const fonts = {
       'DejaVu': ['DejaVu Sans', 'DejaVu Sans Mono'],
@@ -163,31 +166,10 @@ class _IndexState extends State<_Index> {
           ],
           const SizedBox(height: 12),
           const SelectableText(
-            'Look beside the release for the matching archive ending in -src.tar.gz. '
-            'Unpack it for the source code and notices. Start with '
-            'materials/notices/THIRD-PARTY.txt.',
+            'Source code: $_source\n'
+            'THIRD-PARTY.txt in the folder of the app names every part of it '
+            'and holds the licenses of those that are not listed here.',
           ),
-          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) ...[
-            LinuxNotices(open: _open),
-            const SizedBox(height: 12),
-            const Text(
-              'This product includes software developed by the University of California, Berkeley.',
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved.',
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'libmpg123\nCopyright (c) 1995-2020 by Michael Hipp and others,\n'
-              'free software under the terms of the LGPL v2.1',
-            ),
-            const SizedBox(height: 12),
-            const SelectableText(
-              'Lalia includes the LAME MP3 encoder (libmp3lame), www.mp3dev.org.\n'
-              'See also https://lame.sourceforge.net/.',
-            ),
-          ],
           const SizedBox(height: 16),
           if (matches != null) ...[
             TextFormField(

@@ -154,7 +154,6 @@ pub struct Item {
     pub parent: Option<Vec<u8>>,
     pub stamp: i64,
     pub time: i64,
-    pub own: i64,
 }
 
 // Only portable fields participate in window and second-device equality.
@@ -164,6 +163,7 @@ pub struct Visible {
     pub author: AuthorId,
     pub stamp: i64,
     pub place: i64,
+    pub time: i64,
     pub text: String,
     pub edited: bool,
     pub deleted: bool,
@@ -180,7 +180,6 @@ impl Item {
                 ItemRowView {
                     status,
                     stamp,
-                    own,
                     time,
                     after,
                     unread,
@@ -199,7 +198,6 @@ impl Item {
             key: item_key,
             status,
             stamp,
-            own,
             place,
             time,
             parent: after,
@@ -225,7 +223,6 @@ impl Item {
     pub fn chat(&self, arrival: u64) -> Visible {
         let data: ChatItemData = lalia_proto::wire::decode(&self.data).unwrap();
         assert_eq!(data.post_nr, arrival);
-        assert_eq!(self.time, self.place);
         let deleted = match self.status {
             ItemStatus::Shown => false,
             ItemStatus::Deleted => true,
@@ -248,6 +245,7 @@ impl Item {
             author: data.author,
             stamp: self.stamp,
             place: self.place,
+            time: self.time,
             text: self.text.clone().unwrap_or_default(),
             edited: data.edited,
             deleted,
@@ -484,7 +482,6 @@ pub fn items(raw: Vec<SnapshotItem>) -> Vec<Item> {
                 parent: r.after,
                 stamp: r.stamp,
                 time: r.time,
-                own: r.own,
             }
         })
         .collect()

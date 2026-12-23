@@ -531,6 +531,7 @@ const TO_OPERATOR: &str = "home to operator";
 const LEFT: &str = "left and returned";
 const RESTART: &str = "restart";
 const OUTGROWN: &str = "home to public during a dial";
+const ANSWERED: &str = "home to public, then an answer to the old dial";
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -746,7 +747,20 @@ impl<'a> Network<'a> {
             self.dials.insert(peer, dial);
         }
         assert!(self.calls.is_empty());
-        self.dials.retain(|_, dial| !dial.reply.is_closed());
+        // A dial stops a little later than its attempt.
+        let ended = PEERS.into_iter().filter(|p| {
+            let dial = self.dials.get(p);
+            dial.is_some_and(|dial| self.hello_due(dial.handle).is_none())
+        });
+        for peer in ended.collect::<Vec<_>>() {
+            self.dials.remove(&peer);
+        }
+    }
+
+    async fn shutdown(&self) {
+        peers::shutdown(&self.node, &self.time).await;
+        let running = self.dials.values().filter(|dial| !dial.reply.is_closed());
+        assert_eq!(running.count(), 0, "a dial outlived its node");
     }
 
     fn enabled(&self) -> Vec<Op> {
@@ -893,12 +907,23 @@ impl<'a> Network<'a> {
                     .filter(|(_, dial)| self.public_home && !dial.addrs.contains(&url))
                     .map(|(&peer, dial)| (peer, dial.handle))
                     .collect();
+                let mut answers = Vec::new();
                 for &(peer, _) in &outgrown {
-                    self.event(peer, OUTGROWN);
+                    let answered = tc.draw(gs::booleans());
+                    self.event(peer, if answered { ANSWERED } else { OUTGROWN });
+                    if answered {
+                        let (socket, far) = peers::healthy(device(peer)).await;
+                        answers.push((self.dials.remove(&peer).unwrap(), socket, far));
+                    }
                 }
                 // What the relay task does after it changed the map.
                 let public = self.public_home;
                 self.node.with_links(|links, _| links.home_changed(public));
+                let mut late = Vec::new();
+                for (dial, socket, far) in answers {
+                    dial.reply.send(Ok(socket)).ok();
+                    late.push((dial.taken, far));
+                }
                 if public {
                     self.node.driver.wake.notify_one();
                     let dialing = self.dials.keys().filter(|p| !self.links.contains_key(p));
@@ -906,6 +931,10 @@ impl<'a> Network<'a> {
                 }
                 for &(_, handle) in &outgrown {
                     self.until(|n| n.hello_due(handle).is_none()).await;
+                }
+                for (taken, _) in late {
+                    let taken = taken.await.is_ok();
+                    assert!(!taken, "a cancelled dial took a connection");
                 }
                 self.collect(rows).await;
                 for (peer, old) in outgrown {
@@ -953,7 +982,7 @@ impl<'a> Network<'a> {
                 self.time.now.send_replace(due.unwrap());
             }
             Op::Restart => {
-                peers::shutdown(&self.node, &self.time).await;
+                self.shutdown().await;
                 for peer in self.active.clone() {
                     self.event(peer, RESTART);
                 }
@@ -978,6 +1007,7 @@ fn dials_follow_the_table() {
         (BOTH, TO_PUBLIC),
         (HOME_PUBLIC, TO_OPERATOR),
         (HOME_PUBLIC, OUTGROWN),
+        (HOME_PUBLIC, ANSWERED),
     ];
     for event in [
         TIMEOUT,
@@ -1008,7 +1038,7 @@ fn dials_follow_the_table() {
                 tc.note(&format!("{op:?}"));
                 net.step(tc, op, rows).await;
             }
-            peers::shutdown(&net.node, &net.time).await;
+            net.shutdown().await;
         });
     });
 }

@@ -279,6 +279,9 @@ class Copy:
     def stop(self):
         self.end(self.leave())
         self.process = None
+        # Without a new start nothing may cut the goodbye short.
+        if "app open" in self.log()[self.seen:] and not self.log().endswith("app closed\n"):
+            raise SystemExit(f"FAILED: {self.name} ended before its goodbye was over")
 
 
 def main():

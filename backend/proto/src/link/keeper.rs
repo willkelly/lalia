@@ -415,18 +415,17 @@ impl Keeper {
         handle
     }
 
-    pub fn hello(&self, handle: Handle, clock_ms: i64) -> Result<Frame, Failure> {
+    pub fn hello(&self, handle: Handle) -> Result<Frame, Failure> {
         let peer = self.peers.get(&handle.peer).ok_or(Failure::Inactive)?;
         peer.handshake(handle)?;
-        self.local_hello(clock_ms)
+        self.local_hello()
     }
 
-    pub(super) fn local_hello(&self, clock_ms: i64) -> Result<Frame, Failure> {
+    pub(super) fn local_hello(&self) -> Result<Frame, Failure> {
         let (version, body_hash) = self.head().ok_or(Failure::Inactive)?;
         Ok(Frame::Hello {
             network: self.network,
             start: self.start,
-            clock_ms,
             version,
             body_hash,
         })
@@ -464,15 +463,9 @@ impl Keeper {
         Ok((*start, *version, *body_hash))
     }
 
-    pub fn reply(
-        &self,
-        handle: Handle,
-        hello: &Frame,
-        now: u64,
-        clock_ms: i64,
-    ) -> Result<Frame, Failure> {
+    pub fn reply(&self, handle: Handle, hello: &Frame, now: u64) -> Result<Frame, Failure> {
         self.validate_hello(handle, hello, now)?;
-        self.local_hello(clock_ms)
+        self.local_hello()
     }
 
     /// On rejection close this handle. On acceptance close only the

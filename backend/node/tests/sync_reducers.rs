@@ -93,7 +93,6 @@ fn hello(
     let frame = Frame::Hello {
         network: network(),
         start,
-        clock_ms: 0,
         version: head.version,
         body_hash: head.hash,
     };

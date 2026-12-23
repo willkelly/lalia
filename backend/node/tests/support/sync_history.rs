@@ -132,7 +132,6 @@ fn roster_only_dms_neither_schedule_work_nor_close_links() {
                 let hello = Frame::Hello {
                     network: network(),
                     start: [2; 16],
-                    clock_ms: 0,
                     version,
                     body_hash: hash,
                 };
@@ -981,7 +980,6 @@ impl History {
         mut store: CoreStore,
         step: Step,
         finish: Finish,
-        clock: bool,
         trace: &mut Trace,
     ) -> CoreStore {
         let mut next = self.model.clone();
@@ -1208,7 +1206,6 @@ impl History {
                 {
                     self.stale_leave = Some(group::pending_leave(&store, &self.model));
                 }
-                plan.clock_ok = clock;
                 if let Some(Action::Credit { ids, .. }) = &mut plan.sync {
                     match finish {
                         Finish::DuplicateId => ids.push(ids[0]),
@@ -1447,7 +1444,7 @@ impl History {
         if matches!(step, Step::Credit(..) | Step::Page(Due::Proof(_))) {
             let mut expected = BTreeSet::new();
             for (&id, &delivered) in &after.visible {
-                if clock && delivered && !self.seen.visible[&id] {
+                if delivered && !self.seen.visible[&id] {
                     expected.insert(self.model.saved[&id].slot().0);
                 }
             }
@@ -1481,16 +1478,14 @@ impl History {
         if let Some(page) = staged_work {
             self.check_crossing(&mut store, &after, page, trace);
         }
-        cells::record(
-            trace, &self.seen, &after, &step, finish, clock, stale, &outcomes,
-        );
+        cells::record(trace, &self.seen, &after, &step, finish, stale, &outcomes);
         if finish == Finish::Commit {
             self.sources
                 .record(trace, &self.seen, &after, &step, &outcomes, &self.model);
             caps::record(trace, &self.seen, &after, &step, self.model.limits);
             self.edges
                 .record(trace, &self.seen, &after, &step, &outcomes, &wake);
-            edges::primary(trace, &self.seen, &after, &step, clock);
+            edges::primary(trace, &self.seen, &after, &step);
             if matches!(step, Step::Reopen) {
                 edges::seek(trace, &store, &after);
             }
@@ -1519,8 +1514,7 @@ impl History {
             }
             budget = budget.checked_sub(1).expect("work did not settle");
             let page = Step::Page(jobs[pick(tc, &jobs)]);
-            let clock = tc.draw(gs::booleans());
-            store = self.turn(store, page, Finish::Commit, clock, trace);
+            store = self.turn(store, page, Finish::Commit, trace);
         }
     }
 }
@@ -1556,11 +1550,11 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
             } else {
                 Finish::Commit
             };
-            store = h.turn(store, extra, finish, tc.draw(gs::booleans()), trace);
+            store = h.turn(store, extra, finish, trace);
         }
         if index % 2 == 1 && tc.draw(gs::booleans()) {
             let extra = contest.input(&h, &tc, turn - 1);
-            store = h.turn(store, extra, Finish::Commit, tc.draw(gs::booleans()), trace);
+            store = h.turn(store, extra, Finish::Commit, trace);
         }
         let step = if index % 2 == 0 && !(sealed && tc.draw(gs::booleans())) {
             h.draw_sources(&tc, turn)
@@ -1602,23 +1596,23 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
         // Once all of its work has run, a departure has still changed no
         // record: finish what was due already, and what it made due.
         if finish != Finish::Commit || !group::departure(&h, &step) || tc.draw(gs::booleans()) {
-            store = h.turn(store, step, finish, tc.draw(gs::booleans()), trace);
+            store = h.turn(store, step, finish, trace);
             continue;
         }
         store = h.drain(&tc, store, trace, group::concerns);
         group::other_arrival_order(&h, &tc, &store, trace);
         let before = observe(&store, &h.model, &h.attempted, &h.all);
-        store = h.turn(store, step, finish, tc.draw(gs::booleans()), trace);
+        store = h.turn(store, step, finish, trace);
         store = h.drain(&tc, store, trace, group::concerns);
         cells::spares_records(&before, &h.seen);
     }
     let mut store = h.drain(&tc, store, trace, |_| true);
     for a in audiences() {
         if h.model.writes(a, seed_dev(1)) && h.model.winners.keys().any(|slot| slot.0 == a) {
-            store = h.turn(store, Step::Rebuild(a), Finish::Commit, true, trace);
+            store = h.turn(store, Step::Rebuild(a), Finish::Commit, trace);
         }
     }
-    let store = h.turn(store, Step::Reopen, Finish::Commit, true, trace);
+    let store = h.turn(store, Step::Reopen, Finish::Commit, trace);
     group::other_arrival_order(&h, &tc, &store, trace);
     if focus.is_some() && tc.draw(gs::booleans()) {
         group::change_owner(&mut h, store, trace);
@@ -1668,7 +1662,6 @@ fn distinct_record_bounds() {
             store,
             Step::Batch(session(a), posts[..len].to_vec(), 8),
             finish,
-            true,
             &mut trace,
         );
     }
@@ -1708,7 +1701,6 @@ fn distinct_record_bounds() {
             store,
             Step::Batch(session(a), chunk.to_vec(), 9),
             Finish::Commit,
-            true,
             &mut trace,
         );
     }
@@ -1723,7 +1715,6 @@ fn distinct_record_bounds() {
             store,
             Step::Credit(session(a), ids[..len].to_vec()),
             finish,
-            true,
             &mut trace,
         );
     }
@@ -1751,7 +1742,6 @@ fn distinct_record_bounds() {
             store,
             Step::Batch(peer, posts, 10),
             Finish::Commit,
-            true,
             &mut trace,
         );
         assert_eq!(h.seen.high[&b], i64::try_from(cut).unwrap());
@@ -1764,7 +1754,6 @@ fn distinct_record_bounds() {
             store,
             Step::Complete(peer, cut, None),
             Finish::Commit,
-            true,
             &mut trace,
         );
         let job = &h.seen.jobs[&due];
@@ -1781,14 +1770,13 @@ fn distinct_record_bounds() {
                 store,
                 Step::Complete(earlier, empty, None),
                 Finish::Commit,
-                true,
                 &mut trace,
             );
             assert_eq!(h.seen.jobs[&due], active);
         }
     }
     for n in [50, 100] {
-        store = h.turn(store, Step::Page(due), Finish::Commit, true, &mut trace);
+        store = h.turn(store, Step::Page(due), Finish::Commit, &mut trace);
         for (i, id) in ids.iter().enumerate() {
             assert_eq!(h.seen.rows[id].delivered, i < n);
         }
@@ -1805,7 +1793,7 @@ fn distinct_record_bounds() {
             assert!(!h.seen.jobs.contains_key(&due));
         }
     }
-    let store = h.turn(store, Step::Reopen, Finish::Commit, true, &mut trace);
+    let store = h.turn(store, Step::Reopen, Finish::Commit, &mut trace);
     h.finish_sharing(store);
     trace.emit("bounds");
 }

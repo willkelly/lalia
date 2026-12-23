@@ -15,6 +15,7 @@ import 'package:lalia/ui/store.dart';
 
 import 'support/hegel.dart';
 import 'support/profiles.dart';
+import 'support/until.dart';
 
 String _findApiLibrary() {
   final envPath = Platform.environment['LALIA_API_LIB'];
@@ -985,6 +986,40 @@ void main() {
     );
   }
 
+  test('muting and dimming a chat is kept by the core alone', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_flags_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final profile = '${tmp.path}/alice';
+    var core = await foundCore(profile, memberName: 'alice');
+    var store = Store(core, clientId: 'a');
+    const id = '#general';
+    (bool, bool) flags() => (store.state.muted(id), store.state.dimmed(id));
+    Future<void> shown((bool, bool) wanted) =>
+        until(store, (s) => s.baseline && s.listed(id) && flags() == wanted);
+
+    void set(ChannelOption option, {required bool on}) => store.dispatch(
+      SetChatFlag(store.state.channelScope, id, option, on: on),
+    );
+    await shown((false, false));
+    set(ChannelOption.mute, on: true);
+    await shown((true, false));
+    set(ChannelOption.dim, on: true);
+    await shown((true, true));
+    set(ChannelOption.mute, on: false);
+    await shown((false, true));
+    expect(store.state.lastError, isNull);
+    // Nothing of it is left in the app, so only the core can bring it back.
+    expect(store.state.channelPrefs.muted, isEmpty);
+    expect(store.state.channelPrefs.dimmed, isEmpty);
+    store.dispose();
+    await core.close();
+    core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
+    store = Store(core, clientId: 'b');
+    await shown((false, true));
+    store.dispose();
+    await core.close();
+  });
+
   test('a new start waits until the profile is free', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_wait_');
     addTearDown(() => tmp.delete(recursive: true));
@@ -1002,7 +1037,7 @@ void main() {
       ).whenComplete(() => open = true);
       await waiting.future;
       expect(mark.existsSync(), marked);
-      if (marked) expect(mark.lastModifiedSync().year, isNot(1970));
+      if (marked) expect(mark.lastModifiedSync(), isNot(DateTime(1970)));
       expect(open, isFalse);
       await closeWindow(core, () async {});
       core = await opening as FrbCore;
@@ -1115,6 +1150,32 @@ void main() {
     }, skip: !Platform.isLinux);
   }
 
+  test('an old change of the marker does not end a goodbye', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_old_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final marker = File('${tmp.path}/network.draining');
+    final time = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+    await marker.create();
+    await marker.setLastModified(time);
+    var asked = false;
+    await drainProfile(
+      tmp.path,
+      save: () async {},
+      hide: () async {},
+      close: (request) async {
+        unawaited(request.then((_) => asked = true));
+        // macOS reports a change from before the goodbye once more. A second
+        // watch would replace the first, so give it many turns to arrive.
+        for (var i = 0; i < 100; i++) {
+          await marker.setLastModified(time);
+        }
+        expect(asked, isFalse);
+        await cutGoodbye(tmp.path);
+        await request;
+      },
+    );
+  }, skip: !Platform.isLinux);
+
   test('a window that comes back can be closed again', () async {
     // The node could not stop, or something could not be saved.
     final tmp = await Directory.systemTemp.createTemp('lalia_back_');
@@ -1174,6 +1235,13 @@ void main() {
         text: 'text 6',
         opid: 'edit-6',
       );
+      // The window learns of a refusal before it goes, and stays.
+      expect(await core.settled(), isTrue);
+      final heard = core.snapshots.firstWhere((s) => s.seq == 5);
+      core.send(unknown, 5);
+      expect(await core.settled(), isFalse);
+      expect((await heard).error, isNotNull);
+      expect(await core.settled(), isTrue);
       // Sent at the last moment, so its answer is still on its way.
       core.send(unknown, 6);
       await expectLater(

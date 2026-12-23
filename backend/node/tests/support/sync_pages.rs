@@ -626,7 +626,8 @@ fn proof_pages_credit_only_the_current_sequence_prefix() {
             (end <= 2 * K).then_some(cursor.as_slice()),
             end == 2 * K,
         );
-        assert!(result.visible_changed_chats.is_empty());
+        // Every page puts a tick on posts which the window shows.
+        assert_eq!(result.visible_changed_chats, BTreeSet::from([a]));
         assert_eq!(
             p.store.sync().unwrap().unconfirmed(a).unwrap(),
             u64::try_from(posts.len() - end).unwrap()

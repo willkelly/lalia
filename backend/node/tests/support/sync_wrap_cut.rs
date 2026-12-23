@@ -15,11 +15,10 @@ impl History {
         i: usize,
         r: Room,
         position: usize,
-        t: &mut Trace,
     ) -> link::Prefix {
         let push = self.connected.is_some();
         if !push {
-            self.connect(t).await;
+            self.connect().await;
         }
         let cut = self.connected.take().unwrap();
         let mut progress = Moves::new([&self.peers[i].node]);
@@ -52,7 +51,7 @@ impl History {
         t: &mut Trace,
         totals: &mut Totals,
     ) -> usize {
-        self.connect(t).await;
+        self.connect().await;
         self.drain(first).await;
         let low = usize::from(id(1) > id(2));
         let high = 1 - low;
@@ -238,7 +237,7 @@ impl History {
         if mode == Mode::Push {
             self.traffic.lock().unwrap().release_ack(true);
         }
-        let prefix = self.receive_prefix(i, r, position, t).await;
+        let prefix = self.receive_prefix(i, r, position).await;
         assert_eq!((prefix.hash, prefix.push), (target, mode == Mode::Push));
         let receiver = 1 - i;
         let p = &self.peers[receiver];

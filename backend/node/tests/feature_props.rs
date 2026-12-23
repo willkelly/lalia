@@ -61,6 +61,11 @@ fn receive(store: &mut CoreStore, input: Delivery) {
 #[derive(Default)]
 struct Tape {
     facts: Facts,
+    // Saved with the entry. No view may depend on it.
+    received: BTreeMap<ScopedKey, i64>,
+    // The public hour of an entry, if it was saved by an app that knew its
+    // feature. Without a readable time it is the saved stamp.
+    hours: BTreeMap<ScopedKey, Option<i64>>,
     history: saved::History<ScopedKey, Item, (FeatureLabel, AuthorId, Vec<u8>)>,
 }
 
@@ -88,12 +93,14 @@ impl Tape {
         if self.history.nr() == before {
             return; // Retransmission cannot move the original receipt time.
         }
+        self.received.insert(key, write.received_ms);
+        let hour = (!opaque).then_some(store::DAMAGED_MS);
+        self.hours.insert(key, hour);
         self.facts.insert(
             key,
             Input {
                 feature,
                 author: write.author,
-                received_ms: write.received_ms,
                 stamp_ms,
                 payload_cbor: write.payload.clone(),
                 arrival: self.history.nr(),
@@ -133,6 +140,7 @@ fn post(at: i64, text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
+        sent_ms: None,
     }
 }
 
@@ -151,51 +159,56 @@ fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> De
                 10 => "λ".repeat(16_385),
                 _ => format!("synthetic {posted_time_ms}"),
             };
-            let payload = match tc.draw(gs::integers::<u8>().max_value(if damage { 7 } else { 6 }))
-            {
-                0 | 1 => {
-                    tc.event("post");
-                    post(posted_time_ms, text(), None)
-                }
-                2 | 3 => {
-                    tc.event("reply");
-                    post(posted_time_ms, text(), Some(target))
-                }
-                4 => {
-                    tc.event("edit");
-                    ChatPayload::Edit {
-                        posted_time_ms,
-                        target,
-                        text: text(),
-                        link_preview: None,
+            // The shown time and the receipt are unrelated to the stamp.
+            let sent_ms = (received % 2 == 0).then_some(received);
+            let mut payload =
+                match tc.draw(gs::integers::<u8>().max_value(if damage { 7 } else { 6 })) {
+                    0 | 1 => {
+                        tc.event("post");
+                        post(posted_time_ms, text(), None)
                     }
-                }
-                5 => {
-                    tc.event("withdraw");
-                    ChatPayload::Withdraw {
-                        posted_time_ms,
-                        target,
+                    2 | 3 => {
+                        tc.event("reply");
+                        post(posted_time_ms, text(), Some(target))
                     }
-                }
-                6 => {
-                    tc.event("reaction");
-                    let desired = if tc.draw(gs::booleans()) {
-                        ReactionState::Present
-                    } else {
-                        ReactionState::Absent
-                    };
-                    ChatPayload::Reaction {
-                        posted_time_ms,
-                        target,
-                        emoji: "🙂".into(),
-                        desired,
+                    4 => {
+                        tc.event("edit");
+                        ChatPayload::Edit {
+                            posted_time_ms,
+                            target,
+                            text: text(),
+                            link_preview: None,
+                        }
                     }
-                }
-                _ => {
-                    tc.event("damaged payload");
-                    return fact(label, key, vec![0xff], received);
-                }
-            };
+                    5 => {
+                        tc.event("withdraw");
+                        ChatPayload::Withdraw {
+                            posted_time_ms,
+                            target,
+                        }
+                    }
+                    6 => {
+                        tc.event("reaction");
+                        let desired = if tc.draw(gs::booleans()) {
+                            ReactionState::Present
+                        } else {
+                            ReactionState::Absent
+                        };
+                        ChatPayload::Reaction {
+                            posted_time_ms,
+                            target,
+                            emoji: "🙂".into(),
+                            desired,
+                        }
+                    }
+                    _ => {
+                        tc.event("damaged payload");
+                        return fact(label, key, vec![0xff], received);
+                    }
+                };
+            if let ChatPayload::Post { sent_ms: shown, .. } = &mut payload {
+                *shown = sent_ms;
+            }
             encode(&payload).unwrap()
         }
         FeatureLabel::Unknown(_) if label.to_tag() == 4 => {
@@ -231,7 +244,8 @@ fn check_chat(
     for (key, msg) in view {
         if msg.is_none() {
             let f = &tape.facts[key];
-            damage.insert((key.0, f.arrival, f.received_ms));
+            let place = tape.hours[key].unwrap_or(store::DAMAGED_MS);
+            damage.insert((key.0, f.arrival, place));
         }
     }
     let mut unseen: BTreeSet<_> = view
@@ -268,7 +282,7 @@ fn check_chat(
         let visible = row.chat(state.arrival);
         assert_eq!(
             row.place,
-            state.order,
+            state.stamp,
             "{phase}: order {:?} event {:?}, stamp {}, parent {:?}",
             key.device,
             key.event_id.as_bytes(),
@@ -279,7 +293,7 @@ fn check_chat(
             visible == state.into(),
             "{phase}: visible fields {chat:?} {key:?}"
         );
-        assert_eq!(row.own, state.order, "{phase}: own");
+        assert_eq!(row.time, state.shown, "{phase}: shown time");
         assert_eq!(
             row.unread,
             if state.withdrawn { 0 } else { state.arrival },
@@ -391,7 +405,11 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
         );
         assert_eq!(
             row.stamp,
-            expected.item.as_ref().map(|_| f.stamp_ms),
+            match (&expected.item, view.and_then(|v| v.get(&(chat, key)))) {
+                (Some(_), _) => Some(f.stamp_ms),
+                (None, Some(None)) => tape.hours[&(chat, key)],
+                (None, _) => None,
+            },
             "{phase}: {:?} stamp",
             f.feature
         );
@@ -401,7 +419,11 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
             "{phase}: permanent author"
         );
         assert_eq!(row.nr, f.arrival, "{phase}: arrival");
-        assert_eq!(row.received, f.received_ms, "{phase}: received");
+        assert_eq!(
+            row.received,
+            tape.received[&(chat, key)],
+            "{phase}: received"
+        );
         assert!(row.payload == f.payload_cbor, "{phase}: payload");
     }
     assert!(
@@ -467,23 +489,49 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
                         event_id: e.id.event_id,
                         author: decode(&e.author).ok(),
                         stamp_ms: e.stamp.unwrap_or_default(),
-                        received_ms: e.received,
                         nr: e.nr.try_into().unwrap(),
                         mark: e.mark,
                         payload: &e.payload,
                     })
                     .collect();
-                let (_, latest_stamp) =
-                    lalia_contract::command_item::<ChatFeature>(&item, &rows).unwrap();
-                assert_eq!(
-                    latest_stamp, message.max_stamp,
-                    "{phase}: max stamp {key:?}"
-                );
+                // What a new write has to beat: an edit all that only the
+                // creator wrote, a reaction the author's own before it.
+                let beat = |author, new: ChatPayload| {
+                    let new = encode(&new).unwrap();
+                    lalia_contract::stamp_to_beat::<ChatFeature>(&item, &rows, None, author, &new)
+                };
+                let edit = ChatPayload::Edit {
+                    target: key,
+                    posted_time_ms: 0,
+                    text: "new".into(),
+                    link_preview: None,
+                };
+                let withdraw = ChatPayload::Withdraw {
+                    target: key,
+                    posted_time_ms: 0,
+                };
+                for new in [edit, withdraw] {
+                    assert_eq!(
+                        beat(message.author, new),
+                        Some(message.chain),
+                        "{phase}: chain {key:?}"
+                    );
+                }
+                let react = |emoji: &str| ChatPayload::Reaction {
+                    target: key,
+                    posted_time_ms: 0,
+                    emoji: emoji.into(),
+                    desired: ReactionState::Present,
+                };
+                for ((author, emoji), stamp) in &message.reacted {
+                    assert_eq!(beat(*author, react(emoji)), Some(*stamp));
+                }
+                assert_eq!(beat(message.author, react("never used")), None);
                 let order = store
                     .load_item_place(chat, FeatureLabel::Chat, &item)
                     .unwrap()
                     .unwrap();
-                assert_eq!(order, message.order, "{phase}: timeline {key:?}");
+                assert_eq!(order, message.stamp, "{phase}: timeline {key:?}");
             }
         }
     }

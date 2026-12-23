@@ -54,7 +54,8 @@ struct Post {
     event: EventId,
     seq: u64,
     now: i64,
-    clock_ok: bool,
+    // The signed time, above everything this device held.
+    stamp: i64,
     key: KeyId,
     request: CommandRequest<ChatCommand>,
 }
@@ -65,6 +66,7 @@ impl Post {
         let device = id(self.seed);
         let actor = CommandActor {
             device,
+            event_key: lalia_node::EventKey::of(seed_sk(self.seed).as_bytes()),
             author: AuthorId::Member(seed_member(self.seed)),
             action_id: self.request.action_id.clone(),
         };
@@ -97,7 +99,7 @@ impl Post {
                     feature: Some(FeatureLabel::Chat),
                     author_seq: Some(seq),
                     stream_id: Some(stream_id),
-                    hour: Some(self.now.div_euclid(3_600_000)),
+                    hour: Some(self.stamp.div_euclid(3_600_000)),
                 };
                 let envelope = sign_encrypted_entry(&seed_sk(self.seed), &body).unwrap();
                 Ok(StagedEnvelopeWrite {
@@ -176,7 +178,7 @@ impl Post {
                 sequence: i64::try_from(before.rows.len()).unwrap() + 1,
                 origin,
                 set: Set::Entries,
-                key: ComparisonKey::Entry(Hour::from_stamp(self.now).unwrap(), hash),
+                key: ComparisonKey::Entry(Hour::from_stamp(self.stamp).unwrap(), hash),
                 signer: d,
             }
         );
@@ -186,8 +188,6 @@ impl Post {
         let a = self.request.chat;
         assert_eq!(n.record(a, hash).unwrap().unwrap().delivered, expected);
         assert_eq!(n.unconfirmed(a).unwrap(), u64::from(!expected));
-        assert_eq!(n.clock_skew_seconds().is_none(), self.clock_ok);
-        let visible = expected && self.clock_ok;
         let page = n.window::<ChatFeature>(a, None, 50).unwrap();
         let key = [
             id(self.seed).as_bytes().as_slice(),
@@ -196,7 +196,7 @@ impl Post {
         .concat();
         assert!(page.rows.iter().any(|row| matches!(row, WindowRow::Item {
             item_key, client_id: Some(action), delivered, ..
-        } if *item_key == key && action == &self.request.action_id && *delivered == visible)));
+        } if *item_key == key && action == &self.request.action_id && *delivered == expected)));
     }
 }
 
@@ -233,11 +233,16 @@ async fn handoff(h: &mut History, i: usize, room: Room, first: usize, t: &mut Tr
         .filter(|(author, _)| *author == d)
         .count();
     let text = format!("offline {} in {room:?}", h.posts.len());
+    let message = MessageRef {
+        device: d,
+        event_id: event,
+    };
+    let written = h.features.next_post(p, (a, message), text.clone());
     let post = Post {
         seed: p.seed,
         event,
         now: p.now,
-        clock_ok: p.now.abs_diff(h.peers[j].now) <= 300_000,
+        stamp: written.stamp,
         key: h.keys[&(room, key)],
         seq: u64::try_from(prior_posts).unwrap() + 1,
         request: CommandRequest {
@@ -246,7 +251,7 @@ async fn handoff(h: &mut History, i: usize, room: Room, first: usize, t: &mut Tr
             explicit_event_id: Some(event),
             base_nr: None,
             base_fingerprint: None,
-            command: chat_command::post_body(text.clone(), None, p.now),
+            command: chat_command::native(text, None),
         },
     };
     assert!(p.node.readers(a).unwrap().eligible.contains(&reader));
@@ -324,11 +329,6 @@ async fn handoff(h: &mut History, i: usize, room: Room, first: usize, t: &mut Tr
     assert_eq!(row.raw, envelope.as_bytes());
     let original = share::Original::local(room, hash, &reopened, &row, key);
     assert!(h.originals.insert((room, hash), original).is_none());
-    let message = MessageRef {
-        device: d,
-        event_id: event,
-    };
-    let written = features::Written::post((a, message), text, now);
     h.features.record(&written);
     assert!(h.posts.insert((room, d, event), (written, key)).is_none());
     h.peers.insert(i, reopened);
@@ -362,7 +362,7 @@ async fn handoff(h: &mut History, i: usize, room: Room, first: usize, t: &mut Tr
     assert!(writer.readers(a).unwrap().eligible.contains(&reader));
     post.credit(writer, hash, true);
     let published = writer.timeline_token(a).unwrap();
-    assert_eq!(published.chat, author_token + u64::from(post.clock_ok));
+    assert_eq!(published.chat, author_token + 1);
     assert_eq!(receiver.timeline_token(a).unwrap().chat, reader_token + 1);
     t.observed(
         "NS",
@@ -425,7 +425,7 @@ fn core_commit_reaches_reader_before_replay() {
             for (i, r) in prefix {
                 h.post(i, r, &mut totals).await;
             }
-            h.connect(t).await;
+            h.connect().await;
             h.drain(first).await;
             handoff(&mut h, writer, room, first, t).await;
             for p in &h.peers {

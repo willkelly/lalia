@@ -16,7 +16,7 @@ pub(crate) fn init(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX temp.discarded_attempts ON attempts(chat) WHERE discarded=1;
          CREATE TEMP TABLE candidates(
              attempt INTEGER NOT NULL, stamp INTEGER NOT NULL, device BLOB NOT NULL,
-             event BLOB NOT NULL, author BLOB NOT NULL, received INTEGER NOT NULL,
+             event BLOB NOT NULL, author BLOB NOT NULL,
              nr INTEGER NOT NULL, payload BLOB NOT NULL, slot INTEGER NOT NULL,
              PRIMARY KEY(attempt,stamp,device,event)) WITHOUT ROWID;
          CREATE UNIQUE INDEX temp.slot_author ON candidates(attempt,author) WHERE slot=1;",
@@ -86,7 +86,6 @@ struct Create {
     device: DeviceId,
     event_id: EventId,
     author: AuthorId,
-    received_ms: i64,
     nr: i64,
     payload: Vec<u8>,
 }
@@ -125,7 +124,6 @@ impl Winners {
             device: c.device,
             event_id: c.event_id,
             author: c.author,
-            received_ms: c.received_ms,
             nr: c.nr,
             payload: &c.payload,
             decoded: (),
@@ -144,18 +142,17 @@ impl Winners {
                 device: e.device,
                 event_id: e.event_id,
                 author: e.author,
-                received_ms: e.received_ms,
                 nr: e.nr,
                 payload: e.payload.to_vec(),
             });
         }
         let mut insert = tx.prepare(
-            "INSERT INTO candidates(attempt,stamp,device,event,author,received,nr,payload,slot)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            "INSERT INTO candidates(attempt,stamp,device,event,author,nr,payload,slot)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(attempt,author) WHERE slot=1 DO NOTHING",
         )?;
         let mut replace = tx.prepare(
-            "UPDATE candidates SET stamp=?2, device=?3, event=?4, received=?6, nr=?7, payload=?8
+            "UPDATE candidates SET stamp=?2, device=?3, event=?4, nr=?6, payload=?7
              WHERE attempt=?1 AND author=?5 AND slot=1 AND (stamp,device,event)<(?2,?3,?4)",
         )?;
         for (slot, entries) in [(false, page.on), (true, page.slots)] {
@@ -167,7 +164,6 @@ impl Winners {
                     e.device.as_bytes(),
                     e.event_id.as_bytes(),
                     author,
-                    e.received_ms,
                     e.nr,
                     e.payload,
                     slot
@@ -176,7 +172,7 @@ impl Winners {
                     self.remaining += 1;
                     self.slots += usize::from(slot);
                 } else {
-                    replace.execute(&values[..8])?;
+                    replace.execute(&values[..7])?;
                 }
             }
         }
@@ -194,7 +190,7 @@ impl Winners {
             return Ok(0);
         }
         let mut query = tx.prepare(
-            "SELECT stamp,device,event,author,received,nr,payload,slot FROM candidates
+            "SELECT stamp,device,event,author,nr,payload,slot FROM candidates
              WHERE attempt=?1 ORDER BY stamp,device,event LIMIT ?2",
         )?;
         let mut rows = query.query(params![self.id, i64::try_from(n)?])?;
@@ -203,15 +199,14 @@ impl Winners {
             let stamp_ms: i64 = r.get(0)?;
             let device = DeviceId::from_bytes(r.get(1)?);
             let event_id = EventId::from_bytes(r.get(2)?);
-            if self.create.is_some() || r.get::<_, bool>(7)? {
+            if self.create.is_some() || r.get::<_, bool>(6)? {
                 apply(ItemEntry {
                     stamp_ms,
                     device,
                     event_id,
                     author: decode(r.get_ref(3)?.as_blob()?)?,
-                    received_ms: r.get(4)?,
-                    nr: r.get(5)?,
-                    payload: r.get_ref(6)?.as_blob()?,
+                    nr: r.get(4)?,
+                    payload: r.get_ref(5)?.as_blob()?,
                     decoded: (),
                 });
             }

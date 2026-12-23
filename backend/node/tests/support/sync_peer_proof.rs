@@ -5,6 +5,7 @@ use super::*;
 use credit::{Entry, Push};
 use lalia_core::StoreFault;
 use lalia_core::sync::{Job, Record};
+use lalia_node::WindowRow;
 use lalia_proto::sync::pair::{Reason, Start};
 use link::{Delay, Reply, Traffic};
 
@@ -27,8 +28,6 @@ pub(super) enum Act {
     /// Damage the older or the newer of two own posts that a saved proof
     /// covers. Optionally repair it before that proof gets its turn.
     Damage(Edge, bool, bool),
-    /// One reader's clock is right and the other's is wrong.
-    Clocks,
 }
 
 /// A fixed block of steps must stay whole. A returning writer also needs
@@ -55,7 +54,7 @@ pub(super) fn after_blocks(changes: &[Change]) -> usize {
     from
 }
 
-pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::TestCase) {
+pub(super) fn draw(changes: &mut Vec<Change>, start: i64, tc: &hegel::TestCase) {
     let mut third = changes.iter().find_map(|c| {
         if let Change::AddPeer(_, now) = c {
             Some(*now)
@@ -80,17 +79,11 @@ pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::Test
         .position(|c| matches!(c, Change::AddPeer(..)));
     let mut from = after_blocks(changes).max(joined.map_or(0, |at| at + 1));
     if third.is_none() && tc.draw(gs::integers::<u8>().max_value(7)) == 7 {
-        // One good and one bad clock are too rare among the other draws. Only
-        // a few histories get this late device: with a second reader nothing
-        // tells who confirmed a post of the hub first, so the pages and Acks
-        // of the hub are only matched while it has one.
-        let (min, max) = if skewed(clocks[0], clocks[1]) {
-            (0, 300_000)
-        } else {
-            (300_001, 600_000)
-        };
-        let gap = tc.draw(gs::integers::<i64>().min_value(min).max_value(max));
-        let now = clocks[0] + if coin() == 1 { gap } else { -gap };
+        // Only a few histories get this late device: with a second reader
+        // nothing tells who confirmed a post of the hub first, so the pages
+        // and Acks of the hub are only matched while it has one.
+        let gap = tc.draw(gs::integers::<i64>().max_value(600_000).min_value(0));
+        let now = start + if coin() == 1 { gap } else { -gap };
         let at = tc.draw(
             gs::integers::<usize>()
                 .min_value(from)
@@ -100,7 +93,6 @@ pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::Test
         from = at + 1;
         third = Some(now);
     }
-    let mixed = third.is_some_and(|now| skewed(clocks[0], clocks[1]) != skewed(clocks[0], now));
     let mut damaged = false;
     for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(3)) {
         let position =
@@ -125,7 +117,6 @@ pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::Test
                 damaged = true;
                 Act::Damage(edge, coin() == 0, coin() == 0)
             }
-            5 if mixed => Act::Clocks,
             _ if third.is_some() => Act::Duplicate(Edge {
                 writer: 0,
                 reader: leaf,
@@ -140,10 +131,6 @@ pub(super) fn draw(changes: &mut Vec<Change>, clocks: [i64; 2], tc: &hegel::Test
         );
         changes.insert(at, Change::Credit(act));
     }
-}
-
-fn skewed(a: i64, b: i64) -> bool {
-    a.abs_diff(b) > 300_000
 }
 
 pub(super) fn proof_job(node: &Node, r: Room) -> Option<Job> {
@@ -180,7 +167,7 @@ impl History {
     pub(super) async fn act(&mut self, act: Act, first: usize, t: &mut Trace, totals: &mut Totals) {
         let up = self.connected.is_some();
         if !up {
-            self.connect(t).await;
+            self.connect().await;
         }
         self.drain(first).await;
         match act {
@@ -189,15 +176,9 @@ impl History {
             Act::Rollback(e) => self.rollback(e, t, totals).await,
             Act::Large(e, sizes) => self.large(e, sizes, totals).await,
             Act::Damage(e, older, repair) => self.damaged_proof(e, older, repair, t, totals).await,
-            Act::Clocks => {
-                for _ in 0..2 {
-                    self.disconnect(t).await;
-                    self.connect(t).await;
-                }
-            }
         }
         match (up, self.connected.is_some()) {
-            (true, false) => self.connect(t).await,
+            (true, false) => self.connect().await,
             (false, true) => self.disconnect(t).await,
             _ => {}
         }
@@ -342,14 +323,18 @@ impl History {
         let early = std::mem::replace(&mut self.early, false);
         let mut posts = Vec::new();
         for n in 0..2 {
-            // The window reads the signed bytes of a post that it shows.
             self.post_text(i, e.room, format!("proof {n}"), totals)
                 .await;
-            posts.push(self.last_post(i, e.room).0);
+            let (hash, event, _) = self.last_post(i, e.room);
+            let writer = id(self.peers[i].seed);
+            posts.push((
+                hash,
+                [writer.as_bytes().as_slice(), event.as_bytes()].concat(),
+            ));
         }
         // One session saves the proof. Its own job must not run yet.
-        self.connected = Some(self.connect_edge(1, false, t).await);
-        let end = e.row(self, i, posts[1]).unwrap().sequence.unwrap();
+        self.connected = Some(self.connect_edge(1, false).await);
+        let end = e.row(self, i, posts[1].0).unwrap().sequence.unwrap();
         let mut progress = Moves::new([&self.peers[i].node]);
         let job = loop {
             if let Some(job) = proof_job(&self.peers[i].node, e.room) {
@@ -360,18 +345,29 @@ impl History {
         let cut = job.proof.unwrap().cut;
         assert!(cut >= end && job.next.is_none());
         self.disconnect(t).await;
-        let (lost, kept) = if older {
-            (posts[0], posts[1])
-        } else {
-            (posts[1], posts[0])
-        };
+        if !older {
+            posts.reverse();
+        }
+        let [(lost, item), (kept, _)] = posts.try_into().unwrap();
+        // The window reads the signed bytes of the posts that it shows. Posts
+        // stamped more than a day ahead stay above a new one, so find its page.
+        let mut above = None;
+        loop {
+            let n = &self.peers[i].node;
+            let page = n.window::<ChatFeature>(a, above.as_ref(), 50).unwrap();
+            let shows = |row: &WindowRow| matches!(row, WindowRow::Item { item_key, .. } if *item_key == item);
+            if page.rows.iter().any(shows) {
+                break;
+            }
+            above = Some(page.older_cursor.expect("the window shows every post"));
+        }
         assert!(!e.row(self, i, lost).unwrap().delivered);
 
         let bytes = self.corrupt(i, a, lost).await;
         assert!(
             self.peers[i]
                 .node
-                .window::<ChatFeature>(a, None, 50)
+                .window::<ChatFeature>(a, above.as_ref(), 50)
                 .is_err()
         );
         let row = e.row(self, i, lost).unwrap();
@@ -384,7 +380,7 @@ impl History {
                 .is_none()
         );
         if repair {
-            self.repair(e, lost, cut, t).await;
+            self.repair(e, lost, cut).await;
         }
         assert_eq!(proof_job(&self.peers[i].node, e.room), Some(job));
         while proof_job(&self.peers[i].node, e.room).is_some() {
@@ -396,7 +392,7 @@ impl History {
         let event = if repair {
             "repaired"
         } else {
-            self.repair(e, lost, cut, t).await;
+            self.repair(e, lost, cut).await;
             "removedBeforePage"
         };
         t.observed("N", "proofId", "unconfirmed", event, "unconfirmed");
@@ -405,8 +401,8 @@ impl History {
         self.early = early;
     }
 
-    async fn repair(&mut self, e: Edge, lost: EntryHash, cut: i64, t: &mut Trace) {
-        self.connected = Some(self.connect_edge(1, false, t).await);
+    async fn repair(&mut self, e: Edge, lost: EntryHash, cut: i64) {
+        self.connected = Some(self.connect_edge(1, false).await);
         let p = &self.peers[e.writer];
         let mut progress = Moves::new([&p.node]);
         let row = loop {

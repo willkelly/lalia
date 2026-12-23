@@ -107,8 +107,6 @@ the user's behalf.
 The log names the original author, who need not have a direct link to
 this device. A `gap` takes a place in the log but has no author, actions,
 or unread count. A post marked `late` reads **Arrived late**.
-`clock_skew:true` means the signed timestamp was more than five minutes
-ahead at first receipt. **Check the clock** is advisory.
 
 After painting the active log, report `displayed` with `chat`, `seq`
 and the `event_id` of the last visible event in log order. A partial
@@ -119,7 +117,7 @@ older history.
 
 ## Upgrade check
 
-The [checked Linux build](linux-playback.md#native-check) runs
+With the older core the release build ran
 `text_peers_test.dart` with the bundled `LALIA_PEER` and a second
 `LALIA_NEXT_PEER` built from the same sources. Only the fixture build sets
 `LALIA_TEST_NEXT_CHAT` at compile time, selecting `lalia/chat/2` and

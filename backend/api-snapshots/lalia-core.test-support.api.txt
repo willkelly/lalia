@@ -88,7 +88,6 @@
   pub field lalia_core::SnapshotItem.feature: i64
   pub field lalia_core::SnapshotItem.is_damage: bool
   pub field lalia_core::SnapshotItem.item: Vec<u8>
-  pub field lalia_core::SnapshotItem.own: i64
   pub field lalia_core::SnapshotItem.place: i64
   pub field lalia_core::SnapshotItem.row: i64
   pub field lalia_core::SnapshotItem.stamp: i64
@@ -117,7 +116,6 @@
   pub field lalia_core::Summary.unread: lalia_contract::UnreadCount
   pub field lalia_core::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
-  pub field lalia_core::TxPlan.clock_ok: bool
   pub field lalia_core::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
@@ -176,8 +174,8 @@
   pub field lalia_core::observe::CoreSnapshot.sent: Vec<SnapshotSent>
   pub field lalia_core::observe::CoreSnapshot.store_damage: Vec<lalia_contract::StoreDamageRow>
   pub field lalia_core::observe::CoreSnapshot.worker: Option<WorkerObservation>
+  pub field lalia_core::observe::EffectiveRows.chain: Option<i64>
   pub field lalia_core::observe::EffectiveRows.changed: i64
-  pub field lalia_core::observe::EffectiveRows.latest_stamp: Option<i64>
   pub field lalia_core::observe::EffectiveRows.nrs: Vec<i64>
   pub field lalia_core::observe::LiveWork.max_statement_rows: u64
   pub field lalia_core::observe::LiveWork.max_statement_vm_steps: u64
@@ -211,7 +209,6 @@
   pub field lalia_core::observe::SnapshotItem.feature: i64
   pub field lalia_core::observe::SnapshotItem.is_damage: bool
   pub field lalia_core::observe::SnapshotItem.item: Vec<u8>
-  pub field lalia_core::observe::SnapshotItem.own: i64
   pub field lalia_core::observe::SnapshotItem.place: i64
   pub field lalia_core::observe::SnapshotItem.row: i64
   pub field lalia_core::observe::SnapshotItem.stamp: i64
@@ -404,7 +401,6 @@
   pub field lalia_core::tx::StagedEnvelopeWrite.wraps: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::tx::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::tx::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
-  pub field lalia_core::tx::TxPlan.clock_ok: bool
   pub field lalia_core::tx::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::tx::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::tx::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>

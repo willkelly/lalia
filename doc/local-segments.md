@@ -1335,7 +1335,7 @@ live source SHA-256 checked against [Cargo.lock](../Cargo.lock) on
 | [zstd-sys 2.2.0+zstd.1.6.0](https://static.crates.io/crates/zstd-sys/zstd-sys-2.2.0%2Bzstd.1.6.0.crate) | BSD-3-Clause AND BSD-2-Clause | `c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160` |
 
 Bundled `zstd/lib/zstd.h` offers the BSD alternative. Keep notices
-and `zstd/COPYING` per [Linux materials](linux-materials.md). Guix
+and `zstd/COPYING` with the app. Guix
 `zstd:lib` exposes 1.5.7 vs the bindings' 1.6.0. `zstd-sys` requests
 static linkage via `ZSTD_SYS_USE_PKG_CONFIG`. Check frame-header ABI,
 symbols, bounded decoding, installed ELF and source/relink recipes

@@ -10,8 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::changes::{Changes, Wakes};
 use crate::classify::{
-    ClassifiedRow, Entry, RankWriter, Write, classify_raw_row, damage_place_ms,
-    upsert_damage_row_tx,
+    ClassifiedRow, Entry, RankWriter, Write, classify_raw_row, upsert_damage_row_tx,
 };
 use crate::refold::{self, Cleanup, EntryVisits, Partial, Touched, Turn};
 use crate::registry::FeatureRegistry;
@@ -260,7 +259,6 @@ pub(crate) fn rebuild_chat_chunk_conn(
             *nr,
             author_cbor,
             *stored_stamp,
-            *received_ms,
             payload,
             transfer,
         )? {
@@ -311,14 +309,7 @@ pub(crate) fn rebuild_chat_chunk_conn(
                     }
                     continue;
                 } else if destination.damaged {
-                    let place = damage_place_ms(
-                        registry,
-                        label,
-                        payload,
-                        destination.stamp,
-                        *stored_stamp,
-                        *received_ms,
-                    );
+                    let place = destination.stamp.unwrap_or_default();
                     upsert_damage_row_tx(&tx, aud, *feat_tag, nr, place, "damaged payload")?;
                 } else {
                     ranks.live(&entry, nr, &destination)?;

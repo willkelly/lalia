@@ -21,6 +21,17 @@ fonts than the source. Security keys (FIDO2) are not part of these builds.
 Only the older Linux app has voice, video and screen streaming. The new
 backend does not offer them yet, so no screen shows them.
 
+## Licenses and source
+
+Each download holds `LICENSE.txt` for Lalia, `THIRD-PARTY.txt` from
+[`desktop_notices.py`](../tool/desktop_notices.py) and the notices of Rust's
+standard library in `RUST-LIBRARY.html`. The app lists its Dart packages, the
+Flutter engine and the fonts under Settings, "Licenses and source". Packing
+stops at a program or library that the table `PARTS` does not name, and at a
+Rust crate without its license text. `THIRD-PARTY.txt` and the app link the
+source at the commit of the build. So an app for others is built from the
+published copy.
+
 ## Starting on Linux
 
 The program `lalia` in the download is a small static one. It runs
@@ -41,6 +52,17 @@ the app needs a signature.
 
 Lalia can reach whatever you can reach on your computer, on all three systems;
 on macOS it does not run inside Apple's sandbox.
+
+## A trial on two computers
+
+    tool/two-computers.sh APP.tar.gz LALIA_PROFILE_BINARY OUT
+
+makes one Linux archive for each computer. They hold the app and two synthetic
+profiles that already know each other, so nobody has to sign in. Unpack each on
+one computer and run `start` in it: it prints the line to enter on the other
+computer. Each of the two needs the address of the other one. Started like that
+on the same network, they ask no relay. With `start relays` they find each other
+through the relays on the Internet.
 
 ## Source snapshot
 

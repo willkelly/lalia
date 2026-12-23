@@ -279,8 +279,10 @@ pub(crate) struct Handler(pub(crate) OnceLock<Weak<Node>>);
 
 impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        crate::tasks::assert_network();
         if let Some(node) = self.0.get().and_then(Weak::upgrade) {
-            accept_link(&node, Arc::new(conn));
+            let tasks = node.tasks.clone();
+            tasks.spawn(async move { accept_link(&node, Arc::new(conn)) });
         } else {
             conn.close(0u32.into(), b"unavailable");
         }

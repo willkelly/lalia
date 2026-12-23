@@ -728,7 +728,6 @@ impl Route {
         let hello = Frame::Hello {
             network: network(),
             start: [9; 16],
-            clock_ms: from.now_ms(),
             version: trust.roster().version(),
             body_hash: trust.roster().body_hash().unwrap(),
         };

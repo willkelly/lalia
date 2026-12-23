@@ -146,7 +146,7 @@ pub(super) fn empty_enumeration(trace: &mut Trace) {
         damaged: false,
         charge: 0,
     }));
-    store = h.turn(store, offer, Finish::Commit, true, trace);
+    store = h.turn(store, offer, Finish::Commit, trace);
     assert!(h.seen.listed.contains(&d));
     assert_eq!(h.seen.rows.len(), 1);
     assert_eq!(h.seen.slots[&(d, None)], Some(id));
@@ -159,7 +159,7 @@ pub(super) fn empty_enumeration(trace: &mut Trace) {
             ..h.model.roles
         },
     };
-    store = h.turn(store, drop_signer, Finish::Commit, true, trace);
+    store = h.turn(store, drop_signer, Finish::Commit, trace);
     assert!(!h.seen.listed.contains(&d));
     let queued = h.seen.jobs[&due].clone();
     assert!(queued.position.cursor.is_empty());
@@ -167,7 +167,6 @@ pub(super) fn empty_enumeration(trace: &mut Trace) {
         store,
         Step::Dm(Operation::LoseSlot(id)),
         Finish::Commit,
-        true,
         trace,
     );
     assert!(h.seen.rows.is_empty());
@@ -176,12 +175,12 @@ pub(super) fn empty_enumeration(trace: &mut Trace) {
     let mut remaining = h.seen.jobs.clone();
     remaining.remove(&due);
     assert!(!remaining.contains_key(&Due::Inclusion(dm(), d)));
-    store = h.turn(store, Step::Page(due), Finish::Commit, true, trace);
+    store = h.turn(store, Step::Page(due), Finish::Commit, trace);
     assert_eq!(h.seen.jobs, remaining);
     assert_eq!(h.seen.generation, generation);
     let late = Step::StalePage(due, queued.position);
-    store = h.turn(store, late, Finish::Commit, true, trace);
-    let store = h.turn(store, Step::Reopen, Finish::Commit, true, trace);
+    store = h.turn(store, late, Finish::Commit, trace);
+    let store = h.turn(store, Step::Reopen, Finish::Commit, trace);
     h.finish_sharing(store);
 }
 
@@ -859,6 +858,7 @@ impl History {
         let actor = CommandActor {
             author: AuthorId::Member(seed_member(1)),
             device: seed_dev(1),
+            event_key: lalia_node::EventKey::of(seed_sk(1).as_bytes()),
             action_id: "after leave".into(),
         };
         let post = CommandRequest {

@@ -12,6 +12,7 @@ use lalia_proto::roster::{
 };
 use lalia_proto::wire::SignedEnvelope;
 use std::collections::BTreeSet;
+use std::future::{Future, poll_fn};
 use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -161,9 +162,21 @@ pub struct Dial {
     pub handle: Handle,
     pub addrs: BTreeSet<TransportAddr>,
     pub reply: oneshot::Sender<anyhow::Result<Arc<dyn Socket>>>,
+    /// Hears that the dial took the reply, or an error once it has ended.
+    pub taken: oneshot::Receiver<()>,
 }
 
 struct Dials(mpsc::UnboundedSender<Dial>);
+
+/// Letting go of a transport takes a moment, so that a node which does not
+/// wait for it is noticed.
+struct Slow;
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 
 pub fn transport() -> (Arc<dyn Transport>, mpsc::UnboundedReceiver<Dial>) {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -173,16 +186,27 @@ pub fn transport() -> (Arc<dyn Transport>, mpsc::UnboundedReceiver<Dial>) {
 impl Transport for Dials {
     fn dial(&self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
         Box::pin(async move {
-            let (reply, rx) = oneshot::channel();
-            let dial = Dial {
+            let (reply, mut rx) = oneshot::channel();
+            let (took, taken) = oneshot::channel();
+            let mut dial = Some(Dial {
                 handle,
                 addrs: addrs.into_iter().collect(),
                 reply,
-            };
-            self.0
-                .send(dial)
-                .map_err(|_| anyhow::anyhow!("dial observer dropped"))?;
-            rx.await?
+                taken,
+            });
+            let _slow = Slow;
+            // Seen only once it waits, so that a test which cancels it and
+            // then replies knows which of the two came first.
+            let socket = poll_fn(|cx| {
+                let socket = Pin::new(&mut rx).poll(cx);
+                if let Some(dial) = dial.take() {
+                    self.0.send(dial).ok();
+                }
+                socket
+            });
+            let socket = socket.await?;
+            took.send(()).ok();
+            socket
         })
     }
 }
@@ -233,7 +257,6 @@ async fn socket(
         let frame = Frame::Hello {
             network,
             start: *peer.as_bytes().first_chunk().unwrap(),
-            clock_ms: NOW,
             version: 1,
             body_hash: [0; 32],
         };

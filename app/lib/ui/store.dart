@@ -1038,6 +1038,11 @@ class Store extends ChangeNotifier {
       await flushChannelPreferences();
       return true;
     }
+    // What the node refuses at the last moment must still reach the screens:
+    // they say why, and a text is in its field again.
+    if (core case final DraftStore node when !await node.settled()) {
+      return false;
+    }
     // Switching to setup must release the profile but is never consent
     // to discard drafts, even after a blocked window close.
     if (!await flushDrafts() &&

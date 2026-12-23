@@ -800,7 +800,14 @@ List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
   PopupMenuItem<void> item(String label, ChannelOption option, bool target) =>
       PopupMenuItem<void>(
         onTap: () => store.dispatch(
-          ToggleChannelOption(s.channelScope, chat, option, target: target),
+          s.core.keepsFlags
+              ? SetChatFlag(s.channelScope, chat, option, on: target)
+              : ToggleChannelOption(
+                  s.channelScope,
+                  chat,
+                  option,
+                  target: target,
+                ),
         ),
         child: Text(label),
       );

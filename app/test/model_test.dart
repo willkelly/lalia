@@ -1748,13 +1748,16 @@ void checkStep(
       expect(b.dialog, isA<LibraryDialog>(), reason: why);
       expect(fx, isEmpty, reason: why);
     case LibraryAct(:final action):
-      if (action is LibraryMeasure &&
-          !action.page.entries.nonNulls.any(
-            (row) =>
-                row.name == action.name &&
-                row.isFile &&
-                row.size <= a.core.library!.maxBytes,
-          )) {
+      final view = a.core.library!;
+      // A core can offer the library without a way to choose a folder.
+      if (view.controls?.contains(action.op) == false ||
+          action is LibraryMeasure &&
+              !action.page.entries.nonNulls.any(
+                (row) =>
+                    row.name == action.name &&
+                    row.isFile &&
+                    row.size <= view.maxBytes,
+              )) {
         expect(whole(b), whole(a), reason: why);
         expect(fx, isEmpty, reason: why);
       } else {

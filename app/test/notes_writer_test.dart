@@ -579,6 +579,8 @@ void main() {
       await tester.pump();
       expect(await first, {'response': 'cancel'});
       expect(writer.closed, isFalse);
+      // The window takes input again.
+      await tester.pump();
       await tester.tap(find.text('Retry saving drafts'));
       store.dispatch(const Escape());
       type(store, 'latest');

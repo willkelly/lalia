@@ -14,7 +14,7 @@ use lalia_proto::roster::{
     RosterBody, RosterEffect, RosterError, RosterEvent, RosterIgnoreReason, TypedRosterRequest,
 };
 use lalia_proto::wire::{self, WireError};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub struct Relays {
     pub(crate) operators: [RelayUrl; 2],
@@ -68,22 +68,23 @@ pub fn endpoint_builder(relays: Option<&Relays>) -> Builder {
 /// How the devices of a profile find each other.
 pub enum Reach {
     Relays(Relays),
-    /// Copies on one machine, for development and tests. No relay is asked.
-    /// `port` is ours on loopback, `peers` are those of the other copies.
+    /// Copies on one machine or in one house, for development and trials. No
+    /// relay is asked. `port` is ours, `peers` are the other copies. Only an
+    /// address of another machine opens our port to the network.
     Local {
         port: Option<u16>,
-        peers: Vec<u16>,
+        peers: Vec<SocketAddrV4>,
     },
 }
 
-/// Which copy has which port is unknown, so a dial tries every one. Only
+/// Which copy has which address is unknown, so a dial tries every one. Only
 /// the wanted device has the key that iroh asks for.
-struct Loopback(Endpoint, Vec<u16>);
+struct Local(Endpoint, Vec<SocketAddrV4>);
 
-impl Transport for Loopback {
+impl Transport for Local {
     fn dial(&self, handle: Handle, mut addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
         let peers = self.1.iter();
-        addrs.extend(peers.map(|&port| TransportAddr::Ip((Ipv4Addr::LOCALHOST, port).into())));
+        addrs.extend(peers.map(|&peer| TransportAddr::Ip(peer.into())));
         self.0.dial(handle, addrs)
     }
 }
@@ -119,15 +120,19 @@ impl Member {
         let mut builder = endpoint_builder(relays.as_ref())
             .secret_key(SecretKey::from_bytes(&self.signing.to_bytes()));
         if let Some(port) = port {
-            builder = builder
-                .clear_ip_transports()
-                .bind_addr((Ipv4Addr::LOCALHOST, port))?;
+            let ours = if peers.iter().all(|peer| peer.ip().is_loopback()) {
+                Ipv4Addr::LOCALHOST
+            } else {
+                Ipv4Addr::UNSPECIFIED
+            };
+            builder = builder.clear_ip_transports().bind_addr((ours, port))?;
         }
-        let endpoint = builder.bind().await?;
+        // It receives every packet, so it must not run where calls wait.
+        let endpoint = crate::tasks::network().spawn(builder.bind()).await??;
         let transport: Arc<dyn Transport> = if peers.is_empty() {
             Arc::new(endpoint.clone())
         } else {
-            Arc::new(Loopback(endpoint.clone(), peers))
+            Arc::new(Local(endpoint.clone(), peers))
         };
         let setup = Setup {
             store: CoreConfig::persistent(writer.path(), builtin_features()),

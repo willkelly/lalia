@@ -91,4 +91,4 @@ version (`AGPL-3.0-or-later`). It comes without any warranty, including
 the implied warranties of merchantability or fitness for a particular
 purpose. Third-party software and assets retain their own licenses.
 The eight replacement GTK fallback drawings are also available under
-[0BSD](tool/notice-supplements/guix/gtk+-3.24.52/Drawings.txt).
+[0BSD](tool/notice-supplements/gtk-drawings.txt).

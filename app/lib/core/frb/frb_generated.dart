@@ -1416,21 +1416,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChannelsViewDto dco_decode_channels_view_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return ChannelsViewDto(
       online: dco_decode_bool(arr[0]),
-      clockSkewSeconds: dco_decode_opt_box_autoadd_u_64(arr[1]),
-      localEndpoint: dco_decode_String(arr[2]),
-      networkIdHex: dco_decode_String(arr[3]),
-      defaultChatIdHex: dco_decode_String(arr[4]),
-      personalChatIdHex: dco_decode_String(arr[5]),
-      channels: dco_decode_list_channel_view_dto(arr[6]),
-      pendingReaders: dco_decode_list_audience_device_dto(arr[7]),
-      waiting: dco_decode_list_audience_device_dto(arr[8]),
-      networkNames: dco_decode_list_network_name_dto(arr[9]),
-      routes: dco_decode_list_peer_route_dto(arr[10]),
-      lastError: dco_decode_opt_String(arr[11]),
+      localEndpoint: dco_decode_String(arr[1]),
+      networkIdHex: dco_decode_String(arr[2]),
+      defaultChatIdHex: dco_decode_String(arr[3]),
+      personalChatIdHex: dco_decode_String(arr[4]),
+      channels: dco_decode_list_channel_view_dto(arr[5]),
+      pendingReaders: dco_decode_list_audience_device_dto(arr[6]),
+      waiting: dco_decode_list_audience_device_dto(arr[7]),
+      networkNames: dco_decode_list_network_name_dto(arr[8]),
+      routes: dco_decode_list_peer_route_dto(arr[9]),
+      lastError: dco_decode_opt_String(arr[10]),
     );
   }
 
@@ -2118,7 +2117,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChannelsViewDto sse_decode_channels_view_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_online = sse_decode_bool(deserializer);
-    var var_clockSkewSeconds = sse_decode_opt_box_autoadd_u_64(deserializer);
     var var_localEndpoint = sse_decode_String(deserializer);
     var var_networkIdHex = sse_decode_String(deserializer);
     var var_defaultChatIdHex = sse_decode_String(deserializer);
@@ -2131,7 +2129,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_lastError = sse_decode_opt_String(deserializer);
     return ChannelsViewDto(
       online: var_online,
-      clockSkewSeconds: var_clockSkewSeconds,
       localEndpoint: var_localEndpoint,
       networkIdHex: var_networkIdHex,
       defaultChatIdHex: var_defaultChatIdHex,
@@ -3007,7 +3004,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bool(self.online, serializer);
-    sse_encode_opt_box_autoadd_u_64(self.clockSkewSeconds, serializer);
     sse_encode_String(self.localEndpoint, serializer);
     sse_encode_String(self.networkIdHex, serializer);
     sse_encode_String(self.defaultChatIdHex, serializer);

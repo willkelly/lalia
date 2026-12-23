@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/ui/licenses.dart';
-import 'package:lalia/ui/linux_notices_io.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/theme.dart';
 
@@ -98,103 +97,6 @@ void main() {
             .map((e) => e.text),
         contains(File('fonts/MaterialIcons-LICENSE.txt').readAsStringSync()),
       );
-    },
-  );
-
-  testWidgets(
-    'the Linux license index credits libraries before filtering',
-    (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: LicensesButton())),
-      );
-      await tester.tap(byId('licenses'));
-      await tester.pumpAndSettle();
-      for (final credit in const [
-        'This product includes software developed by the University of California, Berkeley.',
-        'Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved.',
-        'libmpg123\nCopyright (c) 1995-2020 by Michael Hipp and others,\n'
-            'free software under the terms of the LGPL v2.1',
-        'Lalia includes the LAME MP3 encoder (libmp3lame), www.mp3dev.org.\n'
-            'See also https://lame.sourceforge.net/.',
-      ]) {
-        expect(
-          find.text(credit),
-          defaultTargetPlatform == TargetPlatform.linux
-              ? findsOneWidget
-              : findsNothing,
-        );
-      }
-    },
-    variant: TargetPlatformVariant({
-      TargetPlatform.linux,
-      TargetPlatform.android,
-    }),
-  );
-
-  testWidgets(
-    'read both LGPL texts and filter matching Linux notices offline',
-    (tester) async {
-      final root = Directory.systemTemp.createTempSync('linux notices ');
-      addTearDown(() => root.deleteSync(recursive: true));
-      void write(String path, String data) {
-        final file = File('${root.path}/$path');
-        file.parent.createSync(recursive: true);
-        file.writeAsStringSync(data);
-      }
-
-      final bin = Directory('${root.path}/bin');
-      const notices = 'share/notices';
-      write('bin/data/lalia-build.txt', 'build A');
-      write('$notices/lalia-build.txt', 'build B');
-      final libs = '$notices/guix/${'a' * 32}-ffmpeg-8.1.2/ffmpeg-8.1.2';
-      write('$libs/COPYING.LGPLv2.1', 'Lesser 2.1');
-      write('$libs/COPYING.LGPLv3', 'Lesser 3');
-      write('$libs/COPYING.GPLv3', 'General 3');
-      final first = 'guix/${'b' * 32}-example-1.0';
-      write('$notices/$first/COPYING', 'First license');
-      write('$notices/supplements/$first/NOTICE', 'A credit');
-      write('$notices/guix/${'c' * 32}-example-1.0/COPYING', 'Second license');
-      final catalog = await tester.runAsync(() async {
-        await expectLater(LinuxCatalog.load(bin), throwsFormatException);
-        write('$notices/lalia-build.txt', 'build A');
-        return LinuxCatalog.load(bin);
-      });
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: LinuxNotices(
-              load: (_) async => catalog!,
-              open: (context, page) => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => Scaffold(body: page)),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      Future<void> tap(String name) async {
-        await tester.tap(find.text(name));
-        await tester.pumpAndSettle();
-      }
-
-      await tap('Read LGPL-2.1');
-      expect(find.text('Lesser 2.1'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await tap('Read LGPL-3.0');
-      expect(find.text('Lesser 3'), findsOneWidget);
-      expect(find.text('General 3'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await tap('Linux library notices');
-      await tester.enterText(find.byType(TextField), 'EXAMPLE');
-      await tester.pumpAndSettle();
-      expect(find.text('ffmpeg-8.1.2'), findsNothing);
-      await tap('example-1.0');
-      for (final text in ['First license', 'Second license', 'A credit']) {
-        expect(find.text(text), findsOneWidget);
-      }
     },
   );
 
@@ -294,7 +196,7 @@ void main() {
     );
     expect(find.textContaining('END OF TERMS AND CONDITIONS'), findsOneWidget);
     await key(LogicalKeyboardKey.escape);
-    expect(find.textContaining('ending in -src.tar.gz'), findsOneWidget);
+    expect(find.textContaining('github.com/willkelly/lalia'), findsOneWidget);
     await tabTo(find.byType(TextField));
     tester.testTextInput.enterText('EXAMPLE');
     await tester.pumpAndSettle();
@@ -333,7 +235,7 @@ void main() {
         )
         .first;
     for (final target in [
-      find.textContaining('materials/notices/THIRD-PARTY.txt'),
+      find.textContaining('THIRD-PARTY.txt'),
       find.text('Noto Color Emoji'),
     ]) {
       await tester.scrollUntilVisible(target, 300, scrollable: scrollable);

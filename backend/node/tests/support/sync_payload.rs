@@ -336,9 +336,9 @@ fn upgrade(mut h: History, store: CoreStore, a: AudienceId, t: &mut Trace) {
         assert!(!row.unavailable && row.damage.is_none());
         assert_eq!(row.hour.map(|h| h.value()), p.rank.0);
         let stamp = if e.payload.is_empty() {
-            // Successfully opened bytes with no readable Chat stamp.
-            // No upgrade credit for this notice at receipt time.
-            e.received
+            // Successfully opened bytes with no readable Chat stamp: the notice
+            // lies at the public hour, never at the receipt time.
+            p.rank.0.unwrap().saturating_mul(3_600_000)
         } else {
             let stamp = p.input.signed_time_ms.unwrap();
             assert_ne!(row.hour.unwrap().value(), stamp.div_euclid(3_600_000));

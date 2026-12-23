@@ -38,7 +38,6 @@
   pub field lalia_core::Summary.unread: lalia_contract::UnreadCount
   pub field lalia_core::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
-  pub field lalia_core::TxPlan.clock_ok: bool
   pub field lalia_core::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
@@ -162,7 +161,6 @@
   pub field lalia_core::tx::StagedEnvelopeWrite.wraps: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::tx::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::tx::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
-  pub field lalia_core::tx::TxPlan.clock_ok: bool
   pub field lalia_core::tx::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::tx::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::tx::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>

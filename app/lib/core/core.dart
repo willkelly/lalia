@@ -76,6 +76,10 @@ typedef SavedDraft = ({
 abstract interface class DraftStore implements Core {
   Future<List<SavedDraft>> loadDrafts();
 
+  /// Waits until every action sent until now has its answer. False if one was
+  /// refused; the snapshots say which.
+  Future<bool> settled();
+
   /// [drafts] replace the ones of [chat].
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts);
 }

@@ -157,7 +157,6 @@ pub async fn contact(node: &Arc<Node>) -> (DuplexStream, DuplexStream) {
     let hello = Frame::Hello {
         network: network(),
         start: [7; 16],
-        clock_ms: NOW,
         version: 2,
         body_hash: [9; 32],
     };

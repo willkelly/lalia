@@ -11,6 +11,7 @@ use lalia_node::{
 use minicbor::{Decode, Encode, bytes::ByteVec};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 
 impl From<Refusal> for ApiError {
@@ -265,31 +266,36 @@ fn reach(local_only: bool) -> Result<Reach, ApiError> {
     })
 }
 
-/// Copies on one machine have no relay that knows their addresses. A developer
-/// gives each its own port and those of the others.
+/// Without a relay nobody knows the addresses. A developer gives each copy its
+/// own port and those of the others, with the address if it is on another
+/// machine: `41002,192.0.2.7:41001`.
 fn choose_reach(
     local_only: bool,
     setting: impl Fn(&str) -> Option<String>,
 ) -> Result<Reach, ApiError> {
-    let ports = |name: &str| -> Result<Vec<u16>, ApiError> {
+    let peers = |name: &str| -> Result<Vec<SocketAddrV4>, ApiError> {
         let Some(text) = setting(name) else {
             return Ok(Vec::new());
         };
         if !local_only {
             return Err(io(format!("{name} needs LALIA_V2_LOCAL_ONLY=1")));
         }
-        let port = |text: &str| {
-            let port = text.parse().ok().filter(|&port| port != 0);
-            port.ok_or_else(|| io(format!("{name}: bad port {text:?}")))
+        let peer = |text: &str| {
+            let here = text
+                .parse()
+                .map(|port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+            let peer = here.or_else(|_| text.parse()).ok();
+            peer.filter(|peer| peer.port() != 0 && !peer.ip().is_unspecified())
+                .ok_or_else(|| io(format!("{name}: bad port {text:?}")))
         };
-        text.split(',').map(port).collect()
+        text.split(',').map(peer).collect()
     };
-    let port = match ports("LALIA_V2_PORT")?[..] {
+    let port = match peers("LALIA_V2_PORT")?[..] {
         [] => None,
-        [port] => Some(port),
+        [port] if port.ip().is_loopback() => Some(port.port()),
         _ => return Err(io("LALIA_V2_PORT takes one port")),
     };
-    let peers = ports("LALIA_V2_PEER_PORTS")?;
+    let peers = peers("LALIA_V2_PEER_PORTS")?;
     Ok(if local_only {
         Reach::Local { port, peers }
     } else {
@@ -517,7 +523,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ports_are_only_for_copies_on_this_machine() {
+    fn ports_are_only_for_copies_without_relays() {
         let choose = |local_only, port: Option<&str>, peers: Option<&str>| {
             choose_reach(local_only, |name| {
                 match name {
@@ -538,16 +544,26 @@ mod tests {
             "LALIA_V2_PEER_PORTS needs LALIA_V2_LOCAL_ONLY=1"
         );
         assert!(matches!(choose(false, None, None), Ok(Reach::Relays(_))));
-        for bad in ["", "0", "x", "41001,41002", "65536"] {
+        for bad in ["", "0", "x", "41001,41002", "65536", "192.0.2.7:41001"] {
             assert!(choose(true, Some(bad), None).is_err(), "port {bad:?}");
         }
-        for bad in ["", "41002,", "0"] {
+        for bad in [
+            "",
+            "41002,",
+            "0",
+            "192.0.2.7",
+            "192.0.2.7:0",
+            "0.0.0.0:41002",
+        ] {
             assert!(choose(true, None, Some(bad)).is_err(), "peers {bad:?}");
         }
-        let Ok(Reach::Local { port, peers }) = choose(true, Some("41001"), Some("41002,41003"))
+        let Ok(Reach::Local { port, peers }) =
+            choose(true, Some("41001"), Some("41002,192.0.2.7:41003"))
         else {
             panic!("refused good ports")
         };
-        assert_eq!((port, peers), (Some(41001), vec![41002, 41003]));
+        let peers: Vec<_> = peers.iter().map(ToString::to_string).collect();
+        assert_eq!(port, Some(41001));
+        assert_eq!(peers, ["127.0.0.1:41002", "192.0.2.7:41003"]);
     }
 }

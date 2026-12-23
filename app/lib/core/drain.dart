@@ -8,7 +8,10 @@ File _marker(String profile) => File('$profile/network.draining');
 /// If another process says goodbye with [profile], it ends now.
 Future<void> cutGoodbye(String profile) async {
   try {
-    await _marker(profile).setLastModified(DateTime.now());
+    // Dart sets whole seconds, and the ending process looks for a new time.
+    final marker = _marker(profile);
+    final before = await marker.lastModified();
+    await marker.setLastModified(before.add(const Duration(seconds: 1)));
   } on PathNotFoundException {
     // Nobody has closed this profile yet.
   }
@@ -39,9 +42,13 @@ Future<_Mark?> _begin(String profile) async {
     }
     file = await marker.open(mode: FileMode.append);
     // Before the lock, so that no new start can ask unheard. The folder,
-    // because Windows cannot watch a single file.
+    // because Windows cannot watch a single file. macOS also reports what
+    // happened shortly before, so only a new time of the marker counts.
+    final before = await marker.lastModified();
     watch = marker.parent.watch(events: FileSystemEvent.modify).listen((event) {
-      if (event.path.endsWith('network.draining') && !asked.isCompleted) {
+      if (event.path.endsWith('network.draining') &&
+          !asked.isCompleted &&
+          marker.lastModifiedSync() != before) {
         asked.complete();
       }
     });

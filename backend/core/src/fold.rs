@@ -1,6 +1,6 @@
 //! Generic item fold and projection update.
 //!
-//! `PLACE = OWN TIME ONLY`: `place(x) = own(x)` — parents are never consulted for placement,
+//! An item's place is its own signed stamp. Neither parents nor receipt times are consulted,
 //! so receive, command, and rebuild touch ONLY the affected item (no `ORDER` pass, no cascade).
 
 use crate::db::Transaction;
@@ -21,7 +21,6 @@ struct ExistingItemRow {
     generation: i64,
     status: i64,
     stamp: i64,
-    own: i64,
     place: i64,
     time: i64,
     after: Option<Vec<u8>>,
@@ -34,7 +33,7 @@ struct ExistingItemRow {
     effect: Option<Vec<u8>>,
 }
 
-pub(crate) const HISTORY_PAGE: &str = "SELECT device, event, author, stamp, received, nr, mark, payload FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>?4 AND nr<=?5 ORDER BY nr LIMIT ?6";
+pub(crate) const HISTORY_PAGE: &str = "SELECT device, event, author, stamp, nr, mark, payload FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>?4 AND nr<=?5 ORDER BY nr LIMIT ?6";
 
 /// Prepared hot-path SQL statements reused across a rebuild chunk or `commit_tx_plan`.
 pub(crate) struct FoldStmts<'a> {
@@ -53,19 +52,19 @@ impl<'a> FoldStmts<'a> {
         Ok(Self {
             generation: tx.query_row("SELECT generation FROM chats WHERE chat=?1", [chat.as_bytes()], |r| r.get(0))?,
             existing: tx.prepare(
-                "SELECT i.row, i.status, i.stamp, i.own, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.generation,
+                "SELECT i.row, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.generation,
                     i.primary_device,i.primary_event,i.create_nr,i.effect_chat,i.effect
                  FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.chat=?1 AND i.feature=?2 AND i.is_damage=0 AND i.item=?3",
             )?,
             stamp_generation: tx.prepare("UPDATE items SET generation=?1 WHERE row=?2")?,
             upd_item: tx.prepare(
-                "UPDATE items SET status=?1, stamp=?2, own=?3, place=?4, time=?5, after=?6, unread=?7, changed=?8, data=?9, generation=?10,
-                    primary_device=?11,primary_event=?12,create_nr=?13,effect_chat=?14,effect=?15 WHERE row=?16",
+                "UPDATE items SET status=?1, stamp=?2, place=?3, time=?4, after=?5, unread=?6, changed=?7, data=?8, generation=?9,
+                    primary_device=?10,primary_event=?11,create_nr=?12,effect_chat=?13,effect=?14 WHERE row=?15",
             )?,
             ins_item: tx.prepare(
-                "INSERT INTO items(chat, feature, is_damage, item, status, stamp, own, place, time, after, unread, changed, data, generation,
+                "INSERT INTO items(chat, feature, is_damage, item, status, stamp, place, time, after, unread, changed, data, generation,
                     primary_device,primary_event,create_nr,effect_chat,effect)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,?14,?15,?16,?17,?18)",
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13,?14,?15,?16,?17)",
             )?,
             del_item: tx.prepare("DELETE FROM items WHERE row=?1")?,
             upd_text: tx.prepare(
@@ -82,7 +81,7 @@ impl<'a> FoldStmts<'a> {
     }
 
     /// Write a complete projection to `items`/`item_texts` ONLY where different.
-    /// `place = view.own`. Every window field counts, including `changed`.
+    /// `place = view.stamp`. Every window field counts, including `changed`.
     pub(crate) fn upsert(
         &mut self,
         tx: &Transaction<'_>,
@@ -102,22 +101,21 @@ impl<'a> FoldStmts<'a> {
                         row_id: r.get(0)?,
                         status: r.get(1)?,
                         stamp: r.get(2)?,
-                        own: r.get(3)?,
-                        place: r.get(4)?,
-                        time: r.get(5)?,
-                        after: r.get(6)?,
-                        unread: r.get(7)?,
-                        changed: r.get(8)?,
-                        data: r.get(9)?,
-                        text: r.get(10)?,
-                        generation: r.get(11)?,
+                        place: r.get(3)?,
+                        time: r.get(4)?,
+                        after: r.get(5)?,
+                        unread: r.get(6)?,
+                        changed: r.get(7)?,
+                        data: r.get(8)?,
+                        text: r.get(9)?,
+                        generation: r.get(10)?,
                         primary: Primary {
-                            device: DeviceId::from_bytes(r.get(12)?),
-                            event: EventId::from_bytes(r.get(13)?),
-                            create_nr: r.get(14)?,
+                            device: DeviceId::from_bytes(r.get(11)?),
+                            event: EventId::from_bytes(r.get(12)?),
+                            create_nr: r.get(13)?,
                         },
-                        target: r.get::<_, Option<_>>(15)?.map(AudienceId::from_bytes),
-                        effect: r.get(16)?,
+                        target: r.get::<_, Option<_>>(14)?.map(AudienceId::from_bytes),
+                        effect: r.get(15)?,
                     })
                 },
             )
@@ -152,13 +150,12 @@ impl<'a> FoldStmts<'a> {
                 let effect = effect.as_ref().map(encode).transpose()?;
                 let target_bytes = target.as_ref().map(AudienceId::as_bytes);
                 let new_status = view.status as i64;
-                let new_place = view.own;
+                let new_place = view.stamp;
                 let new_time = view.time;
                 let (row_id, old_text, visible_changed) = if let Some(old) = old_opt {
                     let meta_same = (
                         old.status,
                         old.stamp,
-                        old.own,
                         old.place,
                         old.time,
                         old.unread,
@@ -166,7 +163,6 @@ impl<'a> FoldStmts<'a> {
                     ) == (
                         new_status,
                         view.stamp,
-                        view.own,
                         new_place,
                         new_time,
                         view.unread,
@@ -178,7 +174,6 @@ impl<'a> FoldStmts<'a> {
                         let _ = self.upd_item.execute(params![
                             new_status,
                             view.stamp,
-                            view.own,
                             new_place,
                             new_time,
                             view.after.as_deref(),
@@ -206,7 +201,6 @@ impl<'a> FoldStmts<'a> {
                         item_key,
                         new_status,
                         view.stamp,
-                        view.own,
                         new_place,
                         new_time,
                         view.after.as_deref(),

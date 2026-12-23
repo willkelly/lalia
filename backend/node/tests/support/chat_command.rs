@@ -57,7 +57,7 @@ pub fn post_body(text: String, reply: Option<MessageRef>, posted_time_ms: i64) -
     ChatCommand::Post {
         text,
         reply_to: reply,
-        posted_time_ms,
+        requested_ms: Some(posted_time_ms),
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
@@ -65,7 +65,20 @@ pub fn post_body(text: String, reply: Option<MessageRef>, posted_time_ms: i64) -
     }
 }
 
-pub fn edit(target: MessageRef, text: String, _posted_time_ms: i64) -> ChatCommand {
+/// A message written now. The bodies above are imports with their own time.
+pub fn native(text: String, reply: Option<MessageRef>) -> ChatCommand {
+    ChatCommand::Post {
+        text,
+        reply_to: reply,
+        requested_ms: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        bridge_author: None,
+    }
+}
+
+pub fn edit(target: MessageRef, text: String) -> ChatCommand {
     ChatCommand::Edit {
         target,
         text,
@@ -73,16 +86,11 @@ pub fn edit(target: MessageRef, text: String, _posted_time_ms: i64) -> ChatComma
     }
 }
 
-pub fn withdraw(target: MessageRef, _posted_time_ms: i64) -> ChatCommand {
+pub fn withdraw(target: MessageRef) -> ChatCommand {
     ChatCommand::Delete { target }
 }
 
-pub fn react(
-    target: MessageRef,
-    emoji: String,
-    desired: ReactionState,
-    _posted_time_ms: i64,
-) -> ChatCommand {
+pub fn react(target: MessageRef, emoji: String, desired: ReactionState) -> ChatCommand {
     ChatCommand::React {
         target,
         emoji,

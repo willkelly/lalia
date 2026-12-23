@@ -7,7 +7,7 @@ mod test_common;
 #[path = "support/worker.rs"]
 mod worker;
 
-use gated_node::{Device, Loss, NOW, endpoint, network};
+use gated_node::{Device, Loss, endpoint, network};
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_node::SignedEnvelope;
 use lalia_node::link_io::ALPN;
@@ -337,7 +337,6 @@ async fn stays_apart(ahead: Ahead, dials: usize) {
             let hello = Frame::Hello {
                 network: network(),
                 start: [9; 16],
-                clock_ms: NOW,
                 version: 3,
                 body_hash: hash(&ours),
             };

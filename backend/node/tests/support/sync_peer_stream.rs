@@ -558,7 +558,7 @@ impl Held<'_> {
         }
         self.undelivered();
         self.h.traffic.lock().unwrap().audience = None;
-        self.h.connect(&mut Trace::default()).await;
+        self.h.connect().await;
         for (i, old) in handles.into_iter().enumerate() {
             let new = self.h.peers[i].handle(self.node(1 - i).device_id());
             assert!(old.is_some() && new.is_some() && new != old);
@@ -573,7 +573,7 @@ impl Held<'_> {
         let sender = self.node(s).device_id();
         self.h.traffic.lock().unwrap().audience =
             Some(Gate::new(a.a(), sender, self.plan.hold, self.plan.position));
-        self.h.connect(t).await;
+        self.h.connect().await;
         release(self.h).await;
         self.stall().await;
         for &turn in &self.plan.turns {

@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicUsize;
 
 use lalia_contract::{
     AcceptedInput, ChatStatus, CommandActor, CommandOutcome, CommandRefusal, CommandRequest,
-    CommandTarget, DecideResult, DraftRecord, FeatureDef, FeatureOps, ItemAim, ItemEntry,
+    CommandTarget, DecideResult, DraftRecord, EventKey, FeatureDef, FeatureOps, ItemAim, ItemEntry,
     ItemRowView, ItemStatus, UnreadCount, WindowRow, WriteWho,
 };
 use lalia_core::{
@@ -115,12 +115,9 @@ fn snap_chat_unread(store: &CoreStore, aud: AudienceId) -> UnreadCount {
 }
 
 fn compute_reply_orders_model(
-    items: &BTreeMap<MessageRef, (i64, i64, Option<MessageRef>)>,
+    items: &BTreeMap<MessageRef, (i64, Option<MessageRef>)>,
 ) -> BTreeMap<MessageRef, i64> {
-    items
-        .iter()
-        .map(|(&m, &(posted, received, _))| (m, posted.min(received).min(MAX_ORDER_TIMESTAMP_MS)))
-        .collect()
+    items.iter().map(|(&m, &(posted, _))| (m, posted)).collect()
 }
 
 fn r_message(n: u64) -> MessageRef {
@@ -140,6 +137,7 @@ fn r_post(n: u64, at: i64, parent: Option<u64>) -> AcceptedInput {
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
+        sent_ms: None,
     })
     .unwrap();
     AcceptedInput {
@@ -372,7 +370,8 @@ fn r4_late_and_replaced_parents_agree_across_arrival_orders() {
         r_accept(&mut store, replacement);
         let orders = |db: &CoreStore| [r_order(db, 2), r_order(db, 1)];
         let live = orders(&store);
-        assert_eq!(live, [parent.min(210).min(max), reply.min(110).min(max)]);
+        // The receipts at 210 and 110 do not matter.
+        assert_eq!(live, [parent, reply]);
         saved::rebuild(&mut store, seed_aud(1)).unwrap();
         assert_eq!(live, orders(&store));
         assert_eq!(live, orders(&second));
@@ -434,9 +433,9 @@ fn r4_random_parents_and_cycles_agree_across_orders_and_rebuild() {
             specs.push((n, posted, received, parent, ev));
         }
 
-        let proto_in: BTreeMap<MessageRef, (i64, i64, Option<MessageRef>)> = specs
+        let proto_in: BTreeMap<MessageRef, (i64, Option<MessageRef>)> = specs
             .iter()
-            .map(|&(n, p, r, par, _)| (r_message(n), (p, r, par.map(r_message))))
+            .map(|&(n, p, _, par, _)| (r_message(n), (p, par.map(r_message))))
             .collect();
         let want = compute_reply_orders_model(&proto_in);
 
@@ -489,7 +488,10 @@ fn r5_accepted_event_readers_and_local_tables_survive_view_drop() {
     let db_path = dir.path().join("r5.sqlite3");
     let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
     let aud = seed_aud(1);
-    let post_ev = r_post(1, 100, None);
+    let post_ev = AcceptedInput {
+        signed_time_ms: Some(100),
+        ..r_post(1, 100, None)
+    };
     let edit_id = r_message(2);
     let edit_bytes = encode(&ChatPayload::Edit {
         posted_time_ms: 200,
@@ -665,7 +667,7 @@ fn v5_view_version_2_store_auto_rebuilds_to_current_on_startup() {
         store.chat_run_state(aud).unwrap().unwrap().version,
         CURRENT_VIEW_VERSION
     );
-    assert_eq!(CURRENT_VIEW_VERSION, 7);
+    assert_eq!(CURRENT_VIEW_VERSION, 8);
     assert_eq!(r_order(&store, 2), 50);
 }
 
@@ -686,7 +688,7 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
         let live = [r_order(&store, 1), r_order(&store, 2)];
         store = wipe_views(store, &p, aud);
         saved::rebuild(&mut store, aud).unwrap();
-        assert_eq!(live, [0, 0]);
+        assert_eq!(live, [1, 0]);
         assert_eq!(live, [r_order(&store, 1), r_order(&store, 2)]);
     }
     {
@@ -704,7 +706,7 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
         let live = [r_order(&store, 1), r_order(&store, 2)];
         store = wipe_views(store, &p, aud);
         saved::rebuild(&mut store, aud).unwrap();
-        assert_eq!(live, [0, 0]);
+        assert_eq!(live, [5, 1]);
         assert_eq!(live, [r_order(&store, 1), r_order(&store, 2)]);
     }
 
@@ -718,7 +720,7 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
     for trial in 0..60 {
         let p = dir.path().join(format!("v8_rand_{trial}.sqlite3"));
         let mut store = open_disk_store(&p, REBUILD_CHUNK_SIZE);
-        let mut model: BTreeMap<MessageRef, (i64, i64, Option<MessageRef>)> = BTreeMap::new();
+        let mut model: BTreeMap<MessageRef, (i64, Option<MessageRef>)> = BTreeMap::new();
         let mut versions = BTreeMap::new();
         for step in 0..18u64 {
             let n = 1 + (next_u64() % 5);
@@ -732,10 +734,10 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
             ev.received_ms = received;
             let same_payload = model
                 .get(&r_message(n))
-                .is_some_and(|&(op, _, opar)| op == posted && opar == parent.map(r_message));
+                .is_some_and(|&(op, opar)| op == posted && opar == parent.map(r_message));
             if !same_payload {
                 versions.insert(n, step + 1);
-                model.insert(r_message(n), (posted, received, parent.map(r_message)));
+                model.insert(r_message(n), (posted, parent.map(r_message)));
             }
             let entry = saved::stage(
                 aud,
@@ -1341,6 +1343,7 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         })
         .unwrap();
         let edit_pl = encode(&ChatPayload::Edit {
@@ -1468,6 +1471,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
     let actor = CommandActor {
         author: AuthorId::Member(seed_member(1)),
         device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
         action_id: "aid-post".to_owned(),
     };
 
@@ -1481,7 +1485,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
             base_fingerprint: None,
             explicit_event_id: Some(seed_event(1)),
             command: ChatCommand::Post {
-                posted_time_ms: 1_000,
+                requested_ms: Some(1_000),
                 text: "v1".to_owned(),
                 reply_to: None,
                 attachments: None,
@@ -1517,6 +1521,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
     let edit_actor = CommandActor {
         author: AuthorId::Member(seed_member(1)),
         device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
         action_id: "aid-edit-1".to_owned(),
     };
     let edit_req = CommandRequest {
@@ -1587,23 +1592,97 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
     );
 }
 
-/// T3 (`core-tables.md`): Damaged entry with `signed_time_ms: Some(0)` MUST stay at `place == 0`
-/// across rebuilds, while `signed_time_ms: None` MUST stay at `place == received_ms` (SQL `NULL`
-/// vs `0` never conflated!).
+/// T2: an edit with a base is sent again after its device got an older store back. The number of
+/// the base then means another entry, or none. The repeated request still finds its own entry.
 #[test]
-fn t3_damaged_signed_time_some_zero_vs_null_survives_rebuild() {
+fn t2_repeated_edit_finds_its_entry_when_the_base_has_another_number() {
+    let actor = CommandActor {
+        author: AuthorId::Member(seed_member(1)),
+        device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
+        action_id: "edit".to_owned(),
+    };
+    let edit = |text: &str, base_nr, base_fingerprint| CommandRequest {
+        chat: seed_aud(1),
+        action_id: text.to_owned(),
+        base_nr,
+        base_fingerprint,
+        explicit_event_id: None,
+        command: ChatCommand::Edit {
+            target: r_message(1),
+            text: text.to_owned(),
+            link_preview: None,
+        },
+    };
+    let done = |out| match out {
+        CommandOutcome::Done {
+            event_id,
+            nr,
+            replayed,
+            ..
+        } => (event_id, nr, replayed),
+        CommandOutcome::Refused(why) => panic!("{why:?}"),
+    };
+    for named in [false, true] {
+        let mut store = open_mem_store();
+        r_accept(&mut store, r_post(1, 1_000, None));
+        let request = edit("first", None, None);
+        let first = done(command(&mut store, &request, &actor, 1_100));
+        let key = chat_item_key(r_message(1));
+        let view = store
+            .reconstruct_item_at_base(seed_aud(1), FeatureLabel::Chat, &key, 2, None)
+            .unwrap()
+            .unwrap();
+        let named = named.then(|| <ChatFeature as FeatureDef>::view_fingerprint(&view));
+        let second = edit("second", Some(2), named);
+        let (event, nr, _) = done(command(&mut store, &second, &actor, 1_200));
+        assert_eq!((first.1, nr), (2, 3));
+
+        // The older store has only the post. The others return the second
+        // edit first, or have lost the first one.
+        for both in [false, true] {
+            let mut old = open_mem_store();
+            r_accept(&mut old, r_post(1, 1_000, None));
+            let returned = |event_id, at, text: &str| AcceptedInput {
+                event_id,
+                received_ms: 5_000,
+                payload: encode(&ChatPayload::Edit {
+                    posted_time_ms: at,
+                    target: r_message(1),
+                    text: text.to_owned(),
+                    link_preview: None,
+                })
+                .unwrap(),
+                ..r_post(1, at, None)
+            };
+            r_accept(&mut old, returned(event, 1_200, "second"));
+            if both {
+                r_accept(&mut old, returned(first.0, 1_100, "first"));
+            }
+            let entries = old.max_nr().unwrap();
+            let again = done(command(&mut old, &second, &actor, 6_000));
+            assert_eq!(again, (event, 2, true));
+            assert_eq!(old.max_nr().unwrap(), entries, "written twice");
+        }
+    }
+}
+
+/// T3 (`core-tables.md`): Damaged entry with `signed_time_ms` MUST stay at that place across
+/// rebuilds. Without a signed time or a public hour it stays at 0. The receipt never places it.
+#[test]
+fn t3_damage_place_ignores_the_receipt_and_survives_rebuild() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("t3_signed_zero.sqlite3");
     let aud = seed_aud(1);
     let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
 
-    let dmg_zero = AcceptedInput {
+    let dmg_hour = AcceptedInput {
         chat: aud,
         device: seed_dev(1),
         event_id: seed_event(1),
         author: AuthorId::Member(seed_member(1)),
         received_ms: 50_000,
-        signed_time_ms: Some(0),
+        signed_time_ms: Some(saved::DAMAGED_MS),
         payload: vec![0xff, 0xfe],
     };
     let dmg_none = AcceptedInput {
@@ -1615,15 +1694,25 @@ fn t3_damaged_signed_time_some_zero_vs_null_survives_rebuild() {
         signed_time_ms: None,
         payload: vec![0xff, 0xfd],
     };
-    // Its key is there, but it does not open: only the signed hour, 0, is left.
-    let entry = staged(&dmg_zero);
+    // Its key is there, but it does not open: only the signed hour is left.
+    let entry = staged(&dmg_hour);
     saved::receive_as(
         &mut store,
-        &dmg_zero,
+        &dmg_hour,
         entry,
         lalia_core::sync::Plaintext::Unavailable,
     );
-    r_accept(&mut store, dmg_none);
+    let (device, event) = (dmg_none.device, dmg_none.event_id);
+    let entry = saved::stage_at(
+        aud,
+        device,
+        event,
+        FeatureLabel::Chat,
+        &dmg_none.payload,
+        2,
+        0,
+    );
+    saved::receive(&mut store, dmg_none, entry.unwrap());
 
     let check = |s: &CoreStore, phase: &str| {
         let win = s.window::<ChatFeature>(aud, None, 10).unwrap();
@@ -1637,8 +1726,8 @@ fn t3_damaged_signed_time_some_zero_vs_null_survives_rebuild() {
             .collect();
         assert_eq!(
             places,
-            vec![(1, 0), (2, 60_000)],
-            "{phase}: Some(0) MUST stay at place=0 and None at place=received_ms"
+            vec![(2, 0), (1, saved::DAMAGED_MS)],
+            "{phase}: the signed time places a notice, the receipt does not"
         );
     };
     check(&store, "live");
@@ -1734,7 +1823,6 @@ impl FeatureDef for PanicFeature {
         ItemRowView {
             status: ItemStatus::Shown,
             stamp: 100,
-            own: 100,
             time: 100,
             after: None,
             unread: 0,
@@ -1991,8 +2079,8 @@ fn t3_invalid_chat_widths_purged_from_chats_and_items_stay_in_store_damage() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO items(chat, feature, item, status, stamp, own, place, time, unread, changed, data)
-                 VALUES (?1, 1, X'01', 0, 100, 100, 100, 100, 1, ?2, X'a0')",
+                "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, changed, data)
+                 VALUES (?1, 1, X'01', 0, 100, 100, 100, 1, ?2, X'a0')",
                 rusqlite::params![*bad, nr],
             )
             .unwrap();
@@ -2028,6 +2116,7 @@ fn s7_real_t2_store_fault_rolls_back_entry_sent_and_draft_and_empty_finish_chunk
     let actor = CommandActor {
         author: AuthorId::Member(seed_member(1)),
         device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
         action_id: "aid-s7".to_owned(),
     };
 
@@ -2038,7 +2127,7 @@ fn s7_real_t2_store_fault_rolls_back_entry_sent_and_draft_and_empty_finish_chunk
         base_fingerprint: None,
         explicit_event_id: Some(seed_event(1)),
         command: ChatCommand::Post {
-            posted_time_ms: 1_100,
+            requested_ms: Some(1_100),
             text: "should-roll-back".to_owned(),
             reply_to: None,
             attachments: None,

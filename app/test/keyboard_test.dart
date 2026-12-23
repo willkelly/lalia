@@ -126,6 +126,21 @@ void main() {
     },
   );
 
+  testWidgets('the search keeps the keyboard whatever is found', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(1280, 800));
+    store.dispatch(Inject(incoming('#general', 'a')));
+    await chord(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    // Something, nothing and something is found.
+    for (final text in ['h', 'hx', 'h', '', 'x', 'hello']) {
+      tester.testTextInput.enterText(text);
+      await tester.pumpAndSettle();
+      expect(store.state.finding?.query, text);
+    }
+  });
+
   testWidgets('opening a note beside search keeps the search keyboard', (
     tester,
   ) async {

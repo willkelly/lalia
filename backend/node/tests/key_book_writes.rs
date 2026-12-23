@@ -89,7 +89,7 @@ async fn send(node: &Node, chat: AudienceId, action: &str) {
             command: ChatCommand::Post {
                 text: action.into(),
                 reply_to: None,
-                posted_time_ms: 1_000,
+                requested_ms: None,
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,

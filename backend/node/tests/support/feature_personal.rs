@@ -138,8 +138,7 @@ impl DecodeRow for PersonalFeature {
         assert_eq!(r.status, ItemStatus::Shown);
         assert_eq!(r.unread, 0);
         assert!(r.text.is_none() && r.parent.is_none());
-        assert_eq!(r.place, r.own);
-        assert_eq!(r.time, r.own);
+        assert_eq!((r.place, r.time), (r.stamp, r.stamp));
         assert_eq!(
             r.stamp,
             decode::<PersonalPayload>(&r.data).unwrap().stamp_ms
@@ -257,14 +256,12 @@ impl Exchange for PersonalFeature {
             value,
             stamp,
         };
-        let id = by.id.unwrap_or_else(|| {
-            let (chat, op, action) = Self::action(req);
-            MessageRef {
-                device: seed_dev(1),
-                event_id: derive_command_event_id(chat, &op, &action),
-            }
+        let id = by.id.unwrap_or_else(|| MessageRef {
+            device: seed_dev(1),
+            event_id: submit::event::<PersonalFeature>(&Self::request(req)),
         });
-        let stamp = saved::stamp(by.now, None, prior.map(|s| s.stamp)).unwrap();
+        let next = saved::stamp(by.now, saved::Rule::Beat(prior.map(|s| s.stamp)));
+        let stamp = next.unwrap_or(saved::MAX_STAMP);
         let write = fact(req.audience, id, setting(value, stamp));
         let key = write.item.clone().unwrap();
         let original = req.base.as_ref().and_then(|(n, _)| {
@@ -282,27 +279,20 @@ impl Exchange for PersonalFeature {
             allow_deleted: true,
             content: setting(req.value, 0).bytes(),
             write,
+            stamp,
+            overflow: next.is_none(),
         }
     }
-    fn project_at(
-        tape: &Inputs,
-        _: Option<AuthorId>,
-        receiver: Option<Receiver>,
-    ) -> Projection<Payload> {
+    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
         let entries = of_feature(tape, FeatureLabel::Personal);
-        let primary =
-            primaries(entries.map(|((_, id), key, value)| (key.clone(), meaning(value).stamp, id)));
-        let audiences: BTreeSet<_> = primary.keys().map(|key| key.0).collect();
+        let audiences: BTreeSet<_> = entries.map(|(_, key, _)| key.0).collect();
         let mut rows = Items::new();
         for chat in audiences {
             let mut values: Vec<_> = slots(tape, chat)
                 .into_values()
                 .map(|s| (Key(chat, FeatureLabel::Personal, s.slot()), s))
                 .collect();
-            values.sort_by_key(|(key, s)| {
-                let (_, stamp, id) = primary[key];
-                (stamp.min(received(receiver, id, s.stamp)), key.2.clone())
-            });
+            values.sort_by_key(|(key, s)| (s.stamp, key.2.clone()));
             let bytes = values.into_iter().map(|(key, s)| (key, s.bytes()));
             rows.insert(chat, bytes.collect());
         }

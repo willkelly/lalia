@@ -128,9 +128,9 @@ are available offline under **Licenses and source → Material Icons**.
 
 `uses-material-design: true` adds the SDK font to the bundle under the
 family `MaterialIcons`. [The Linux build](../../tool/linux-build) passes
-`--no-tree-shake-icons` to keep the full, unmodified font and checks its
-[SHA-256](MaterialIcons.sha256) before stamping a release. The Linux
-collector also compares the packed bytes with the builder's SDK.
+`--no-tree-shake-icons` to keep the full, unmodified font, and so does the
+workflow for the desktop apps. Its packer checks the
+[SHA-256](MaterialIcons.sha256).
 
 Flutter's default release build modifies the font: it finds the code
 points referenced by constant `IconData` values and runs `font-subset`

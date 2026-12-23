@@ -35,7 +35,6 @@ impl std::fmt::Display for PersonalRefuse {
 #[derive(Clone, Default)]
 pub struct PersonalState {
     stamp: i64,
-    own: i64,
     data: Vec<u8>,
     effect: Option<SummaryEffect>,
 }
@@ -54,7 +53,7 @@ impl FeatureDef for PersonalFeature {
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 1;
+    const VIEW_VERSION: u32 = 2;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -101,7 +100,6 @@ impl FeatureDef for PersonalFeature {
 
     fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>) {
         state.stamp = entry.stamp_ms;
-        state.own = entry.stamp_ms.min(entry.received_ms);
         state.data = entry.payload.to_vec();
         state.effect.clone_from(&entry.decoded);
     }
@@ -110,8 +108,7 @@ impl FeatureDef for PersonalFeature {
         ItemRowView {
             status: ItemStatus::Shown,
             stamp: state.stamp,
-            own: state.own,
-            time: state.own,
+            time: state.stamp,
             after: None,
             unread: 0,
             changed: 0,

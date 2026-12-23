@@ -289,12 +289,11 @@ impl Trace {
                 Ok(Frame::Hello {
                     network: network(),
                     start: LOCAL,
-                    clock_ms: -23,
                     version,
                     body_hash,
                 })
             });
-            assert_eq!(self.keeper.hello(h, -23), expected);
+            assert_eq!(self.keeper.hello(h), expected);
         }
         assert_eq!(self.keeper.next_due(), deadlines.into_iter().min());
     }
@@ -441,7 +440,6 @@ impl Trace {
             start,
             version: head.0,
             body_hash: head.1,
-            clock_ms: 0,
         };
         let same = self.contacts.get(&id).is_some_and(|c| c.start == start);
         let expected = self.hello_deadline(h).and_then(|until| {
@@ -770,7 +768,7 @@ fn link_history(tc: TestCase) {
     assert_eq!(remote.quic_up(dial, t.now), Ok(()));
     let kept = t.incoming(a).unwrap();
     t.up(kept);
-    let reply = t.keeper.hello(kept, 0).unwrap();
+    let reply = t.keeper.hello(kept).unwrap();
     assert_eq!(remote.connected(dial, &reply, t.now), Ok(vec![]));
     t.hello(kept, new, one.head, j);
     let replacement = t.incoming(a).unwrap();

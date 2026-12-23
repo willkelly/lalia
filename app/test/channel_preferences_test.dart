@@ -20,6 +20,7 @@ import 'scale_test.dart' show checkFit;
 import 'support/app.dart';
 import 'support/hegel.dart';
 import 'support/invariants.dart';
+import 'support/player.dart' show Staged;
 import 'support/room.dart';
 import 'support/wire.dart';
 import 'support/fonts.dart';
@@ -151,6 +152,59 @@ void main() {
     } finally {
       await store.close();
       await wire.close();
+    }
+  });
+
+  property('mute and dim show what the core keeps, and why it refused', (tc) {
+    final core = Staged();
+    final store = Store(core, clientId: 'a');
+    addTearDown(store.dispose);
+    final kept = {ChannelOption.mute: false, ChannelOption.dim: false};
+    var rev = 0;
+    void show({int? seq, String? error}) => core.out.add(
+      Snapshot(
+        rev: ++rev,
+        seq: seq,
+        error: error,
+        online: false,
+        chats: [
+          Chat(
+            id: '#dev',
+            name: 'dev',
+            kind: 'channel',
+            muted: kept[ChannelOption.mute]!,
+            dimmed: kept[ChannelOption.dim]!,
+          ),
+        ],
+        rows: const [],
+        extensions: const {'chat_flags': true},
+      ),
+    );
+    show();
+    void check() {
+      expect(store.state.muted('#dev'), kept[ChannelOption.mute]);
+      expect(store.state.dimmed('#dev'), kept[ChannelOption.dim]);
+    }
+
+    for (var i = tc.draw(integers(min: 1, max: 8)); i > 0; i--) {
+      final option = tc.draw(sampled(ChannelOption.values));
+      final on = tc.draw(booleans());
+      core.sent.clear();
+      store.dispatch(
+        SetChatFlag(store.state.channelScope, '#dev', option, on: on),
+      );
+      check();
+      final (command, seq) = core.sent.single;
+      expect(command.args, {
+        'chat': '#dev',
+        'flag': option == ChannelOption.mute ? 'muted' : 'dimmed',
+        'on': on,
+      });
+      final refused = tc.draw(booleans());
+      if (!refused) kept[option] = on;
+      show(seq: seq, error: refused ? 'Not yet.' : null);
+      check();
+      expect(store.state.lastError, refused ? 'Not yet.' : isNull);
     }
   });
 

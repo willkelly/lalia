@@ -327,7 +327,7 @@ impl Contact<'_> {
             let h = p.k.incoming(p.remote).unwrap();
             p.k.quic_up(h, 0).unwrap();
             p.handles.push(h);
-            p.k.hello(h, 0).unwrap().encode().unwrap()
+            p.k.hello(h).unwrap().encode().unwrap()
         });
         for i in 0..2 {
             let frame = Frame::decode(&greetings[1 - i]).unwrap();

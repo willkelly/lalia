@@ -320,12 +320,6 @@ See the
 
 ## Linux desktop
 
-The matching `…-linux-<architecture>-src.tar.gz` is a
-[Linux source bundle](linux-materials.md#rebuild-or-modify). It includes
-the full Lalia checkout and a local Cargo registry for x86_64 and AArch64
-GNU/Linux. Other targets use the same Git revision and original lockfiles
-with their own platform dependencies.
-
 Install Flutter 3.41.4 and make it available on `PATH`. From the repository
 root, populate the dependency caches once (requires network access):
 
@@ -352,7 +346,8 @@ Use `arm64` instead of `x64` on AArch64. For a release bundle append
 `release` after the Flutter path and replace `debug` by `release` in
 the bundle path. These binaries use the build environment's Guix store
 libraries. The bundle contains the Flutter
-app and both Rust drivers. A plain launch uses `$XDG_DATA_HOME/lalia/default`
+app and its Rust library. At the time of this document it held both
+programs instead. A plain launch uses `$XDG_DATA_HOME/lalia/default`
 (normally `~/.local/share/lalia/default`). It resumes setup or reopens
 chat there. **Try the offline demo** on first launch or run
 `lalia --offline-demo` any time for an in-memory simulation.
@@ -461,33 +456,7 @@ Renaming it keeps the same history and local draft.
 
 ### Test the desktop
 
-Run the [Flutter tests](../app/README.md#tests) with both drivers to include
-the Rust/Dart differential properties, restart and real pairing tests:
-
-```sh
-LALIA_CORE="$PWD/$bundle/lalia-core" LALIA_PEER="$PWD/$bundle/lalia-peer" \
-  app/tool/test
-```
-
-To run just the paired chat and calendar gate after building, use the
-same checkout and bundle. It needs unprivileged user namespaces but no
-display. Flutter and both peers share a private loopback with no external
-network access.
-
-```sh
-guix time-machine -C channels.scm -- shell --pure --preserve='^TMPDIR$' \
-  -m manifest.scm -m desktop.scm iproute2 libcap \
-  -- app/tool/linux-test --paired "$bundle" "$(command -v flutter)"
-```
-
-To exercise the built app with its bundled simulator, and with its
-bundled peer against a second peer on loopback, run the integration
-tests from a graphical session after building the Rust drivers:
-
-```sh
-guix time-machine -C channels.scm -- shell -m manifest.scm -m desktop.scm \
-  -- app/tool/linux-test
-```
+See the [Flutter tests](../app/README.md#tests).
 
 On Sway with IBus running, Lalia prefers the GTK IBus module to keep
 rapid Return presses in order with the text. GNOME and KDE keep their
@@ -511,65 +480,7 @@ guix shell python xorg-server xdotool setxkbmap xev -- python3 tool/linux-typing
 Also run the [GNOME header-bar and private IBus checks](native-input.md)
 on the release bundle. The `--header-bar` checks need `python-xlib`.
 
-For distribution, set `LALIA_TEST_RELAY` to the absolute path of
-`iroh-relay` 1.7.0 and `LALIA_PRE_REACTION_PEER` to the absolute path of
-`lalia-peer` from `223eb809`. Set `LALIA_LEVEL_2_PEER` to the absolute
-path of `lalia-peer` from `d660bd18` and `LALIA_PRE_IMPORT_PEER` to the
-absolute path of `lalia-peer` from `b724e3c4`. Run the [checked release build](linux-playback.md#native-check):
-`tool/linux-build FLUTTER release --check-playback`. It checks signed text,
-history, rosters and network sync in Rust, including a private TLS relay,
-a three-peer chain across restarts, General reactions through an older
-courier and an incompatible upgrade.
-It runs the paired chat, calendar and
-[upgrade](safe-mode-ui.md#upgrade-check) tests against the bundled
-peer, requires the [frontend properties](#browser-properties) in both
-Flutter and Chromium, then verifies rendered pixels, timing,
-shutdown and synchronized playback in separate test builds. Only after
-all checks pass does it stamp the bundle with the SHA-256 hashes of the
-drivers, Flutter runner, libraries and ICU data for collection and release.
-Plain `release` builds are for development.
-
-### Relocatable Linux archive
-
-To include the Guix runtime libraries, loader and selected GStreamer
-modules with the release bundle, run from the repository root:
-
-```sh
-export LALIA_BUNDLE=app/build/linux/x64/release/bundle
-guix time-machine -C channels.scm -- build -f tool/linux-pack.scm
-```
-
-Before distributing, run the [relocation gate](linux-relocation.md)
-(`tool/linux-pack-check`, both user namespaces and PRoot) on the exact
-archive printed by `guix pack`.
-It tests each launcher with the builder's store hidden, including
-desktop link handling, peer input and H.264/AAC playback startup.
-From the same clean revision, [collect and review notices and corresponding
-source](linux-materials.md) for that archive before garbage collection.
-Ship the [verified pair](linux-distribution.md) together: the app
-with its notices and the matching `<release>-src.tar.gz`, including
-the Worker, recipes and verified upstream links. Never publish the full
-builder collection or `store.tar`. Repeat the relocation gate on the
-final binary archive.
-Unresolved license findings block distribution.
-
-On a Linux machine
-of the same architecture, extract into an empty directory and run
-`./bin/lalia` from there. Keep the extracted `gnu` directory beside
-`bin`. Guix's relocatable launchers use user namespaces or fall back to
-PRoot. To request PRoot explicitly, run
-`GUIX_EXECUTION_ENGINE=proot ./bin/lalia`. The archive includes the
-FFmpeg playback modules, GTK input methods and image loaders. GTK uses
-your desktop's icon theme or its built-in fallback icons.
-Links and files open with the desktop's default application. The launcher
-restores the host's GTK settings for external programs. To use a real
-profile, set `LALIA_PROFILE` to its directory before launching.
-
-Registration uses the host's trusted certificates. For a nonstandard
-PEM bundle, set `SSL_CERT_FILE` before starting Lalia. This also selects
-the bundle for HTTPS link previews. Without an explicit bundle, previews
-honor `SSL_CERT_DIR` if set. On Guix hosts, the launcher preserves trust
-roots that the archive's own `/gnu/store` would otherwise hide.
+The app for others is built and checked as [Desktop apps](desktop-apps.md) says.
 
 ## External previews and GIFs
 

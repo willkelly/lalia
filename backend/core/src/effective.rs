@@ -19,10 +19,10 @@ use crate::registry::FeatureRegistry;
 pub(crate) struct History {
     pub rows: Vec<OwnedEntryRow>,
     // Only the reduced history needs separate scalars: a superseded or
-    // unauthorized row can still change the former, a later authorized
-    // operation ignored by the feature can still advance the latter.
+    // unauthorized row can still change the former, a later write in the
+    // creator's chain that the feature ignores can still advance the latter.
     pub changed: Option<i64>,
-    pub latest_stamp: Option<i64>,
+    pub chain: Option<i64>,
 }
 
 impl History {
@@ -87,7 +87,7 @@ impl<'db> Statements<'db> {
         // not crossed yet. The worker itself always reads budgeted history.
         let rows = self
             .prepare(
-                "SELECT device,event,author,stamp,received,nr,mark,payload FROM entries
+                "SELECT device,event,author,stamp,nr,mark,payload FROM entries
                  WHERE chat=?1 AND feature=?2 AND item=?3 AND nr BETWEEN 1 AND ?4",
             )?
             .query_map(
@@ -104,7 +104,7 @@ impl<'db> Statements<'db> {
         Ok(History {
             rows,
             changed: None,
-            latest_stamp: None,
+            chain: None,
         })
     }
 
@@ -164,13 +164,13 @@ impl<'db> Statements<'db> {
             .optional()?;
         let mut changed = rank_tail.unwrap_or(0);
         let mut rows = Vec::new();
-        let mut latest_stamp = None;
+        let mut chain = None;
         let mut creator = None;
         if ops.roles().contains(&Reduction::Identity) {
             if let Some((device, event)) = decode_default_item_key(item)
                 && let Some(row) = self
                     .prepare(
-                        "SELECT device,event,author,stamp,received,nr,mark,payload FROM entries
+                        "SELECT device,event,author,stamp,nr,mark,payload FROM entries
                          WHERE chat=?1 AND device=?2 AND event=?3
                          AND feature=?4 AND item=?5 AND mark=0 AND nr>=1",
                     )?
@@ -187,7 +187,7 @@ impl<'db> Statements<'db> {
             {
                 ensure!(limit > 0, "effective row limit exceeded");
                 creator = row.author;
-                latest_stamp = Some(stamp);
+                chain = Some(stamp);
                 changed = changed.max(row.nr);
                 rows.push(row);
             }
@@ -197,7 +197,7 @@ impl<'db> Statements<'db> {
                 return Ok(Some(History {
                     rows,
                     changed: Some(changed),
-                    latest_stamp,
+                    chain,
                 }));
             }
         }
@@ -245,7 +245,9 @@ impl<'db> Statements<'db> {
                     .query_row(key, Hit::read)
                     .optional()?;
                 let Some(last) = last else { break };
-                latest_stamp = latest_stamp.max(Some(last.stamp));
+                if rule != Reduction::LastPerGroup {
+                    chain = chain.max(Some(last.stamp));
+                }
                 let selected = match rule {
                     Reduction::First(_) => self
                         .prepare(
@@ -307,7 +309,7 @@ impl<'db> Statements<'db> {
         hits.sort_unstable_by_key(Hit::order);
         if !hits.is_empty() {
             let source = self.prepare(
-                "SELECT device,event,author,stamp,received,nr,mark,payload FROM entries
+                "SELECT device,event,author,stamp,nr,mark,payload FROM entries
                  WHERE chat=?1 AND nr=?2 AND feature=?3 AND item=?4
                  AND device=?5 AND event=?6 AND mark=0",
             )?;
@@ -331,7 +333,7 @@ impl<'db> Statements<'db> {
         Ok(Some(History {
             rows,
             changed: Some(changed),
-            latest_stamp,
+            chain,
         }))
     }
 }

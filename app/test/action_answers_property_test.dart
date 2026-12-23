@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart'
+    show EditableText, EditableTextState, SizedBox, UniqueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, integers, sampled;
@@ -56,7 +61,8 @@ class _Node {
   void handle({required bool saves, required bool answers}) {
     final (command, seq) = core.sent.removeLast();
     final edit = command.op == 'edit_post';
-    expect(edit || command.op == 'submit', isTrue, reason: command.op);
+    // Not `expect`, which may not run while the tester pumps.
+    if (!edit && command.op != 'submit') throw StateError(command.op);
     final id = command.args[edit ? 'opid' : 'id']! as String;
     final text = command.args['text']! as String;
     if (_actions[id] case (final item, final before)) {
@@ -104,6 +110,30 @@ class _Run extends Staged implements DraftStore {
       for (final d in drafts)
         if (node._actions[d.action]?.$2 != d.text) d,
     ];
+  }
+
+  /// Whether the disk takes what is sent while the window closes.
+  bool saves = true;
+
+  @override
+  Future<bool> settled() async {
+    for (var i = 0; i < 4; i++) {
+      await null;
+    }
+    sent.removeWhere((c) => c.$1.op != 'submit');
+    final all = saves || sent.isEmpty;
+    while (sent.isNotEmpty) {
+      node.handle(saves: saves, answers: true);
+    }
+    return all;
+  }
+
+  @override
+  Future<void> close() async {
+    if (!await settled()) throw const CoreFailure('Not saved.');
+    for (var i = 0; i < 4; i++) {
+      await null;
+    }
   }
 }
 
@@ -250,6 +280,103 @@ void main() {
       expect(node.posts.values.where((t) => t == wanted), hasLength(1));
       expect(node.posts, hasLength(expected));
     }
+  });
+
+  testWidgets('what the message field takes while the window closes is kept', (
+    tester,
+  ) async {
+    const window = MethodChannel('lalia/window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    await checkProperty((tc) async {
+      final node = _Node();
+      node.core = _Run(node);
+      final store = Store(node.core, clientId: 'a');
+      await tester.pumpWidget(LaliaApp(key: UniqueKey(), store: store));
+      node.show();
+      store.dispatch(SelectChat(_chat));
+      await store.flushDrafts();
+      node.show();
+      await tester.pump();
+      await tester.showKeyboard(find.byType(EditableText).last);
+      var taken = '';
+      void type() {
+        // Without a field the letter goes nowhere, and the person sees that.
+        if (!tester.testTextInput.hasAnyClients) return;
+        final field = tester.state<EditableTextState>(
+          find.byType(EditableText).last,
+        );
+        final letter = String.fromCharCode(0x61 + taken.length);
+        taken += letter;
+        final text = field.textEditingValue.text + letter;
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+          ),
+        );
+      }
+
+      type();
+      Future<String> close() async {
+        const channel = SystemChannels.platform;
+        String? done;
+        unawaited(
+          messenger
+              .handlePlatformMessage(
+                channel.name,
+                channel.codec.encodeMethodCall(
+                  const MethodCall('System.requestAppExit'),
+                ),
+                null,
+              )
+              .then((answer) {
+                final got = channel.codec.decodeEnvelope(answer!) as Map;
+                done = got['response'] as String;
+              }),
+        );
+        for (var i = tc.draw(integers(min: 0, max: 20)); i > 0; i--) {
+          switch (tc.draw(integers(min: 0, max: 3))) {
+            case 0:
+              type();
+            case 1:
+              await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            case 2:
+              await tester.pump();
+            case _:
+              await null;
+          }
+        }
+        // Texts are written after a short while.
+        while (done == null) {
+          await tester.pump(const Duration(seconds: 1));
+        }
+        return done!;
+      }
+
+      void kept() {
+        final texts = [
+          ...node.posts.values,
+          for (final list in node.drafts.values)
+            for (final d in list) d.text,
+        ].join();
+        expect((texts.split('')..sort()).join(), taken);
+      }
+
+      final run = node.core as _Run..saves = tc.draw(booleans());
+      if (await close() == 'cancel') {
+        expect(run.saves, isFalse);
+        await tester.pump();
+        expect(find.textContaining('No answer.'), findsOneWidget);
+        // The person can go on, and the next close is not held up.
+        type();
+        run.saves = true;
+        expect(await close(), 'exit');
+      }
+      kept();
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   testWidgets('the message field asks what the changed text is', (

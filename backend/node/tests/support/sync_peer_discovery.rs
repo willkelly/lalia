@@ -417,8 +417,7 @@ async fn listed(h: &History, leaf: usize, rooms: &[Room]) {
     }
 }
 
-// An own post whose tick is off with a good clock, before the blind hub
-// has answered for it.
+// An own post whose tick is off before the blind hub has answered for it.
 fn unanswered(h: &History, i: usize, r: Room) -> Option<credit::Entry> {
     let entry = credit::Entry {
         writer: i,
@@ -426,7 +425,6 @@ fn unanswered(h: &History, i: usize, r: Room) -> Option<credit::Entry> {
         hash: h.last_post(i, r).0,
     };
     assert_eq!(h.tick(entry, false), Some(false));
-    assert_eq!(h.peers[i].node.clock_skew_seconds(), None);
     (!stored(h, entry)).then_some(entry)
 }
 
@@ -688,11 +686,13 @@ pub(super) async fn fresh(dir: &std::path::Path, clocks: [i64; 3]) -> History {
         head,
         dir: dir.to_owned(),
         early: false,
+        hold: false,
         connected: None,
         secondary: None,
         traffic: Default::default(),
         secondary_traffic: Default::default(),
         posts: Default::default(),
+        order: Vec::new(),
         features: Default::default(),
         keys: Default::default(),
         originals: Default::default(),

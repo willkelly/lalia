@@ -72,7 +72,7 @@ impl Witness {
                 Some(key)
             )
         );
-        assert_eq!(row.received_ms, p.now);
+        assert!(p.clocks.contains(&row.received_ms));
         let (_, ready, rows) = p.node.inclusion_page(a, 0, 1000).unwrap();
         assert!(ready);
         assert_eq!(

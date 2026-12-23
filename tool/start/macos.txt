@@ -20,4 +20,5 @@ profile-log.txt beside it. It holds times, numbers and places in the program,
 but no messages, names, keys or addresses.
 
 Lalia is free software under the GNU AGPL, version 3 or later, without any
-warranty. See LICENSE.txt.
+warranty. See LICENSE.txt. The source code and all other parts are named in
+THIRD-PARTY.txt.

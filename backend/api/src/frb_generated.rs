@@ -543,7 +543,7 @@ fn wire__crate__api__do_send_post_impl(
             let api_client_msg_id = <String>::sse_decode(&mut deserializer);
             let api_text = <String>::sse_decode(&mut deserializer);
             let api_reply_to_ui_id_hex = <Option<String>>::sse_decode(&mut deserializer);
-            let api_posted_ms = <i64>::sse_decode(&mut deserializer);
+            let api__posted_ms = <i64>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ApiError>((move || {
@@ -553,7 +553,7 @@ fn wire__crate__api__do_send_post_impl(
                         api_client_msg_id,
                         api_text,
                         api_reply_to_ui_id_hex,
-                        api_posted_ms,
+                        api__posted_ms,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1203,7 +1203,6 @@ impl SseDecode for crate::api::ChannelsViewDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_online = <bool>::sse_decode(deserializer);
-        let mut var_clockSkewSeconds = <Option<u64>>::sse_decode(deserializer);
         let mut var_localEndpoint = <String>::sse_decode(deserializer);
         let mut var_networkIdHex = <String>::sse_decode(deserializer);
         let mut var_defaultChatIdHex = <String>::sse_decode(deserializer);
@@ -1216,7 +1215,6 @@ impl SseDecode for crate::api::ChannelsViewDto {
         let mut var_lastError = <Option<String>>::sse_decode(deserializer);
         return crate::api::ChannelsViewDto {
             online: var_online,
-            clock_skew_seconds: var_clockSkewSeconds,
             local_endpoint: var_localEndpoint,
             network_id_hex: var_networkIdHex,
             default_chat_id_hex: var_defaultChatIdHex,
@@ -2133,7 +2131,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChannelsViewDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.online.into_into_dart().into_dart(),
-            self.clock_skew_seconds.into_into_dart().into_dart(),
             self.local_endpoint.into_into_dart().into_dart(),
             self.network_id_hex.into_into_dart().into_dart(),
             self.default_chat_id_hex.into_into_dart().into_dart(),
@@ -2751,7 +2748,6 @@ impl SseEncode for crate::api::ChannelsViewDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.online, serializer);
-        <Option<u64>>::sse_encode(self.clock_skew_seconds, serializer);
         <String>::sse_encode(self.local_endpoint, serializer);
         <String>::sse_encode(self.network_id_hex, serializer);
         <String>::sse_encode(self.default_chat_id_hex, serializer);

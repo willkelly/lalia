@@ -248,7 +248,7 @@
             (add-after 'unpack 'check-cache-test-prerequisite
               (lambda _
                 (invoke "patch" "-p1" "--fuzz=0" "--input" #$mesa-cache-list)))
-            ;; Run the same test outside the Guix sandbox in linux-build.
+            ;; To run the same test outside the Guix sandbox.
             ;; Only the build shell uses Mesa's separate tools output.
             (add-after 'split-outputs 'install-cache-test
               (lambda _

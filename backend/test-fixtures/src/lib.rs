@@ -205,7 +205,7 @@ pub fn rewrite_posts(path: &Path, edits: impl IntoIterator<Item = PostChange>) -
 pub fn stale_item_data(path: &Path, expected: usize, reset_place: bool) -> Result<()> {
     let (_guard, db) = open(path)?;
     let sql = if reset_place {
-        "UPDATE items SET place=own, data=X'a0'"
+        "UPDATE items SET place=stamp, data=X'a0'"
     } else {
         "UPDATE items SET data=X'a0'"
     };
@@ -232,11 +232,11 @@ fn require_rank_schema(db: &Connection) -> Result<()> {
     let current: bool = db.query_row(
         "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
          ('chats','items','item_texts','refold_keys','ranks','chat_access'))=6
-         AND NOT EXISTS(SELECT 1 FROM chats WHERE version!=7)",
+         AND NOT EXISTS(SELECT 1 FROM chats WHERE version!=8)",
         [],
         |r| r.get(0),
     )?;
-    ensure!(current, "expected version 7 with ranks");
+    ensure!(current, "expected version 8 with ranks");
     Ok(())
 }
 
@@ -301,6 +301,14 @@ pub fn old_view(path: &Path, chat: AudienceId, changes: &[(EntryChange, i64)]) -
     )?;
     ensure!(n == 1, "expected one chat {chat:?}, found {n}");
     tx.commit()?;
+    Ok(())
+}
+
+/// Keep the entries of a closed store, but not the answers to its commands.
+/// A restored store is like this after its entries came back from a peer.
+pub fn lose_answers(path: &Path) -> Result<()> {
+    let (_guard, db) = open(path)?;
+    db.execute("DELETE FROM sent", [])?;
     Ok(())
 }
 

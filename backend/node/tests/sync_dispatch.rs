@@ -26,7 +26,6 @@ use lalia_core::{CoreConfig, CoreSnapshot, CoreStore, SnapshotVersion, StoreFaul
 use lalia_node::sync::{Class, Node, WorkItem};
 use lalia_node::{
     AcceptedInput, ChatCommand, ChatFeature, CommandOutcome, CommandRequest, builtin_features,
-    derive_command_event_id,
 };
 use lalia_proto::chat::{ChatPayload, derive_personal_replica_id};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash};
@@ -288,6 +287,7 @@ fn rechecks(core: &CoreConfig, keys: &[(AudienceId, DeviceId)], size: u64) -> Ve
                     link_preview: None,
                     mentioned_member_ids: None,
                     bridge_author: None,
+                    sent_ms: None,
                 })
                 .unwrap(),
             };
@@ -505,7 +505,7 @@ fn request(chat: AudienceId) -> CommandRequest<ChatCommand> {
         base_nr: None,
         base_fingerprint: None,
         explicit_event_id: None,
-        command: chat_command::post_body("one post".into(), None, NOW),
+        command: chat_command::native("one post".into(), None),
     }
 }
 
@@ -627,7 +627,12 @@ async fn resume(cause: Cause, attest: bool, trace: &mut Trace) {
                 outcome,
                 CommandOutcome::Done {
                     device: seed_dev(1),
-                    event_id: derive_command_event_id(b, "post", &r.action_id),
+                    event_id: lalia_node::command_identity::<ChatFeature>(
+                        &lalia_node::EventKey::of(seed_sk(1).as_bytes()),
+                        &r
+                    )
+                    .unwrap()
+                    .0,
                     nr: 1,
                     replayed: false
                 }

@@ -191,6 +191,7 @@ impl Post {
             link_preview: None,
             mentioned_member_ids: None,
             bridge_author: None,
+            sent_ms: None,
         };
         Self::signed(
             writers,

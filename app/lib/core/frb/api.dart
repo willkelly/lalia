@@ -425,7 +425,6 @@ class ChannelViewDto {
 
 class ChannelsViewDto {
   final bool online;
-  final BigInt? clockSkewSeconds;
   final String localEndpoint;
   final String networkIdHex;
   final String defaultChatIdHex;
@@ -441,7 +440,6 @@ class ChannelsViewDto {
 
   const ChannelsViewDto({
     required this.online,
-    this.clockSkewSeconds,
     required this.localEndpoint,
     required this.networkIdHex,
     required this.defaultChatIdHex,
@@ -457,7 +455,6 @@ class ChannelsViewDto {
   @override
   int get hashCode =>
       online.hashCode ^
-      clockSkewSeconds.hashCode ^
       localEndpoint.hashCode ^
       networkIdHex.hashCode ^
       defaultChatIdHex.hashCode ^
@@ -475,7 +472,6 @@ class ChannelsViewDto {
       other is ChannelsViewDto &&
           runtimeType == other.runtimeType &&
           online == other.online &&
-          clockSkewSeconds == other.clockSkewSeconds &&
           localEndpoint == other.localEndpoint &&
           networkIdHex == other.networkIdHex &&
           defaultChatIdHex == other.defaultChatIdHex &&
@@ -490,6 +486,8 @@ class ChannelsViewDto {
 
 class ChatBodyDto {
   final String text;
+
+  /// The clock of the sender. Only shown, never sorted by.
   final PlatformInt64 postedMs;
   final bool edited;
   final String? replyTo;
@@ -692,7 +690,7 @@ class ItemRowDto {
   final String authorDeviceHex;
   final bool mine;
 
-  /// Absent for other members and while the authenticated clock disagrees.
+  /// Absent for other members.
   final bool? delivered;
   final String? clientId;
 

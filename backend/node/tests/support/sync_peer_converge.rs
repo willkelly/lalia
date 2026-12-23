@@ -250,7 +250,7 @@ impl World {
             explicit_event_id: Some(event),
             base_nr: None,
             base_fingerprint: None,
-            command: chat_command::post_body(text.clone(), None, now),
+            command: chat_command::native(text.clone(), None),
         };
         let signer = d.id;
         let answer = d.node.command::<ChatFeature>(request).await.unwrap();

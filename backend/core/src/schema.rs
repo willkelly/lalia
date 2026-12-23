@@ -16,7 +16,7 @@ use crate::rebuild::start_chat_rebuild_tx;
 /// Version of the core's own view tables and fold rules (`chats.version`).
 /// Version 7 stores each projection's primary identity, Create and summary effect.
 /// A feature raises its own `FeatureDef::VIEW_VERSION` instead.
-pub const CURRENT_VIEW_VERSION: u32 = 7;
+pub const CURRENT_VIEW_VERSION: u32 = 8;
 
 /// Production default arrival-order rebuild chunk size (`core-tables.md` PINNED 14:50: `K = 1,000`).
 pub const REBUILD_CHUNK_SIZE: usize = 1_000;
@@ -67,7 +67,7 @@ impl CoreConfig {
 // Use SQLite's stored CREATE TABLE spelling (no IF NOT EXISTS or semicolon).
 const VIEWS: [&str; 5] = [
     "CREATE TABLE ranks (chat BLOB NOT NULL, nr INTEGER NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, role INTEGER, bucket BLOB, stamp INTEGER, device BLOB, event BLOB, PRIMARY KEY(chat,nr)) WITHOUT ROWID",
-    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item BLOB NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, own INTEGER NOT NULL, place INTEGER NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device BLOB, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item))",
+    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item BLOB NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, place INTEGER NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device BLOB, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item))",
     "CREATE TABLE item_texts (row INTEGER PRIMARY KEY, text TEXT NOT NULL)",
     "CREATE TABLE chats (chat BLOB PRIMARY KEY, version INTEGER NOT NULL, cap INTEGER NOT NULL DEFAULT 0, next INTEGER, done_rows INTEGER NOT NULL DEFAULT 0, total_rows INTEGER NOT NULL DEFAULT 0, entry_rows INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, folding INTEGER NOT NULL DEFAULT 0, sweeping INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE refold_keys (chat BLOB NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, tail INTEGER NOT NULL, credits INTEGER NOT NULL, PRIMARY KEY(chat,generation,feature,item)) WITHOUT ROWID",

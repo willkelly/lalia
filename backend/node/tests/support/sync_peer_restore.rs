@@ -23,6 +23,9 @@ pub(super) enum Step {
     /// Repeat the command of a forgotten entry. Its action id is in the copy.
     /// The flag asks for another text. The number picks an entry.
     Resend(usize, bool, usize),
+    /// The same over a new Link, which lets no record pass until the device
+    /// has saved the new version. Then the first one comes back at once.
+    Late(usize, bool, usize),
     /// Repeat a command that the device still knows, the nth last one.
     Repeat(usize, usize),
 }
@@ -65,7 +68,13 @@ pub(super) fn draw<T>(
         round.push(Step::PutBack(i));
         if writers.contains(&i) {
             for _ in 0..1 + up_to(2) {
-                round.push(Step::Resend(i, coin(), up_to(9)));
+                let late = up_to(2) == 2;
+                let (changed, pick) = (coin(), up_to(9));
+                round.push(if late {
+                    Step::Late(i, changed, pick)
+                } else {
+                    Step::Resend(i, changed, pick)
+                });
                 round.extend(coin().then(|| Step::Repeat(i, up_to(3))));
             }
             // The new version is often confirmed before the old one returns.
@@ -204,6 +213,7 @@ pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Pr
         core,
         limits,
         now,
+        clocks,
         node,
         wiring,
         ..
@@ -214,6 +224,7 @@ pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Pr
     let mut reopened = Peer::open_with(seed, core, now, limits).await;
     reopened.model = model;
     reopened.rights_changes = rights_changes;
+    reopened.clocks = clocks;
     (reopened, wiring)
 }
 
@@ -225,7 +236,7 @@ impl History {
                 let mut copy = None;
                 let up = self.closed(i, t, |path| copy = Some(Files::read(path)));
                 if up.await {
-                    self.connect(t).await;
+                    self.connect().await;
                 }
                 let p = &self.peers[i];
                 let saved = Saved {
@@ -249,7 +260,27 @@ impl History {
             Step::Post(i, r) => self.post(i, r, totals).await,
             Step::Edit(i, r) => self.edit(i, r, totals).await,
             Step::Resend(i, ..) if i >= self.peers.len() => {}
-            Step::Resend(i, changed, pick) => self.resend(i, changed, pick, totals).await,
+            Step::Resend(i, changed, pick) => self.resend(i, None, changed, pick, totals).await,
+            Step::Late(i, ..) if i >= self.peers.len() => {}
+            Step::Late(i, changed, pick) => {
+                let up = self.connected.is_some();
+                if up {
+                    self.disconnect(t).await;
+                }
+                let leaf = if i == 0 {
+                    1 + pick % (self.peers.len() - 1)
+                } else {
+                    i
+                };
+                self.hold = true;
+                self.only(leaf).await;
+                self.late(i, leaf, changed, pick, totals).await;
+                self.settle_edges(&[leaf], &[]).await;
+                self.cut(leaf, t).await;
+                if up {
+                    self.connect().await;
+                }
+            }
             Step::Repeat(i, _) if i >= self.peers.len() => {}
             Step::Repeat(i, n) => self.repeat(i, n).await,
         }
@@ -338,10 +369,7 @@ impl History {
                 }
             }
         }
-        let own = self.restored.lost.iter().filter(|(k, _)| k.0 == seed);
-        let own = own.filter_map(|(_, event)| *event);
-        let own = own.filter(|e| e.1 == id(seed)).map(named);
-        self.features.put_back(&self.peers[i], copy.features, own);
+        self.features.put_back(&self.peers[i], copy.features);
         self.restored.samples.retain(|e, _| e.1 != id(seed));
         let own = later.into_keys().filter(|(_, k)| k.0 == seed);
         let installed = &self.peers[i].model.keys;
@@ -352,7 +380,7 @@ impl History {
         self.head = heads.max_by_key(|h| h.version).unwrap().clone();
         self.credit.put_back(i, copy.credit);
         if up {
-            self.connect(t).await;
+            self.connect().await;
         }
     }
 
@@ -386,20 +414,19 @@ impl History {
     async fn edit(&mut self, i: usize, r: Room, totals: &mut Totals) {
         let p = &self.peers[i];
         let snap = p.node.observe_snapshot().unwrap();
-        let mut own: Vec<_> = snap
+        let own = snap
             .accepted_ids(r.a(), 1000)
             .unwrap()
             .into_iter()
             .map(|(device, event_id)| MessageRef { device, event_id })
-            .filter(|m| m.device == id(p.seed) && self.features.is_post((r.a(), *m)))
-            .collect();
-        own.sort();
-        if let Some(&target) = own.last() {
+            .filter(|m| m.device == id(p.seed) && self.features.is_post((r.a(), *m)));
+        let age = |m: &MessageRef| self.age(&(r, m.device, m.event_id));
+        if let Some(target) = own.max_by_key(age) {
             let event = self.next_event();
             let text = format!("edit {}", self.posts.len());
             let edit = features::edit((r.a(), p.message(event)), target, text, p.now);
             let sent = self
-                .send(i, r, event, Ask::Again(&edit, false), totals)
+                .send(i, r, Some(event), Ask::Again(&edit, false), totals)
                 .await;
             if sent.is_some() {
                 return;
@@ -420,7 +447,31 @@ impl History {
         }
     }
 
-    async fn resend(&mut self, i: usize, changed: bool, pick: usize, totals: &mut Totals) {
+    /// Resend over the Link to this leaf, whose records wait. If nothing is
+    /// sent, they pass now.
+    pub(super) async fn late(
+        &mut self,
+        i: usize,
+        leaf: usize,
+        changed: bool,
+        pick: usize,
+        totals: &mut Totals,
+    ) {
+        let other = if i == 0 { leaf } else { 0 };
+        self.resend(i, Some(other), changed, pick, totals).await;
+        if let Some(held) = self.features.held.take() {
+            held.release.cancel();
+        }
+    }
+
+    async fn resend(
+        &mut self,
+        i: usize,
+        over: Option<usize>,
+        changed: bool,
+        pick: usize,
+        totals: &mut Totals,
+    ) {
         let p = &self.peers[i];
         let device = id(p.seed);
         let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
@@ -443,7 +494,10 @@ impl History {
             .collect();
         // The original of the latest one mostly has a higher number than its
         // new version, and then wins.
-        let latest = made.iter().max_by_key(|post| post.2).filter(|_| pick < 5);
+        let latest = made
+            .iter()
+            .max_by_key(|post| self.age(post))
+            .filter(|_| pick < 5);
         let any = forgotten.iter().nth(pick % forgotten.len().max(1));
         let Some(&post) = latest.or(any) else {
             return;
@@ -453,8 +507,11 @@ impl History {
         let again = Ask::Again(&old_written.fact, changed);
         if let Some(before) = self.version(i, r, event) {
             // It came back. The device knows the entry but not its command.
-            assert!(self.send(i, r, event, again, totals).await.is_none());
+            let sent = self.send(i, r, Some(event), again, totals).await;
+            assert!(sent.is_none());
             assert!(self.version(i, r, event).unwrap().winner == before.winner);
+            let made = self.features.made(named(post));
+            self.features.seen.replayed += usize::from(made);
             return;
         }
         // Only another device can still have the first original.
@@ -468,7 +525,17 @@ impl History {
                     .next()
                     .is_some_and(|row| (row.signer, row.event) == (device, Some(event)))
         });
-        let Some((hash, new, key)) = self.send(i, r, event, again, totals).await else {
+        self.features.sends_again(old.map(|_| named(post)));
+        if let Some(held) = self.features.held.get_mut() {
+            let there = |&(r, hash): &(Room, EntryHash)| {
+                let other = &self.peers[over.unwrap()].node;
+                other.record(r.a(), hash).unwrap().is_some()
+            };
+            held.first = old.filter(there).map(|(r, hash)| (r.a(), hash));
+        }
+        let sent = self.send(i, r, Some(event), again, totals).await;
+        self.features.sends_again(None);
+        let Some((hash, new, key)) = sent else {
             // It has just come back over a Link, or what it refers to is
             // missing here as well. `send` has checked which.
             return;
@@ -517,6 +584,37 @@ impl History {
         self.peers[i].node.record(r.a(), hash).unwrap().unwrap()
     }
 
+    /// Each device repeats what it forgot and has back. Where the core made the
+    /// id, it finds the entry of the command, and saves nothing.
+    pub(super) async fn replay(&mut self, totals: &mut Totals) {
+        for i in 0..self.peers.len() {
+            let p = &self.peers[i];
+            let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
+            let returned: BTreeSet<_> = lost
+                .filter_map(|(_, event)| *event)
+                .filter(|post| {
+                    let mut twice = self.restored.versions.iter();
+                    post.1 == id(p.seed)
+                        && self.features.made(named(*post))
+                        && p.model.writes(post.0, p.seed)
+                        && !twice.any(|((r, _), v)| (*r, v.event) == (post.0, post.2))
+                })
+                .collect();
+            for post in returned {
+                let (r, _, event) = post;
+                let Some(before) = self.winner(i, r, event) else {
+                    continue;
+                };
+                let fact = self.posts[&post].0.fact.clone();
+                let again = Ask::Again(&fact, false);
+                let sent = self.send(i, r, Some(event), again, totals).await;
+                assert!(sent.is_none());
+                assert!(self.winner(i, r, event) == Some(before));
+                self.features.seen.replayed += 1;
+            }
+        }
+    }
+
     /// Own entries that came back over this very contact. It never confirms
     /// them, but at the hub the other contact does.
     pub(super) fn awaiting_contact(&self, p: &Peer, r: Room) -> u64 {
@@ -539,6 +637,11 @@ impl History {
                     .delivered
         });
         returned.count().try_into().unwrap()
+    }
+
+    // When this entry was first written, among all others.
+    fn age(&self, post: &Event) -> Option<usize> {
+        self.order.iter().position(|other| other == post)
     }
 
     /// The signed bytes, even of a record that nobody has any more.
@@ -616,8 +719,7 @@ impl History {
         let steady = last == winner && flags.get(&winner) == delivered.get(&winner);
         let tick = tick.filter(|_| steady);
         if let Some(tick) = tick {
-            let clock_ok = p.node.clock_skew_seconds().is_none();
-            assert_eq!(tick, flags[&winner] && clock_ok, "tick of another version");
+            assert_eq!(tick, flags[&winner], "tick of another version");
         }
         Some(Sample {
             winner: last,
@@ -650,7 +752,6 @@ impl History {
         let Some(now) = self.version(i, slot.0, slot.2) else {
             return;
         };
-        let clock_ok = self.peers[i].node.clock_skew_seconds().is_none();
         let confirmed = |s: &Sample, hash| s.delivered.get(&hash) == Some(&true);
         for &hash in before.delivered.keys() {
             assert!(
@@ -664,12 +765,11 @@ impl History {
             assert!(rank(now.winner) > rank(before.winner));
             if confirmed(&before, before.winner) && !confirmed(&now, now.winner) {
                 events.push(["proofId", "delivered", "newWinner", "delivered"]);
-                if clock_ok && (before.tick, now.tick) == (Some(true), Some(false)) {
+                if (before.tick, now.tick) == (Some(true), Some(false)) {
                     events.push(["window", "tick", "replaceWithUnconfirmed", "pending"]);
                 }
             }
         } else if !confirmed(&now, now.winner)
-            && clock_ok
             && (before.tick, now.tick) == (Some(false), Some(false))
             && before
                 .delivered

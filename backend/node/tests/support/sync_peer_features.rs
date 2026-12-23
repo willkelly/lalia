@@ -2,21 +2,24 @@
 //! What a device writes, and what every other device must then show, come
 //! from the adapters and models of the kit for one device.
 use super::Peer;
+use super::progress::Moves;
 use hegel::{TestCase, generators as gs};
 use lalia_contract::FeatureOps;
 use lalia_core::CoreConfig;
 use lalia_node::sync::Node;
 use lalia_node::{
-    ChatFeature, ChatStatus, CommandOutcome, CommandRefusal, CommandRequest, FeatureDef,
+    ChatFeature, ChatStatus, CommandOutcome, CommandRefusal, CommandRequest, EventKey, FeatureDef,
     UnreadCount, WindowPage,
 };
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 #[path = "features.rs"]
 #[allow(dead_code)]
@@ -39,7 +42,7 @@ mod sql;
 mod submit;
 
 use adapters::*;
-pub use adapters::{Fact, Key, Payload, Pick};
+pub use adapters::{Fact, Id, Key, Payload, Pick};
 use submit::profile::fixture_author;
 
 /// One signed entry, as its writer meant it.
@@ -49,29 +52,75 @@ pub struct Written {
     pub feature: &'static str,
     pub command: &'static str,
     pub fact: Fact<Payload>,
+    /// Something higher waited in the chat, which was still preparing.
+    pub early: bool,
+    /// Its first version came back, and won, before the kit read it.
+    pub overtaken: bool,
+    /// Which cases of a clock at the end of time it was, of `CLOCKS`.
+    pub clocks: Vec<&'static str>,
 }
 
-impl Written {
-    /// A plain chat post by a test that builds its own request.
-    pub fn post(id: Id, text: String, stamp: i64) -> Self {
-        let mut payload = submit::post(text, None);
-        if let lalia_proto::chat::ChatPayload::Post { posted_time_ms, .. } = &mut payload {
-            *posted_time_ms = stamp;
+const CLOCKS: [&str; 3] = [
+    "reply beyond the limit",
+    "another person at the end",
+    "own clock back from the end",
+];
+
+/// What a device whose clock is right does next to entries far ahead.
+fn far_clocks(entries: &[sql::Entry], new: &sql::Entry, now: i64) -> Vec<&'static str> {
+    let end = |e: &sql::Entry| e.stamp.is_some_and(|stamp| stamp >= model::CEILING);
+    let same =
+        |e: &sql::Entry| (e.chat, e.feature) == (new.chat, new.feature) && e.item == new.item;
+    let others = || {
+        entries
+            .iter()
+            .filter(|e| e.nr < new.nr && !e.mark && same(e))
+    };
+    let parent = chat::parent(new);
+    let found = [
+        (entries.iter())
+            .filter(|e| e.chat == new.chat && Some(e.id) == parent)
+            .any(|e| {
+                e.stamp
+                    .is_some_and(|stamp| stamp >= now.saturating_add(model::DAY))
+            }),
+        !end(new) && others().any(|e| end(e) && e.author != new.author),
+        others().any(|e| end(e) && e.id.device == new.id.device && e.stamp < new.stamp),
+    ];
+    let cases = CLOCKS.into_iter().zip(found);
+    let right = now < model::CEILING;
+    cases
+        .filter(|(_, met)| right && *met)
+        .map(|(case, _)| case)
+        .collect()
+}
+
+/// Records that wait at both ends of a Link until a command is saved.
+pub struct Held {
+    pub release: CancellationToken,
+    /// The first version of the event that the command sends again, if the
+    /// other end has it.
+    pub first: Option<(AudienceId, EntryHash)>,
+}
+
+impl Held {
+    async fn pass(self, node: &Arc<Node>) {
+        self.release.cancel();
+        let Some((a, first)) = self.first else { return };
+        let mut progress = Moves::new([node]);
+        while node.record(a, first).unwrap().is_none() {
+            progress.changed().await;
         }
-        Self {
-            stamp,
-            feature: "Chat",
-            command: "post",
-            fact: Fact {
-                id,
-                item: Some(Key(
-                    id.0,
-                    ChatFeature::LABEL,
-                    personal::key((ChatFeature::LABEL, id.1)),
-                )),
-                value: lalia_proto::wire::encode(&payload).unwrap(),
-            },
-        }
+    }
+}
+
+/// What a device asks for to write a plain post.
+pub fn post(id: Id, text: String) -> Fact<Payload> {
+    let label = ChatFeature::LABEL;
+    Fact {
+        id,
+        item: Some(Key(id.0, label, personal::key((label, id.1)))),
+        value: lalia_proto::wire::encode(&submit::post(text, None)).unwrap(),
     }
 }
 
@@ -104,12 +153,15 @@ type Facts = BTreeMap<Id, Fact<Payload>>;
 // The version of the app that a device runs.
 pub struct Version {
     known: BTreeSet<FeatureLabel>,
+    // Every value the clock of the device had.
+    clocks: BTreeSet<i64>,
 }
 
 impl Version {
     pub fn of(p: &Peer) -> Self {
         Self {
             known: p.core.features.iter().map(|f| f.label).collect(),
+            clocks: p.clocks.clone(),
         }
     }
 }
@@ -144,14 +196,22 @@ impl Before {
 struct Device {
     saved: sql::Saved,
     tape: Inputs,
-    returned: BTreeSet<MessageRef>,
 }
 
 impl Device {
+    /// The entries that an app of this version only keeps. It cannot, for
+    /// example, mark such a post as read.
+    fn kept(&self, version: &Version) -> BTreeSet<Id> {
+        let entries = self.saved.entries.iter();
+        entries
+            .filter(|e| !version.known.contains(&e.feature))
+            .map(|e| (e.chat, e.id))
+            .collect()
+    }
+
     // `fresh` is the entry that the running command is about to add.
     fn read(node: &Node, version: &Version, kit: &Kit, fresh: Option<Id>) -> Self {
         let facts = &kit.facts;
-        let mut returned = BTreeSet::new();
         let snapshot = node.observe_snapshot().unwrap();
         let mut saved = sql::read(sql::pages(snapshot, 1000, None));
         saved.entries.sort_by_key(|e| e.nr);
@@ -179,24 +239,21 @@ impl Device {
                     e.nr
                 );
             }
-            assert!(e.first == e.nr || e.first < e.nr && kit.sent_twice(id));
+            assert!(
+                e.first == e.nr || e.first < e.nr && kit.sent_twice(id),
+                "{id:?} moved from {} to {}, {:?} item={:?} stamp={:?} waits={unread} \
+                 updated={} writing={fresh:?} of {:?}",
+                e.first,
+                e.nr,
+                e.feature,
+                e.item,
+                e.stamp,
+                before.is_some(),
+                node.device_id()
+            );
             assert!(!e.mark);
-            if let Some(stamp) = e.stamp {
-                if e.id.device == node.device_id() && kit.lost.contains(&id) {
-                    // It came back from another device, or was sent again.
-                    if e.received == node.now_ms() {
-                        returned.insert(e.id);
-                    } else {
-                        assert!(kit.sent_twice(id) || fresh == Some(id));
-                    }
-                }
-                let receiver = Receiver {
-                    device: node.device_id(),
-                    now: node.now_ms(),
-                    returned: &returned,
-                };
-                assert_eq!(e.received, received(Some(receiver), e.id, stamp));
-            }
+            // It is the clock at the arrival, whatever the signed time says.
+            assert!(version.clocks.contains(&e.received));
             let author = fixture_author(e.id.device);
             assert_eq!(e.author, lalia_proto::wire::encode(&author).unwrap());
             let mut found = Fact {
@@ -206,9 +263,14 @@ impl Device {
             };
             let shown = version.known.contains(&e.feature);
             if unread {
-                // Kept for a later version, or not yet read again by it.
-                found.item = facts[&id].item.clone();
-                assert!(later || !shown || !ready(e.chat), "unread entry {id:?}");
+                // Kept for a later version, or not yet read again by it. If
+                // that version cannot read it either, only its notice says so.
+                let damaged = kit.damage(e.feature, &e.payload).is_some();
+                let read = shown && ready(e.chat);
+                assert!(later || !read || damaged, "unread entry {id:?}");
+                if !damaged {
+                    found.item = facts[&id].item.clone();
+                }
             } else {
                 assert!(shown, "read without its feature: {id:?}");
             }
@@ -225,21 +287,32 @@ impl Device {
             found.item = found.item.filter(|_| shown);
             (e.nr, found)
         }));
-        Self {
-            saved,
-            tape,
-            returned,
-        }
-    }
-    fn receiver(&self, node: &Node) -> Receiver<'_> {
-        Receiver {
-            device: node.device_id(),
-            now: node.now_ms(),
-            returned: &self.returned,
-        }
+        Self { saved, tape }
     }
     fn ready(&self, a: AudienceId) -> bool {
         self.saved.chats.get(&a).is_none_or(|c| c.next.is_none())
+    }
+    // What a command in `a` can see of the first `n` entries. All of them
+    // count in a ready chat. One that still prepares has only the items
+    // which it has read, and the others wait.
+    fn seen(&self, a: AudienceId, n: u64) -> Inputs {
+        let tape = self.tape.prefix(n);
+        if self.ready(a) {
+            return tape;
+        }
+        let (mut items, mut damaged) = (BTreeSet::new(), BTreeSet::new());
+        for item in self.saved.items.iter().filter(|i| i.chat == a) {
+            match item.damage() {
+                Some((nr, _)) => damaged.insert(nr),
+                None => items.insert(Key(a, item.feature, item.key.clone())),
+            };
+        }
+        let numbers = tape.live_numbers();
+        let waits = |id: &Id| {
+            let item = tape.winner(id).unwrap().item.as_ref();
+            id.0 == a && !item.is_some_and(|i| items.contains(i)) && !damaged.contains(&numbers[id])
+        };
+        tape.excluding(waits)
     }
 }
 
@@ -249,12 +322,14 @@ type Later<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 #[derive(Clone, Copy)]
 struct Place<'a> {
-    node: &'a Node,
+    node: &'a Arc<Node>,
     a: AudienceId,
     rooms: &'a [AudienceId],
     version: &'a Version,
     kit: &'a Kit,
-    by: Writer<'a>,
+    by: Writer,
+    /// The core makes the event id. Its secret, if so.
+    key: Option<&'a EventKey>,
 }
 
 /// A command that a device has committed, and the number of its entry then.
@@ -271,13 +346,14 @@ trait Repeat {
     fn repeat<'a>(&'a self, node: &'a Node) -> Later<'a, (MessageRef, u64, bool)>;
 }
 
-struct Command<F: Exchange>(F::Request, EventId);
+// The name of its action, and whether the core makes the event id from it.
+struct Command<F: Exchange>(F::Request, EventId, bool);
 
 impl<F: Exchange<Command: Send, Refuse: Send>> Command<F> {
     fn request(&self) -> CommandRequest<F::Command> {
         let mut request = F::request(&self.0);
         request.action_id = hex::encode(self.1.as_bytes());
-        request.explicit_event_id = Some(self.1);
+        request.explicit_event_id = (!self.2).then_some(self.1);
         request
     }
 }
@@ -308,6 +384,9 @@ pub struct Copied {
     given: Vec<Given>,
 }
 
+/// Another device that writes after this one.
+type Other<'a> = (Writer, &'a Version);
+
 trait Feature {
     fn name(&self) -> &'static str;
     fn commands(&self) -> &'static [&'static str];
@@ -319,13 +398,17 @@ trait Feature {
     fn write<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Saved>;
     /// Ask for a drawn change of a Slot that the device must still refuse.
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()>;
-    fn share<'a>(
+    fn share<'a>(&'a self, pick: Pick, other: Other<'a>, place: Place<'a>) -> Later<'a, Saved>;
+    /// The stamps that this device and another one can both give to their
+    /// next change of the item.
+    fn both(&self, item: &Key, other: Other<'_>, place: Place<'_>) -> BTreeSet<i64>;
+    fn change<'a>(
         &'a self,
         pick: Pick,
-        other: (Writer<'a>, &'a Version),
+        item: &'a Key,
+        stamp: i64,
         place: Place<'a>,
     ) -> Later<'a, Saved>;
-    fn change<'a>(&'a self, pick: Pick, item: &'a Key, place: Place<'a>) -> Later<'a, Saved>;
     /// Repeat the command of an entry that this device has forgotten. The
     /// device can refuse it, because what it refers to can be gone as well.
     fn again<'a>(
@@ -334,6 +417,10 @@ trait Feature {
         changed: bool,
         place: Place<'a>,
     ) -> Later<'a, Option<Saved>>;
+    /// Did the core make this event id?
+    fn made(&self, id: Id) -> bool;
+    /// The place of an entry that the feature cannot read.
+    fn damage(&self, payload: &[u8]) -> Option<i64>;
     fn window(&self, node: &Node, a: AudienceId) -> WindowPage;
     fn check(
         &self,
@@ -353,10 +440,10 @@ pub enum Ask<'a> {
     /// it asks for another text. The device can refuse either.
     Again(&'a Fact<Payload>, bool),
     /// A drawn command of this feature, on an item that another device can
-    /// then change as well. Both changes then get the next stamp.
+    /// then change as well, so that both changes can get the same stamp.
     Shared(FeatureLabel, (DeviceId, i64), &'a Version),
-    /// A drawn change of this item.
-    Change(&'a Key),
+    /// A drawn change of this item that gets this stamp.
+    Change(&'a Key, i64),
     /// An entry of a later version of the app.
     Later(Pick),
 }
@@ -364,7 +451,21 @@ pub enum Ask<'a> {
 // The local number of each row that counts as unread.
 type Unread = BTreeMap<Key, u64>;
 
-struct Of<F>(&'static str, PhantomData<F>);
+struct Of<F: DecodeRow> {
+    name: &'static str,
+    // The commands of the entries whose event id the core made, by that id,
+    // with the names of their actions.
+    made: RefCell<BTreeMap<Id, (EventId, F::Request)>>,
+}
+
+impl<F: DecodeRow> Of<F> {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            made: RefCell::default(),
+        }
+    }
+}
 
 impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
     fn decide(
@@ -372,7 +473,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         req: &F::Request,
         by: Writer,
         ready: bool,
-    ) -> (model::Answer, Fact<Payload>) {
+    ) -> (model::Answer, (i64, Fact<Payload>)) {
         let p = F::propose_by(tape, req, by);
         let answer = model::Actions::default().command(
             p.key,
@@ -387,47 +488,63 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 creator_only: p.creator_only,
                 allow_deleted: p.allow_deleted,
                 highest: tape.nr(),
-                write_error: None,
+                write_error: p.overflow.then_some(model::Refusal::StampOverflow),
             },
         );
-        (answer, p.write)
+        (answer, (p.stamp, p.write))
     }
 
-    // The first of the next drawn commands that the device may give and that
-    // writes what is wanted.
-    fn find(
+    // The next drawn commands that the device may give, with what they write.
+    fn allowed<'a>(
         pick: Pick,
-        seen: &Inputs,
-        tape: &Inputs,
-        (a, rooms): (AudienceId, &[AudienceId]),
+        seen: &'a Inputs,
+        tape: &'a Inputs,
+        (a, rooms): (AudienceId, &'a [AudienceId]),
         by: Writer,
-        wanted: impl Fn(&Fact<Payload>) -> bool,
-    ) -> Option<(F::Request, i64)> {
-        (0..128).find_map(|n| {
+    ) -> impl Iterator<Item = (F::Request, i64, Fact<Payload>)> + 'a {
+        (0..128).filter_map(move |n| {
             let req = F::choose(Pick(pick.0.wrapping_add(n)), a, rooms, seen, by);
-            let (answer, write) = Self::decide(tape, &req, by, true);
-            (answer == model::Answer::Write && wanted(&write)).then(|| (req, Self::stamp(&write)))
+            let (answer, (stamp, write)) = Self::decide(tape, &req, by, true);
+            // What nobody can read is in no item.
+            let read = F::damage(&write.value).is_none();
+            (answer == model::Answer::Write && read).then_some((req, stamp, write))
         })
     }
 
-    fn stamp(write: &Fact<Payload>) -> i64 {
-        F::wire_stamp(write.id.1, &write.value).unwrap()
-    }
-
-    // Hide the other items of the feature, so that only this one is chosen.
-    fn find_change(
+    // The same, but only changes of this item. The others are hidden, so that
+    // only this one is chosen.
+    fn changes(
         pick: Pick,
         item: &Key,
         tape: &Inputs,
         at: (AudienceId, &[AudienceId]),
         by: Writer,
-    ) -> Option<(F::Request, i64)> {
+    ) -> Vec<(F::Request, i64)> {
         let others: BTreeSet<_> = of_feature(tape, F::LABEL)
             .filter(|(_, key, _)| *key != item)
             .map(|(id, ..)| id)
             .collect();
         let seen = tape.excluding(|id| others.contains(id));
-        Self::find(pick, &seen, tape, at, by, |w| w.item.as_ref() == Some(item))
+        Self::allowed(pick, &seen, tape, at, by)
+            .filter(|(.., w)| w.item.as_ref() == Some(item))
+            .map(|(req, stamp, _)| (req, stamp))
+            .collect()
+    }
+
+    // The stamps that a change of this item by either device can get.
+    fn common(
+        item: &Key,
+        tape: &Inputs,
+        kept: &BTreeSet<Id>,
+        at: (AudienceId, &[AudienceId]),
+        [by, other]: [Writer; 2],
+    ) -> BTreeSet<i64> {
+        let theirs = tape.excluding(|id| kept.contains(id));
+        let [one, other] = [(by, tape), (other, &theirs)].map(|(by, tape)| {
+            let changes = Self::changes(Pick(0), item, tape, at, by);
+            changes.into_iter().map(|(_, stamp)| stamp).collect()
+        });
+        BTreeSet::intersection(&one, &other).copied().collect()
     }
 
     // The network can add entries between the choice and the commit. The
@@ -439,29 +556,36 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
             version,
             kit,
             by,
+            key,
             ..
         } = place;
-        let id = (a, by.id.unwrap());
-        let given = Command::<F>(req.clone(), id.1.event_id);
+        let name = by.id.unwrap();
+        let given = Command::<F>(req.clone(), name.event_id, key.is_some());
         let request = given.request();
+        let event_id = key.map_or(name.event_id, |key| {
+            let identity = lalia_node::command_identity::<F>(key, &request);
+            identity.unwrap_or_else(|_| panic!("no identity")).0
+        });
+        let id = (a, MessageRef { event_id, ..name });
+        let by = Writer {
+            id: Some(id.1),
+            ..by
+        };
+        let req = F::named(req, by);
         let command = F::command(&request.command);
         // A read position also waits for the chat that it is in.
         let mut audiences = std::iter::once(a).chain(F::read_mark(&req).map(|(chat, _)| chat));
         let unread = audiences.find(|&chat| !before.ready(chat));
         let action = request.action_id.clone();
         let outcome = node.command::<F>(request).await.unwrap();
+        let held = kit.held.borrow_mut().take();
+        if let Some(held) = held {
+            held.pass(node).await;
+        }
         let after = Device::read(node, version, kit, Some(id));
         // Only a step of this history can make a chat ready.
         assert!(unread.is_none_or(|chat| !after.ready(chat)));
-        let answer = |n| {
-            let receiver = Some(after.receiver(node));
-            Self::decide(
-                &after.tape.prefix(n),
-                &req,
-                Writer { receiver, ..by },
-                unread.is_none(),
-            )
-        };
+        let answer = |seen: &Inputs| Self::decide(seen, &req, by, unread.is_none());
         match outcome {
             CommandOutcome::Done {
                 device,
@@ -470,23 +594,55 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 replayed,
             } => {
                 assert_eq!((device, event_id), (id.1.device, id.1.event_id));
-                assert!(!replayed);
                 let nr = u64::try_from(nr).unwrap();
-                let (answer, fact) = answer(nr - 1);
+                if replayed {
+                    // It came back, maybe since `before`. The id alone tells
+                    // that it is the same command, because the device forgot
+                    // having run it.
+                    assert!(self.made(id));
+                    assert_eq!(after.tape.live_numbers()[&id], nr);
+                    let known = before.tape.live_numbers();
+                    assert!(known.get(&id).is_none_or(|&old| old == nr));
+                    assert!(before.tape.nr() <= after.tape.nr());
+                    return None;
+                }
+                let (_, (all, _)) = answer(&after.tape.prefix(nr - 1));
+                let (answer, fact) = answer(&after.seen(a, nr - 1));
                 assert_eq!(answer, model::Answer::Write);
                 let mut entries = after.saved.entries.iter();
-                let entry = entries.find(|e| e.nr == nr).unwrap();
+                let entry = entries.find(|e| (e.chat, e.id) == id).unwrap();
                 let saved = after.tape.winner(&id).unwrap();
-                assert_eq!((entry.chat, entry.id), id);
-                assert!(*saved == fact, "{} {command}: {saved:?} {fact:?}", self.0);
-                let stamp = F::wire_stamp(id.1, &fact.value).unwrap();
-                assert_eq!(entry.stamp, Some(stamp));
+                let (stamp, fact) = fact;
+                let overtaken = entry.nr != nr;
+                if !overtaken {
+                    assert!(
+                        *saved == fact,
+                        "{} {command}: {saved:?} {fact:?}",
+                        self.name
+                    );
+                    // What nobody can read is saved with its place.
+                    let place = F::damage(&fact.value).unwrap_or(stamp);
+                    assert_eq!(entry.stamp, Some(place));
+                } else {
+                    // The first version came back after the commit, and wins.
+                    assert_eq!(kit.again, Some(id));
+                    assert!(entry.nr > nr);
+                    assert_eq!(entry.first == nr, saved.item == fact.item);
+                    assert!(*saved == kit.facts[&id]);
+                }
                 let read = F::read_mark(&req)
                     .map(|(chat, item)| (chat, creates(&after.tape.prefix(nr - 1))[&(chat, item)]));
+                if key.is_some() {
+                    let command = (name.event_id, req);
+                    self.made.borrow_mut().insert(id, command);
+                }
                 let written = Written {
+                    clocks: far_clocks(&after.saved.entries, entry, by.now),
                     stamp,
-                    feature: self.0,
+                    feature: self.name,
                     command,
+                    early: stamp < all,
+                    overtaken,
                     fact,
                 };
                 let given = Given {
@@ -498,12 +654,17 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 Some((written, read, given))
             }
             CommandOutcome::Refused(why) => {
-                if after.tape.winner(&id).is_some() {
+                let known = before.tape.winner(&id).is_some();
+                let conflict = matches!(why, CommandRefusal::Conflict(_));
+                if known || conflict && after.tape.winner(&id).is_some() {
                     // It came back. The device knows the entry but not its
-                    // command.
-                    assert!(matches!(why, CommandRefusal::Conflict(_)), "{why:?}");
+                    // command. The caller has chosen the id, so another
+                    // command can have it as well.
+                    assert!(key.is_none());
+                    assert!(conflict, "{why:?}");
                     return None;
                 }
+                // It can also come back after a refusal for another reason.
                 if let CommandRefusal::NotOpenYet { done, total } = &why {
                     let chat = unread.expect("refused in a chat that is ready");
                     assert_eq!((*done, *total), before.saved.chats[&chat].progress);
@@ -512,9 +673,10 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 assert!(!sent.any(|(chat, _, name)| *chat == a && *name == action));
                 let why = model::Answer::Refuse(submit::refused(why, F::refusal));
                 assert!(
-                    (before.tape.nr()..=after.tape.nr()).any(|n| answer(n).0 == why),
+                    (before.tape.nr()..=after.tape.nr())
+                        .any(|n| answer(&after.tape.prefix(n)).0 == why),
                     "{} {command}: unexpected {why:?}",
-                    self.0
+                    self.name
                 );
                 *before = after;
                 None
@@ -525,7 +687,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
 
 impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
     fn name(&self) -> &'static str {
-        self.0
+        self.name
     }
     fn commands(&self) -> &'static [&'static str] {
         F::COMMANDS
@@ -552,28 +714,25 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             let mut before = Device::read(place.node, place.version, place.kit, None);
             // The device can also refuse. The simplest write must then work.
             for _ in 0..2 {
-                let receiver = Some(before.receiver(place.node));
-                let req = F::choose(pick, a, rooms, &before.tape, Writer { receiver, ..by });
+                let req = F::choose(pick, a, rooms, &before.tape, by);
                 if let Some(saved) = self.send(req, &mut before, place).await {
                     return saved;
                 }
                 pick = Pick(0);
             }
-            panic!("{}: the simplest write was refused", self.0)
+            panic!("{}: the simplest write was refused", self.name)
         })
     }
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()> {
         Box::pin(async move {
             let Place { a, rooms, by, .. } = place;
             let mut before = Device::read(place.node, place.version, place.kit, None);
-            let receiver = Some(before.receiver(place.node));
-            let by = Writer { receiver, ..by };
             let req = (0..128)
                 .map(|n| F::choose(Pick(pick.0.wrapping_add(n)), a, rooms, &before.tape, by))
                 .find(|req| F::propose_by(&before.tape, req, by).target == model::Target::Slot)
                 .unwrap();
             let saved = self.send(req, &mut before, place).await;
-            assert!(saved.is_none(), "{}: wrote in an unread chat", self.0);
+            assert!(saved.is_none(), "{}: wrote in an unread chat", self.name);
         })
     }
     fn again<'a>(
@@ -582,62 +741,77 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
         changed: bool,
         place: Place<'a>,
     ) -> Later<'a, Option<Saved>> {
-        let req = F::again(fact, changed);
+        // Another text under the same action would be another command, with
+        // an id of its own. Repeat the one that the device forgot.
+        let made = self.made.borrow().get(&fact.id).cloned();
+        let (req, name) = match made {
+            Some((name, req)) => (req, Some(name)),
+            None => (F::again(fact, changed), None),
+        };
         Box::pin(async move {
+            let id = place.by.id.map(|id| MessageRef {
+                event_id: name.unwrap_or(id.event_id),
+                ..id
+            });
+            let place = Place {
+                by: Writer { id, ..place.by },
+                key: place.key.filter(|_| name.is_some()),
+                ..place
+            };
             let mut before = Device::read(place.node, place.version, place.kit, None);
             self.send(req, &mut before, place).await
         })
     }
-    fn share<'a>(
+    fn damage(&self, payload: &[u8]) -> Option<i64> {
+        F::damage(payload)
+    }
+    fn made(&self, id: Id) -> bool {
+        self.made.borrow().contains_key(&id)
+    }
+    fn share<'a>(&'a self, pick: Pick, other: Other<'a>, place: Place<'a>) -> Later<'a, Saved> {
+        Box::pin(async move {
+            let Place { a, rooms, by, .. } = place;
+            let mut before = Device::read(place.node, place.version, place.kit, None);
+            let tape = &before.tape;
+            let (other, version) = other;
+            let kept = before.kept(version);
+            let found = Self::allowed(pick, tape, tape, (a, rooms), by).find(|(.., write)| {
+                let mut then = tape.prefix(tape.nr());
+                then.accept(write.clone());
+                let next = [by, other].map(|by| Writer {
+                    id: by.id.map(|id| MessageRef {
+                        event_id: submit::common::seed_event(u64::MAX),
+                        ..id
+                    }),
+                    ..by
+                });
+                let item = write.item.as_ref().unwrap();
+                !Self::common(item, &then, &kept, (a, rooms), next).is_empty()
+            });
+            let (req, ..) =
+                found.unwrap_or_else(|| panic!("{}: no item for two devices", self.name));
+            self.send(req, &mut before, place).await.unwrap()
+        })
+    }
+    fn both(&self, item: &Key, (other, version): Other<'_>, place: Place<'_>) -> BTreeSet<i64> {
+        let Place { a, rooms, by, .. } = place;
+        let device = Device::read(place.node, place.version, place.kit, None);
+        let kept = device.kept(version);
+        Self::common(item, &device.tape, &kept, (a, rooms), [by, other])
+    }
+    fn change<'a>(
         &'a self,
         pick: Pick,
-        (other, version): (Writer<'a>, &'a Version),
+        item: &'a Key,
+        stamp: i64,
         place: Place<'a>,
     ) -> Later<'a, Saved> {
         Box::pin(async move {
             let Place { a, rooms, by, .. } = place;
             let mut before = Device::read(place.node, place.version, place.kit, None);
-            let receiver = Some(before.receiver(place.node));
-            let by = Writer { receiver, ..by };
-            let tape = &before.tape;
-            // An older app cannot, for example, mark a post that it only keeps.
-            let entries = before.saved.entries.iter();
-            let kept: BTreeSet<_> = entries
-                .filter(|e| !version.known.contains(&e.feature))
-                .map(|e| (e.chat, e.id))
-                .collect();
-            let none = BTreeSet::new();
-            let found = Self::find(pick, tape, tape, (a, rooms), by, |write| {
-                let mut then = tape.prefix(tape.nr());
-                then.accept(write.clone());
-                let item = write.item.as_ref().unwrap();
-                // The next change of either device must come right after it.
-                // The fold can ignore a write, and one clock can be later.
-                [(by, &none), (other, &kept)].into_iter().all(|(by, kept)| {
-                    let next = Writer {
-                        id: by.id.map(|id| MessageRef {
-                            event_id: submit::common::seed_event(u64::MAX),
-                            ..id
-                        }),
-                        ..by
-                    };
-                    let seen = then.excluding(|id| kept.contains(id));
-                    let change = Self::find_change(pick, item, &seen, (a, rooms), next);
-                    change.is_some_and(|(_, stamp)| stamp == Self::stamp(write) + 1)
-                })
-            });
-            let (req, _) = found.unwrap_or_else(|| panic!("{}: no item for two devices", self.0));
-            self.send(req, &mut before, place).await.unwrap()
-        })
-    }
-    fn change<'a>(&'a self, pick: Pick, item: &'a Key, place: Place<'a>) -> Later<'a, Saved> {
-        Box::pin(async move {
-            let Place { a, rooms, by, .. } = place;
-            let mut before = Device::read(place.node, place.version, place.kit, None);
-            let receiver = Some(before.receiver(place.node));
-            let by = Writer { receiver, ..by };
-            let found = Self::find_change(pick, item, &before.tape, (a, rooms), by);
-            let (req, _) = found.unwrap_or_else(|| panic!("{}: no change of {item:?}", self.0));
+            let changes = Self::changes(pick, item, &before.tape, (a, rooms), by);
+            let found = changes.into_iter().find(|(_, at)| *at == stamp);
+            let (req, _) = found.unwrap_or_else(|| panic!("{}: no change of {item:?}", self.name));
             self.send(req, &mut before, place).await.unwrap()
         })
     }
@@ -652,29 +826,41 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
         local: AuthorId,
         settled: &[AudienceId],
     ) -> Unread {
-        let Device { saved, tape, .. } = device;
+        let Device { saved, tape } = device;
         let members: Vec<_> = tape
             .memberships()
             .into_iter()
             .map(|((id, key), m)| (*id, key.clone(), m))
             .collect();
+        let numbers = tape.live_numbers();
+        let mut damaged = BTreeMap::<AudienceId, Vec<(u64, i64)>>::new();
+        for (id, _, payload) in of_feature(tape, F::LABEL) {
+            if let Some(place) = F::damage(payload) {
+                damaged.entry(id.0).or_default().push((numbers[&id], place));
+            }
+        }
+        damaged.values_mut().for_each(|rows| rows.sort_unstable());
         let row = |item: &sql::Item| {
             let key = Key(item.chat, F::LABEL, item.key.clone());
             (key, F::row(item, &members))
         };
-        let expected = F::project_at(tape, Some(local), Some(device.receiver(node)));
+        let expected = F::project(tape, Some(local));
         let mut unread = Unread::new();
         for &a in saved.chats.keys().filter(|a| device.ready(**a)) {
             let items = || {
                 let of = |i: &&sql::Item| i.chat == a && i.feature == F::LABEL;
                 saved.items.iter().filter(of)
             };
-            let stored: Vec<_> = items().map(row).collect();
+            let mut found: Vec<_> = items().filter_map(sql::Item::damage).collect();
+            found.sort_unstable();
+            let wanted = damaged.get(&a).map_or(&[][..], Vec::as_slice);
+            assert_eq!(found, wanted, "{} damage in {a:?}", self.name);
+            let stored: Vec<_> = items().filter(|i| i.damage().is_none()).map(row).collect();
             let rows = expected.rows.get(&a).map_or(&[][..], Vec::as_slice);
             assert!(
                 stored == rows,
                 "{} rows differ on {:?} in {a:?}",
-                self.0,
+                self.name,
                 node.device_id()
             );
             let counted = items().filter(|i| i.unread > 0);
@@ -715,12 +901,12 @@ fn registered() -> Vec<Box<dyn Feature>> {
     fn add<F: Exchange<Command: Send, Refuse: Send>>(all: &mut Vec<Box<dyn Feature>>) {
         let path = std::any::type_name::<F>().split('<').next().unwrap();
         let name = path.rsplit("::").next().unwrap();
-        all.push(Box::new(Of::<F>(name, PhantomData)));
+        all.push(Box::new(Of::<F>::new(name)));
     }
     let mut all = Vec::<Box<dyn Feature>>::new();
     macro_rules! each {
         ($($label:ident => $feature:ty,)+) => { $(
-            all.push(Box::new(Of::<$feature>(stringify!($label), PhantomData)));
+            all.push(Box::new(Of::<$feature>::new(stringify!($label))));
         )+ };
     }
     builtin!(each);
@@ -769,6 +955,19 @@ pub struct Seen {
     // device and went on to another.
     kept: usize,
     relayed: usize,
+    // New items below others that waited in a chat which still prepared,
+    // and the next ones there, above everything once it was ready.
+    pub early: usize,
+    pub above: usize,
+    pub overtaken: usize,
+    clocks: BTreeMap<&'static str, usize>,
+    // Imports from a clock that was ahead, and commands that a restored
+    // device repeated after their entries had come back.
+    pub ahead: usize,
+    pub replayed: usize,
+    // Received entries that the feature cannot read, with only a public
+    // hour and with a time of their own.
+    pub damaged: [usize; 2],
     // Commands given again to a device that knew them. Of some, the device
     // had forgotten the first entry and written a second one.
     pub repeated: usize,
@@ -796,6 +995,17 @@ impl Seen {
         }
         self.kept += other.kept;
         self.relayed += other.relayed;
+        self.early += other.early;
+        self.above += other.above;
+        self.overtaken += other.overtaken;
+        for (case, n) in &other.clocks {
+            *self.clocks.entry(case).or_default() += n;
+        }
+        self.ahead += other.ahead;
+        self.replayed += other.replayed;
+        for (sum, n) in self.damaged.iter_mut().zip(other.damaged) {
+            *sum += n;
+        }
         self.repeated += other.repeated;
         self.repeated_twice += other.repeated_twice;
     }
@@ -810,9 +1020,14 @@ impl Seen {
             self.repeated, self.repeated_twice
         );
         eprintln!(
-            "peer-older {:?} kept={} relayed={}",
-            self.older, self.kept, self.relayed
+            "peer-older {:?} kept={} relayed={} early={} above={}",
+            self.older, self.kept, self.relayed, self.early, self.above
         );
+        eprintln!(
+            "peer-ids ahead={} replayed={} overtaken={} damaged={:?}",
+            self.ahead, self.replayed, self.overtaken, self.damaged
+        );
+        eprintln!("peer-clocks {:?}", self.clocks);
         let missing = self.missing();
         assert!(
             missing.is_empty(),
@@ -825,9 +1040,20 @@ impl Seen {
         let mut cells = vec![
             ("kept".to_owned(), self.kept),
             ("relayed".to_owned(), self.relayed),
+            ("early".to_owned(), self.early),
+            ("above".to_owned(), self.above),
+            ("overtaken".to_owned(), self.overtaken),
+            ("ahead".to_owned(), self.ahead),
+            ("replayed".to_owned(), self.replayed),
+            ("damaged, only an hour".to_owned(), self.damaged[0]),
+            ("damaged, with a time".to_owned(), self.damaged[1]),
             ("repeated".to_owned(), self.repeated),
             ("repeated twice".to_owned(), self.repeated_twice),
         ];
+        for case in CLOCKS {
+            let n = self.clocks.get(case).copied().unwrap_or_default();
+            cells.push((case.to_owned(), n));
+        }
         for key in later::ALL {
             let n = self.commands.get(&key).map_or(0, |n| n.received);
             cells.push((format!("{} {} received", key.0, key.1), n));
@@ -862,6 +1088,8 @@ pub struct Kit {
     features: Vec<Box<dyn Feature>>,
     // Drawn before the history starts. With none, each write is a new post.
     picks: Vec<Pick>,
+    // Which of these writes let the core make the event id.
+    made: Vec<bool>,
     facts: Facts,
     stamps: BTreeMap<Id, i64>,
     // Selects the device and the feature that it lacks.
@@ -873,12 +1101,14 @@ pub struct Kit {
     marks: BTreeMap<(u8, AudienceId), u64>,
     // The commands that each device has committed, in their order.
     given: BTreeMap<u8, Vec<Given>>,
-    // Own entries that a device forgot, while others still have them.
-    lost: BTreeSet<Id>,
     // Of two entries with one event, the one that must lose everywhere.
     losers: BTreeMap<EntryHash, Written>,
     // The event of each such pair so far. The winner can get a new number.
     contests: Vec<Id>,
+    // The event that a device sends again while others have its first
+    // version. That one can come back before the kit knows the second.
+    again: Option<Id>,
+    pub held: RefCell<Option<Held>>,
     pub seen: Seen,
 }
 
@@ -887,6 +1117,7 @@ impl Default for Kit {
         Self {
             features: registered(),
             picks: vec![Pick(0)],
+            made: vec![false],
             facts: Facts::new(),
             stamps: BTreeMap::new(),
             older: Pick(0),
@@ -894,9 +1125,10 @@ impl Default for Kit {
             before: None,
             marks: BTreeMap::new(),
             given: BTreeMap::new(),
-            lost: BTreeSet::new(),
             losers: BTreeMap::new(),
             contests: Vec::new(),
+            again: None,
+            held: RefCell::default(),
             seen: Seen::default(),
         }
     }
@@ -906,6 +1138,23 @@ impl Kit {
     pub fn draw(&mut self, tc: &TestCase) {
         self.older = Pick(tc.draw(gs::integers()));
         self.picks = (0..64).map(|_| Pick(tc.draw(gs::integers()))).collect();
+        self.made = (0..64).map(|_| tc.draw(gs::booleans())).collect();
+    }
+
+    /// Does the core make the event id of the next drawn write?
+    pub fn makes_next(&self) -> bool {
+        self.made[self.facts.len() % self.made.len()]
+    }
+
+    // The place of an entry that its feature cannot read.
+    fn damage(&self, label: FeatureLabel, payload: &[u8]) -> Option<i64> {
+        let feature = self.features.iter().find(|f| f.ops().label == label);
+        feature.unwrap().damage(payload)
+    }
+
+    /// Did the core make this event id?
+    pub fn made(&self, id: Id) -> bool {
+        self.features.iter().any(|f| f.made(id))
     }
 
     /// Mostly let one of the first two devices start without the test
@@ -970,6 +1219,7 @@ impl Kit {
         let version = Version::of(p);
         let home = !rooms.contains(&a);
         let place = Place {
+            key: None,
             node: &p.node,
             a,
             rooms,
@@ -979,7 +1229,6 @@ impl Kit {
                 author: fixture_author(id.device),
                 now: p.now,
                 id: Some(id),
-                receiver: None,
             },
         };
         let mut names = Vec::new();
@@ -1000,8 +1249,41 @@ impl Kit {
         all.map(|f| f.ops().label).filter(|l| known(*l)).collect()
     }
 
-    /// Let one device write one entry in `a`, with the given event. It can
-    /// refuse only what it is asked again.
+    /// A stamp that both devices can give to their next change of this item.
+    pub fn tie(
+        &self,
+        [p, q]: [&Peer; 2],
+        rooms: &[AudienceId],
+        item: &Key,
+        event_id: EventId,
+        mut pick: Pick,
+    ) -> i64 {
+        let [by, other] = [p, q].map(|p| {
+            let device = p.node.device_id();
+            Writer {
+                author: fixture_author(device),
+                now: p.now,
+                id: Some(MessageRef { device, event_id }),
+            }
+        });
+        let [version, others] = [p, q].map(Version::of);
+        let place = Place {
+            key: None,
+            node: &p.node,
+            a: item.0,
+            rooms,
+            version: &version,
+            kit: self,
+            by,
+        };
+        let feature = self.features.iter().find(|f| f.ops().label == item.1);
+        let stamps = feature.unwrap().both(item, (other, &others), place);
+        pick.of(&stamps.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    /// Let one device write one entry in `a`. It can refuse only what it is
+    /// asked again. The entry has the given event, or with `made` one that the
+    /// core makes from the command.
     pub async fn write(
         &mut self,
         p: &Peer,
@@ -1009,6 +1291,7 @@ impl Kit {
         rooms: &[AudienceId],
         id: MessageRef,
         ask: Ask<'_>,
+        made: bool,
     ) -> Option<Written> {
         let mut pick = self.picks[self.facts.len() % self.picks.len()];
         let home = !rooms.contains(&a);
@@ -1019,11 +1302,11 @@ impl Kit {
         let able: Vec<_> = (self.features.iter())
             .filter(|f| f.lives(home) && version.known.contains(&f.ops().label))
             .collect();
+        let key = submit::event_key(p.seed);
         let writer = |device, now| Writer {
             author: fixture_author(device),
             now,
             id: Some(MessageRef { device, ..id }),
-            receiver: None,
         };
         let place = Place {
             node: &p.node,
@@ -1032,6 +1315,7 @@ impl Kit {
             version: &version,
             kit: self,
             by: writer(id.device, p.now),
+            key: (made || matches!(ask, Ask::Again(..))).then_some(&key),
         };
         let of = |label| able.iter().find(|f| f.ops().label == label);
         let (written, read, given) = match ask {
@@ -1048,19 +1332,50 @@ impl Kit {
                 let other = (writer(device, now), version);
                 of(label).unwrap().share(pick, other, place).await
             }
-            Ask::Change(item) => of(item.1).unwrap().change(pick, item, place).await,
+            Ask::Change(item, stamp) => {
+                let feature = of(item.1).unwrap();
+                feature.change(pick, item, stamp, place).await
+            }
             Ask::Later(_) => unreachable!("written above"),
         };
         if let Some((chat, nr)) = read {
             let mark = self.marks.entry((p.seed, chat)).or_default();
             *mark = (*mark).max(nr);
         }
+        self.seen.early += usize::from(written.early);
+        self.seen.overtaken += usize::from(written.overtaken);
+        for &case in &written.clocks {
+            *self.seen.clocks.entry(case).or_default() += 1;
+        }
+        self.seen.ahead += usize::from(chat::from_ahead(&written.fact, p.now));
         self.given.entry(p.seed).or_default().push(given);
         // Of two entries with one event, the caller knows the winner.
         if !self.facts.contains_key(&written.fact.id) {
             self.record(&written);
         }
         Some(written)
+    }
+
+    /// What this device must sign when it writes this plain post now.
+    pub fn next_post(&self, p: &Peer, id: Id, text: String) -> Written {
+        let device = Device::read(&p.node, &Version::of(p), self, None);
+        let request = ChatFeature::again(&post(id, text), false);
+        let by = Writer {
+            author: fixture_author(id.1.device),
+            now: p.now,
+            id: Some(id.1),
+        };
+        let seen = device.seen(id.0, device.tape.nr());
+        let fact = ChatFeature::propose_by(&seen, &request, by).write;
+        Written {
+            stamp: ChatFeature::wire_stamp(id.1, &fact.value).unwrap(),
+            feature: "Chat",
+            command: "post",
+            fact,
+            early: false,
+            overtaken: false,
+            clocks: Vec::new(),
+        }
     }
 
     pub fn record(&mut self, w: &Written) {
@@ -1088,7 +1403,12 @@ impl Kit {
         // One more is unused for each further time that an event was sent.
         let again = moved.iter().map(|e| {
             let id = (e.chat, e.id);
-            self.contests.iter().filter(|&&c| c == id).count() - 1
+            self.contests
+                .iter()
+                .chain(&self.again)
+                .filter(|&&c| c == id)
+                .count()
+                - 1
         });
         assert!(
             unused.len() - first.len() <= again.sum(),
@@ -1097,7 +1417,12 @@ impl Kit {
     }
 
     fn sent_twice(&self, id: Id) -> bool {
-        self.contests.contains(&id)
+        self.contests.iter().chain(&self.again).any(|&c| c == id)
+    }
+
+    /// The next command sends this event a second time. Then `None`.
+    pub fn sends_again(&mut self, id: Option<Id>) {
+        self.again = id;
     }
 
     pub fn loses(&self, hash: EntryHash) -> bool {
@@ -1126,8 +1451,6 @@ impl Kit {
     pub fn forget(&mut self, id: Id) {
         assert!(self.facts.remove(&id).is_some());
         self.stamps.remove(&id);
-        // Its writer can send it again, and then no first version comes back.
-        self.lost.remove(&id);
     }
 
     /// How far this device has marked each chat as read by itself.
@@ -1165,8 +1488,8 @@ impl Kit {
         given.unwrap().twice = true;
     }
 
-    /// An older store is back, with its marks and without these entries.
-    pub fn put_back(&mut self, p: &Peer, copy: Copied, lost: impl Iterator<Item = Id>) {
+    /// An older store is back, with its marks.
+    pub fn put_back(&mut self, p: &Peer, copy: Copied) {
         let (seed, own) = (p.seed, p.node.device_id());
         if self.before.as_ref().is_some_and(|b| b.device == own) {
             // What it forgot comes back with other numbers. What it learnt
@@ -1179,8 +1502,6 @@ impl Kit {
         self.marks
             .extend(copy.marks.into_iter().map(|(a, nr)| ((seed, a), nr)));
         self.given.insert(seed, copy.given);
-        self.lost.retain(|id| id.1.device != own);
-        self.lost.extend(lost);
     }
 
     /// The first page of every feature that this device knows.
@@ -1191,13 +1512,58 @@ impl Kit {
             .collect()
     }
 
+    /// The places of each feature in `a` that this device holds, read or not,
+    /// and one of its new items there.
+    pub fn places(
+        &self,
+        p: &Peer,
+        a: AudienceId,
+    ) -> BTreeMap<FeatureLabel, (Vec<i64>, Option<Id>)> {
+        let snap = p.node.observe_snapshot().unwrap();
+        let mut all = BTreeMap::<_, (BTreeMap<_, _>, Option<_>)>::new();
+        for (device, event_id) in snap.accepted_ids(a, 1000).unwrap() {
+            let id = (a, MessageRef { device, event_id });
+            let Some(Key(_, label, item)) = &self.facts[&id].item else {
+                continue;
+            };
+            // A Create or an entry in a Slot places its item. A change of
+            // another item does not.
+            let target = personal::message(item);
+            if target.is_none_or(|m| m == id.1) {
+                let (places, create) = all.entry(*label).or_default();
+                let damage = self.damage(*label, &self.facts[&id].value);
+                // Only the last entry in a Slot counts. Each one that nobody
+                // can read has a place of its own.
+                let one = (item, damage.map(|_| id));
+                let place = places.entry(one).or_insert(i64::MIN);
+                *place = (*place).max(damage.unwrap_or(self.stamps[&id]));
+                *create = create.or(target.map(|_| id));
+            }
+        }
+        all.into_iter()
+            .map(|(label, (places, create))| (label, (places.into_values().collect(), create)))
+            .collect()
+    }
+
+    /// The same new item once more, under another name.
+    pub fn copy(&self, of: Id, id: Id) -> Fact<Payload> {
+        let Fact { item, value, .. } = self.facts[&of].clone();
+        let Key(a, label, _) = item.unwrap();
+        Fact {
+            id,
+            item: Some(Key(a, label, personal::key((label, id.1)))),
+            value,
+        }
+    }
+
     /// The item whose tick is about this entry, if there is one now. A
     /// Create stands for its item. In a Slot, the last entry does. A change can
     /// come back before the Create that it names. Then no window shows it.
     pub fn stands_for(&self, p: &Peer, id: Id) -> Option<Key> {
         let item = self.facts[&id].item.as_ref()?;
+        // Nobody can read it, or it changes another item.
         let feature = self.features.iter().find(|f| f.ops().label == item.1);
-        if feature.unwrap().changes(&self.facts[&id]) {
+        if item.2.is_empty() || feature.unwrap().changes(&self.facts[&id]) {
             return None;
         }
         if !p.core.features.iter().any(|f| f.label == item.1) {
@@ -1309,16 +1675,22 @@ impl Kit {
                 .entry((w.feature, w.command))
                 .or_default();
             count.received += 1;
-            if w.fact.item.is_none() {
+            let Some(item) = w.fact.item.as_ref() else {
                 continue;
-            }
-            let same = self.facts.values().filter(|f| f.item == w.fact.item);
+            };
+            // What nobody can read is in no item.
+            let read = !item.2.is_empty();
+            let same = (self.facts.values()).filter(|f| read && f.item.as_ref() == Some(item));
             let tied = same
                 .filter(|f| f.id.1.device != w.fact.id.1.device)
                 .any(|f| numbers.contains_key(&f.id) && self.stamps[&f.id] == w.stamp);
             *self.seen.ties.entry(w.feature).or_default() += usize::from(tied);
             let feature = self.features.iter().find(|f| f.name() == w.feature);
-            let Some(target) = feature.unwrap().refers(&w.fact) else {
+            let feature = feature.unwrap();
+            if let Some(place) = feature.damage(&w.fact.value) {
+                self.seen.damaged[usize::from(place == w.stamp)] += 1;
+            }
+            let Some(target) = feature.refers(&w.fact) else {
                 continue;
             };
             // A restored device can lose a post after its edit went out.

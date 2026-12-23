@@ -50,8 +50,8 @@ DOCUMENTS = set("""
     app/tool/toolchain/README.md bridge/README.md cloudflare/README.md deploy/discord/README.md
     deploy/discord/home/README.md deploy/dns/README.md deploy/relay/README.md doc/blind-holder.md
     doc/calendar.md doc/catalog.md doc/contract.md doc/conversation-states.md doc/desktop-apps.md
-    doc/direct-courier.md doc/files.md doc/first-network.md doc/library.md doc/linux-distribution.md
-    doc/linux-materials.md doc/linux-playback.md doc/linux-relocation.md doc/local-segments.md
+    doc/direct-courier.md doc/files.md doc/first-network.md doc/library.md
+    doc/linux-playback.md doc/local-segments.md
     doc/native-input.md doc/personal-history.md doc/platforms.md doc/recorder.md doc/recovery.md
     doc/safe-mode-ui.md doc/sim-account.md doc/sim-files.md doc/sim-watch.md doc/simplification.md
     doc/storage-sqlite.md doc/storage.md doc/trustees.md doc/vectors/account-fingerprint.py

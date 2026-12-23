@@ -266,9 +266,8 @@ against a trusted release key before replacement, plus platform signatures
 where applicable. Reject substituted or older builds. An unavailable feed
 or interrupted download must leave the installed app usable.
 
-* Linux: keep the Guix archive, [relocation gate](linux-relocation.md) and
-  native input and playback checks. Ship the bundled process drivers until
-  section 1 passes; then qualify an archive using the embedded core.
+* Linux: the archive of the [desktop apps](desktop-apps.md) replaced the Guix
+  archive. Keep the native input and playback checks.
   Test unpacking a replacement separately from the profile.
 * macOS and iPhone: build on a Mac; record Xcode and SDK versions separately
   from Guix. The owner needs to arrange [paid Apple Developer Program

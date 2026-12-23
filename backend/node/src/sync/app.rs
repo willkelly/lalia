@@ -20,12 +20,10 @@ pub struct TimelineToken {
     pub chat: u64,
     // The same version may be replaced by a different winning head.
     head: Option<[u8; 32]>,
-    pub clock_bad: bool,
 }
 
 pub struct Window {
     pub page: WindowPage,
-    pub clock_bad: bool,
     pub directory: Directory,
 }
 
@@ -111,7 +109,6 @@ pub struct ChatList {
 pub struct Channels {
     pub revision: u64,
     pub tokens: BTreeMap<AudienceId, TimelineToken>,
-    pub clock_skew_seconds: Option<u64>,
     pub directory: Directory,
     pub routes: BTreeMap<DeviceId, Route>,
     pub list: ChatList,
@@ -146,7 +143,6 @@ impl Node {
                 .iter()
                 .map(|&a| (a, s.timeline_token(a).expect("sync store")))
                 .collect(),
-            clock_skew_seconds: s.clock_skew_seconds,
             directory: s.directory(),
             routes,
             list,
@@ -189,7 +185,6 @@ impl State {
         Ok(TimelineToken {
             chat: self.store.chat_token(a),
             head: self.store.sync()?.trust().roster().body_hash(),
-            clock_bad: self.clock_skew_seconds.is_some(),
         })
     }
 

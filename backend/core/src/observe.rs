@@ -162,7 +162,7 @@ pub const DEFAULT_SNAPSHOT_ROW_LIMIT: usize = 10_000;
 pub struct EffectiveRows {
     pub nrs: Vec<i64>,
     pub changed: i64,
-    pub latest_stamp: Option<i64>,
+    pub chain: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +216,6 @@ pub struct SnapshotItem {
     pub item: Vec<u8>,
     pub status: i64,
     pub stamp: i64,
-    pub own: i64,
     pub place: i64,
     pub time: i64,
     pub after: Option<Vec<u8>>,
@@ -441,7 +440,7 @@ impl SnapshotCursor {
             .map(|history| EffectiveRows {
                 nrs: history.rows.iter().map(|r| r.nr).collect(),
                 changed: history.changed.unwrap_or_default(),
-                latest_stamp: history.latest_stamp,
+                chain: history.chain,
             }))
     }
 
@@ -630,12 +629,12 @@ impl SnapshotCursor {
                     first:r.get(7)?,author:r.get(8)?,stamp:r.get(9)?,received:r.get(10)?,payload:r.get(11)?,version })
             })?;
         let items = self.items.page(db,item_limit,
-            "SELECT i.row,i.chat,i.feature,i.is_damage,i.item,i.status,i.stamp,i.own,i.place,i.time,i.after,
+            "SELECT i.row,i.chat,i.feature,i.is_damage,i.item,i.status,i.stamp,i.place,i.time,i.after,
                     i.unread,i.changed,i.data,t.text FROM items i LEFT JOIN item_texts t ON t.row=i.row",
             &["chat","feature","place","is_damage","item"], |r| Ok(SnapshotItem {
                 row:r.get(0)?,chat:r.get(1)?,feature:r.get(2)?,is_damage:r.get(3)?,item:r.get(4)?,status:r.get(5)?,
-                stamp:r.get(6)?,own:r.get(7)?,place:r.get(8)?,time:r.get(9)?,after:r.get(10)?,unread:r.get(11)?,
-                changed:r.get(12)?,data:r.get(13)?,text:r.get(14)? }))?;
+                stamp:r.get(6)?,place:r.get(7)?,time:r.get(8)?,after:r.get(9)?,unread:r.get(10)?,
+                changed:r.get(11)?,data:r.get(12)?,text:r.get(13)? }))?;
         let sent = self.sent.page(
             db,
             limit,
