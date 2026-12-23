@@ -39,19 +39,21 @@ impl History {
     // A learned DM asks this device for its own attestation. It is the one
     // job whose output `step` does not know.
     pub(super) async fn work(&mut self, i: usize) -> bool {
-        for r in PRIVATE {
-            let p = &self.peers[i];
-            if !p.node.trust().unwrap().needs_attestation(r.a()) {
-                continue;
-            }
-            while p.node.trust().unwrap().needs_attestation(r.a()) {
-                // A peer can return a lost attestation before this runs.
-                p.node.step_due(Some(Class::Attest)).await.unwrap();
-            }
-            self.attested(i, r);
-            return true;
+        let p = &self.peers[i];
+        let needs = |r: &Room| p.node.trust().unwrap().needs_attestation(r.a());
+        let needed: Vec<_> = PRIVATE.into_iter().filter(needs).collect();
+        if needed.is_empty() {
+            return self.step(i).await;
         }
-        self.step(i).await
+        while needed.iter().any(needs) {
+            // A peer can return a lost attestation before this runs. Then
+            // it signs the one of the other chat.
+            p.node.step_due(Some(Class::Attest)).await.unwrap();
+        }
+        for r in needed {
+            self.attested(i, r);
+        }
+        true
     }
 
     pub(super) fn attested(&mut self, i: usize, r: Room) {

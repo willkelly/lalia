@@ -872,8 +872,12 @@ async fn refused(plan: &Room, t: &mut Trace) {
     let total: u64 = old.iter().map(size).sum();
     let count = u64::try_from(old.len()).unwrap();
     let limits = if plan.bytes {
+        // The seal gives back the room of the held posts only, and the late
+        // post can be a little longer than the one that it replaces.
+        let posts = old.iter().filter(|r| r.kind == Kind::Entry);
+        let late = size(&source.record(late).unwrap());
         Limits {
-            bytes: total,
+            bytes: total + late.saturating_sub(posts.map(size).sum()),
             ..Limits::default()
         }
     } else {

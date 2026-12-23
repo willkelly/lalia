@@ -94,6 +94,7 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
             time: *place,
             after: None,
             unread: 0,
+            count: None,
             changed: 0,
             data: [place.to_be_bytes(), sum.to_be_bytes()].concat(),
             text: None,
@@ -112,10 +113,7 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
         let key = cmd[10..].to_vec();
         match cmd[0] {
             0 | CUT | WRONG => CommandTarget::New { draft_scope: key },
-            3 => CommandTarget::Slot {
-                name: key,
-                refers: None,
-            },
+            3 => CommandTarget::Slot(key),
             _ => CommandTarget::Existing(key),
         }
     }

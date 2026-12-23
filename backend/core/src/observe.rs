@@ -28,6 +28,16 @@ mod clock;
 mod measurement;
 mod sync;
 pub use crate::worker::observe::{ChatWorkerInfo, WorkerObservation};
+
+/// Runs one statement on a store behind the back of its node, open or not: a
+/// full disk, a damaged entry, or a count. Returns the first number that it
+/// finds, or 0.
+pub fn run_sql(path: &Path, sql: &str) -> Result<i64> {
+    let db = rusqlite::Connection::open(path)?;
+    let mut statement = db.prepare(sql)?;
+    let mut rows = statement.query([])?;
+    Ok(rows.next()?.map_or(Ok(0), |row| row.get(0))?)
+}
 pub use clock::ManualClock;
 pub(crate) use measurement::WalMeter;
 pub use measurement::{WalCommit, WalMeasurement, WalState};
@@ -214,6 +224,7 @@ pub struct SnapshotItem {
     pub time: i64,
     pub after: Option<Vec<u8>>,
     pub unread: i64,
+    pub count: Option<i64>,
     pub changed: i64,
     pub data: Vec<u8>,
     pub text: Option<String>,
@@ -256,12 +267,11 @@ pub struct CoreSnapshot {
     pub chats: Vec<SnapshotChatRun>,
     pub drafts: Vec<DraftRecord>,
     pub store_damage: Vec<StoreDamageRow>,
-    pub read_thresholds: BTreeMap<AudienceId, i64>,
-    pub read_arrivals: BTreeMap<AudienceId, i64>,
-    pub read_references: BTreeMap<AudienceId, lalia_proto::personal::ItemRef>,
+    pub read_marks: BTreeMap<(AudienceId, DeviceId), i64>,
     pub muted: BTreeMap<AudienceId, bool>,
     pub dimmed: BTreeMap<AudienceId, bool>,
     pub next_author_seq: BTreeMap<(AudienceId, DeviceId), u64>,
+    pub last_counts: BTreeMap<(AudienceId, DeviceId), i64>,
     pub accepted_entry_count: usize,
     pub worker: Option<WorkerObservation>,
 }
@@ -373,6 +383,7 @@ pub struct SnapshotCursor {
     damage: Section,
     thresholds: Section,
     sequences: Section,
+    counts: Section,
     summary: Option<bool>,
     finished: bool,
 }
@@ -555,6 +566,7 @@ impl SnapshotCursor {
             damage: Section::default(),
             thresholds: Section::default(),
             sequences: Section::default(),
+            counts: Section::default(),
             summary: None,
             finished: false,
         })
@@ -624,10 +636,10 @@ impl SnapshotCursor {
             })?;
         let items = self.items.page(db,item_limit,
             "SELECT i.row,i.chat,i.feature,i.is_damage,i.item,i.status,i.stamp,i.place,i.time,i.after,
-                    i.unread,i.changed,i.data,t.text FROM items i LEFT JOIN item_texts t ON t.row=i.row",
+                    i.unread,i.changed,i.data,t.text,i.count FROM items i LEFT JOIN item_texts t ON t.row=i.row",
             &["chat","feature","place","is_damage","item"], |r| Ok(SnapshotItem {
                 row:r.get(0)?,chat:r.get(1)?,feature:r.get(2)?,is_damage:r.get(3)?,item:r.get(4)?,status:r.get(5)?,
-                stamp:r.get(6)?,place:r.get(7)?,time:r.get(8)?,after:r.get(9)?,unread:r.get(10)?,
+                stamp:r.get(6)?,place:r.get(7)?,time:r.get(8)?,after:r.get(9)?,unread:r.get(10)?,count:r.get(14)?,
                 changed:r.get(11)?,data:r.get(12)?,text:r.get(13)? }))?;
         let sent = self.sent.page(
             db,
@@ -693,27 +705,17 @@ impl SnapshotCursor {
         let targets = self.thresholds.page(
             db,
             limit,
-            "SELECT chat FROM read_arrivals UNION SELECT effect_chat FROM items
+            "SELECT DISTINCT effect_chat AS chat FROM items
                  WHERE chat=(SELECT v FROM meta WHERE k='personal') AND effect_chat IS NOT NULL",
             &["chat"],
             |r| Ok(AudienceId::from_bytes(r.get(0)?)),
         )?;
-        let mut read_arrivals = BTreeMap::new();
-        let mut read_references = BTreeMap::new();
-        let mut read_thresholds = BTreeMap::new();
+        let mut read_marks = BTreeMap::new();
         let mut muted = BTreeMap::new();
         let mut dimmed = BTreeMap::new();
         for chat in targets {
             let settings = crate::summary::Settings::read(db, chat)?;
-            if settings.read_arrival > 0 || settings.read_reference.is_some() {
-                read_thresholds.insert(chat, settings.threshold());
-            }
-            if settings.read_arrival > 0 {
-                read_arrivals.insert(chat, settings.read_arrival);
-            }
-            if let Some((item, _)) = settings.read_reference {
-                read_references.insert(chat, item);
-            }
+            read_marks.extend(settings.seen.into_iter().map(|(d, n)| ((chat, d), n)));
             if let Some(value) = settings.muted {
                 muted.insert(chat, value);
             }
@@ -740,6 +742,23 @@ impl SnapshotCursor {
             )?
             .into_iter()
             .collect();
+        let last_counts = self
+            .counts
+            .page(
+                db,
+                limit,
+                "SELECT chat,device,count FROM last_counts",
+                &["chat", "device"],
+                |r| {
+                    let writer = (
+                        AudienceId::from_bytes(r.get(0)?),
+                        DeviceId::from_bytes(r.get(1)?),
+                    );
+                    Ok((writer, r.get(2)?))
+                },
+            )?
+            .into_iter()
+            .collect();
         self.finished = [
             &self.entries,
             &self.items,
@@ -749,6 +768,7 @@ impl SnapshotCursor {
             &self.damage,
             &self.thresholds,
             &self.sequences,
+            &self.counts,
         ]
         .iter()
         .all(|s| s.done)
@@ -780,12 +800,11 @@ impl SnapshotCursor {
             chats,
             drafts,
             store_damage,
-            read_thresholds,
-            read_arrivals,
-            read_references,
+            read_marks,
             muted,
             dimmed,
             next_author_seq,
+            last_counts,
             worker,
         }))
     }

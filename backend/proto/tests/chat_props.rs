@@ -11,8 +11,8 @@ use hegel::generators as gs;
 use lalia_contract::{FeatureDef, ItemAim, RawEntryRow, fold_feature_state};
 use lalia_features::{ChatFeature, ChatItemState, chat_item_key};
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, BlindBlobRef, ChatPayload, LinkPreview, MessageRef, ReactionState,
-    TimelineOrderKey, payload_posted_ms, payload_target,
+    AttachmentRef, AuthorId, BlindBlobRef, ChatPayload, Count, LinkPreview, MessageRef,
+    ReactionState, TimelineOrderKey, payload_posted_ms, payload_target,
 };
 use lalia_proto::ids::{
     AUDIENCE_TAG_CHANNEL, AudienceId, BlobHash, DeviceId, EventId, MemberId, NetworkId,
@@ -391,6 +391,14 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         device: dev_id(1),
         event_id: ev_id(2),
     };
+    let count = Count {
+        now: tc.draw(gs::integers::<i64>()),
+        prev: tc.draw(gs::integers::<i64>()),
+    };
+    // The two come together or not at all.
+    let half = [&[0x81][..], &encode(&count.now).unwrap()].concat();
+    assert!(decode::<Count>(&half).is_err());
+    let whole = encode(&count).unwrap();
     let variants = vec![
         ChatPayload::Post {
             posted_time_ms: ts,
@@ -415,6 +423,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             mentioned_member_ids: Some(vec![mem_id(2)]),
             bridge_author: Some("discord-alice".to_owned()),
             sent_ms: Some(-ts),
+            count: Some(count),
         },
         ChatPayload::Edit {
             posted_time_ms: ts,
@@ -441,25 +450,25 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         let bytes = encode(&payload).unwrap();
         let decoded: ChatPayload = decode(&bytes).unwrap();
         assert_eq!(decoded, payload);
+        if matches!(payload, ChatPayload::Post { .. }) {
+            let start = bytes.len() - whole.len();
+            assert_eq!(bytes[start..], whole);
+            let post = [&bytes[..start], &half].concat();
+            assert!(decode::<ChatPayload>(&post).is_err());
+        }
         let with_unknown = inject_unknown_field_in_payload(&bytes);
         let decoded_unknown: ChatPayload = decode(&with_unknown).unwrap();
         assert_eq!(decoded_unknown, payload);
     }
 
-    use lalia_proto::personal::{ItemRef, PersonalPayload, Setting};
-    use lalia_proto::sync_gate::FeatureLabel;
+    use lalia_proto::personal::{PersonalPayload, Setting};
     for setting in [
         Setting::Mute(aud_id(1), tc.draw(gs::booleans())),
         Setting::Dim(aud_id(1), tc.draw(gs::booleans())),
         Setting::Read(
             aud_id(1),
-            ItemRef {
-                feature: FeatureLabel::Chat,
-                item: chat_item_key(MessageRef {
-                    device: dev_id(1),
-                    event_id: ev_id(5),
-                }),
-            },
+            dev_id(1),
+            tc.draw(gs::integers::<i64>().min_value(0)),
         ),
     ] {
         let pref = PersonalPayload {
@@ -618,6 +627,7 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                         mentioned_member_ids: None,
                         bridge_author: None,
                         sent_ms: None,
+                        count: None,
                     },
                 });
             }
@@ -813,6 +823,7 @@ impl ChatMachine {
                 mentioned_member_ids: None,
                 bridge_author: None,
                 sent_ms: None,
+                count: None,
             },
         );
         if !allowed {
@@ -877,6 +888,7 @@ impl ChatMachine {
                 mentioned_member_ids: None,
                 bridge_author: None,
                 sent_ms: None,
+                count: None,
             },
         );
         self.known_targets.push((aud, target));
@@ -1058,6 +1070,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: None,
         },
     );
     s1.ingest(
@@ -1075,6 +1088,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: None,
         },
     );
     let mut s2 = FoldChat::new();
@@ -1093,6 +1107,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: None,
         },
     );
     s2.ingest(
@@ -1110,6 +1125,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: None,
         },
     );
 
@@ -1239,6 +1255,7 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         mentioned_member_ids: None,
         bridge_author: None,
         sent_ms: None,
+        count: None,
     };
     // The chain and cycles preserve their links in any arrival order.
     // Placement depends only on the individual post's stamp.

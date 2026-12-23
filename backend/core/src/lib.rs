@@ -64,10 +64,7 @@ pub use schema::{CURRENT_VIEW_VERSION, CoreConfig, MAX_WINDOW_PAGE_SIZE, REBUILD
 pub use sqlite::IncompatibleSqlite;
 pub use store::{CommitError, CoreStore};
 pub use summary::Summary;
-pub use tx::{
-    AcceptedEntryWrite, CommitPlanResult, ReadArrival, SentCommandWrite, StagedEnvelopeWrite,
-    TxPlan,
-};
+pub use tx::{AcceptedEntryWrite, CommitPlanResult, SentCommandWrite, StagedEnvelopeWrite, TxPlan};
 pub use window::WindowVerifyCtx;
 pub use worker::{
     REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS, RebuildWorker, StalledRun,

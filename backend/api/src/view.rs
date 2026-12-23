@@ -63,7 +63,7 @@ impl View for PersonalFeature {
         let (chat, muted, dimmed, read) = match setting {
             Setting::Mute(chat, on) => (chat, Some(on), None, None),
             Setting::Dim(chat, on) => (chat, None, Some(on), None),
-            Setting::Read(chat, item) => (chat, None, None, Some(hex::encode(item.item))),
+            Setting::Read(chat, _, count) => (chat, None, None, Some(count)),
             Setting::Unknown(_) => return Err("unknown setting"),
         };
         Ok(BodyDto {

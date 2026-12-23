@@ -59,6 +59,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
             rows: Vec::new(),
             has_more: false,
             older_cursor: None,
+            arrival: 0,
         });
     }
 
@@ -78,6 +79,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
             time: r.get(5)?,
             after: r.get(6)?,
             unread: r.get(7)?,
+            count: r.get(14)?,
             changed: r.get(8)?,
             data: r.get(9)?,
             text: r.get(10)?,
@@ -140,7 +142,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     macro_rules! page {
         ($rows:literal) => {
             concat!(
-                "SELECT i.is_damage, i.item, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author
+                "SELECT i.is_damage, i.item, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author, i.count
                  FROM items i LEFT JOIN item_texts t ON t.row = i.row
                  LEFT JOIN entries e ON e.chat = i.chat AND e.device = i.primary_device AND e.event = i.primary_event AND e.mark = 0
                  WHERE i.chat = ?1 AND i.feature = ?2 AND ",
@@ -277,6 +279,9 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
         rows: out_rows,
         has_more,
         older_cursor,
+        arrival: crate::meta::ENTRY
+            .read(conn)
+            .map_err(|e| WindowReadError::Store(e.to_string()))?,
     })
 }
 

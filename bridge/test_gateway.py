@@ -10,6 +10,9 @@ import time
 import traceback
 import unittest
 
+from websockets.exceptions import ConnectionClosedError, WebSocketException
+from websockets.frames import Close
+
 if __package__:
     from . import gateway
     from .spool import Spool as DiskSpool
@@ -1064,16 +1067,57 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resume.sent[0]["d"]["seq"], 2)
         self.assertEqual(client.events.get_nowait()[1]["id"], "11")
 
-    async def test_reconnect_and_start_limits(self):
-        script = Transcript(*(Socket({"op": 7}) for _ in range(6)))
-        with self.assertRaisesRegex(gateway.GatewayError, "disconnects"):
+    async def test_lost_connections_and_start_limits_only_make_it_wait(self):
+        def lost():
+            raise OSError
+
+        class Unreachable:
+            async def __aenter__(self):
+                raise WebSocketException
+
+            async def __aexit__(self, *_):
+                pass
+
+        async def refused():
+            raise ConnectionClosedError(Close(4004, ""), None)
+
+        told = []
+        tries = [Socket({"op": 7}), *[None] * 11, Socket(refused)]
+        script = Transcript(*tries)
+        client = script.client()
+        client.sleep.tell = told.append
+        client.connect = lambda url: (
+            nullcontext(socket) if (socket := next(script.sockets)) else Unreachable())
+        # Only the refused token ends it, and the waits grow to two minutes.
+        with self.assertRaisesRegex(gateway.GatewayError, "token"):
+            await client.run()
+        self.assertEqual(told, [gateway.WAITING])
+        self.assertTrue(all(wait <= 120 for wait in script.waits))
+        self.assertEqual(max(script.waits), 120)
+
+        limits = iter([{"remaining": 0, "reset_after": 5000}, {"remaining": 1}])
+        script = Transcript(Socket(refused))
+
+        async def start():
+            return {**BOT, "session_start_limit": next(limits)}
+
+        script.responses["/gateway/bot"] = start
+        with self.assertRaisesRegex(gateway.GatewayError, "token"):
             await script.client().run()
-        self.assertEqual(len(script.urls), 6)
-        script = Transcript()
-        script.responses["/gateway/bot"] = {**BOT, "session_start_limit": {"remaining": 0}}
-        with self.assertRaisesRegex(gateway.GatewayError, "exhausted"):
-            await script.client().run()
-        self.assertEqual(script.urls, [])
+        self.assertEqual(script.waits, [6])
+
+        told.clear()
+        replies = iter([lost, lambda: (502, {}, b""), lost, lambda: (200, {}, b"[]")])
+        rest = gateway._Rest("fake", lambda *_: next(replies)(), script.sleep, told.append)
+        self.assertEqual(await rest.get("/channels/2/messages"), [])
+        self.assertEqual(script.waits[1:], [1, 2, 4])
+        self.assertEqual(told, [])  # Nobody notices these.
+        # Discord names a long wait, twice in a row, and later once more.
+        waits = [(429, {"Retry-After": "3600"}, b"")] * 2 + [(200, {}, b"[]")]
+        replies = iter([lambda reply=reply: reply for reply in waits * 2])
+        for times in (1, 2):
+            self.assertEqual(await rest.get("/channels/2/messages"), [])
+            self.assertEqual(told, [gateway.WAITING] * times)
 
     async def test_rejects_invalid_scope_and_misrouted_pages(self):
         for channels in ({}, {"2": "0"}, {"2": ""}, {"2/../3": "9"}, {"2": "9&limit=1"}):
@@ -1141,6 +1185,41 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", str(error.exception))
         self.assertEqual(calls, ["discord.com", ("GET", "/api/v10/gateway/bot", "Bot fake")])
 
+    async def test_an_empty_page_of_a_used_channel_is_reported(self):
+        for newest, page, said in (("20", [], 1), ("20", [message(19)], 0), (None, [], 0)):
+            with self.subTest(newest=newest, page=len(page)):
+                told, changed = [], asyncio.Event()
+                script = Transcript(Socket(READY))
+                script.responses["/channels/2"] = {"id": "2", "guild_id": "1",
+                                                   "last_message_id": newest}
+                script.responses["/channels/2/messages?before=21&limit=100"] = page
+
+                async def forward(loop=asyncio.get_running_loop(), changed=changed):
+                    loop.call_soon_threadsafe(changed.set)
+                    return []
+
+                script.responses["/channels/2/messages?after=9&limit=100"] = forward
+                client = script.client()
+                client.tell = told.append
+                running = asyncio.create_task(
+                    gateway._run(client, Spool(), lambda: None, look=True))
+                async with asyncio.timeout(10):
+                    await changed.wait()
+                running.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await running
+                self.assertEqual(told, [gateway.NO_HISTORY] * said)
+
+    async def test_without_message_content_nothing_is_read(self):
+        async def refused():
+            raise ConnectionClosedError(Close(4014, "Disallowed intent(s)."), None)
+
+        spool, script = Spool(), Transcript(Socket(refused))
+        with self.assertRaisesRegex(gateway.GatewayError, "Message Content Intent is off"):
+            await gateway._run(script.client(), spool, lambda: None)
+        self.assertEqual(script.paths, ["/gateway/bot"])
+        self.assertEqual(spool.messages, {})
+
     async def test_rate_limits_and_unknown_message(self):
         replies = iter([
             (429, {}, b'{"global":true,"retry_after":3.5}'),
@@ -1161,9 +1240,10 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         for mid in range(4, 9):
             with self.assertRaises(gateway.GatewayError):
                 await rest.get(f"/channels/2/messages/{mid}", message=True)
-        limited = gateway._Rest("fake", lambda *_: (429, {"Retry-After": "1"}, b""), script.sleep)
-        with self.assertRaisesRegex(gateway.GatewayError, "persisted"):
-            await limited.get("/gateway/bot")
+        waits = len(script.waits)
+        replies = iter([(429, {"Retry-After": "600"}, b"")] * 9 + [(200, {}, b"[]")])
+        self.assertEqual(await rest.get("/channels/2/messages"), [])
+        self.assertEqual([round(wait) for wait in script.waits[waits + 1:]], [600] * 9)
 
 
 if __name__ == "__main__":

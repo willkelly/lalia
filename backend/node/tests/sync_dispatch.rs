@@ -288,6 +288,7 @@ fn rechecks(core: &CoreConfig, keys: &[(AudienceId, DeviceId)], size: u64) -> Ve
                     mentioned_member_ids: None,
                     bridge_author: None,
                     sent_ms: None,
+                    count: None,
                 })
                 .unwrap(),
             };

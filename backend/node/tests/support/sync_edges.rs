@@ -16,6 +16,9 @@ pub(super) struct Edges {
     withdrawn: BTreeMap<EntryHash, (i64, Option<Session>)>,
     // A later proof with the same cut must not inherit a withdrawal.
     removed: BTreeMap<(AudienceId, i64), BTreeSet<EntryHash>>,
+    // Intact records that this device listed again itself after their last
+    // return from a peer. Only that makes their origin local.
+    relisted: BTreeSet<EntryHash>,
 }
 
 fn projections(s: &Observed) -> BTreeMap<Slot, EntryHash> {
@@ -263,6 +266,12 @@ impl Edges {
             let event = if old.damaged {
                 assert!(old.sequence.is_none());
                 "removedBeforePage"
+            } else if old.sequence.is_none() {
+                assert!(self.withdrawn.contains_key(&id));
+                "withdrawnAgain"
+            } else if self.relisted.contains(&id) {
+                assert!(old.sequence.unwrap() > cut && old.origin.is_none());
+                "listedAgain"
             } else {
                 assert!(old.sequence.unwrap() > cut && old.origin.is_some());
                 "repairedBeyondCut"
@@ -280,7 +289,34 @@ impl Edges {
             {
                 self.withdrawn.insert(id, (seq, r.origin));
             }
+            // No peer is offered an own message without a sequence. So the
+            // job that lists it is saved, and ends only with it listed.
+            if row.kind == Kind::Entry
+                && row.signer == seed_dev(1)
+                && !row.damaged
+                && row.sequence.is_none()
+            {
+                let due = Due::Inclusion(row.audience, row.signer);
+                assert!(
+                    after.jobs.contains_key(&due),
+                    "an own message stays unlisted"
+                );
+            }
             let Some(seq) = row.sequence else { continue };
+            if old.is_none_or(|r| r.sequence != row.sequence) {
+                let intact = old.is_some_and(|r| !r.damaged);
+                let listed = match step {
+                    Step::Page(Due::Inclusion(a, d)) => (*a, *d) == (row.audience, row.signer),
+                    // The job of the first report can run in the same step.
+                    Step::Lose(_, ids, early) => *early && ids.contains(&(id, false)),
+                    _ => false,
+                };
+                if intact && listed {
+                    self.relisted.insert(id);
+                } else {
+                    self.relisted.remove(&id);
+                }
+            }
             let origin = if row.origin.is_some() {
                 "peer"
             } else {

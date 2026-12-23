@@ -386,7 +386,8 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             init.channels.personal_chat_id_hex.clone(),
             will.default_chat_id_hex.clone(),
             "read-alias".into(),
-            "quiet-post-1".into()
+            "quiet-post-1".into(),
+            i64::MAX,
         )
         .is_err()
     );
@@ -397,7 +398,8 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             init.channels.personal_chat_id_hex.clone(),
             will.default_chat_id_hex.clone(),
             "read-upper".into(),
-            post.item.as_ref().unwrap().to_uppercase()
+            post.item.as_ref().unwrap().to_uppercase(),
+            i64::MAX,
         )
         .is_err()
     );
@@ -407,6 +409,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         will.default_chat_id_hex.clone(),
         "read-unknown".into(),
         "ff".repeat(48),
+        i64::MAX,
     )
     .unwrap();
     assert_eq!(unknown.refusal, Some(RefusalKindDto::NotFound));
@@ -416,6 +419,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         will.default_chat_id_hex.clone(),
         "read-post".into(),
         post.item.unwrap(),
+        i64::MAX,
     )
     .unwrap();
     assert_eq!(read.refusal, None);
@@ -698,4 +702,60 @@ fn a_damaged_receipt_is_a_conflict_without_an_item() {
     let answer = send(will.session_id).unwrap();
     assert_eq!(answer.refusal, Some(RefusalKindDto::Conflict));
     assert_eq!(answer.item, None);
+}
+
+/// The app reads through a page: what came after it was not on the screen.
+#[test]
+fn a_read_covers_the_page_that_was_shown() {
+    let r = TempDir::new("read_page");
+    let will = found(r.sub("will"));
+    let bob = joined(&will, r.sub("bob"), "bob", None);
+    let chat = will.default_chat_id_hex.clone();
+    let mut app = App::open(will.session_id);
+    let window = WindowRequestDto {
+        chat_id_hex: chat.clone(),
+        feature: FeatureDto::Chat,
+        item: None,
+        limit: 10,
+    };
+    show_windows(will.session_id, 1, vec![window]).unwrap();
+    let mut unread = |n: u32| loop {
+        let frame = app.next().unwrap();
+        let mut chats = frame.channels.channels.iter();
+        let count = chats.find(|c| c.id_hex == chat).unwrap().unread_count;
+        if frame.show_number == 1 && count == Some(n) {
+            return (frame.channels.personal_chat_id_hex, frame.windows);
+        }
+    };
+    let post = |n: u8| {
+        let (id, text) = (format!("post-{n}"), format!("text {n}"));
+        let sent = do_send_post(bob.session_id, chat.clone(), id, text, None).unwrap();
+        assert_eq!(sent.refusal, None);
+    };
+    let read = |personal: &str, page: &WindowDto, row: &ItemRowDto| {
+        let (id, target) = (will.session_id, row.id.clone());
+        let action = format!("read-{}-{}", page.arrival, row.id);
+        do_mark_read(
+            id,
+            personal.into(),
+            chat.clone(),
+            action,
+            target,
+            page.arrival,
+        )
+        .unwrap()
+    };
+    post(1);
+    post(2);
+    let (personal, old) = unread(2);
+    post(3);
+    let (_, new) = unread(3);
+    let newest = rows(&new[0]).last().unwrap();
+    // The person saw the newest row in a page that had only two messages.
+    assert!(read(&personal, &old[0], newest).item.is_some());
+    unread(1);
+    assert!(read(&personal, &new[0], newest).item.is_some());
+    unread(0);
+    // Nothing new was seen, so nothing is written.
+    assert!(read(&personal, &new[0], newest).item.is_none());
 }

@@ -142,6 +142,18 @@ pub enum ReactionState {
     Absent,
 }
 
+/// How far the sending device is in this chat, for read marks only. `prev`
+/// lets a reader see that a post is missing, since counts leave gaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(array)]
+pub struct Count {
+    #[n(0)]
+    pub now: i64,
+    /// The count that this device used before, 0 for its first post.
+    #[n(1)]
+    pub prev: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 struct PostWire {
@@ -163,6 +175,8 @@ struct PostWire {
     /// The sender's own clock, only shown. The stamp above orders.
     #[n(7)]
     sent_ms: Option<i64>,
+    #[n(8)]
+    count: Option<Count>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -220,6 +234,8 @@ pub enum ChatPayload {
         bridge_author: Option<String>,
         /// The sender's own clock, only shown. Absent means the stamp.
         sent_ms: Option<i64>,
+        /// Absent means never unread.
+        count: Option<Count>,
     },
     Edit {
         posted_time_ms: i64,
@@ -258,6 +274,7 @@ impl<C> Encode<C> for ChatPayload {
                 mentioned_member_ids,
                 bridge_author,
                 sent_ms,
+                count,
             } => {
                 e.array(2)?.u32(0)?;
                 PostWire {
@@ -269,6 +286,7 @@ impl<C> Encode<C> for ChatPayload {
                     mentioned_member_ids: mentioned_member_ids.clone(),
                     bridge_author: bridge_author.clone(),
                     sent_ms: *sent_ms,
+                    count: *count,
                 }
                 .encode(e, ctx)
             }
@@ -349,6 +367,7 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     mentioned_member_ids: w.mentioned_member_ids,
                     bridge_author: w.bridge_author,
                     sent_ms: w.sent_ms,
+                    count: w.count,
                 })
             }
             1 => {

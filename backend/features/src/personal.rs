@@ -5,8 +5,8 @@ use lalia_contract::{
     ItemStatus, Reduction, ReductionPlan, SummaryEffect, SummaryEffectFn, SummaryFlag,
 };
 use lalia_proto::chat::AuthorId;
-use lalia_proto::ids::AudienceId;
-use lalia_proto::personal::{ItemRef, PersonalPayload, Setting};
+use lalia_proto::ids::{AudienceId, DeviceId};
+use lalia_proto::personal::{PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
 
@@ -16,7 +16,8 @@ pub struct PersonalFeature;
 pub enum PersonalCommand {
     SetMute(AudienceId, bool),
     SetDim(AudienceId, bool),
-    MarkRead(AudienceId, ItemRef),
+    /// Seen up to this count of the device.
+    MarkRead(AudienceId, DeviceId, i64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,13 +48,19 @@ fn slot(op: &str, chat: AudienceId) -> Vec<u8> {
     [op.as_bytes(), b"/", chat.as_bytes()].concat()
 }
 
+/// Each writing device has a mark of its own, so that two devices of the
+/// reader never replace what the other one saw.
+fn read_slot(chat: AudienceId, device: DeviceId) -> Vec<u8> {
+    [&slot(READ, chat), b"/".as_slice(), device.as_bytes()].concat()
+}
+
 impl FeatureDef for PersonalFeature {
     type Command = PersonalCommand;
     type State = PersonalState;
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 2;
+    const VIEW_VERSION: u32 = 0x3342c429;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -69,14 +76,19 @@ impl FeatureDef for PersonalFeature {
                 return (ItemAim::Damaged { signed_time_ms }, 0, None);
             }
         };
-        let (op, effect) = match setting {
-            Setting::Mute(chat, value) => {
-                (MUTE, SummaryEffect::Flag(chat, SummaryFlag::Muted, value))
-            }
-            Setting::Dim(chat, value) => {
-                (DIM, SummaryEffect::Flag(chat, SummaryFlag::Dimmed, value))
-            }
-            Setting::Read(chat, item) => (READ, SummaryEffect::ReadThrough(chat, item)),
+        let (name, effect) = match setting {
+            Setting::Mute(chat, value) => (
+                slot(MUTE, chat),
+                SummaryEffect::Flag(chat, SummaryFlag::Muted, value),
+            ),
+            Setting::Dim(chat, value) => (
+                slot(DIM, chat),
+                SummaryEffect::Flag(chat, SummaryFlag::Dimmed, value),
+            ),
+            Setting::Read(chat, device, count) => (
+                read_slot(chat, device),
+                SummaryEffect::ReadUpTo(chat, device, count),
+            ),
             Setting::Unknown(_) => {
                 return (
                     ItemAim::ForwardUnknown {
@@ -87,11 +99,7 @@ impl FeatureDef for PersonalFeature {
                 );
             }
         };
-        (
-            ItemAim::Slot(slot(op, effect.target())),
-            stamp_ms,
-            Some(effect),
-        )
+        (ItemAim::Slot(name), stamp_ms, Some(effect))
     }
 
     fn start(_: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
@@ -111,6 +119,7 @@ impl FeatureDef for PersonalFeature {
             time: state.stamp,
             after: None,
             unread: 0,
+            count: None,
             changed: 0,
             data: state.data.clone(),
             text: None,
@@ -126,14 +135,12 @@ impl FeatureDef for PersonalFeature {
     }
 
     fn command_target(cmd: &Self::Command) -> CommandTarget {
-        let (chat, refers) = match cmd {
-            PersonalCommand::SetMute(chat, _) | PersonalCommand::SetDim(chat, _) => (*chat, None),
-            PersonalCommand::MarkRead(chat, item) => (*chat, Some((*chat, item.clone()))),
-        };
-        CommandTarget::Slot {
-            name: slot(Self::command_op(cmd), chat),
-            refers,
-        }
+        CommandTarget::Slot(match cmd {
+            PersonalCommand::SetMute(chat, _) | PersonalCommand::SetDim(chat, _) => {
+                slot(Self::command_op(cmd), *chat)
+            }
+            PersonalCommand::MarkRead(chat, device, _) => read_slot(*chat, *device),
+        })
     }
 
     fn command_fingerprint(cmd: &Self::Command) -> Result<Vec<u8>, Self::Refuse> {
@@ -141,28 +148,24 @@ impl FeatureDef for PersonalFeature {
             PersonalCommand::SetMute(_, value) | PersonalCommand::SetDim(_, value) => {
                 Ok(vec![u8::from(*value)])
             }
-            PersonalCommand::MarkRead(_, item) => {
-                encode(item).map_err(|_| PersonalRefuse::Encoding)
-            }
+            PersonalCommand::MarkRead(_, _, count) => Ok(count.to_be_bytes().to_vec()),
         }
     }
 
     fn decide(
-        _: Option<&Self::State>,
+        now: Option<&Self::State>,
         _: Option<&Self::State>,
         context: &CommandContext<'_>,
         cmd: &Self::Command,
     ) -> DecideResult<Self::Refuse> {
         let setting = match cmd {
-            PersonalCommand::MarkRead(chat, requested) => {
-                let item = match &context.read {
-                    Some(lalia_contract::ReadContext {
-                        requested_nr,
-                        prior: Some((prior, nr)),
-                    }) if nr > requested_nr => prior,
-                    _ => requested,
+            // What was seen once stays seen.
+            PersonalCommand::MarkRead(chat, device, count) => {
+                let seen = match now.and_then(|state| state.effect.as_ref()) {
+                    Some(SummaryEffect::ReadUpTo(_, _, seen)) => *seen,
+                    _ => 0,
                 };
-                Setting::Read(*chat, item.clone())
+                Setting::Read(*chat, *device, seen.max(*count))
             }
             PersonalCommand::SetMute(chat, value) => Setting::Mute(*chat, *value),
             PersonalCommand::SetDim(chat, value) => Setting::Dim(*chat, *value),

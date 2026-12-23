@@ -59,6 +59,7 @@ pub(super) fn channel(error: &ApiError) -> (Kind, String) {
         | ApiError::InvalidIdentity
         | ApiError::IncompatibleStore(_)
         | ApiError::ProfileInUse
+        | ApiError::DatabaseLost
         | ApiError::ProfileNotJoined
         | ApiError::ProfileNotPrepared
         | ApiError::ProfileNotFounder

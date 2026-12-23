@@ -12,39 +12,50 @@ use lalia_node::roster::{Role, RosterError};
 use lalia_node::sync::profile::{ChannelRefusal, Member, Reach, Writer};
 use lalia_node::{
     AudienceId, AudienceRecord, DeviceId, MemberId, NetworkId, RosterActor, RosterBody,
-    SignedEnvelope, SigningKey, TypedRosterRequest, X25519Secret, decode_cbor, encode_cbor,
-    propose_roster_request, sign_roster,
+    SignedEnvelope, SigningKey, TypedRosterRequest, X25519Secret, blake3_hash, decode_cbor,
+    encode_cbor, propose_roster_request, sign_roster,
 };
 use minicbor::{Decode, Encode, bytes::ByteVec};
 
 const PROFILES: usize = 3;
 const DATABASE: &str = "lalia.sqlite3";
 const LOCK: &str = "lalia.sqlite3.writer";
+/// What decoding says about the byte 0xff in place of a roster or key book.
+const NOT_A_MAP: &str = "cbor decode error: unexpected type break at position 0: expected map";
 
 /// The saved keys, read only to prepare states that the API cannot leave.
-#[derive(Decode)]
+#[derive(Encode, Decode)]
 #[cbor(map)]
 struct Keys {
     #[n(0)]
     signing: [u8; 32],
     #[n(1)]
     encryption: [u8; 32],
+    #[n(2)]
+    member: MemberId,
+    #[n(3)]
+    name: String,
     #[n(4)]
     binding: Option<Binding>,
     #[n(5)]
     signer: Option<[u8; 32]>,
+    #[n(6)]
+    opened: Option<bool>,
 }
 
-#[derive(Decode)]
+#[derive(Encode, Decode)]
 #[cbor(map)]
 struct Binding {
     #[n(0)]
     network: NetworkId,
     #[n(1)]
     service: DeviceId,
+    #[n(2)]
+    general: Option<AudienceId>,
 }
 
-/// What a crash right after saving the identity leaves of the store.
+/// What is left of the store after a crash right after saving the identity,
+/// or after its file was lost.
 #[derive(Clone, Copy, Debug)]
 enum Stop {
     NoFile,
@@ -57,6 +68,9 @@ enum Trouble {
     Damaged,
     Old,
     IdentityLost,
+    /// The saved roster, or the book of sender keys, does not decode.
+    Roster,
+    KeyBook,
 }
 
 /// One roster version and whom it lists: devices, and readers of General.
@@ -111,10 +125,22 @@ struct Profile {
     saved: Saved,
     /// The newest version offered to the store.
     roster: Option<usize>,
+    /// The store has had a roster, now or before its file was lost.
+    opened: bool,
+    /// What a lost database left is still beside its place.
+    beside: bool,
+    /// All that lost databases left behind. Nobody may delete it.
+    remains: Vec<Vec<u8>>,
     /// A request repeats exactly for the same network.
     requests: BTreeMap<usize, JoinRequest>,
     session: Option<SessionOpenDto>,
     trouble: Option<(Trouble, Vec<u8>)>,
+}
+
+impl Profile {
+    fn lost(&self) -> bool {
+        self.roster.is_none() && (self.opened || self.beside)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -221,11 +247,25 @@ fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
         let bytes = std::fs::read(entry.path()).unwrap();
         if name == LOCK {
             assert!(bytes.is_empty());
-        } else if !name.ends_with("-shm") && !(name.ends_with("-wal") && bytes.is_empty()) {
+        } else if bytes.starts_with(b"remains")
+            || !name.ends_with("-shm") && !(name.ends_with("-wal") && bytes.is_empty())
+        {
             found.insert(name, bytes);
         }
     }
     Some(found)
+}
+
+/// The crash came before the identity was marked as opened.
+fn unmark(dir: &Path) {
+    let keys = Keys {
+        opened: None,
+        ..keys(dir)
+    };
+    let bytes = encode_cbor(&keys).unwrap();
+    let checksum = blake3_hash(&bytes);
+    let file = encode_cbor(&(ByteVec::from(bytes), checksum)).unwrap();
+    std::fs::write(dir.join("identity.cbor"), file).unwrap();
 }
 
 /// A clean close leaves no WAL, so the database file is the whole store.
@@ -261,6 +301,7 @@ fn stop(dir: &Path, at: Stop) {
                         peers: Vec::new(),
                     },
                     None,
+                    std::sync::Arc::new(lalia_node::SystemClock),
                 ));
             assert!(opened.is_err(), "opened without a roster");
             assert!(database.exists());
@@ -276,6 +317,9 @@ impl World {
                 dir: root.path().join(format!("p{i}")),
                 saved: Saved::Nothing,
                 roster: None,
+                opened: false,
+                beside: false,
+                remains: Vec::new(),
                 requests: BTreeMap::new(),
                 session: None,
                 trouble: None,
@@ -385,8 +429,15 @@ impl World {
                     "store without an identity".into(),
                 ));
             }
-            None => {}
+            Some((Trouble::Roster | Trouble::KeyBook, _)) | None => {}
         }
+        let unreadable = match me.trouble {
+            Some((Trouble::Roster, _)) => Some(ApiError::Other(NOT_A_MAP.into())),
+            Some((Trouble::KeyBook, _)) => Some(ApiError::Other(format!(
+                "damaged sender_keys_store payload: {NOT_A_MAP}"
+            ))),
+            _ => None,
+        };
         let other = |offer: Offer| match me.saved {
             _ if offer.form == Form::Cut => {
                 let error = SignedEnvelope::from_bytes(&self.join(offer).roster_cbor);
@@ -401,6 +452,8 @@ impl World {
             Saved::Founder(_) | Saved::Joined(_) | Saved::Prepared | Saved::Nothing => None,
         };
         let closed = match (me.saved, me.roster) {
+            _ if unreadable.is_some() => unreadable,
+            _ if me.lost() => Some(ApiError::DatabaseLost),
             (Saved::Founder(_), _) | (Saved::Joined(_), Some(_)) => None,
             (Saved::Joined(_), None) | (Saved::Prepared | Saved::Nothing, _) => {
                 Some(ApiError::ProfileNotJoined)
@@ -408,13 +461,17 @@ impl World {
         };
         match input {
             Input::Create(_) => match me.saved {
-                Saved::Nothing | Saved::Founder(_) => None,
+                Saved::Nothing => None,
+                Saved::Founder(_) => closed,
                 Saved::Prepared | Saved::Joined(_) => Some(ApiError::ProfileNotFounder),
             },
             Input::Open => closed,
             Input::Prepare(_, offer) => other(offer),
             Input::Join(_) if me.saved == Saved::Nothing => Some(ApiError::ProfileNotPrepared),
             Input::Join(offer) => other(offer).or_else(|| {
+                if me.trouble.is_some() {
+                    return closed;
+                }
                 if offer.form == Form::Forged {
                     return Some(rejected(RosterError::WrongSigner));
                 }
@@ -495,7 +552,7 @@ impl World {
     }
 
     /// The same input in a second process, as the owner types it.
-    fn run(&self, p: usize, input: Input) -> Result<Output, String> {
+    fn command(&self, p: usize, input: Input) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lalia-profile"));
         let mut args = |verb: &str, rest: &[&str]| {
             command.arg(verb).arg(&self.profiles[p].dir).args(rest);
@@ -510,7 +567,11 @@ impl World {
                 args("admit", &[&text(&self.profiles[who].requests[&network])]);
             }
         }
-        let output = command.output().unwrap();
+        command
+    }
+
+    fn run(&self, p: usize, input: Input) -> Result<Output, String> {
+        let output = self.command(p, input).output().unwrap();
         if !output.status.success() {
             assert!(output.stdout.is_empty());
             return Err(String::from_utf8(output.stderr).unwrap().trim_end().into());
@@ -532,6 +593,28 @@ impl World {
                 Output::Closed
             }
         })
+    }
+
+    /// The first try ends after it saved the identity and before it made the
+    /// database, because its port is taken.
+    fn cut_off(&mut self, p: usize, input: Input) {
+        let taken = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port().to_string();
+        let mut command = self.command(p, input);
+        let output = command.env("LALIA_V2_PORT", port).output().unwrap();
+        assert!(!output.status.success(), "opened on a taken port");
+        let me = &mut self.profiles[p];
+        assert!(files(&me.dir).unwrap().contains_key("identity.cbor"));
+        if let Input::Join(offer) = input {
+            if me.saved == Saved::Prepared {
+                me.saved = Saved::Joined(offer.network);
+            }
+            me.opened |= me.lost();
+            me.beside = false;
+            // Only a founder whose database was not lost opens here.
+            self.give(p, Input::Open, false);
+            self.close(p);
+        }
     }
 
     /// Give one input, compare the answer and the files with the tables.
@@ -567,10 +650,15 @@ impl World {
                 assert_eq!(after.unwrap_or_default(), before.unwrap_or_default());
             }
         }
+        let after = files(&dir).unwrap_or_default();
+        for left in &self.profiles[p].remains {
+            assert!(after.values().any(|bytes| bytes == left), "deleted remains");
+        }
         let Ok(output) = result else {
             if opened {
                 let me = &mut self.profiles[p];
                 me.roster = me.roster.or(Some(0));
+                me.opened = true;
             }
             return false;
         };
@@ -579,6 +667,10 @@ impl World {
     }
 
     fn accepted(&mut self, p: usize, input: Input, output: Output) {
+        if !matches!(input, Input::Prepare(..)) {
+            self.profiles[p].opened = true;
+            self.profiles[p].beside = false;
+        }
         match input {
             Input::Create(_) | Input::Open => {
                 let founded = self.profiles[p].saved == Saved::Nothing;
@@ -762,10 +854,15 @@ impl World {
         }
     }
 
-    /// Lose the store of a profile that has just saved its network.
-    fn stop(&mut self, p: usize, at: Stop) {
+    /// Lose the store of a profile. With `first`, a crash came before it had
+    /// a roster for the first time.
+    fn stop(&mut self, p: usize, at: Stop, first: bool) {
         self.close(p);
         stop(&self.profiles[p].dir, at);
+        if first {
+            unmark(&self.profiles[p].dir);
+            self.profiles[p].opened = false;
+        }
         self.profiles[p].roster = None;
     }
 
@@ -776,12 +873,27 @@ impl World {
         let possible = match kind {
             Trouble::Damaged => me.saved != Saved::Nothing,
             Trouble::Old => me.dir.exists(),
-            Trouble::IdentityLost => me.dir.join(DATABASE).exists(),
+            // Also if only the remains of the database are left.
+            Trouble::IdentityLost => files(&me.dir).is_some_and(|f| {
+                f.keys()
+                    .any(|n| n.starts_with(DATABASE) && !n.contains(".lost-"))
+            }),
+            Trouble::Roster | Trouble::KeyBook => me.roster.is_some(),
         };
         if me.session.is_some() || me.trouble.is_some() || !possible {
             return false;
         }
-        let saved = std::fs::read(&identity).unwrap_or_default();
+        let database = me.dir.join(DATABASE);
+        let saved = match kind {
+            Trouble::Roster | Trouble::KeyBook => std::fs::read(&database).unwrap(),
+            Trouble::Damaged | Trouble::Old | Trouble::IdentityLost => {
+                std::fs::read(&identity).unwrap_or_default()
+            }
+        };
+        let spoil = |sql| {
+            let db = rusqlite::Connection::open(&database).unwrap();
+            assert_eq!(db.execute(sql, []).unwrap(), 1);
+        };
         match kind {
             Trouble::Damaged => {
                 let mut bytes = saved.clone();
@@ -790,6 +902,8 @@ impl World {
             }
             Trouble::Old => std::fs::write(old, b"old").unwrap(),
             Trouble::IdentityLost => std::fs::remove_file(identity).unwrap(),
+            Trouble::Roster => spoil("UPDATE meta SET v=x'ff' WHERE k='latest_roster_env'"),
+            Trouble::KeyBook => spoil("REPLACE INTO sender_keys_store VALUES (1, x'ff')"),
         }
         me.trouble = Some((kind, saved));
         true
@@ -804,6 +918,9 @@ impl World {
             }
             Some((Trouble::Damaged | Trouble::IdentityLost, saved)) => {
                 std::fs::write(me.dir.join("identity.cbor"), saved).unwrap();
+            }
+            Some((Trouble::Roster | Trouble::KeyBook, saved)) => {
+                std::fs::write(me.dir.join(DATABASE), saved).unwrap();
             }
         }
     }
@@ -901,6 +1018,7 @@ impl World {
                 p,
                 Input::Prepare("next", self.newest(self.networks.len() - 1)),
             ),
+            Saved::Founder(n) if me.lost() => (p, Input::Join(self.newest(n))),
             Saved::Founder(_) => (p, Input::Open),
             Saved::Joined(_) if me.roster.is_some() => (p, Input::Open),
             Saved::Prepared | Saved::Joined(_) => {
@@ -928,6 +1046,14 @@ impl World {
         }
         if self.networks.is_empty() {
             assert!(self.give(0, Input::Create("first"), true));
+        }
+        // First every founder, since only they can admit the others.
+        for p in 0..PROFILES {
+            if matches!(self.profiles[p].saved, Saved::Founder(_))
+                && let Some((at, join @ Input::Join(_))) = self.next(p)
+            {
+                assert!(self.give(at, join, true));
+            }
         }
         for p in 0..PROFILES {
             let (n, roster) = match self.profiles[p].saved {
@@ -1073,8 +1199,12 @@ fn every_history_can_still_join(tc: TestCase) {
             let network = pick(&tc, w.networks.len());
             // Usually the newest, since only that one can list a new device.
             let newest = w.newest(network);
+            let me = &w.profiles[p];
+            // A founder that lost its store would go on from an older roster.
+            let lost = me.saved == Saved::Founder(network) && me.roster.is_none();
+            let back = pick(&tc, 3);
             Offer {
-                version: newest.version.saturating_sub(pick(&tc, 3)),
+                version: newest.version.saturating_sub(if lost { 0 } else { back }),
                 form: [
                     Form::Good,
                     Form::Good,
@@ -1150,13 +1280,13 @@ fn every_history_can_still_join(tc: TestCase) {
                 },
             },
         };
-        let input = match (pick(&tc, 18), offer) {
+        let input = match (pick(&tc, 22), offer) {
             _ if let Some((at, input)) = next => {
                 p = at;
                 w.close(p);
                 input
             }
-            (12.., Some(_)) if w.profiles[changer].roster.is_some() => {
+            (12..=17, Some(_)) if w.profiles[changer].roster.is_some() => {
                 p = changer;
                 w.close(p);
                 Input::Channel(change)
@@ -1174,12 +1304,50 @@ fn every_history_can_still_join(tc: TestCase) {
                 continue;
             }
             (10, _) => {
-                let kind = [Trouble::Damaged, Trouble::Old, Trouble::IdentityLost][pick(&tc, 3)];
+                let kind = [
+                    Trouble::Damaged,
+                    Trouble::Old,
+                    Trouble::IdentityLost,
+                    Trouble::Roster,
+                    Trouble::KeyBook,
+                ][pick(&tc, 5)];
                 w.close(p);
                 if w.trouble(p, kind) {
                     tc.event(format!("{kind:?}"));
                 } else {
                     w.repair(p);
+                }
+                continue;
+            }
+            // Often, because a lost database has many forms.
+            (18.., _) => {
+                let me = &w.profiles[p];
+                if let Some(at) = at
+                    && me.roster.is_some()
+                    && me.trouble.is_none()
+                {
+                    tc.event(format!("lost, {:?}, {at:?}", me.saved));
+                    let beside = !matches!(at, Stop::NoRoster) && tc.draw(gs::booleans());
+                    // As a profile from before the mark: only the remains tell.
+                    let first = beside && tc.draw(gs::booleans());
+                    w.stop(p, at, first);
+                    if beside {
+                        tc.event(format!("remains, {at:?}, marked {}", !first));
+                        let me = &mut w.profiles[p];
+                        // Mostly the WAL. Only that one tells of a database if an
+                        // empty one is still there.
+                        let suffixes = ["-wal", "-wal", "-wal", "-shm", "-journal"];
+                        let kinds = if first && matches!(at, Stop::EmptyFile) {
+                            3
+                        } else {
+                            5
+                        };
+                        let suffix = suffixes[pick(&tc, kinds)];
+                        me.beside = true;
+                        let left = format!("remains {}", me.remains.len()).into_bytes();
+                        std::fs::write(me.dir.join(format!("{DATABASE}{suffix}")), &left).unwrap();
+                        me.remains.push(left);
+                    }
                 }
                 continue;
             }
@@ -1200,11 +1368,21 @@ fn every_history_can_still_join(tc: TestCase) {
         let label = input.verb();
         let refusal = w.refusal(p, input);
         let had_roster = w.profiles[p].roster.is_some();
-        match refusal {
-            Some(reason) => tc.event(format!("{label}, {before:?}, {}", kind(&reason))),
+        // On a lost database, a join saves the mark before anything else.
+        let marked = w.profiles[p].opened || w.profiles[p].lost();
+        match &refusal {
+            Some(reason) => tc.event(format!("{label}, {before:?}, {}", kind(reason))),
             None => tc.event(format!(
                 "{label}, {before:?}, accepted, roster {had_roster}"
             )),
+        }
+        if refusal.is_none()
+            && !had_roster
+            && matches!(input, Input::Create(_) | Input::Join(_))
+            && pick(&tc, if w.profiles[p].lost() { 2 } else { 3 }) == 0
+        {
+            tc.event(format!("{label} cut off, lost {}", w.profiles[p].lost()));
+            w.cut_off(p, input);
         }
         let accepted = w.give(p, input, process);
         // Only the first commit can be cut off with nothing in the store.
@@ -1214,7 +1392,7 @@ fn every_history_can_still_join(tc: TestCase) {
             && matches!(input, Input::Create(_) | Input::Join(_))
         {
             tc.event(format!("{label} stopped, {at:?}"));
-            w.stop(p, at);
+            w.stop(p, at, !marked);
         }
     }
     w.settle();

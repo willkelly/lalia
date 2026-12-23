@@ -1,13 +1,12 @@
 //! Personal: decoded input facts, independent of the feature and of SQLite.
 //! The shared history chooses live copies. The shared T4 model chooses Slots.
-use super::model::{
-    Actions, Aim, Answer, Conditions, Entry, History, Refusal, Rule, Target, Worker, ordered,
-};
-use lalia_node::{CommandRequest, ItemRef, PersonalCommand, PersonalFeature};
+use lalia_node::{CommandRequest, PersonalCommand, PersonalFeature};
+
+use super::model::{Actions, Aim, Answer, Conditions, Refusal, Rule, Target, Worker, ordered};
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Each generated Create has its own device + event key. An unrelated
 // feature can reuse those bytes without sharing a read reference.
@@ -16,24 +15,6 @@ pub const LABEL: FeatureLabel = FeatureLabel::from_tag(6);
 
 pub fn key((_, id): Item) -> Vec<u8> {
     [id.device.as_bytes().as_slice(), id.event_id.as_bytes()].concat()
-}
-
-/// The event id of a read mark. Its bytes only have to be stable.
-pub fn read_event(home: AudienceId, chat: AudienceId, item: Item, action: &str) -> EventId {
-    super::submit::event::<PersonalFeature>(&CommandRequest {
-        chat: home,
-        action_id: action.into(),
-        base_nr: None,
-        base_fingerprint: None,
-        explicit_event_id: None,
-        command: PersonalCommand::MarkRead(
-            chat,
-            ItemRef {
-                feature: item.0,
-                item: key(item),
-            },
-        ),
-    })
 }
 
 pub fn message(key: &[u8]) -> Option<MessageRef> {
@@ -48,14 +29,15 @@ pub fn message(key: &[u8]) -> Option<MessageRef> {
 pub enum Field {
     Mute,
     Dim,
-    Read,
+    Read(DeviceId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Value {
     Mute(bool),
     Dim(bool),
-    Read(Item),
+    /// Seen up to this count of the device.
+    Read(DeviceId, i64),
 }
 
 impl Value {
@@ -63,7 +45,7 @@ impl Value {
         match self {
             Self::Mute(_) => Field::Mute,
             Self::Dim(_) => Field::Dim,
-            Self::Read(_) => Field::Read,
+            Self::Read(device, _) => Field::Read(device),
         }
     }
 }
@@ -80,14 +62,18 @@ impl Setting {
         let prefix = match self.value {
             Value::Mute(_) => b"mute/".as_slice(),
             Value::Dim(_) => b"dim/",
-            Value::Read(_) => b"read/",
+            Value::Read(..) => b"read/",
         };
-        [prefix, self.chat.as_bytes()].concat()
+        let mut slot = [prefix, self.chat.as_bytes()].concat();
+        if let Value::Read(device, _) = self.value {
+            slot.push(b'/');
+            slot.extend(device.as_bytes());
+        }
+        slot
     }
 
     // Construct the expected bytes from the wire table. Only primitive
-    // integers are encoded by the common codec. Generated item keys are
-    // the 48-byte keys of the Chat and Counter Creates in the test tape.
+    // integers are encoded by the common codec.
     pub fn bytes(self) -> Vec<u8> {
         use lalia_proto::wire::encode;
         let mut out = vec![0xa2, 0];
@@ -95,17 +81,17 @@ impl Setting {
         let tag = match self.value {
             Value::Mute(_) => 0,
             Value::Dim(_) => 1,
-            Value::Read(_) => 2,
+            Value::Read(..) => 3,
         };
-        out.extend([1, 0x82, tag, 0x82, 0x58, 32]);
+        let fields = 0x80 + if tag == 3 { 3 } else { 2 };
+        out.extend([1, 0x82, tag, fields, 0x58, 32]);
         out.extend(self.chat.as_bytes());
         match self.value {
             Value::Mute(on) | Value::Dim(on) => out.push(if on { 0xf5 } else { 0xf4 }),
-            Value::Read((feature, id)) => {
-                out.extend([0xa2, 0]);
-                out.extend(encode(&feature.to_tag()).unwrap());
-                out.extend([1, 0x58, 48]);
-                out.extend(key((feature, id)));
+            Value::Read(device, count) => {
+                out.extend([0x58, 32]);
+                out.extend(device.as_bytes());
+                out.extend(encode(&count).unwrap());
             }
         }
         out
@@ -133,18 +119,89 @@ pub fn fold(facts: impl Iterator<Item = (MessageRef, AuthorId, Setting)>) -> Slo
     slots
 }
 
-// All live Creates, including other features, own posts and withdrawals.
-// Their unread contribution is checked separately by the feature oracle.
-type Creates = BTreeMap<(AudienceId, Item), u64>;
+/// What a read mark says: the member has seen this device up to this count.
+pub type Seen = (DeviceId, i64);
 
-// A read position never moves back past a Create that this device has.
-pub fn advance(slots: &Slots, posts: &Creates, chat: AudienceId, request: Item) -> Value {
-    let nr = posts[&(chat, request)];
-    match slots.get(&(chat, Field::Read)).map(|s| s.value) {
-        Some(Value::Read(old)) if posts.get(&(chat, old)).is_some_and(|&n| n > nr) => {
-            Value::Read(old)
+pub fn read_event(home: AudienceId, chat: AudienceId, seen: Seen, action: &str) -> EventId {
+    super::submit::event::<PersonalFeature>(&CommandRequest {
+        chat: home,
+        action_id: action.into(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command: PersonalCommand::MarkRead(chat, seen.0, seen.1),
+    })
+}
+
+/// Up to which count the member has seen each writer.
+pub type Marks = BTreeMap<(AudienceId, DeviceId), i64>;
+
+pub fn marks(slots: &Slots) -> Marks {
+    let seen = slots.iter().filter_map(|(&(chat, _), s)| match s.value {
+        Value::Read(device, count) => Some(((chat, device), count)),
+        Value::Mute(_) | Value::Dim(_) => None,
+    });
+    seen.collect()
+}
+
+/// A Create that can be unread: its number here, and the count it carries.
+pub type Counted = (u64, i64);
+
+pub fn unread(marks: &Marks, chat: AudienceId, key: &[u8], (_, count): Counted) -> bool {
+    let device = DeviceId::from_bytes(key[..32].try_into().unwrap());
+    count > marks.get(&(chat, device)).copied().unwrap_or_default()
+}
+
+/// The marks that rise when a person sees some items of a chat: per device,
+/// up to its last seen count below its first one that was not in view. Each
+/// item is given as its device, its count and whether it was in view.
+pub fn rise(
+    marks: &Marks,
+    chat: AudienceId,
+    items: impl Iterator<Item = (DeviceId, i64, bool)>,
+) -> Vec<Seen> {
+    let mut of = BTreeMap::<DeviceId, [BTreeSet<i64>; 2]>::new();
+    for (device, count, viewed) in items {
+        let old = marks.get(&(chat, device)).copied().unwrap_or_default();
+        if count > old {
+            of.entry(device).or_default()[usize::from(viewed)].insert(count);
         }
-        _ => Value::Read(request),
+    }
+    let risen = of.into_iter().filter_map(|(device, [hidden, viewed])| {
+        let first = hidden.first().copied().unwrap_or(i64::MAX);
+        Some((device, *viewed.range(..first).next_back()?))
+    });
+    risen.collect()
+}
+
+/// What a person can say about any read, without knowing how marks work.
+pub fn check_read(
+    marks: &Marks,
+    chat: AudienceId,
+    items: &[(DeviceId, i64, bool)],
+    risen: &[Seen],
+) {
+    let mut after = marks.clone();
+    after.extend(risen.iter().map(|&(device, count)| ((chat, device), count)));
+    let unread = |marks: &Marks, &(device, count, _): &(_, i64, _)| {
+        count > marks.get(&(chat, device)).copied().unwrap_or_default()
+    };
+    let all = items.iter().all(|&(.., viewed)| viewed);
+    for item in items {
+        let (was, is) = (unread(marks, item), unread(&after, item));
+        assert!(was || !is, "a read made something unread: {item:?}");
+        assert!(!was || is || item.2, "read, but nobody saw it: {item:?}");
+        assert!(!is || !all, "all was seen, but it is unread: {item:?}");
+    }
+}
+
+/// What was seen once stays seen.
+pub fn advance(slots: &Slots, chat: AudienceId, value: Value) -> Value {
+    match (value, slots.get(&(chat, value.field())).map(|s| s.value)) {
+        (Value::Read(device, count), Some(Value::Read(_, seen))) => {
+            Value::Read(device, count.max(seen))
+        }
+        _ => value,
     }
 }
 
@@ -152,20 +209,21 @@ pub fn advance(slots: &Slots, posts: &Creates, chat: AudienceId, request: Item) 
 // of one member. Only the signed setting travels to the other receiver.
 #[derive(Default)]
 pub struct Reads {
-    pub local: BTreeMap<AudienceId, u64>,
     pub entries: BTreeMap<MessageRef, Setting>,
-    actions: Actions<AudienceId, AudienceId, &'static str, String, Item>,
+    actions: Actions<AudienceId, AudienceId, &'static str, String, (AudienceId, Seen)>,
 }
 
 pub struct Decision {
     pub answer: Answer,
     pub write: Option<Setting>,
     pub cell: Option<&'static str>,
+    /// The mark is higher than before.
+    pub risen: bool,
 }
 
 pub struct Mark {
     pub chat: AudienceId,
-    pub item: Item,
+    pub seen: Seen,
     pub action: String,
     pub id: MessageRef,
     pub author: AuthorId,
@@ -181,15 +239,10 @@ impl Reads {
         )
     }
 
-    pub fn request(
-        &mut self,
-        worker: &Worker<AudienceId>,
-        posts: &Creates,
-        mark: Mark,
-    ) -> Decision {
+    pub fn request(&mut self, worker: &Worker<AudienceId>, mark: Mark) -> Decision {
         let Mark {
             chat,
-            item: request,
+            seen,
             action,
             id,
             author,
@@ -197,56 +250,41 @@ impl Reads {
         } = mark;
         let home = worker.personal.unwrap();
         let personal = state(worker, home);
-        let status = state(worker, chat);
         let slots = self.slots(author);
-        let before = self.local.get(&chat).copied().unwrap_or_default();
-        let arrival = posts.get(&(chat, request)).copied();
-        let target = if arrival.is_some() {
-            // Neither ownership nor withdrawal restricts MarkRead.
-            Target::Item {
-                creator: false,
-                deleted: false,
-            }
-        } else {
-            Target::Missing
-        };
-        let stamp = super::model::stamp(
-            now,
-            Rule::Beat(slots.get(&(chat, Field::Read)).map(|s| s.stamp)),
-        );
+        let value = Value::Read(seen.0, seen.1);
+        let prior = slots.get(&(chat, value.field()));
+        let stamp = super::model::stamp(now, Rule::Beat(prior.map(|s| s.stamp)));
         let error = stamp.is_none().then_some(Refusal::StampOverflow);
         let answer = self.actions.command(
-            chat,
+            home,
             (home, "read", action),
             None,
-            request,
+            (chat, seen),
             |_| unreachable!(),
-            conditions(true, personal, status, target, 0, error),
+            conditions(true, personal, personal, Target::Slot, 0, error),
         );
         let write = (answer == Answer::Write).then(|| {
-            let nr = arrival.unwrap();
-            let value = advance(&slots, posts, chat, request);
             let setting = Setting {
                 chat,
-                value,
+                value: advance(&slots, chat, value),
                 stamp: stamp.unwrap(),
             };
             assert!(self.entries.insert(id, setting).is_none());
-            self.local.insert(chat, before.max(nr));
             setting
         });
-        let cell = mark_cell(
-            personal,
-            status,
-            target,
-            answer,
-            before,
-            self.local.get(&chat).copied().unwrap_or_default(),
-        );
+        // The chat may be in any state: a mark names only a device.
+        let risen = write.is_some_and(|s| prior.is_none_or(|p| p.value != s.value));
+        let cell = match state(worker, chat) {
+            State::Denied => None,
+            State::Preparing => Some("preparing"),
+            State::Stalled => Some("stalled"),
+            State::Ready => Some("ready"),
+        };
         Decision {
             answer,
             write,
-            cell,
+            cell: cell.filter(|_| risen),
+            risen,
         }
     }
 }
@@ -271,37 +309,6 @@ pub fn state(worker: &Worker<AudienceId>, chat: AudienceId) -> State {
     }
 }
 
-// Keep the original draw as a choice of Create, never as a value to
-// persist. Late replacements can both change the position and turn a
-// Create into a non-Create. Only the winning live copy can qualify.
-pub fn creates<K: Ord, V: Eq>(
-    tape: &History<(AudienceId, MessageRef), K, V>,
-    create: impl Fn(&Entry<(AudienceId, MessageRef), K, V>) -> Option<FeatureLabel>,
-) -> Creates {
-    let numbers = tape.live_numbers();
-    tape.winners()
-        .into_iter()
-        .filter_map(|(id, e)| {
-            let feature = create(e)?;
-            Some(((id.0, (feature, id.1)), numbers[id]))
-        })
-        .collect()
-}
-
-pub fn choose(creates: &Creates, chat: AudienceId, draw: u64) -> Option<Item> {
-    let mut ordered: Vec<_> = creates
-        .iter()
-        .filter_map(|(&(c, key), &nr)| (chat == c).then_some((nr, key)))
-        .collect();
-    ordered.sort_unstable();
-    let pos = draw
-        .saturating_sub(1)
-        .min(u64::try_from(ordered.len().saturating_sub(1)).unwrap());
-    ordered
-        .get(usize::try_from(pos).unwrap())
-        .map(|&(_, key)| key)
-}
-
 pub fn conditions(
     canonical: bool,
     personal: State,
@@ -320,28 +327,5 @@ pub fn conditions(
         allow_deleted: true,
         highest,
         write_error,
-    }
-}
-
-// Credit is assigned after the driver has verified the observed answer,
-// all entries, receipts, and the saved mark. Readiness outranks target
-// lookup in T2, so a Preparing reply alone cannot establish coverage.
-pub fn mark_cell(
-    personal: State,
-    state: State,
-    target: Target,
-    observed: Answer,
-    before: u64,
-    after: u64,
-) -> Option<&'static str> {
-    use State::*;
-    if !matches!(target, Target::Item { .. }) || personal != Ready {
-        return None;
-    }
-    match (state, observed) {
-        (Ready, Answer::Write) if after > before => Some("ready"),
-        (Preparing, Answer::Refuse(Refusal::Preparing)) if after == before => Some("preparing"),
-        (Stalled, Answer::Refuse(Refusal::Preparing)) if after == before => Some("stalled"),
-        _ => None,
     }
 }

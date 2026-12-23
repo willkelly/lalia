@@ -13,10 +13,10 @@ use rusqlite::{TransactionBehavior, params};
 
 use crate::rebuild::start_chat_rebuild_tx;
 
-/// Version of the core's own view tables and fold rules (`chats.version`).
-/// Version 7 stores each projection's primary identity, Create and summary effect.
-/// A feature raises its own `FeatureDef::VIEW_VERSION` instead.
-pub const CURRENT_VIEW_VERSION: u32 = 8;
+/// The core's own view tables and fold rules (`chats.version`), as a digest of
+/// what fixed entries become. A test works it out (`view_version.rs`), so nobody
+/// chooses it. A feature has its own `FeatureDef::VIEW_VERSION`.
+pub const CURRENT_VIEW_VERSION: u32 = 0x78f5599a;
 
 /// Production default arrival-order rebuild chunk size (`core-tables.md` PINNED 14:50: `K = 1,000`).
 pub const REBUILD_CHUNK_SIZE: usize = 1_000;
@@ -39,6 +39,8 @@ pub struct CoreConfig {
     pub view_version: u32,
     /// Arrival-order rebuild chunk size (`REBUILD_CHUNK_SIZE = 1,000` by default).
     pub chunk_size: usize,
+    /// Where the count of unread messages in a chat stops.
+    pub unread_limit: u32,
     /// Features registered explicitly at open (including on every reopen!).
     pub features: Vec<FeatureOps>,
 }
@@ -49,6 +51,7 @@ impl Default for CoreConfig {
             path: None,
             view_version: CURRENT_VIEW_VERSION,
             chunk_size: REBUILD_CHUNK_SIZE,
+            unread_limit: crate::summary::UNREAD_LIMIT,
             features: Vec::new(),
         }
     }
@@ -67,7 +70,7 @@ impl CoreConfig {
 // Use SQLite's stored CREATE TABLE spelling (no IF NOT EXISTS or semicolon).
 const VIEWS: [&str; 5] = [
     "CREATE TABLE ranks (chat BLOB NOT NULL, nr INTEGER NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, role INTEGER, bucket BLOB, stamp INTEGER, device BLOB, event BLOB, PRIMARY KEY(chat,nr)) WITHOUT ROWID",
-    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item BLOB NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, place INTEGER NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device BLOB, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item))",
+    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item BLOB NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, place INTEGER NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, count INTEGER, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device BLOB, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item), CHECK ((unread>0) = (count IS NOT NULL)))",
     "CREATE TABLE item_texts (row INTEGER PRIMARY KEY, text TEXT NOT NULL)",
     "CREATE TABLE chats (chat BLOB PRIMARY KEY, version INTEGER NOT NULL, cap INTEGER NOT NULL DEFAULT 0, next INTEGER, done_rows INTEGER NOT NULL DEFAULT 0, total_rows INTEGER NOT NULL DEFAULT 0, entry_rows INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, folding INTEGER NOT NULL DEFAULT 0, sweeping INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE refold_keys (chat BLOB NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, tail INTEGER NOT NULL, credits INTEGER NOT NULL, PRIMARY KEY(chat,generation,feature,item)) WITHOUT ROWID",
@@ -112,7 +115,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_entries_invalid_location ON entries(nr,chat)
               WHERE length(chat) != 32 OR nr < 1;
          CREATE INDEX IF NOT EXISTS idx_items_window ON items(chat, feature, place, is_damage, item);
-          CREATE INDEX IF NOT EXISTS idx_items_unread ON items(chat, unread);
+          CREATE INDEX IF NOT EXISTS idx_items_count ON items(chat, primary_device, count, place, item, unread) WHERE unread>0;
           CREATE INDEX IF NOT EXISTS idx_items_effect ON items(chat,effect_chat) WHERE effect_chat IS NOT NULL;
          CREATE INDEX IF NOT EXISTS idx_items_generation ON items(chat,generation);
          CREATE INDEX IF NOT EXISTS idx_rank_changed ON ranks(chat,generation,feature,item,nr);
@@ -122,7 +125,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
          CREATE TABLE IF NOT EXISTS drafts (feature INTEGER NOT NULL, chat BLOB NOT NULL, item BLOB NOT NULL, action_id TEXT NOT NULL, text TEXT NOT NULL, base_nr INTEGER NOT NULL, base_fp BLOB NOT NULL, PRIMARY KEY (feature, chat, item, action_id));
          CREATE TABLE IF NOT EXISTS author_block_counters (audience_id BLOB NOT NULL, author_device BLOB NOT NULL, entry_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (audience_id, author_device));
          CREATE TABLE IF NOT EXISTS sender_keys_store (id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL);
-          CREATE TABLE IF NOT EXISTS read_arrivals (chat BLOB PRIMARY KEY, nr INTEGER NOT NULL CHECK(nr>0));",
+          CREATE TABLE IF NOT EXISTS last_counts (chat BLOB NOT NULL, device BLOB NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (chat, device)) WITHOUT ROWID;",
     )?;
     store.sync.init(&tx)?;
     let features = store.registry.view_versions();
@@ -181,10 +184,7 @@ fn outdated_chats(
     if replace {
         // An empty chat can have access or preferences without entries.
         missing = tx
-            .prepare(
-                "SELECT chat FROM chat_access
-             UNION SELECT chat FROM read_arrivals",
-            )?
+            .prepare("SELECT chat FROM chat_access")?
             .query_map([], read_chat)?
             .collect::<rusqlite::Result<_>>()?;
     }

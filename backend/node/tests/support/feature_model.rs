@@ -31,6 +31,8 @@ pub struct Message {
     pub chain: i64,
     pub reacted: BTreeMap<(AuthorId, String), i64>,
     pub arrival: u64,
+    /// Of the writing device. A value out of range is no count.
+    pub count: Option<i64>,
     pub text: String,
     pub parent: Option<MessageRef>,
     pub withdrawn: bool,
@@ -149,6 +151,7 @@ pub fn view(facts: &Facts) -> View {
                 text,
                 reply_to: parent,
                 sent_ms,
+                count,
                 ..
             } => {
                 rows.insert(
@@ -162,6 +165,9 @@ pub fn view(facts: &Facts) -> View {
                             .filter(|&ms| ms <= super::saved::MAX_STAMP)
                             .unwrap_or(stamp),
                         arrival: f.arrival,
+                        count: count
+                            .map(|c| c.now)
+                            .filter(|n| (1..=super::saved::MAX_STAMP).contains(n)),
                         text,
                         parent,
                         withdrawn: false,

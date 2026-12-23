@@ -200,7 +200,7 @@ pub(super) async fn run(
     }
     std::mem::swap(&mut h.features, kit);
     for p in &h.peers {
-        p.node.shutdown().await.unwrap();
+        live::close(p).await;
     }
 }
 

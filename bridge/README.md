@@ -1,5 +1,54 @@
 # One-way Discord mirror
 
+## The new bridge, step 2
+
+`doc/design/bridge.md` describes the bridge for the new core, and
+`doc/design/bridge-channels.md` which channels it shows, and to whom. This step
+shows a server live in a throw-away network on this computer, for the owner
+alone. `tool/discord-trial.sh` starts it. `places.py` knows the channels and
+threads. `mirror.py` empties the spool of `gateway.py` into `lalia-bridge`,
+which holds the keys and the stores. A message leaves the spool only after
+Lalia has saved it. `test_mirror.py` checks all of it against a made-up
+Discord; it needs `LALIA_BRIDGE` with the path of the program, and no token.
+
+A channel appears with the first message that is written after the bot could
+read there. **A private channel that the bot can read is open to everybody in
+the network.** The terminal names each one when the bridge first reads it.
+Threads stand in their channel, as replies; private threads are left out. A
+trial of an earlier version cannot go on: the script says so and names `forget`.
+
+`lalia-bridge` also holds the founder's key and signs the channels. That is
+only for throw-away networks: whoever holds it can remove people.
+
+The app and the program must come from versions of the core that understand
+each other. If they do not, the app stays "Offline" and shows no message. What
+it shows: every message is by "Unnamed member", with the Discord name
+at the start of the text, and a reply says "Original message unavailable",
+because the app looks for the original only in General.
+
+The profiles, the spool and the token are in one folder,
+`~/.local/share/discord-trial-lalia`, which only the owner may read. The
+terminal shows counts, fixed sentences and the names of channels, and `reason`,
+the only log, fixed sentences. Neither holds a message, a person's name or an ID. The script refuses to go on, with one sentence, if the
+token is wrong, if Message Content Intent is off for the bot (Discord would
+send every text empty). A channel that the bot may not read is left out, and
+tried again when its rights change. If a channel had messages but Discord shows
+none of them, it says that Read Message
+History is probably missing, and goes on. The word `token` after the command
+asks for another token. The word `forget` deletes the folder after a question,
+and no other: `test_trial_script.py` checks that.
+
+Limits, faults and lost connections of Discord only make the bridge wait. What
+one can read of a message becomes its text: the texts of bots, stickers, polls,
+forwarded messages, and what the server itself reports. A message that cannot
+be read gets one line in its place, and the next one follows. If it could be
+read before, Lalia keeps the older text.
+
+Everything below belongs to the old network layer, except `gateway.py`,
+`channels.py` and `spool.py`, which the new one uses too.
+
+## The old bridge
+
 Each collector has a dedicated Ed25519 signing key. It needs neither a
 member account nor a General decryption key. Keep the scope, pages, grants,
 outbox and driver snapshots private. Never put message bodies, Discord IDs

@@ -2,7 +2,7 @@
 //! Share the independent full-fold oracle with the upgrade properties.
 use super::*;
 use lalia_node::ChatCommand;
-use lalia_proto::chat::{ChatPayload, ReactionState};
+use lalia_proto::chat::{ChatPayload, Count, ReactionState};
 use lalia_proto::wire::decode;
 use sql::Visible;
 use submit::{Act, post};
@@ -93,6 +93,14 @@ pub fn from_ahead(fact: &Fact<Payload>, now: i64) -> bool {
             decode(&fact.value).unwrap(),
             ChatPayload::Post { sent_ms: Some(sent), .. } if sent > now
         )
+}
+
+/// The highest count of this device among the posts that are held.
+pub fn last_count(tape: &Inputs, chat: AudienceId, device: DeviceId) -> i64 {
+    let held = chat_view(tape).into_iter();
+    let counts = held.filter(|((c, id), _)| *c == chat && id.device == device);
+    let counts = counts.filter_map(|(_, m)| m?.count);
+    counts.max().unwrap_or_default()
 }
 
 // Every place this device holds in the chat's timeline, damage included.
@@ -454,12 +462,25 @@ impl Registered for ChatFeature {
             let ChatPayload::Post {
                 posted_time_ms,
                 sent_ms,
+                count,
                 ..
             } = &mut remote
             else {
                 unreachable!()
             };
             *posted_time_ms = stamp;
+            // A post without a count, or with a wrong one, is never unread.
+            let own = i64::try_from(n).unwrap();
+            let drawn = tc.draw(gs::sampled_from(vec![
+                Some(own),
+                Some(own),
+                Some(1),
+                None,
+                Some(0),
+                Some(saved::MAX_STAMP),
+                Some(saved::MAX_STAMP + 1),
+            ]));
+            *count = drawn.map(|now| Count { now, prev: 0 });
             // The shown time never sorts. One beyond the range is ignored.
             *sent_ms = [None, Some(-stamp), Some(saved::MAX_STAMP + 1)]
                 [usize::from(offset > 0) + usize::from(offset > 1000)];
@@ -562,6 +583,7 @@ impl Exchange for ChatFeature {
             (_, reply_to) => Post {
                 posted_time_ms: by.now.saturating_sub(age),
                 sent_ms: None,
+                count: None,
                 text,
                 reply_to,
                 attachments: None,
@@ -663,9 +685,15 @@ impl Exchange for ChatFeature {
         if let Post {
             posted_time_ms,
             sent_ms,
+            count,
             ..
         } = &mut payload
         {
+            let last = last_count(tape, req.chat, id.device).max(by.last);
+            *count = Some(Count {
+                now: saved::reading(by.now).max(last + 1),
+                prev: last,
+            });
             // The sender's own clock is only shown. An import shows the
             // original time, which may even lie in the future.
             *sent_ms = Some(match req.payload {
@@ -709,6 +737,7 @@ impl Exchange for ChatFeature {
                     time: m.shown,
                     after: m.parent.map(plain::item),
                     unread: 0,
+                    count: None,
                     changed: tape
                         .prefix(*n)
                         .changed(&key(reference?))?
@@ -762,8 +791,11 @@ impl Exchange for ChatFeature {
         for ((chat, id), msg) in chat_view(tape) {
             let Some(m) = msg else { continue };
             let key = Key(chat, Self::LABEL, plain::item(id));
-            if !m.withdrawn && Some(m.author) != local {
-                unread.insert(key.clone(), m.arrival);
+            if let Some(count) = m.count
+                && !m.withdrawn
+                && Some(m.author) != local
+            {
+                unread.insert(key.clone(), (m.arrival, count));
             }
             rows.entry(chat).or_default().push((key, Visible::from(&m)));
         }

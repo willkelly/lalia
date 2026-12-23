@@ -1,7 +1,7 @@
 //! Member settings carried in the member's own signed, encrypted audience.
 use minicbor::{Decode, Decoder, Encode, Encoder};
 
-use crate::ids::AudienceId;
+use crate::ids::{AudienceId, DeviceId};
 use crate::sync_gate::FeatureLabel;
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -42,7 +42,8 @@ impl PersonalPayload {
 pub enum Setting {
     Mute(AudienceId, bool),
     Dim(AudienceId, bool),
-    Read(AudienceId, ItemRef),
+    /// Seen up to this count of the device.
+    Read(AudienceId, DeviceId, i64),
     Unknown(UnknownSetting),
 }
 
@@ -59,7 +60,7 @@ impl<C> Encode<C> for Setting {
         match self {
             Self::Mute(chat, value) => (0u32, (chat, value)).encode(e, ctx),
             Self::Dim(chat, value) => (1u32, (chat, value)).encode(e, ctx),
-            Self::Read(chat, item) => (2u32, (chat, item)).encode(e, ctx),
+            Self::Read(chat, device, count) => (3u32, (chat, device, count)).encode(e, ctx),
             Self::Unknown(raw) => e
                 .writer_mut()
                 .write_all(&raw.0)
@@ -85,9 +86,10 @@ impl<'b, C> Decode<'b, C> for Setting {
                     Self::Dim(chat, value)
                 })
             }
-            2 => {
-                let (chat, item) = Decode::decode(d, ctx)?;
-                Ok(Self::Read(chat, item))
+            // Tag 2 named the last item that was read. It is retired.
+            3 => {
+                let (chat, device, count) = Decode::decode(d, ctx)?;
+                Ok(Self::Read(chat, device, count))
             }
             _ => {
                 if d.datatype()? == minicbor::data::Type::Break {

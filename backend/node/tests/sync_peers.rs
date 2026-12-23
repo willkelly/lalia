@@ -38,6 +38,8 @@ mod left;
 mod limits;
 #[path = "support/sync_peer_link.rs"]
 mod link;
+#[path = "support/sync_peer_live.rs"]
+mod live;
 #[path = "support/sync_share_model.rs"]
 #[allow(dead_code)]
 mod model;
@@ -57,10 +59,17 @@ mod progress;
 mod proof;
 #[path = "support/sync_peer_quiet.rs"]
 mod quiet;
+#[path = "support/sync_peer_read.rs"]
+mod read;
+#[path = "support/sync_peer_read_store.rs"]
+mod read_store;
 #[path = "support/sync_peer_restore.rs"]
 mod restore;
 #[path = "support/sync_peer_share.rs"]
 mod share;
+#[path = "../../test_common/store.rs"]
+#[allow(dead_code)]
+mod store;
 #[path = "support/sync_peer_stream.rs"]
 mod stream;
 #[path = "support/sync_peer_tie.rs"]
@@ -82,7 +91,7 @@ mod wrap_cut;
 mod writer;
 
 use evidence::Trace;
-use features::Ask;
+use features::{Ask, Pick};
 use hegel::generators as gs;
 use lalia_core::CoreConfig;
 use lalia_core::sync::{Confirmation, JobKind, Kind, Limits, Need, Position, Status};
@@ -99,8 +108,9 @@ use lalia_proto::sync::Session;
 use lalia_proto::sync::pair::State as PairState;
 use lalia_proto::trust::{self, Event, Readers, SyncScope};
 use lalia_proto::wire::SignedEnvelope;
-use lalia_test_fixtures::{DiskCorruption, apply_disk_corruption};
+use lalia_test_fixtures::{DiskCorruption, apply_disk_corruption, corrupt_open_store};
 use model::{Device::*, Input::*, Room::*, *};
+use profile::common as test_common;
 use profile::common::*;
 use progress::{Asks, End, Moves};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,16 +143,16 @@ impl Peer {
         Self::open_with(seed, core, now, Limits::default()).await
     }
     async fn open_with(seed: u8, core: CoreConfig, now: i64, limits: Limits) -> Self {
-        // The second Link is dialled by the newcomer: 3 -> 1 -> 2.
+        // The second Link is dialled by the newcomer: 3 -> 1 -> 2. Device
+        // 2 dials too, but gets a socket only for one more Link to 1.
         let route = link::Route::new(if seed == 1 { 2 } else { 1 });
-        let transport: Option<Arc<dyn lalia_node::link_io::Transport>> =
-            if seed != 2 { Some(route.clone()) } else { None };
-        let mut setup = harness::configured(seed, &core, transport).await;
+        let mut setup = harness::configured(seed, &core, Some(route.clone())).await;
         setup.network = network();
         let clock = Arc::new(lalia_core::ManualClock::new(now));
         setup.clock = clock.clone();
         setup.deadlines = route.clone();
         setup.limits = limits;
+        live::forget_features(seed, &mut setup.store.features);
         let node = Node::manual(setup).await.unwrap();
         Self {
             wiring: wire::Process::start(&node),
@@ -354,9 +364,11 @@ struct Totals {
     quiet_inclusions: usize,
     quiet_leaves: usize,
     quiet_shown: usize,
+    quiet_outdated: usize,
     refused: usize,
     sealed: usize,
     returned: usize,
+    live: live::Counts,
 }
 
 struct History {
@@ -395,12 +407,13 @@ struct History {
 
 impl History {
     async fn open(dir: &std::path::Path, seed: u8, now: i64) -> Peer {
-        Peer::open(
-            seed,
-            CoreConfig::persistent(dir.join(format!("{seed}.sqlite")), features::ops()),
-            now,
-        )
-        .await
+        let path = dir.join(format!("{seed}.sqlite"));
+        let mut core = CoreConfig::persistent(path, features::ops());
+        // The chats here never reach the real limit.
+        if seed == 2 {
+            core.unread_limit = 3;
+        }
+        Peer::open(seed, core, now).await
     }
     async fn new(dir: &std::path::Path, clocks: [i64; 2], early: bool) -> Self {
         let head = Head::new().with(3, Missing);
@@ -497,8 +510,16 @@ impl History {
     async fn connect(&mut self) {
         assert!(self.connected.is_none());
         let interrupting = self.traffic.lock().unwrap().armed();
+        // After a restored store only the third device can have the newest
+        // head. The hub must hear of it before the other two can agree on it.
+        let mut known = self.peers.iter().take(2).map(|p| p.model.head.version);
+        let third = !interrupting && self.peers.len() == 3;
+        let last = third && known.all(|v| v < self.head.version);
+        if last {
+            self.secondary = Some(self.connect_edge(2, false).await);
+        }
         self.connected = Some(self.connect_edge(1, interrupting).await);
-        if !interrupting && self.peers.len() == 3 {
+        if third && !last {
             self.secondary = Some(self.connect_edge(2, false).await);
             // The second leaf can be the only one with the newest head.
             let head = self.peers[0].model.head.clone();
@@ -710,6 +731,15 @@ impl History {
         // There are only settings here. The device must first know them all.
         while r == Personal && !self.features.ready(&self.peers[i], r.a()) {
             assert!(self.step(i).await);
+        }
+        if r == Personal
+            && let Some(mut pick) = self.features.looks_next()
+        {
+            let room = SHARED[pick.next(SHARED.len())];
+            let how = [pick.next(4) == 0, pick.next(2) == 0];
+            if self.read_to(i, room, pick, how, totals).await {
+                return;
+            }
         }
         let chosen = !self.features.makes_next();
         let event = chosen.then(|| self.next_event());
@@ -1367,7 +1397,14 @@ impl History {
             }
         }
     }
-    async fn run(&mut self, changes: &[Change], first: usize, t: &mut Trace, totals: &mut Totals) {
+    async fn run(
+        &mut self,
+        changes: &[Change],
+        plan: &live::Plan,
+        first: usize,
+        t: &mut Trace,
+        totals: &mut Totals,
+    ) {
         let start = *totals;
         let mut resumed = None;
         let mut repair_cut = None;
@@ -1500,6 +1537,7 @@ impl History {
         }
         self.rebuild(first).await;
         self.check_order();
+        self.read_all(first, totals).await;
         self.count_deliveries(totals);
         for p in &self.peers {
             self.features.count(p, self.posts.values().map(|(w, _)| w));
@@ -1518,8 +1556,9 @@ impl History {
         self.restored.emit(t);
         for (i, p) in self.peers.iter().enumerate() {
             totals.rights[i] += p.rights_changes;
-            p.node.shutdown().await.unwrap();
         }
+        live::run(self, plan, first, &mut totals.live).await;
+        wire::check_ended(self, t);
     }
 }
 
@@ -1640,7 +1679,9 @@ fn commands_loss_and_restart() {
         let limits = limits::draw(clock(), &tc);
         let peers = if third || limits.is_some() { 3 } else { 2 };
         let after = quiet::draw(peers, &tc);
+        let plan = live::draw(&tc);
         eprintln!("peer-schedule first={first} clocks={clocks:?} early={early} {changes:?}");
+        eprintln!("peer-live {plan:?}");
         let dir = tempfile::tempdir().unwrap();
         if let Some(steps) = helped {
             let clocks = [clocks[0], clocks[1], clock()];
@@ -1667,7 +1708,7 @@ fn commands_loss_and_restart() {
             if let Some(i) = history.features.outdate(&mut history.peers) {
                 history.restart(i, t).await;
             }
-            history.run(&changes, first, t, totals).await;
+            history.run(&changes, &plan, first, t, totals).await;
             seen.add(&history.features.seen);
         });
         rows.extend(t.rows());
@@ -1678,10 +1719,12 @@ fn commands_loss_and_restart() {
             restore::OWNED
                 .into_iter()
                 .chain(overtake::OWNED)
-                .chain(quiet::OWNED),
+                .chain(quiet::OWNED)
+                .chain(limits::OWNED),
         ),
     );
-    let (mut ran, mut shown) = (0, 0);
+    let (mut ran, mut shown, mut outdated) = (0, 0, 0);
+    let mut live: BTreeMap<_, _> = live::KINDS.map(|kind| (kind, [0, 0])).into();
     // A rare cell can be missing by chance. Then a few more batches run.
     for batches in [0..7, 7..10, 10..13] {
         for (totals, own, rows) in evidence::side_by_side("peer-history", batches, 20, run) {
@@ -1690,19 +1733,31 @@ fn commands_loss_and_restart() {
             unseen.retain(|row| !rows.contains(row));
             ran += 1;
             shown += totals.quiet_shown;
+            outdated += totals.quiet_outdated;
+            for (kind, own) in live::KINDS.iter().zip(totals.live) {
+                let sum = live.get_mut(kind).unwrap();
+                *sum = [sum[0] + own[0], sum[1] + own[1]];
+            }
         }
-        if seen.missing().is_empty() && unseen.is_empty() && shown > 0 {
+        let missed = live.values().any(|&[_, whole]| whole == 0);
+        let quiet = shown.min(outdated) > 0;
+        if seen.missing().is_empty() && unseen.is_empty() && quiet && !missed {
             break;
         }
         eprintln!(
-            "peer-history: not yet reached {:?} {unseen:?}",
+            "peer-history: not yet reached {:?} {unseen:?} {live:?}",
             seen.missing()
         );
     }
+    eprintln!("peer-live-counts [drawn, whole] {live:?}");
     // One batch repeated alone cannot reach every command.
     if ran > 1 {
         seen.check();
         assert!(unseen.is_empty(), "the histories never reached {unseen:?}");
         assert!(shown > 0, "no history damaged a view");
+        assert!(outdated > 0, "in no history did the settings prepare alone");
+        for (kind, [_, whole]) in live {
+            assert!(whole > 0, "no live step did this: {kind}");
+        }
     }
 }

@@ -29,7 +29,7 @@
 
 use crate::api::*;
 use flutter_rust_bridge::for_generated::byteorder::{NativeEndian, ReadBytesExt, WriteBytesExt};
-use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
 use flutter_rust_bridge::{Handler, IntoIntoDart};
 
 // Section: boilerplate
@@ -537,6 +537,7 @@ fn wire__crate__api__do_mark_read_impl(
             let api_chat_id_hex = <String>::sse_decode(&mut deserializer);
             let api_op_id = <String>::sse_decode(&mut deserializer);
             let api_target_ui_id_hex = <String>::sse_decode(&mut deserializer);
+            let api_arrival = <i64>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ApiError>((move || {
@@ -546,6 +547,7 @@ fn wire__crate__api__do_mark_read_impl(
                         api_chat_id_hex,
                         api_op_id,
                         api_target_ui_id_hex,
+                        api_arrival,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1851,6 +1853,17 @@ impl SseDecode for Option<crate::api::ChatBodyDto> {
     }
 }
 
+impl SseDecode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<i64>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::RecoveryStopDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2095,7 +2108,7 @@ impl SseDecode for crate::api::SettingBodyDto {
         let mut var_chatIdHex = <String>::sse_decode(deserializer);
         let mut var_muted = <Option<bool>>::sse_decode(deserializer);
         let mut var_dimmed = <Option<bool>>::sse_decode(deserializer);
-        let mut var_read = <Option<String>>::sse_decode(deserializer);
+        let mut var_read = <Option<i64>>::sse_decode(deserializer);
         return crate::api::SettingBodyDto {
             chat_id_hex: var_chatIdHex,
             muted: var_muted,
@@ -2125,6 +2138,7 @@ impl SseDecode for crate::api::StartStateDto {
             0 => crate::api::StartStateDto::Open,
             1 => crate::api::StartStateDto::NotJoined,
             2 => crate::api::StartStateDto::InUse,
+            3 => crate::api::StartStateDto::DatabaseLost,
             _ => unreachable!("Invalid variant for StartStateDto: {}", inner),
         };
     }
@@ -2197,6 +2211,7 @@ impl SseDecode for crate::api::WindowDto {
         let mut var_status = <crate::api::StatusDto>::sse_decode(deserializer);
         let mut var_rows = <Option<Vec<crate::api::ItemRowDto>>>::sse_decode(deserializer);
         let mut var_hasMore = <bool>::sse_decode(deserializer);
+        let mut var_arrival = <i64>::sse_decode(deserializer);
         return crate::api::WindowDto {
             chat_id_hex: var_chatIdHex,
             feature: var_feature,
@@ -2205,6 +2220,7 @@ impl SseDecode for crate::api::WindowDto {
             status: var_status,
             rows: var_rows,
             has_more: var_hasMore,
+            arrival: var_arrival,
         };
     }
 }
@@ -2843,6 +2859,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::StartStateDto {
             Self::Open => 0.into_dart(),
             Self::NotJoined => 1.into_dart(),
             Self::InUse => 2.into_dart(),
+            Self::DatabaseLost => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -2901,6 +2918,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::WindowDto {
             self.status.into_into_dart().into_dart(),
             self.rows.into_into_dart().into_dart(),
             self.has_more.into_into_dart().into_dart(),
+            self.arrival.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3318,6 +3336,16 @@ impl SseEncode for Option<crate::api::ChatBodyDto> {
     }
 }
 
+impl SseEncode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <i64>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::RecoveryStopDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3537,7 +3565,7 @@ impl SseEncode for crate::api::SettingBodyDto {
         <String>::sse_encode(self.chat_id_hex, serializer);
         <Option<bool>>::sse_encode(self.muted, serializer);
         <Option<bool>>::sse_encode(self.dimmed, serializer);
-        <Option<String>>::sse_encode(self.read, serializer);
+        <Option<i64>>::sse_encode(self.read, serializer);
     }
 }
 
@@ -3557,6 +3585,7 @@ impl SseEncode for crate::api::StartStateDto {
                 crate::api::StartStateDto::Open => 0,
                 crate::api::StartStateDto::NotJoined => 1,
                 crate::api::StartStateDto::InUse => 2,
+                crate::api::StartStateDto::DatabaseLost => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -3631,6 +3660,7 @@ impl SseEncode for crate::api::WindowDto {
         <crate::api::StatusDto>::sse_encode(self.status, serializer);
         <Option<Vec<crate::api::ItemRowDto>>>::sse_encode(self.rows, serializer);
         <bool>::sse_encode(self.has_more, serializer);
+        <i64>::sse_encode(self.arrival, serializer);
     }
 }
 
@@ -3656,7 +3686,7 @@ mod io {
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };
-    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate
@@ -3681,7 +3711,7 @@ mod web {
     };
     use flutter_rust_bridge::for_generated::wasm_bindgen;
     use flutter_rust_bridge::for_generated::wasm_bindgen::prelude::*;
-    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
+    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate

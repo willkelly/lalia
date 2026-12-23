@@ -197,8 +197,10 @@ void _restorePanes(UiState s, {String? keepFocus}) {
               .where((r) => r.gap == null && !r.outgoing);
           conv
             ..atEnd = false
-            ..catchUp = rows[last].eventId
-            ..unread = max(conv.unread, newer.length);
+            ..catchUp = rows[last].eventId;
+          if (!s.core.opensWindows) {
+            conv.unread = max(conv.unread, newer.length);
+          }
         }
       }
     }

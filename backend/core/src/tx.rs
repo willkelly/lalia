@@ -13,7 +13,7 @@ use lalia_contract::{
     CommandTarget, DecideResult, FeatureDef, StageError, StampRule, StoreDamageRow,
     command_identity, fold_feature_state,
 };
-use lalia_proto::chat::AuthorId;
+use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
 use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::sender_keys::PersistedKeyBook;
@@ -25,6 +25,7 @@ use crate::changes::{Changes, Wakes, is_readable};
 use crate::classify::{Destination, Entry, Write};
 use crate::fold::refold_items_tx;
 use crate::registry::FeatureRegistry;
+use crate::summary::{last_count, used_count};
 
 /// Missing or inconsistent bytes cannot represent a valid contestant.
 pub(crate) fn stored_version(
@@ -132,10 +133,6 @@ pub struct StagedEnvelopeWrite<R> {
     pub extra: R,
 }
 
-/// Only the command transaction can advance a local mark, after resolving a live Create.
-#[derive(Debug)]
-pub struct ReadArrival(AudienceId, i64);
-
 /// ONE typed transaction plan (`structure-gate.md` §2): `lalia-node` hands `lalia-core`
 /// everything that must commit atomically in ONE SQLite transaction.
 #[derive(Debug, Default)]
@@ -147,7 +144,6 @@ pub struct TxPlan {
     /// Canonical member audience and chat list derived from a signed roster.
     pub personal: Option<AudienceId>,
     pub listed: Option<Vec<AudienceId>>,
-    pub read_arrival: Option<ReadArrival>,
     pub accepted: Vec<(FeatureLabel, AcceptedInput, AcceptedEntryWrite)>,
     pub sent_command: Option<SentCommandWrite>,
     pub clear_draft: Option<(FeatureLabel, AudienceId, Vec<u8>, String)>,
@@ -261,14 +257,6 @@ pub(crate) fn commit_tx_plan_inner(
         crate::meta::save(tx, "personal", chat.as_bytes())?;
         changes.personal = Some(chat);
     }
-    if let Some(ReadArrival(chat, nr)) = plan.read_arrival {
-        changes.capture_summary(tx, chat)?;
-        tx.execute(
-            "INSERT INTO read_arrivals(chat,nr) VALUES(?1,?2)
-            ON CONFLICT(chat) DO UPDATE SET nr=max(read_arrivals.nr,excluded.nr)",
-            params![chat.as_bytes(), nr],
-        )?;
-    }
     for &(chat, access) in &pending.access {
         changes.capture(tx, chat)?;
         if Some(chat) == plan.personal.or(wakes.personal) && access != is_readable(tx, chat)? {
@@ -333,6 +321,9 @@ pub(crate) fn commit_tx_plan_inner(
             input.author,
             Some((projection.hour, projection.unavailable)),
         )?;
+        if let Some(count) = registry.count(projection.feature, &input.payload) {
+            used_count(tx, input.chat, input.device, count)?;
+        }
         let destination = Destination::new(aim, input.signed_time_ms);
         let mode = if repair { Write::Repair } else { Write::Winner };
         let (nr, _) = Entry {
@@ -522,29 +513,20 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     if F::SUMMARY_EFFECT.is_some() && store.wakes.personal != Some(req.chat) {
         return refuse(CommandRefusal::NoAccess);
     }
-    let refers = match &cmd_target {
-        CommandTarget::Slot { refers, .. } => refers.as_ref(),
-        CommandTarget::New { .. } | CommandTarget::NewOn(_) | CommandTarget::Existing(_) => None,
-    };
-    let audiences = std::iter::once(req.chat).chain(refers.map(|(chat, _)| *chat));
-    for chat in audiences.clone() {
-        if !is_readable(&tx, chat)? {
-            return refuse(CommandRefusal::NoAccess);
-        }
+    if !is_readable(&tx, req.chat)? {
+        return refuse(CommandRefusal::NoAccess);
     }
 
     // T2 Step 3: `BUILD != READY` -> `NotOpenYet`, except for a new item. The
     // parent of a reply, or the write to beat, may still be unread.
-    for chat in audiences {
-        if !matches!(cmd_target, CommandTarget::New { .. })
-            && let Some(run) = crate::rebuild::chat_run_state_conn(&tx, chat)?
-            && run.next.is_some()
-        {
-            return refuse(CommandRefusal::NotOpenYet {
-                done: run.done_rows,
-                total: run.total_rows,
-            });
-        }
+    if !matches!(cmd_target, CommandTarget::New { .. })
+        && let Some(run) = crate::rebuild::chat_run_state_conn(&tx, req.chat)?
+        && run.next.is_some()
+    {
+        return refuse(CommandRefusal::NotOpenYet {
+            done: run.done_rows,
+            total: run.total_rows,
+        });
     }
 
     // T2 Step 4: resolve & fold `now` for target item in `chat` for `F::LABEL`.
@@ -554,20 +536,18 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         actor,
         stamp_ms: reading,
         sent_ms: requested.unwrap_or(reading),
-        read: None,
+        count: None,
     };
-    let mut read_arrival = None;
-    if let Some((chat, requested)) = refers {
-        let nr = crate::summary::here(&tx, *chat, requested)?;
-        if nr == 0 {
-            return refuse(CommandRefusal::NotFound);
+    if matches!(
+        cmd_target,
+        CommandTarget::New { .. } | CommandTarget::NewOn(_)
+    ) {
+        let last = last_count(&tx, req.chat, actor.device)?;
+        let next = lalia_contract::next_count(now_ms, last);
+        context.count = next.map(|now| Count { now, prev: last });
+        if context.count.is_none() {
+            return refuse(CommandRefusal::StampOverflow);
         }
-        read_arrival = Some(ReadArrival(*chat, nr));
-        let prior = crate::summary::Settings::read(&tx, *chat)?.read_reference;
-        context.read = Some(lalia_contract::ReadContext {
-            requested_nr: nr,
-            prior,
-        });
     }
     let mut reader = crate::effective::Statements::new(&tx);
     let mut history = None;
@@ -625,7 +605,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
                 StampRule::Follow(top_place(&tx, req.chat, F::LABEL, limit)?)
             }
         },
-        CommandTarget::Existing(_) | CommandTarget::Slot { .. } => {
+        CommandTarget::Existing(_) | CommandTarget::Slot(_) => {
             // Only the payload says which writes this one competes with. Its
             // stamp is not known yet, and does not change that.
             let draft = match decide(&context) {
@@ -660,7 +640,6 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         Err(error) => return refuse(error.into()),
     };
     let plan = TxPlan {
-        read_arrival,
         key_base: staged.key_book.as_ref().map(|_| store.sync.key_base()),
         key_book: staged.key_book,
         shared_records: staged.wraps,

@@ -65,6 +65,7 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
     let ChatPayload::Post {
         posted_time_ms,
         text,
+        count,
         ..
     } = decode(&r.post.input.payload).unwrap()
     else {
@@ -82,6 +83,7 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
         } else {
             nr
         },
+        count: (author != AuthorId::Member(seed_member(1))).then_some(count.unwrap().now),
         changed: nr,
         text: Some(text),
         data: encode(&ChatItemData {
@@ -186,6 +188,7 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
             assert_eq!(ItemStatus::from_i64(row.status), Some(view.status));
             assert_eq!((row.stamp, row.unread), (view.stamp, view.unread));
             assert_eq!(row.data, view.data);
+            assert_eq!(row.count, view.count);
             assert_eq!(row.text, view.text);
             if preparing != Some(slot.0) {
                 assert_eq!(

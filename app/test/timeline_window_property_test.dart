@@ -85,6 +85,7 @@ Answer query(View view, Iterable<Post> posts, {int revision = 0}) {
       status: _ready,
       rows: rows,
       hasMore: more,
+      arrival: 7,
     ),
   );
 }
@@ -188,6 +189,7 @@ class Screen {
     expect(
       ui.core.toJson()['timeline_bounds'],
       containsPair(uiChat, {
+        'arrival': page.arrival,
         'has_more': page.hasMore,
         'limit': expected.view.size,
         'loaded': rows.length,

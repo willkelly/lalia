@@ -17,7 +17,7 @@ use lalia_proto::sync::{Ack, Message, Open};
 use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
 use std::future::pending;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker, ready};
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
@@ -46,6 +46,14 @@ impl<R: AsyncRead + Unpin> AsyncRead for Reader<R> {
 
 type Transfer = Poll<Result<usize, Option<Reason>>>;
 type Signal = Arc<Mutex<Option<Reason>>>;
+
+/// Ends one audience stream for both devices. Its Link stays up. Without
+/// a reason the stream looks like one of a lost Link.
+#[derive(Clone, Default)]
+struct Loss {
+    cut: CancellationToken,
+    why: Signal,
+}
 #[derive(Clone, Debug)]
 pub struct Prefix {
     pub hash: EntryHash,
@@ -100,6 +108,10 @@ pub struct Traffic {
     pub(super) network: Option<super::network_writer::Gate>,
     pub(super) introduction: Option<super::helper::Cut>,
     pub(super) audience: Option<super::stream::Gate>,
+    pub(super) valves: super::live::Valves,
+    /// The sockets handed to each device, to see whether it let them go.
+    pub sockets: Vec<(DeviceId, Weak<dyn Socket>)>,
+    streams: Vec<(Open, Loss)>,
     pub answers: Vec<Answer>,
     // The receiver's saved origin identifies which transmission actually
     // committed. Omit abandoned, duplicate and incomplete transmissions.
@@ -163,6 +175,22 @@ impl Traffic {
         });
         delay
     }
+    /// Lose this stream, but not the Link below it.
+    pub fn lose(&mut self, id: Session, why: Option<Reason>) {
+        let loss = self.stream(id).unwrap();
+        *loss.why.lock().unwrap() = why;
+        loss.cut.cancel();
+    }
+    /// Whether any byte of this stream was ever sent.
+    pub fn opened(&self, id: Session) -> bool {
+        self.stream(id).is_some()
+    }
+    fn stream(&self, id: Session) -> Option<&Loss> {
+        let opened =
+            |o: &Open| (o.audience, o.start, o.counter) == (id.audience, id.start, id.counter);
+        let (_, loss) = self.streams.iter().find(|s| opened(&s.0))?;
+        Some(loss)
+    }
     pub fn armed(&self) -> bool {
         self.interrupt.is_some()
     }
@@ -183,6 +211,7 @@ struct Stream {
     done: usize,
     // The one stream which the audience gate holds.
     gated: bool,
+    loss: Loss,
 }
 struct Log {
     stream: Arc<Mutex<Stream>>,
@@ -248,7 +277,11 @@ impl Log {
     fn packet(&self, bytes: &[u8]) -> Packet {
         let mut stream = self.stream.lock().unwrap();
         match Message::decode(bytes).unwrap() {
-            Message::Open(open) => assert!(stream.open.replace(open).is_none()),
+            Message::Open(open) => {
+                assert!(stream.open.replace(open).is_none());
+                let mut traffic = self.traffic.lock().unwrap();
+                traffic.streams.push((open, stream.loss.clone()));
+            }
             Message::Done { .. } => stream.done += 1,
             Message::Ack(acks) => {
                 let open = stream.open.unwrap();
@@ -345,13 +378,14 @@ struct SendEnd {
     output: Option<mpsc::UnboundedSender<Packet>>,
     log: Log,
     reason: Signal,
-    cut: CancellationToken,
+    loss: Loss,
 }
 struct ReceiveEnd {
     input: mpsc::UnboundedReceiver<Packet>,
     next: Option<Option<Packet>>,
     reason: Signal,
     lost: Lost,
+    why: Signal,
     bytes: std::vec::IntoIter<u8>,
     cut: CancellationToken,
     last: Option<Prefix>,
@@ -384,8 +418,8 @@ fn gate<'a>(
 
 impl SendHalf for SendEnd {
     fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Transfer {
-        if self.cut.is_cancelled() {
-            return Poll::Ready(Err(None));
+        if self.loss.cut.is_cancelled() {
+            return Poll::Ready(Err(*self.loss.why.lock().unwrap()));
         }
         let Some(output) = &self.output else {
             return Poll::Ready(Err(None));
@@ -427,7 +461,11 @@ impl SendHalf for SendEnd {
     }
     fn reset(&mut self, reason: Reason) {
         if let Some(id) = endpoint(&self.log.stream, self.log.sender) {
-            self.log.traffic.lock().unwrap().resets.insert(id, reason);
+            let mut traffic = self.log.traffic.lock().unwrap();
+            traffic.resets.insert(id, reason);
+            // The driver still holds its writer. Who waits for the end of
+            // this stream sees the finished change.
+            let _ = traffic.reads.send(());
         }
         if let Some(mut traffic) = gate(&self.log.stream, &self.log.traffic) {
             traffic
@@ -477,7 +515,7 @@ impl RecvHalf for ReceiveEnd {
         // observer takes the writer lock after this turn to check retirement.
         let _ = self.traffic.lock().unwrap().reads.send(());
         if self.lost.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(None));
+            return Poll::Ready(Err(*self.why.lock().unwrap()));
         }
         if self.bytes.len() == 0
             && let Some((bytes, delay, release)) = &mut self.rest
@@ -560,12 +598,13 @@ fn pipe(cut: &CancellationToken, log: Log, local: DeviceId) -> (Box<SendEnd>, Bo
     let reason = Signal::default();
     let traffic = log.traffic.clone();
     let stream = log.stream.clone();
+    let loss = stream.lock().unwrap().loss.clone();
     (
         Box::new(SendEnd {
             log,
             output: Some(output),
             reason: reason.clone(),
-            cut: cut.clone(),
+            loss: loss.clone(),
         }),
         Box::new(ReceiveEnd {
             stream,
@@ -573,7 +612,8 @@ fn pipe(cut: &CancellationToken, log: Log, local: DeviceId) -> (Box<SendEnd>, Bo
             input,
             next: None,
             reason,
-            lost: Box::pin(cut.clone().cancelled_owned()),
+            lost: Box::pin(loss.cut.cancelled_owned()),
+            why: loss.why,
             bytes: Default::default(),
             cut: cut.clone(),
             last: None,
@@ -618,7 +658,13 @@ impl Socket for Wire {
                 if let Some(opens) = opens {
                     opens.cancelled().await;
                 }
-                let stream = Arc::new(Mutex::new(Stream::default()));
+                let stream = Arc::new(Mutex::new(Stream {
+                    loss: Loss {
+                        cut: self.cut.child_token(),
+                        why: Signal::default(),
+                    },
+                    ..Stream::default()
+                }));
                 let log = |sender| Log {
                     sender,
                     stream: stream.clone(),
@@ -680,6 +726,8 @@ impl Socket for Wire {
 pub struct Route {
     peer: DeviceId,
     now: watch::Sender<u64>,
+    /// The device reads the time whenever one of its Links ends.
+    pub asked: watch::Sender<()>,
     offer: mpsc::UnboundedSender<Arc<dyn Socket>>,
     dials: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<dyn Socket>>>,
     dialled: watch::Sender<bool>,
@@ -697,6 +745,7 @@ impl Transport for Route {
 }
 impl LinkClock for Route {
     fn now(&self) -> u64 {
+        self.asked.send_replace(());
         *self.now.borrow()
     }
     fn jitter(&self) -> u8 {
@@ -715,6 +764,7 @@ impl Route {
         Arc::new(Self {
             peer: id(peer),
             now: watch::Sender::default(),
+            asked: watch::Sender::default(),
             offer,
             dials: dials.into(),
             dialled: watch::Sender::default(),
@@ -803,11 +853,12 @@ impl Route {
          -> Arc<dyn Socket> {
             let (input, output) = tokio::io::split(stream);
             let output = super::network_writer::wrap(local, &traffic, Box::new(output));
+            let output = traffic.lock().unwrap().valves.wrap(local, output);
             let read = Reader {
                 input: super::helper::Tap::new(input, traffic.clone(), cut.clone()),
                 lost: Box::pin(cut.clone().cancelled_owned()),
             };
-            Arc::new(Wire {
+            let socket: Arc<dyn Socket> = Arc::new(Wire {
                 local,
                 peer,
                 traffic: traffic.clone(),
@@ -818,7 +869,10 @@ impl Route {
                 notes,
                 noted: tokio::sync::Mutex::new(noted),
                 cut: cut.clone(),
-            })
+            });
+            let weak = Arc::downgrade(&socket);
+            traffic.lock().unwrap().sockets.push((local, weak));
+            socket
         };
         (
             wire(from, to, a, ab, at_a, (notes_ab, notes_at_a)),

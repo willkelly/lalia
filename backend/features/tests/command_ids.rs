@@ -5,8 +5,6 @@ use lalia_contract::{CommandRequest, EventKey, FeatureDef, command_identity};
 use lalia_features::{ChatCommand, ChatFeature, PersonalCommand, PersonalFeature};
 use lalia_proto::chat::{AttachmentRef, LinkPreview, MessageRef, ReactionState};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
-use lalia_proto::personal::ItemRef;
-use lalia_proto::sync_gate::FeatureLabel;
 
 fn check<F: FeatureDef>(chat: AudienceId, commands: Vec<(F::Command, &str)>)
 where
@@ -107,10 +105,6 @@ fn every_command_keeps_its_event_id_across_releases() {
     assert_eq!(kinds, [true; 4]);
     check::<ChatFeature>(chat, chat_commands);
 
-    let item = ItemRef {
-        feature: FeatureLabel::Chat,
-        item: lalia_features::chat_item_key(target),
-    };
     let settings = vec![
         (
             PersonalCommand::SetMute(chat, true),
@@ -121,8 +115,8 @@ fn every_command_keeps_its_event_id_across_releases() {
             "319fb0a7f39c62bce10c64785ecfbe79",
         ),
         (
-            PersonalCommand::MarkRead(chat, item),
-            "29acf38e4b5b8216bcc61580b9c30c29",
+            PersonalCommand::MarkRead(chat, target.device, 7),
+            "7ee9cc93b76fd857672aeca3905dc8a4",
         ),
     ];
     let mut kinds = [false; 3];

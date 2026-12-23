@@ -5,6 +5,8 @@
   pub field lalia_proto::chat::AttachmentRef.size: u64
   pub field lalia_proto::chat::BlindBlobRef.ciphertext_hash: crate::ids::BlobHash
   pub field lalia_proto::chat::BlindBlobRef.key_id: crate::ids::KeyId
+  pub field lalia_proto::chat::Count.now: i64
+  pub field lalia_proto::chat::Count.prev: i64
   pub field lalia_proto::chat::LinkPreview.host: String
   pub field lalia_proto::chat::LinkPreview.summary: Option<String>
   pub field lalia_proto::chat::LinkPreview.title: Option<String>
@@ -170,7 +172,7 @@
   variant lalia_proto::chat::AuthorId::Device(crate::ids::DeviceId)
   variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
   variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview> }
-  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String>, sent_ms: Option<i64> }
+  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String>, sent_ms: Option<i64>, count: Option<Count> }
   variant lalia_proto::chat::ChatPayload::Reaction { posted_time_ms: i64, target: MessageRef, emoji: String, desired: ReactionState }
   variant lalia_proto::chat::ChatPayload::Unknown(UnknownPayload)
   variant lalia_proto::chat::ChatPayload::Withdraw { posted_time_ms: i64, target: MessageRef }
@@ -217,7 +219,7 @@
   variant lalia_proto::note::Kind::Live
   variant lalia_proto::personal::Setting::Dim(crate::ids::AudienceId, bool)
   variant lalia_proto::personal::Setting::Mute(crate::ids::AudienceId, bool)
-  variant lalia_proto::personal::Setting::Read(crate::ids::AudienceId, ItemRef)
+  variant lalia_proto::personal::Setting::Read(crate::ids::AudienceId, crate::ids::DeviceId, i64)
   variant lalia_proto::personal::Setting::Unknown(UnknownSetting)
   variant lalia_proto::roster::AudienceKind::Channel
   variant lalia_proto::roster::AudienceKind::Dm
@@ -489,6 +491,7 @@ impl Clone for lalia_proto::chat::AttachmentRef
 impl Clone for lalia_proto::chat::AuthorId
 impl Clone for lalia_proto::chat::BlindBlobRef
 impl Clone for lalia_proto::chat::ChatPayload
+impl Clone for lalia_proto::chat::Count
 impl Clone for lalia_proto::chat::LinkPreview
 impl Clone for lalia_proto::chat::MessageRef
 impl Clone for lalia_proto::chat::RawOrderKey
@@ -603,6 +606,7 @@ impl Clone for lalia_proto::wire::RecordTooLarge
 impl Clone for lalia_proto::wire::SignedEnvelope
 impl Clone for lalia_proto::wire::WireError
 impl Copy for lalia_proto::chat::AuthorId
+impl Copy for lalia_proto::chat::Count
 impl Copy for lalia_proto::chat::MessageRef
 impl Copy for lalia_proto::chat::RawOrderKey
 impl Copy for lalia_proto::chat::ReactionState
@@ -663,6 +667,7 @@ impl Debug for lalia_proto::chat::AttachmentRef
 impl Debug for lalia_proto::chat::AuthorId
 impl Debug for lalia_proto::chat::BlindBlobRef
 impl Debug for lalia_proto::chat::ChatPayload
+impl Debug for lalia_proto::chat::Count
 impl Debug for lalia_proto::chat::LinkPreview
 impl Debug for lalia_proto::chat::MessageRef
 impl Debug for lalia_proto::chat::RawOrderKey
@@ -805,6 +810,7 @@ impl Decode<'b, C> for lalia_proto::sync_gate::FeatureLabel
 impl Decode<'bytes, Ctx> for lalia_proto::chat::AttachmentRef
 impl Decode<'bytes, Ctx> for lalia_proto::chat::AuthorId
 impl Decode<'bytes, Ctx> for lalia_proto::chat::BlindBlobRef
+impl Decode<'bytes, Ctx> for lalia_proto::chat::Count
 impl Decode<'bytes, Ctx> for lalia_proto::chat::LinkPreview
 impl Decode<'bytes, Ctx> for lalia_proto::chat::MessageRef
 impl Decode<'bytes, Ctx> for lalia_proto::chat::RawOrderKey
@@ -866,6 +872,7 @@ impl Encode<C> for lalia_proto::wire::SignedEnvelope
 impl Encode<Ctx> for lalia_proto::chat::AttachmentRef
 impl Encode<Ctx> for lalia_proto::chat::AuthorId
 impl Encode<Ctx> for lalia_proto::chat::BlindBlobRef
+impl Encode<Ctx> for lalia_proto::chat::Count
 impl Encode<Ctx> for lalia_proto::chat::LinkPreview
 impl Encode<Ctx> for lalia_proto::chat::MessageRef
 impl Encode<Ctx> for lalia_proto::chat::RawOrderKey
@@ -905,6 +912,7 @@ impl Eq for lalia_proto::chat::AttachmentRef
 impl Eq for lalia_proto::chat::AuthorId
 impl Eq for lalia_proto::chat::BlindBlobRef
 impl Eq for lalia_proto::chat::ChatPayload
+impl Eq for lalia_proto::chat::Count
 impl Eq for lalia_proto::chat::LinkPreview
 impl Eq for lalia_proto::chat::MessageRef
 impl Eq for lalia_proto::chat::RawOrderKey
@@ -1089,6 +1097,7 @@ impl PartialEq for lalia_proto::chat::AttachmentRef
 impl PartialEq for lalia_proto::chat::AuthorId
 impl PartialEq for lalia_proto::chat::BlindBlobRef
 impl PartialEq for lalia_proto::chat::ChatPayload
+impl PartialEq for lalia_proto::chat::Count
 impl PartialEq for lalia_proto::chat::LinkPreview
 impl PartialEq for lalia_proto::chat::MessageRef
 impl PartialEq for lalia_proto::chat::RawOrderKey
@@ -1229,6 +1238,7 @@ impl StructuralPartialEq for lalia_proto::chat::AttachmentRef
 impl StructuralPartialEq for lalia_proto::chat::AuthorId
 impl StructuralPartialEq for lalia_proto::chat::BlindBlobRef
 impl StructuralPartialEq for lalia_proto::chat::ChatPayload
+impl StructuralPartialEq for lalia_proto::chat::Count
 impl StructuralPartialEq for lalia_proto::chat::LinkPreview
 impl StructuralPartialEq for lalia_proto::chat::MessageRef
 impl StructuralPartialEq for lalia_proto::chat::RawOrderKey
@@ -1756,6 +1766,7 @@ pub mod lalia_proto::trust
 pub mod lalia_proto::wire
 pub struct lalia_proto::chat::AttachmentRef
 pub struct lalia_proto::chat::BlindBlobRef
+pub struct lalia_proto::chat::Count
 pub struct lalia_proto::chat::LinkPreview
 pub struct lalia_proto::chat::MessageRef
 pub struct lalia_proto::chat::RawOrderKey

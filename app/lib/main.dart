@@ -44,7 +44,9 @@ Future<void> main() async {
     ),
   );
   if (forceSemantics) SemanticsBinding.instance.ensureSemantics();
-  runApp(firstScreen(await openCore(onDraining: _waiting)));
+  runApp(
+    firstScreen(await openCore(onDraining: () => runApp(waitingScreen()))),
+  );
 }
 
 /// What a start shows: the chats, or the way into a network.
@@ -181,15 +183,14 @@ Widget _plain(Widget screen) => MaterialApp(
   home: screen,
 );
 
-void _waiting() => runApp(
-  _plain(
-    const Scaffold(
-      body: Center(
-        child: Text(
-          'This profile is open in another Lalia window.\n'
-          'It opens here as soon as that one has closed.',
-          textAlign: TextAlign.center,
-        ),
+/// What a start shows while another Lalia still has the profile.
+Widget waitingScreen() => _plain(
+  const Scaffold(
+    body: Center(
+      child: Text(
+        'This profile is open in another Lalia window.\n'
+        'It opens here as soon as that one has closed.',
+        textAlign: TextAlign.center,
       ),
     ),
   ),

@@ -184,6 +184,12 @@ impl Restored {
     pub(super) fn lost_key(&self, r: Room, k: Key) -> bool {
         self.lost_keys.contains(&(r, k))
     }
+    /// The entries that this device lost and that can come back.
+    fn forgotten(&self, seed: u8) -> impl Iterator<Item = Event> {
+        let lost = self.lost.iter();
+        lost.filter(move |&(&(d, ..), _)| d == seed)
+            .filter_map(|(_, event)| *event)
+    }
     pub(super) fn lost_post(&self, seed: u8, r: Room, e: EventId) -> bool {
         let own = Some((r, id(seed), e));
         self.lost
@@ -391,12 +397,13 @@ impl History {
                 }
             }
         }
-        self.features.put_back(&self.peers[i], copy.features);
-        self.restored.samples.retain(|e, _| e.1 != id(seed));
         let own = later.into_keys().filter(|(_, k)| k.0 == seed);
         let installed = &self.peers[i].model.keys;
         let forgotten = own.filter(|key| !installed.contains_key(key));
         self.restored.lost_keys.extend(forgotten);
+        self.check_opened();
+        self.features.put_back(&self.peers[i], copy.features);
+        self.restored.samples.retain(|e, _| e.1 != id(seed));
         // A head that only this device had is gone too.
         let heads = self.peers.iter().map(|p| &p.model.head);
         self.head = heads.max_by_key(|h| h.version).unwrap().clone();
@@ -431,6 +438,30 @@ impl History {
             self.posts.insert(event, (written, version.key));
         }
         true
+    }
+
+    /// No entry goes ahead of its wraps. An older copy can therefore not take
+    /// a key from everybody and leave the entry that it sealed. sync-3c §12
+    /// leaves two cases open: a damaged wrap, and a wrap that a full pool
+    /// refused. This history restores no copy while it has either.
+    fn check_opened(&self) {
+        assert!(self.tight.is_none(), "sync-3c §12 is open for a full pool");
+        for (&(r, hash), original) in &self.originals {
+            let nodes = self.peers.iter().map(|p| &p.node);
+            let rows = nodes.filter_map(|n| n.record(r.a(), hash).unwrap());
+            let rows: Vec<_> = rows.collect();
+            let damaged = original.wrap.is_some() && rows.iter().any(|row| row.damage.is_some());
+            assert!(!damaged, "sync-3c §12 is open for a damaged wrap");
+            // Whatever nobody holds any more has left `originals`.
+            let row = &rows[0];
+            if row.kind == Kind::Entry {
+                let k = self.sender_key(r, row.signer, row.event.unwrap(), hash);
+                assert!(
+                    !self.peers.iter().all(|p| self.gone_key(p.seed, r, k)),
+                    "nobody can open {r:?} {hash:?} {k:?}"
+                );
+            }
+        }
     }
 
     async fn edit(&mut self, i: usize, r: Room, totals: &mut Totals) {
@@ -496,11 +527,10 @@ impl History {
     ) {
         let p = &self.peers[i];
         let device = id(p.seed);
-        let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
-        let lost = lost.filter_map(|(_, event)| event.as_ref());
-        let forgotten = lost
-            .chain(&self.restored.gone_posts)
-            .copied()
+        let forgotten = self
+            .restored
+            .forgotten(p.seed)
+            .chain(self.restored.gone_posts.iter().copied())
             .filter(|post| {
                 let mut sent = self.restored.versions.iter();
                 post.1 == device

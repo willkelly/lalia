@@ -1,5 +1,6 @@
 //! Profile opening and the in-process session boundary. Only the first
 //! successful join binds a prepared device. No signed roster is cached here.
+use super::observe::clock;
 use super::*;
 use lalia_node::roster::{MAX_NAME_BYTES, RosterError};
 use lalia_node::sync::profile::{
@@ -57,6 +58,9 @@ pub(super) struct Identity {
     binding: Option<Binding>,
     #[n(5)]
     dev_signer: Option<[u8; 32]>,
+    /// The store has had a roster. If it has none now, it was lost.
+    #[n(6)]
+    opened: Option<bool>,
 }
 
 fn io(error: impl std::fmt::Display) -> ApiError {
@@ -83,6 +87,7 @@ impl Identity {
             name,
             binding: None,
             dev_signer: None,
+            opened: None,
         })
     }
 
@@ -237,7 +242,8 @@ impl Identity {
             let member = self.member(binding);
             let local = DeviceId::from_bytes(member.signing.verifying_key().to_bytes());
             if !next.is_device_active(local)
-                || next.device_owner(local) != Some(self.member)
+                // Only a bridge's device has a key and no owner.
+                || next.device_owner(local).is_some_and(|owner| owner != self.member)
                 || next.pinned_fido2_reader(local).is_some()
                 || next.device_enc_key(local) != Some(member.encryption.public_key())
             {
@@ -315,6 +321,8 @@ pub(super) fn check_name(name: &str) -> Result<(), ApiError> {
 }
 
 const DATABASE: &str = "lalia.sqlite3";
+/// What SQLite can leave beside a lost database. It may hold saved data.
+const REMAINS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// A profile held under its writer lock. Inspecting it writes nothing else.
 pub(super) struct Profile {
@@ -322,6 +330,7 @@ pub(super) struct Profile {
     writer: Writer,
     saved: Option<Identity>,
     has_roster: bool,
+    lost: bool,
 }
 
 impl Profile {
@@ -349,39 +358,100 @@ impl Profile {
         if exists(&dir.join("join_identity.cbor"))? {
             return Err(ApiError::IncompatibleStore("legacy join identity".into()));
         }
-        let has_roster = if exists(&db)? {
-            let id = saved
-                .as_ref()
-                .ok_or_else(|| ApiError::IncompatibleStore("store without an identity".into()))?;
+        let mut remains = false;
+        for suffix in REMAINS {
+            remains |= exists(&dir.join(format!("{DATABASE}{suffix}")))?;
+        }
+        let present = exists(&db)?;
+        let empty = present && db.metadata().map_err(io)?.len() == 0;
+        if saved.is_none() && (present || remains) {
+            return Err(ApiError::IncompatibleStore(
+                "store without an identity".into(),
+            ));
+        }
+        let has_roster = if let Some(id) = saved.as_ref().filter(|_| present) {
             let binding = id.binding.ok_or_else(|| {
                 ApiError::IncompatibleStore("store without a network binding".into())
             })?;
-            id.member(binding)
-                .has_roster(&writer)
-                .map_err(|e| ApiError::IncompatibleStore(e.to_string()))?
-        } else if exists(&dir.join("lalia.sqlite3-wal"))?
-            || exists(&dir.join("lalia.sqlite3-shm"))?
-            || exists(&dir.join("lalia.sqlite3-journal"))?
-        {
-            return Err(ApiError::IncompatibleStore("missing database".into()));
+            // SQLite deletes the WAL of an empty database even when it only
+            // reads, and that WAL may be all that is left.
+            !empty
+                && id
+                    .member(binding)
+                    .has_roster(&writer)
+                    .map_err(|e| ApiError::IncompatibleStore(e.to_string()))?
         } else {
             false
         };
+        let opened = saved.as_ref().is_some_and(|id| id.opened == Some(true));
+        // Creating a database can leave an empty one with a journal, but never
+        // with a WAL.
+        let wal = dir.join(format!("{DATABASE}-wal"));
+        let cut = empty && exists(&wal)? && wal.metadata().map_err(io)?.len() > 0;
+        let lost = !has_roster && (opened || !present && remains || cut);
         Ok(Self {
             dir,
             writer,
             saved,
             has_roster,
+            lost,
         })
     }
 
+    /// Before a new database is made, move what is left of the lost one out
+    /// of SQLite's way. Nothing here is ever deleted.
+    fn keep_remains(&self) -> Result<(), ApiError> {
+        let db = self.dir.join(DATABASE);
+        if exists(&db)? && db.metadata().map_err(io)?.len() > 0 {
+            return Ok(());
+        }
+        for suffix in REMAINS {
+            let name = format!("{DATABASE}{suffix}");
+            let from = self.dir.join(&name);
+            if !exists(&from)? {
+                continue;
+            }
+            let mut n = 1;
+            let to = loop {
+                let to = self.dir.join(format!("{name}.lost-{n}"));
+                if !exists(&to)? {
+                    break to;
+                }
+                n += 1;
+            };
+            std::fs::rename(from, to).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// Belongs to this device alone, and stays the same with its key.
+    pub(super) fn bridge_key(&self) -> Option<[u8; 32]> {
+        let signing = self.saved.as_ref()?.signing;
+        Some(blake3_hash(
+            &[b"lalia/bridge-events/v1/", &signing[..]].concat(),
+        ))
+    }
+
     /// A crash can leave a founder without its first roster. Sign it again.
+    /// Never do so once others can hold a newer one.
     pub(super) fn reopen(self, local_only: bool) -> Result<SessionOpenDto, ApiError> {
-        let reach = reach(local_only)?;
+        self.reopen_at(reach(local_only)?)
+    }
+
+    /// Two profiles of one program cannot both take the port that is set.
+    pub(super) fn reopen_alone(self) -> Result<SessionOpenDto, ApiError> {
+        self.reopen_at(Reach::Local {
+            port: None,
+            peers: Vec::new(),
+        })
+    }
+
+    fn reopen_at(self, reach: Reach) -> Result<SessionOpenDto, ApiError> {
         let id = self.saved.clone().ok_or(ApiError::ProfileNotJoined)?;
         let binding = id.binding.ok_or(ApiError::ProfileNotJoined)?;
         let offer = match (self.has_roster, id.dev_signer) {
             (true, _) => None,
+            (false, _) if self.lost => return Err(ApiError::DatabaseLost),
             (false, Some(_)) => Some(id.initial(binding)?),
             (false, None) => return Err(ApiError::ProfileNotJoined),
         };
@@ -477,19 +547,35 @@ impl Profile {
                 binding
             }
         };
+        if self.lost {
+            // First the mark: without the remains nothing else would tell
+            // that this profile had a database.
+            if id.opened != Some(true) {
+                id.opened = Some(true);
+                id.save(&self.dir, true)?;
+            }
+            self.keep_remains()?;
+        }
         self.open(id, binding, Some(offer), reach)
     }
 
     fn open(
         self,
-        id: Identity,
+        mut id: Identity,
         binding: Binding,
         offer: Option<SignedEnvelope>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
         let node = runtime()
-            .block_on(id.member(binding).open(self.writer, reach, offer))
+            .block_on(id.member(binding).open(self.writer, reach, offer, clock()))
             .map_err(io)?;
+        if id.opened != Some(true) {
+            id.opened = Some(true);
+            if let Err(error) = id.save(&self.dir, true) {
+                runtime().block_on(node.shutdown()).map_err(io)?;
+                return Err(error);
+            }
+        }
         let (closed_tx, _) = tokio::sync::watch::channel(false);
         let (show_tx, _) = tokio::sync::watch::channel(ShowSpec::default());
         let rt = Arc::new(SessionRuntime {
@@ -564,7 +650,7 @@ impl SessionRuntime {
         let result = if !made && Some(channel) == self.preferred_channel {
             Err(ApiError::Channel(ChannelRefusal::NotFound))
         } else {
-            runtime().block_on(self.administer(Admin::Wish(Wish::Channel(change))))
+            runtime().block_on(self.administer(Admin::Wish(Box::new(Wish::Channel(change)))))
         };
         let (item, refusal, reason) = match result {
             Ok(_) => (true, None, String::new()),

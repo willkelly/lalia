@@ -350,6 +350,14 @@ impl<E: Ord, K: Ord, V: Eq> History<E, K, V> {
         history
     }
 
+    /// The store keeps only the version of an entry that won. This is one that
+    /// stood there before, under its own number.
+    pub fn earlier(&mut self, nr: u64, old: Entry<E, K, V>) {
+        assert!(nr < self.live_numbers()[&old.id]);
+        let slot = &mut self.0[usize::try_from(nr - 1).unwrap()];
+        assert!(slot.replace(old).is_none());
+    }
+
     pub fn nr(&self) -> u64 {
         self.0.len().try_into().unwrap()
     }

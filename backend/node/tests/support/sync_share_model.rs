@@ -144,7 +144,11 @@ pub struct Head {
     pub version: u64,
     pub devices: BTreeMap<u8, Device>,
     pub inactive: BTreeSet<u8>,
+    /// A person who is not listed in this channel for now.
+    pub barred: Option<(Room, u8)>,
     pub order: [u8; DEVICES.len()],
+    /// Person 4 is in the Channel, and in no other room.
+    pub guest: bool,
 }
 impl Head {
     pub fn new() -> Self {
@@ -152,8 +156,13 @@ impl Head {
             version: 1,
             devices: BTreeMap::from([(W, Member(1)), (2, Member(2)), (3, Member(3))]),
             inactive: BTreeSet::new(),
+            barred: None,
             order: DEVICES,
+            guest: false,
         }
+    }
+    fn participant(&self, r: Room, p: u8) -> bool {
+        r.participant(p) || (self.guest && r == Channel && p == 4)
     }
     pub fn with(mut self, d: u8, kind: Device) -> Self {
         assert!(kind == Missing || (d == FIDO) == matches!(kind, Reader(_)));
@@ -206,14 +215,19 @@ impl Head {
             && siblings.filter(|&s| self.approver(s).is_none()).eq([d])
     }
     pub fn signed(&self) -> SignedEnvelope {
+        let people = |r| {
+            let mut people = vec![1, 2, 4];
+            people.retain(|&p| self.participant(r, p) && self.barred != Some((r, p)));
+            people
+        };
         let mut b = TestRosterBuilder::new(network(), SERVICE)
             .version(self.version)
             .member(1, Role::Founder, true)
             .member(2, Role::Member, true)
             .member(3, Role::Member, true)
             .member(4, Role::Member, true)
-            .audience(Channel.a(), AudienceKind::Channel, &[1, 2])
-            .audience(Bridged.a(), AudienceKind::Channel, &[1, 2])
+            .audience(Channel.a(), AudienceKind::Channel, &people(Channel))
+            .audience(Bridged.a(), AudienceKind::Channel, &people(Bridged))
             .audience(Personal.a(), AudienceKind::Personal, &[1]);
         b.audiences[1].bridged = Some(true);
         for d in self.order {
@@ -422,7 +436,12 @@ impl Model {
         }
         !self.dormant.contains(&r)
             && self.witnesses.iter().any(|&(a, d)| {
-                a == r && self.head.kind(d).member().is_some_and(|p| r.participant(p))
+                a == r
+                    && self
+                        .head
+                        .kind(d)
+                        .member()
+                        .is_some_and(|p| self.head.participant(r, p))
             })
     }
     pub fn reads(&self, r: Room, d: u8) -> bool {
@@ -432,9 +451,11 @@ impl Model {
         match self.head.kind(d) {
             Bridge => r == Bridged,
             Reader(_) => r.dm(),
-            kind => kind
-                .member()
-                .is_some_and(|p| r.participant(p) && !self.departed(r, d)),
+            kind => kind.member().is_some_and(|p| {
+                self.head.participant(r, p)
+                    && self.head.barred != Some((r, p))
+                    && !self.departed(r, d)
+            }),
         }
     }
     pub fn departed(&self, r: Room, d: u8) -> bool {
@@ -453,7 +474,12 @@ impl Model {
         if !r.dm() {
             return !self.writes(r, by);
         }
-        let participant = |d| self.head.kind(d).member().is_some_and(|p| r.participant(p));
+        let participant = |d| {
+            self.head
+                .kind(d)
+                .member()
+                .is_some_and(|p| self.head.participant(r, p))
+        };
         !self.established(r)
             || self.dormant.contains(&r)
             || !self.head.active(by)
@@ -463,8 +489,17 @@ impl Model {
         if !self.available(r) {
             return false;
         }
-        let member = |d| self.head.kind(d).member().is_some_and(|p| r.participant(p));
-        let recipient = self.head.kind(to).owner().is_some_and(|p| r.participant(p));
+        let member = |d| {
+            self.head
+                .kind(d)
+                .member()
+                .is_some_and(|p| self.head.participant(r, p))
+        };
+        let recipient = self
+            .head
+            .kind(to)
+            .owner()
+            .is_some_and(|p| self.head.participant(r, p));
         match r {
             Group | Direct => member(by) && member(key.0) && recipient,
             Personal | Home(_) => {
@@ -473,7 +508,7 @@ impl Model {
                         .head
                         .kind(key.0)
                         .owner()
-                        .is_none_or(|p| r.participant(p))
+                        .is_none_or(|p| self.head.participant(r, p))
                     && recipient
             }
             Channel | Bridged => {

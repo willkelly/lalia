@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
-    ItemStatus, Reduction, ReductionPlan, WriteWho, checked_stamp, decode_default_item_key,
-    default_item_key,
+    ItemStatus, Reduction, ReductionPlan, WriteWho, checked_count, checked_stamp,
+    decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
@@ -49,6 +49,7 @@ pub struct ChatItemState {
     pub post_stamp: i64,
     pub sent_ms: i64,
     pub post_nr: i64,
+    pub count: Option<i64>,
     pub reply_to: Option<MessageRef>,
     pub text: String,
     pub edited: bool,
@@ -157,7 +158,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 2;
+    const VIEW_VERSION: u32 = 0xb21a2bfa;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -208,6 +209,13 @@ impl FeatureDef for ChatFeature {
         )
     }
 
+    fn count(decoded: &Self::Decoded) -> Option<i64> {
+        match decoded {
+            Some(ChatPayload::Post { count, .. }) => count.map(|c| c.now),
+            _ => None,
+        }
+    }
+
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
         let entry = create?;
         let Some(ChatPayload::Post {
@@ -220,6 +228,7 @@ impl FeatureDef for ChatFeature {
             mentioned_member_ids: _,
             bridge_author: _,
             sent_ms,
+            count,
         }) = &entry.decoded
         else {
             return None;
@@ -233,6 +242,7 @@ impl FeatureDef for ChatFeature {
             post_stamp: *posted_time_ms,
             sent_ms: sent_ms.and_then(checked_stamp).unwrap_or(*posted_time_ms),
             post_nr: entry.nr,
+            count: count.and_then(|c| checked_count(c.now)),
             reply_to: *reply_to,
             text: text.clone(),
             edited: false,
@@ -288,11 +298,9 @@ impl FeatureDef for ChatFeature {
         } else {
             ItemStatus::Shown
         };
-        let unread = if status == ItemStatus::Shown && local_author != Some(state.creator) {
-            state.post_nr
-        } else {
-            0
-        };
+        let count = state
+            .count
+            .filter(|_| status == ItemStatus::Shown && local_author != Some(state.creator));
         let reactions: BTreeMap<String, Vec<AuthorId>> = state
             .reactions
             .iter()
@@ -311,7 +319,8 @@ impl FeatureDef for ChatFeature {
             stamp: state.post_stamp,
             time: state.sent_ms,
             after: state.reply_to.map(chat_item_key),
-            unread,
+            unread: count.map_or(0, |_| state.post_nr),
+            count,
             changed: state.post_nr,
             data,
             text: (status == ItemStatus::Shown).then(|| state.text.clone()),
@@ -420,6 +429,7 @@ impl FeatureDef for ChatFeature {
                     mentioned_member_ids: mentioned_member_ids.clone(),
                     bridge_author: bridge_author.clone(),
                     sent_ms: Some(context.sent_ms),
+                    count: context.count,
                 }
             }
             ChatCommand::Edit {

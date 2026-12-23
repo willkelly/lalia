@@ -1,35 +1,34 @@
-//! Saved rows are rebuilt only when a feature raises its `VIEW_VERSION`.
-//! Fixed inputs detect a changed view, whichever feature it belongs to.
+//! Saved rows are rebuilt only when a `VIEW_VERSION` differs from the saved one.
+//! It is the digest of what fixed inputs become, so two branches that change a
+//! view differ in that line, and what is merged from them has its own.
+//!
+//! A rule that no input here touches can change without the digest. Then add an
+//! input that shows it: that changes the digest too.
+//!
+//! The digest is taken over Debug text. A new compiler or library, or a renamed
+//! field, can change it with no rule changed: then too every store is rebuilt
+//! once, which takes long with a large history.
 
 use std::collections::BTreeMap;
 
 use lalia_contract::{AimOutcome, RawEntryRow, default_item_key};
-use lalia_features::{builtin_features, chat_item_key, feature};
+use lalia_features::{builtin_features, feature};
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
+    AttachmentRef, AuthorId, ChatPayload, Count, LinkPreview, MessageRef, ReactionState,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
-use lalia_proto::personal::{ItemRef, PersonalPayload, Setting};
+use lalia_proto::personal::{PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 
 const UNKNOWN_KIND: &[u8] = &[0x82, 0x18, 0x63, 0xa0];
 const DAMAGED: &[u8] = &[0xff];
 
-/// The author and payload of each entry, in arrival order, then the view
-/// version and digest. A new digest needs a higher version.
-fn fixture(label: FeatureLabel) -> (Vec<(u8, Vec<u8>)>, u32, &'static str) {
+/// The author and payload of each entry, in arrival order.
+fn fixture(label: FeatureLabel) -> Vec<(u8, Vec<u8>)> {
     match label {
-        FeatureLabel::Chat => (
-            chat(),
-            2,
-            "8d75cf124ba6c988cadf7665a3f8487b570007b8dfbbe8db729b519b168df9ab",
-        ),
-        FeatureLabel::Personal => (
-            personal(),
-            2,
-            "299282baea9126b136cb32afbc84e3b54d287fbccff5289976bc3d8b6310debf",
-        ),
+        FeatureLabel::Chat => chat(),
+        FeatureLabel::Personal => personal(),
         FeatureLabel::Calendar
         | FeatureLabel::Folders
         | FeatureLabel::Notes
@@ -76,6 +75,7 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
         bridge_author: Some("Ada".into()),
         sent_ms: Some(900),
+        count: Some(Count { now: 1, prev: 0 }),
     };
     let edit = |target, text: &str| ChatPayload::Edit {
         posted_time_ms: 2_000,
@@ -115,17 +115,10 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
 
 fn personal() -> Vec<(u8, Vec<u8>)> {
     let chat = AudienceId::from_bytes([7; 32]);
-    let read = ItemRef {
-        feature: FeatureLabel::Chat,
-        item: chat_item_key(MessageRef {
-            device: device(2),
-            event_id: event(0),
-        }),
-    };
     let mut entries: Vec<_> = [
         (1_000, Setting::Mute(chat, true)),
         (1_000, Setting::Dim(chat, true)),
-        (1_000, Setting::Read(chat, read)),
+        (1_000, Setting::Read(chat, device(2), 7)),
         (2_000, Setting::Mute(chat, false)),
     ]
     .into_iter()
@@ -136,15 +129,17 @@ fn personal() -> Vec<(u8, Vec<u8>)> {
 }
 
 #[test]
-fn changed_view_needs_a_higher_version() {
+fn the_version_is_the_digest_of_the_view() {
+    let mut wrong = Vec::new();
     for ops in builtin_features() {
-        let (entries, version, pinned) = fixture(ops.label);
-        let mut hash = blake3::Hasher::new();
+        let entries = fixture(ops.label);
+        let mut text = format!("{:?}\n", ops.roles());
         let mut items = BTreeMap::<_, Vec<_>>::new();
         for (index, (author, payload)) in entries.iter().enumerate() {
             let (device, event_id) = (device(*author), event(index));
-            let (aim, stamp_ms, _) = (ops.aim)(device, event_id, payload);
-            hash.update(format!("{aim:?} {stamp_ms}\n").as_bytes());
+            let (aim, stamp_ms, rank) = (ops.aim)(device, event_id, payload);
+            let rank = rank.map(|r| (r.role, r.group));
+            text += &format!("{aim:?} {stamp_ms} {rank:?}\n");
             let key = match aim {
                 AimOutcome::Item(key) => key,
                 AimOutcome::ForwardUnknown { .. } | AimOutcome::Damaged { .. } => {
@@ -161,19 +156,27 @@ fn changed_view_needs_a_higher_version() {
                 payload,
             });
         }
-        for (key, rows) in &items {
-            for viewer in [None, Some(member(1)), Some(member(2))] {
-                let row = (ops.fold_row)(key, rows, viewer).map(|p| (p.view, p.primary, p.effect));
-                hash.update(format!("{row:?}\n").as_bytes());
+        for (key, rows) in &mut items {
+            // Also when the last entry has left the item.
+            for left in [false, true] {
+                rows.last_mut().unwrap().mark = left;
+                for viewer in [None, Some(member(1)), Some(member(2))] {
+                    let row =
+                        (ops.fold_row)(key, rows, viewer).map(|p| (p.view, p.primary, p.effect));
+                    text += &format!("{row:?}\n");
+                }
             }
         }
-        assert_eq!(
-            (ops.view_version, hash.finalize().to_hex().as_str()),
-            (version, pinned),
-            "{:?}: raise VIEW_VERSION, then pin the new version and digest",
-            ops.label
-        );
+        let hash = blake3::hash(text.as_bytes());
+        let digest = u32::from_be_bytes(*hash.as_bytes().first_chunk().unwrap());
+        if ops.view_version != digest {
+            let label = ops.label;
+            wrong.push(format!(
+                "{label:?}: VIEW_VERSION is {digest:#010x}, for\n{text}"
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

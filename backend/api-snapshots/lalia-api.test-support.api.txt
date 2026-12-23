@@ -73,6 +73,14 @@
   pub field lalia_api::api::JoinRequest.enrollment_proof_hex: String
   pub field lalia_api::api::JoinRequest.member_id_hex: String
   pub field lalia_api::api::JoinRequest.member_name: String
+  pub field lalia_api::api::Mirrored.channel: u64
+  pub field lalia_api::api::Mirrored.message: u64
+  pub field lalia_api::api::Mirrored.state: MirroredState
+  pub field lalia_api::api::MirroredRow.deleted: bool
+  pub field lalia_api::api::MirroredRow.edited: bool
+  pub field lalia_api::api::MirroredRow.reply_ms: Option<i64>
+  pub field lalia_api::api::MirroredRow.text: String
+  pub field lalia_api::api::MirroredRow.time_ms: i64
   pub field lalia_api::api::NetworkNameDto.active: bool
   pub field lalia_api::api::NetworkNameDto.device_hex: String
   pub field lalia_api::api::NetworkNameDto.display_name: Option<String>
@@ -102,13 +110,14 @@
   pub field lalia_api::api::SettingBodyDto.chat_id_hex: String
   pub field lalia_api::api::SettingBodyDto.dimmed: Option<bool>
   pub field lalia_api::api::SettingBodyDto.muted: Option<bool>
-  pub field lalia_api::api::SettingBodyDto.read: Option<String>
+  pub field lalia_api::api::SettingBodyDto.read: Option<i64>
   pub field lalia_api::api::StartDto.session: Option<SessionOpenDto>
   pub field lalia_api::api::StartDto.state: StartStateDto
   pub field lalia_api::api::StatusDto.done: u64
   pub field lalia_api::api::StatusDto.state: StateDto
   pub field lalia_api::api::StatusDto.text: Option<String>
   pub field lalia_api::api::StatusDto.total: u64
+  pub field lalia_api::api::WindowDto.arrival: i64
   pub field lalia_api::api::WindowDto.chat_id_hex: String
   pub field lalia_api::api::WindowDto.feature: FeatureDto
   pub field lalia_api::api::WindowDto.has_more: bool
@@ -122,6 +131,7 @@
   pub field lalia_api::api::WindowRequestDto.limit: u32
   variant lalia_api::api::ApiError::AudienceRejected(lalia_node::AudienceId, lalia_node::roster::RosterError)
   variant lalia_api::api::ApiError::Channel(lalia_node::sync::profile::ChannelRefusal)
+  variant lalia_api::api::ApiError::DatabaseLost
   variant lalia_api::api::ApiError::Dm(lalia_node::DmError)
   variant lalia_api::api::ApiError::Enrollment(lalia_node::EnrollmentError)
   variant lalia_api::api::ApiError::Fido2Disabled
@@ -146,6 +156,8 @@
   variant lalia_api::api::ChatFlagDto::Muted
   variant lalia_api::api::FeatureDto::Chat
   variant lalia_api::api::FeatureDto::Personal
+  variant lalia_api::api::MirroredState::Gone
+  variant lalia_api::api::MirroredState::There { author: String, text: String, reply_to: Option<u64>, edited_ms: Option<i64> }
   variant lalia_api::api::RecoveryStatusDto::Complete
   variant lalia_api::api::RecoveryStatusDto::Incomplete
   variant lalia_api::api::RecoveryStatusDto::NoHolder
@@ -161,6 +173,7 @@
   variant lalia_api::api::RowStatusDto::Damaged
   variant lalia_api::api::RowStatusDto::Deleted
   variant lalia_api::api::RowStatusDto::Shown
+  variant lalia_api::api::StartStateDto::DatabaseLost
   variant lalia_api::api::StartStateDto::InUse
   variant lalia_api::api::StartStateDto::NotJoined
   variant lalia_api::api::StartStateDto::Open
@@ -185,6 +198,9 @@ impl Clone for lalia_api::api::Fido2EnrolledDto
 impl Clone for lalia_api::api::ItemRowDto
 impl Clone for lalia_api::api::Join
 impl Clone for lalia_api::api::JoinRequest
+impl Clone for lalia_api::api::Mirrored
+impl Clone for lalia_api::api::MirroredRow
+impl Clone for lalia_api::api::MirroredState
 impl Clone for lalia_api::api::NetworkNameDto
 impl Clone for lalia_api::api::PeerRouteDto
 impl Clone for lalia_api::api::ReactionViewDto
@@ -226,6 +242,9 @@ impl Debug for lalia_api::api::Fido2EnrolledDto
 impl Debug for lalia_api::api::ItemRowDto
 impl Debug for lalia_api::api::Join
 impl Debug for lalia_api::api::JoinRequest
+impl Debug for lalia_api::api::Mirrored
+impl Debug for lalia_api::api::MirroredRow
+impl Debug for lalia_api::api::MirroredState
 impl Debug for lalia_api::api::NetworkNameDto
 impl Debug for lalia_api::api::PeerRouteDto
 impl Debug for lalia_api::api::ReactionViewDto
@@ -257,6 +276,7 @@ impl Eq for lalia_api::api::DmLeftDto
 impl Eq for lalia_api::api::DmRecoveryReportDto
 impl Eq for lalia_api::api::FeatureDto
 impl Eq for lalia_api::api::ItemRowDto
+impl Eq for lalia_api::api::MirroredRow
 impl Eq for lalia_api::api::ReactionViewDto
 impl Eq for lalia_api::api::RecoveredDmDto
 impl Eq for lalia_api::api::RecoveryStatusDto
@@ -384,6 +404,7 @@ impl PartialEq for lalia_api::api::DmLeftDto
 impl PartialEq for lalia_api::api::DmRecoveryReportDto
 impl PartialEq for lalia_api::api::FeatureDto
 impl PartialEq for lalia_api::api::ItemRowDto
+impl PartialEq for lalia_api::api::MirroredRow
 impl PartialEq for lalia_api::api::ReactionViewDto
 impl PartialEq for lalia_api::api::RecoveredDmDto
 impl PartialEq for lalia_api::api::RecoveryStatusDto
@@ -405,6 +426,7 @@ impl StructuralPartialEq for lalia_api::api::DmLeftDto
 impl StructuralPartialEq for lalia_api::api::DmRecoveryReportDto
 impl StructuralPartialEq for lalia_api::api::FeatureDto
 impl StructuralPartialEq for lalia_api::api::ItemRowDto
+impl StructuralPartialEq for lalia_api::api::MirroredRow
 impl StructuralPartialEq for lalia_api::api::ReactionViewDto
 impl StructuralPartialEq for lalia_api::api::RecoveredDmDto
 impl StructuralPartialEq for lalia_api::api::RecoveryStatusDto
@@ -420,6 +442,7 @@ pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Op
 pub enum lalia_api::api::ApiError
 pub enum lalia_api::api::ChatFlagDto
 pub enum lalia_api::api::FeatureDto
+pub enum lalia_api::api::MirroredState
 pub enum lalia_api::api::RecoveryStatusDto
 pub enum lalia_api::api::RecoveryStopDto
 pub enum lalia_api::api::RefusalKindDto
@@ -427,6 +450,7 @@ pub enum lalia_api::api::RowStatusDto
 pub enum lalia_api::api::StartStateDto
 pub enum lalia_api::api::StateDto
 pub fn lalia_api::api::administer_session(id: u64, request: lalia_node::TypedRosterRequest) -> Result<(), ApiError>
+pub fn lalia_api::api::admit_bridge(session_id: u64, request: &JoinRequest) -> Result<Join, ApiError>
 pub fn lalia_api::api::admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError>
 pub fn lalia_api::api::cached_windows(id: u64) -> Result<usize, String>
 pub fn lalia_api::api::close_session(session_id: u64) -> Result<(), String>
@@ -442,7 +466,7 @@ pub fn lalia_api::api::do_enroll_fido2_reader_with_provider(session_id: u64, rp_
 pub fn lalia_api::api::do_leave_dm(session_id: u64, dm_id_hex: String) -> Result<DmLeftDto, ApiError>
 pub fn lalia_api::api::do_load_app_settings(session_id: u64) -> Result<Option<Vec<u8>>, String>
 pub fn lalia_api::api::do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String>
-pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, target_ui_id_hex: String, arrival: i64) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_recover_dms(session_id: u64, rp_id: Option<String>, pin: String) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_recover_dms_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_rename_channel(session_id: u64, chat_id_hex: String, from: String, to: String) -> Result<AnswerDto, ApiError>
@@ -454,6 +478,7 @@ pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_
 pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::error_message(error: ApiError) -> String
 pub fn lalia_api::api::export_join(session_id: u64) -> Result<Join, ApiError>
+pub fn lalia_api::api::found_trial(dir: &str, name: &str) -> Result<(), ApiError>
 pub fn lalia_api::api::handshake_ping(message: String) -> String
 pub fn lalia_api::api::log_line(text: String)
 pub fn lalia_api::api::message_error(message: String) -> ApiError
@@ -475,6 +500,13 @@ pub lalia_api::api::App::fn lose(self: &mut Self) -> bool
 pub lalia_api::api::App::fn next(self: &mut Self) -> Option<SessionFrameDto>
 pub lalia_api::api::App::fn open(id: u64) -> Self
 pub lalia_api::api::App::fn settle(self: &mut Self) -> Option<SessionFrameDto>
+pub lalia_api::api::Mirror::fn channel(self: &Self, channel: u64, name: &str) -> Result<(), ApiError>
+pub lalia_api::api::Mirror::fn close(self: Self) -> Result<(), String>
+pub lalia_api::api::Mirror::fn names(self: &Self) -> Vec<String>
+pub lalia_api::api::Mirror::fn open(dir: &str) -> Result<Self, ApiError>
+pub lalia_api::api::Mirror::fn rows(self: &Self, channel: u64) -> Result<Vec<MirroredRow>, String>
+pub lalia_api::api::Mirror::fn session_id(self: &Self) -> u64
+pub lalia_api::api::Mirror::fn write(self: &Self, m: &Mirrored, now_ms: i64) -> Result<(), String>
 pub mod lalia_api
 pub mod lalia_api::api
 pub struct lalia_api::api::AnswerDto
@@ -492,6 +524,9 @@ pub struct lalia_api::api::Fido2EnrolledDto
 pub struct lalia_api::api::ItemRowDto
 pub struct lalia_api::api::Join
 pub struct lalia_api::api::JoinRequest
+pub struct lalia_api::api::Mirror
+pub struct lalia_api::api::Mirrored
+pub struct lalia_api::api::MirroredRow
 pub struct lalia_api::api::NetworkNameDto
 pub struct lalia_api::api::PeerRouteDto
 pub struct lalia_api::api::ReactionViewDto
@@ -505,9 +540,15 @@ pub struct lalia_api::api::WindowDto
 pub struct lalia_api::api::WindowRequestDto
 pub use lalia_api::api::ApiError (= crate::error::ApiError)
 pub use lalia_api::api::App (= observe::App)
+pub use lalia_api::api::Mirror (= bridge::Mirror)
+pub use lalia_api::api::Mirrored (= bridge::Mirrored)
+pub use lalia_api::api::MirroredRow (= bridge::MirroredRow)
+pub use lalia_api::api::MirroredState (= bridge::MirroredState)
 pub use lalia_api::api::administer_session (= observe::administer_session)
+pub use lalia_api::api::admit_bridge (= bridge::admit_bridge)
 pub use lalia_api::api::cached_windows (= observe::cached_windows)
 pub use lalia_api::api::connect_sessions (= observe::connect_sessions)
+pub use lalia_api::api::found_trial (= bridge::found_trial)
 pub use lalia_api::api::read_window (= observe::read_window)
 pub use lalia_api::api::rows (= observe::rows)
 pub use lalia_api::api::session_node (= observe::session_node)

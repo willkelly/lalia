@@ -421,7 +421,7 @@ pub(crate) fn upsert_damage_row_tx(
          VALUES (?1, ?2, 1, ?3, ?4, ?5, ?5, ?5, NULL, 0, ?6, ?7, (SELECT generation FROM chats WHERE chat=?1))
          ON CONFLICT(chat, feature, is_damage, item) DO UPDATE SET
              status=excluded.status, stamp=excluded.stamp, place=excluded.place,
-             time=excluded.time, after=NULL, unread=0, changed=excluded.changed, data=excluded.data,
+             time=excluded.time, after=NULL, unread=0, count=NULL, changed=excluded.changed, data=excluded.data,
              generation=excluded.generation",
         params![
             chat.as_bytes().as_slice(),

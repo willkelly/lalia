@@ -47,8 +47,9 @@ LEFT_OUT = {
 # it here. A private note looks like any other text, so no pattern finds it.
 DOCUMENTS = set("""
     README.md app/README.md app/fonts/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
-    app/tool/toolchain/README.md bridge/README.md cloudflare/README.md deploy/discord/README.md
-    deploy/discord/home/README.md deploy/dns/README.md deploy/relay/README.md doc/blind-holder.md
+    app/tool/toolchain/README.md backend/release/vectors/README.md bridge/README.md
+    cloudflare/README.md deploy/discord/README.md deploy/discord/home/README.md deploy/dns/README.md
+    deploy/relay/README.md doc/blind-holder.md
     doc/calendar.md doc/catalog.md doc/contract.md doc/conversation-states.md doc/desktop-apps.md
     doc/direct-courier.md doc/files.md doc/first-network.md doc/library.md
     doc/linux-playback.md doc/local-segments.md
@@ -82,7 +83,8 @@ SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\s*\w|\bgh[pousr]_\w{30}
 EMAIL = re.compile(r"[\w.%+-]+@(?:[\w-]+\.)+[A-Za-z]{2,}")
 # Names reserved for examples, and names that only look like addresses.
 NOT_EMAIL = re.compile(r".*@(.*\.)?(example(\.(org|com|net|invalid))?|invalid|test)|.*@users\.noreply\.github\.com"
-                       r"|(noreply|git)@.*|.*\.(png|txt|service|mjs|js|json)|.*@[\d.]+", re.I)
+                       r"|(noreply|git)@.*|sk-ssh-ed25519@openssh\.com"
+                       r"|.*\.(png|txt|service|mjs|js|json)|.*@[\d.]+", re.I)
 PRIVATE_IP = re.compile(r"\b(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])"
                         r"|169\.254)\.\d+\.\d+(?:\.\d+)?\b")
 FOLDER = re.compile(r"(?:(?<!\w)/home/|/Users/|[A-Z]:\\+Users\\+)([\w.-]+)|(?<!\w)(/mnt/\w+|/media/\w+)")

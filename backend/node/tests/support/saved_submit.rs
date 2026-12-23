@@ -1,7 +1,7 @@
 //! Translate test inputs and typed command outcomes at the API boundary.
 use super::model::{Answer, Refusal};
 use lalia_node::{ChatCommand, ChatRefuse, CommandOutcome, CommandRefusal, CommandRequest};
-use lalia_proto::chat::{ChatPayload, MessageRef, ReactionState};
+use lalia_proto::chat::{ChatPayload, Count, MessageRef, ReactionState};
 use lalia_proto::ids::{AudienceId, EventId};
 #[path = "saved_profile.rs"]
 pub mod profile;
@@ -32,7 +32,18 @@ pub fn post(text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         mentioned_member_ids: None,
         bridge_author: None,
         sent_ms: None,
+        count: Some(Count { now: 1, prev: 0 }),
     }
+}
+
+/// A post that says which one of its device it is.
+pub fn numbered(n: i64, text: String) -> ChatPayload {
+    let mut body = post(text, None);
+    let ChatPayload::Post { count, .. } = &mut body else {
+        unreachable!()
+    };
+    *count = Some(Count { now: n, prev: 0 });
+    body
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,6 +121,7 @@ pub fn request(
             mentioned_member_ids,
             bridge_author,
             sent_ms: _,
+            count: _,
         } => ChatCommand::Post {
             text,
             reply_to,

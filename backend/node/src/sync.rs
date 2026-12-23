@@ -27,11 +27,14 @@ mod stream;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, protocol::Router};
-use lalia_contract::{ChatStatus, FeatureDef, WindowCursor, WindowPage, WindowReadError};
+use lalia_contract::{
+    ChatStatus, CommandRefusal, FeatureDef, WindowCursor, WindowPage, WindowReadError,
+};
 pub use lalia_core::sync::Confirmation;
 use lalia_core::sync::{Action, Config, Damaged, Limits, Waiting};
 use lalia_core::{
@@ -39,6 +42,7 @@ use lalia_core::{
     WindowVerifyCtx,
 };
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
+use lalia_proto::personal::ItemRef;
 use lalia_proto::sender_keys::{CryptoError, SenderKeyState, X25519Secret};
 use lalia_proto::sync::discovery::Lists;
 pub use lalia_proto::sync::discovery::Recovery;
@@ -330,6 +334,18 @@ impl Node {
 
     pub fn watch_state(&self) -> watch::Receiver<u64> {
         self.state.lock().unwrap().store.watch_state()
+    }
+
+    /// The read marks that rise when the member saw a window that ends at
+    /// `item`, in a frame with this `arrival`.
+    pub fn read_marks(
+        &self,
+        a: AudienceId,
+        item: &ItemRef,
+        arrival: i64,
+    ) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>> {
+        let s = self.state.lock().unwrap();
+        s.worker.read_marks(&s.store, a, item, arrival)
     }
 
     pub fn timeline_token(&self, a: AudienceId) -> Result<app::TimelineToken> {

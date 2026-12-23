@@ -369,10 +369,11 @@ class Store extends ChangeNotifier {
         previous.activeChat != _state.activeChat &&
         _state.activeChat != null &&
         !_state.notes.containsKey(_state.activeChat)) {
-      // Browsing is memory-only, including focus changes and history
-      // navigation. Coalesce even while the first disk read is pending.
-      _channelHistory?.selection = _state.activeChat;
-      return;
+      // Saved at once, for an app that is never closed in order. During a
+      // read or a write only the last of several changes waits.
+      final history = _channelHistory;
+      if (history == null || history.saved(_state.activeChat!)) return;
+      history.pendingChat = _state.activeChat;
     } else {
       return;
     }
@@ -381,12 +382,7 @@ class Store extends ChangeNotifier {
 
   void _scheduleChannelIO() {
     final history = _channelHistory;
-    if (history == null) return;
-    if (history.selection != null) {
-      history.pendingChat = history.selection;
-      history.selection = null;
-    }
-    if (history.busy) return;
+    if (history == null || history.busy) return;
     // Order even an A -> B -> A switch behind the first A's last save.
     // Only the current opening may install a result or report an error.
     history.busy = true;
@@ -400,10 +396,7 @@ class Store extends ChangeNotifier {
     });
   }
 
-  Future<void> flushChannelPreferences() {
-    if (_channelHistory?.selection != null) _scheduleChannelIO();
-    return _channelIO ?? Future.value();
-  }
+  Future<void> flushChannelPreferences() => _channelIO ?? Future.value();
 
   /// The account screen's state, which [accountStep] decides.
   AccountUi get account => _account;
@@ -1127,7 +1120,6 @@ class _ChannelHistory {
   final ChoiceStore _file;
   final ChannelScope scope;
   final pending = <(String, SidebarOption), bool>{};
-  String? selection;
   String? pendingChat;
   bool? pendingFont;
   bool? pendingMedia;
@@ -1137,6 +1129,7 @@ class _ChannelHistory {
       pendingFont != null ||
       pendingMedia != null;
   bool busy = false;
+  bool saved(String chat) => !busy && _choices?.lastChat == chat;
   late final _opened = _open();
   ChannelPreferences? _choices;
 

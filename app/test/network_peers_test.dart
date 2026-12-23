@@ -3,13 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/friend_folders_io.dart';
-import 'package:lalia/core/network_pairing.dart';
-import 'package:lalia/core/network_pairing_io.dart';
 import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/drafts_io.dart';
-import 'package:lalia/ui/friend_networks.dart';
 import 'package:lalia/ui/inline_image.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
@@ -732,91 +728,6 @@ void main() {
       expect((c.selBase, c.selExtent), (6, 2));
       expect(again.state.core.rows, isEmpty);
       expect(again.state.core.toJson().toString(), isNot(contains(typing)));
-    },
-    skip: current == null ? 'LALIA_PEER is not set' : null,
-  );
-  test(
-    'Friends checks a second network on open and restores the first on refusal',
-    () async {
-      final root = await Directory.systemTemp.createTemp('lalia-friends-');
-      addTearDown(() => root.delete(recursive: true));
-      final first = await networkProfiles(
-        await root.createTemp(),
-        current!,
-        displayName: 'Sam',
-      );
-      final second = await networkProfiles(
-        await root.createTemp(),
-        current,
-        displayName: 'Sam',
-      );
-      final (store, stop) = await _open(first.alice);
-      final source = friendProfile(first.alice.dir, store.state)!;
-      final profiles = PeerPairing(current, source.path, PairProfile.installed);
-      Store? shown;
-      addTearDown(() async {
-        if (shown case final active?) await active.requestExit(forSetup: true);
-      });
-      LocalFriendFolders shortcuts() => LocalFriendFolders(
-        environment: {'XDG_STATE_HOME': '${root.path}/state'},
-      );
-      FriendNetworks launch() => FriendNetworks(
-        profiles,
-        {},
-        (core) => Store(core, clientId: 'friends'),
-        (s) => shown = s,
-        folders: shortcuts(),
-      );
-      final saved = await launch().read(second.alice.dir);
-      final target = friendProfile(second.alice.dir, saved)!;
-      final peer = saved.core.networkMembers!.values.singleWhere(
-        (id) => id != target.account,
-      );
-      expect(target.network, isNot(source.network));
-      expect(saved.canMessage(peer), isTrue);
-      expect(saved.core.rows, isEmpty);
-      await shortcuts().save(target, remove: false);
-      final preferences = File('${root.path}/state/lalia/friends.json');
-      final original = await preferences.readAsBytes();
-      store.dispatch(const DraftChanged(_general, 'local only', 10, 10));
-      await stop();
-      final networks = launch();
-      networks.saved = (await networks.folders!.read()).folders;
-      await networks.switchTo(source, networks.listed.single, peer, 'Sam');
-      final other = shown!;
-      expect(other.state.activeChat, '@$peer');
-      expect(other.state.core.networkId, target.network);
-      expect(other.state.conv(_general).draft, isEmpty);
-      expect(other.state.rowsOf('@$peer'), isEmpty);
-      expect(networks.remembered, {source});
-      expect(await preferences.readAsBytes(), original);
-      // The saved row was eligible. Block it before a second activation.
-      other.dispatch(const OpenMembers(friends: true));
-      other.dispatch(SetDmBlock(other.state.memberScope, peer, blocked: true));
-      final dialog = other.state.dialog;
-      if (dialog case MembersDialog(review: final review?)) {
-        other.dispatch(ConfirmBlocks(review));
-      }
-      await until(other, (s) => s.core.dmBlocked(peer) && !s.savingBlocks);
-      expect(await other.requestExit(forSetup: true), isTrue);
-      shown = null;
-      final restarted = launch();
-      restarted.saved = (await restarted.folders!.read()).folders;
-      expect(restarted.listed, {target});
-      expect((await restarted.read(target.path)).canMessage(peer), isFalse);
-      await restarted.switchTo(source, restarted.listed.single, peer, 'Sam');
-      final restored = shown!.state;
-      expect(restored.core.networkId, source.network);
-      expect(restored.conv(_general).draft, 'local only');
-      expect(restored.inFriends, isTrue);
-      expect(
-        restored.dialog,
-        isA<MembersDialog>()
-            .having((d) => d.query, 'query', 'Sam')
-            .having((d) => d.error, 'reason', isNotNull),
-      );
-      expect(restored.pending, isEmpty);
-      expect(await preferences.readAsBytes(), original);
     },
     skip: current == null ? 'LALIA_PEER is not set' : null,
   );

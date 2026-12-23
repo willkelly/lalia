@@ -23,12 +23,11 @@ fn check_page(page: &CoreSnapshot, limit: usize) {
         page.chats.len(),
         page.drafts.len(),
         page.store_damage.len(),
-        page.read_thresholds.len(),
-        page.read_arrivals.len(),
-        page.read_references.len(),
+        page.read_marks.len(),
         page.muted.len(),
         page.dimmed.len(),
         page.next_author_seq.len(),
+        page.last_counts.len(),
         queue,
         workers,
     ] {
@@ -61,9 +60,8 @@ pub fn pages(
         all.drafts.extend(page.drafts);
         all.store_damage.extend(page.store_damage);
         append(&mut all.next_author_seq, page.next_author_seq);
-        append(&mut all.read_thresholds, page.read_thresholds);
-        append(&mut all.read_arrivals, page.read_arrivals);
-        append(&mut all.read_references, page.read_references);
+        append(&mut all.last_counts, page.last_counts);
+        append(&mut all.read_marks, page.read_marks);
         append(&mut all.muted, page.muted);
         append(&mut all.dimmed, page.dimmed);
         match (&mut all.worker, page.worker) {
@@ -140,13 +138,15 @@ pub struct Entry {
     pub received: i64,
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Item {
     pub chat: AudienceId,
     pub feature: FeatureLabel,
     pub key: Vec<u8>,
     pub changed: u64,
     pub unread: u64,
+    /// Not in a window row.
+    pub count: Option<i64>,
     pub place: i64,
     pub status: ItemStatus,
     pub data: Vec<u8>,
@@ -158,7 +158,7 @@ pub struct Item {
 
 // Only portable fields participate in window and second-device equality.
 // Validate local metadata before discarding it.
-#[derive(Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Visible {
     pub author: AuthorId,
     pub stamp: i64,
@@ -183,6 +183,7 @@ impl Item {
                     time,
                     after,
                     unread,
+                    count: _,
                     changed,
                     data,
                     text,
@@ -202,6 +203,7 @@ impl Item {
             time,
             parent: after,
             unread: number(unread),
+            count: None,
             changed: number(changed),
             data,
             text,
@@ -287,8 +289,12 @@ pub fn window_rows<'a>(
                 );
             }
             let actual = Item::from_window(chat, feature, row);
+            let shown = Item {
+                count: None,
+                ..item.clone()
+            };
             assert!(
-                &actual == item,
+                actual == shown,
                 "window differs from saved item {chat:?} {feature:?} {:?}",
                 item.key
             );
@@ -309,8 +315,7 @@ pub struct Chat {
 
 #[derive(Default, Debug, Eq, PartialEq)]
 pub struct Settings {
-    pub arrivals: BTreeMap<AudienceId, u64>,
-    pub references: BTreeMap<AudienceId, (FeatureLabel, Vec<u8>)>,
+    pub marks: BTreeMap<(AudienceId, DeviceId), i64>,
     pub muted: BTreeMap<AudienceId, bool>,
     pub dimmed: BTreeMap<AudienceId, bool>,
 }
@@ -328,10 +333,10 @@ impl Settings {
 
 pub struct Saved {
     pub nr: u64,
+    pub last_counts: BTreeMap<(AudienceId, DeviceId), i64>,
     pub entries: Vec<Entry>,
     pub items: Vec<Item>,
     pub chats: BTreeMap<AudienceId, Chat>,
-    pub read_thresholds: BTreeMap<AudienceId, u64>,
     pub settings: Settings,
     pub sent: BTreeMap<Action, Sent>,
 }
@@ -391,6 +396,12 @@ pub fn snapshot(raw: CoreSnapshot) -> (Saved, Vec<Global>) {
         })
         .collect();
     let items = items(raw.items);
+    // A device that makes an item starts from its last count.
+    for i in items.iter().filter(|i| i.count.is_some()) {
+        let device = DeviceId::from_bytes(i.key[..32].try_into().unwrap());
+        let last = raw.last_counts.get(&(i.chat, device)).copied();
+        assert!(last >= i.count, "{last:?} is below {:?}", i.count);
+    }
     let chats = raw
         .chats
         .into_iter()
@@ -438,25 +449,12 @@ pub fn snapshot(raw: CoreSnapshot) -> (Saved, Vec<Global>) {
             items,
             chats,
             settings: Settings {
-                arrivals: raw
-                    .read_arrivals
-                    .into_iter()
-                    .map(|(chat, nr)| (chat, number(nr)))
-                    .collect(),
-                references: raw
-                    .read_references
-                    .into_iter()
-                    .map(|(chat, r)| (chat, (r.feature, r.item)))
-                    .collect(),
+                marks: raw.read_marks,
                 muted: raw.muted,
                 dimmed: raw.dimmed,
             },
-            read_thresholds: raw
-                .read_thresholds
-                .into_iter()
-                .map(|(chat, nr)| (chat, number(nr)))
-                .collect(),
             sent,
+            last_counts: raw.last_counts,
         },
         global,
     )
@@ -475,6 +473,7 @@ pub fn items(raw: Vec<SnapshotItem>) -> Vec<Item> {
                 key: r.item,
                 changed: number(r.changed),
                 unread: number(r.unread),
+                count: r.count,
                 place: r.place,
                 status,
                 data: r.data,

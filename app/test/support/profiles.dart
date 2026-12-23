@@ -1,6 +1,7 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
@@ -26,9 +27,15 @@ Future<FrbCore> joinCore(
   FrbCore founder,
   String dir, {
   required String memberName,
+  String? member,
   int limit = 200,
 }) async {
-  final (_, join) = await admitNew(founder.opened, dir, memberName: memberName);
+  final (_, join) = await admitNew(
+    founder.opened,
+    dir,
+    memberName: memberName,
+    member: member,
+  );
   final joined = await openJoinedSession(
     dataDir: dir,
     join: join,
@@ -40,7 +47,7 @@ Future<FrbCore> joinCore(
     localOnly: true,
     limit: limit,
   );
-  connect(founder.opened.sessionId, core.opened.sessionId);
+  connect(founder, core);
   return core;
 }
 
@@ -60,10 +67,12 @@ Future<(JoinRequest, Join)> admitNew(
   SessionOpenDto founder,
   String dir, {
   required String memberName,
+  String? member,
 }) async {
   final request = await prepareJoin(
     dataDir: dir,
     memberName: memberName,
+    existingMemberIdHex: member,
     join: await exportJoin(sessionId: founder.sessionId),
   );
   final join = await admitMemberDevice(
@@ -73,15 +82,60 @@ Future<(JoinRequest, Join)> admitNew(
   return (request, join);
 }
 
-/// Needs a library built with `--features test-support`. Without relays the
-/// two cannot find each other.
-void connect(BigInt a, BigInt b) {
-  final library = DynamicLibrary.open(
-    Platform.environment['LALIA_API_LIB'] ?? '../target/debug/liblalia_api.so',
-  );
-  final connect = library
+// Needs a library built with `--features test-support`.
+final _library = DynamicLibrary.open(
+  Platform.environment['LALIA_API_LIB'] ?? '../target/debug/liblalia_api.so',
+);
+
+/// Without relays the two cannot find each other, also after a restart.
+void connect(FrbCore a, FrbCore b) {
+  final connect = _library
       .lookupFunction<Bool Function(Uint64, Uint64), bool Function(int, int)>(
         'lalia_test_connect_sessions',
       );
-  if (!connect(a.toInt(), b.toInt())) throw StateError('could not connect');
+  if (!connect(a.opened.sessionId.toInt(), b.opened.sessionId.toInt())) {
+    throw StateError('could not connect');
+  }
 }
+
+/// Sets the clock that every node of this process reads.
+void setNodeClock(int ms) =>
+    _library.lookupFunction<Void Function(Int64), void Function(int)>(
+      'lalia_test_clock',
+    )(ms);
+
+/// How far the node has come. Its app shows that much a little later.
+BigInt nodeState(FrbCore core) {
+  final state = _library
+      .lookupFunction<Uint64 Function(Uint64), int Function(int)>(
+        'lalia_test_state',
+      );
+  return BigInt.from(state(core.opened.sessionId.toInt()));
+}
+
+/// How many entries of the person's settings no other device has yet.
+int unsentSettingsOf(FrbCore core) =>
+    _library.lookupFunction<Uint64 Function(Uint64), int Function(int)>(
+      'lalia_test_unsent_settings',
+    )(core.opened.sessionId.toInt());
+
+/// The roster that a node holds, as a number to compare.
+int rosterOf(FrbCore core) =>
+    _library.lookupFunction<Uint64 Function(Uint64), int Function(int)>(
+      'lalia_test_roster',
+    )(core.opened.sessionId.toInt());
+
+/// Runs one statement on the store of a profile behind the node's back: a
+/// fault, or a count. Returns the first number that it finds, or 0.
+int storeSql(String dir, String sql) => using((arena) {
+  final run = _library
+      .lookupFunction<
+        Int64 Function(Pointer<Utf8>, Pointer<Utf8>),
+        int Function(Pointer<Utf8>, Pointer<Utf8>)
+      >('lalia_test_sql');
+  final found = run(
+    '$dir/lalia.sqlite3'.toNativeUtf8(allocator: arena),
+    sql.toNativeUtf8(allocator: arena),
+  );
+  return found < 0 ? throw StateError('Failed: $sql') : found;
+});

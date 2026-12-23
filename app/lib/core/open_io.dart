@@ -42,6 +42,12 @@ Future<Core?> _openWhenFree(
       dataDir: profile,
       localOnly: localOnly,
     );
+    if (state == StartStateDto.databaseLost) {
+      throw const CoreFailure(
+        'The database of this profile is missing or empty. What is left of it '
+        'stays in its folder. If you have a copy of lalia.sqlite3, put it back.',
+      );
+    }
     if (state != StartStateDto.inUse) return core;
     await cutGoodbye(profile);
     waiting?.call();
@@ -55,11 +61,31 @@ String? chosenProfile(Map<String, String> environment) {
   return chosen.isEmpty ? null : chosen;
 }
 
-File _current(Map<String, String> environment) =>
-    File('${profiles(environment)}/current');
-
-/// The name of a folder that `current` can hold.
+/// The name of a folder that can be chosen.
 const _name = '[a-z0-9-]{1,80}';
+
+/// The last part of the path of [entry], also with a separator at its end.
+String _nameOf(FileSystemEntity entry) =>
+    entry.uri.pathSegments.lastWhere((s) => s != '');
+
+/// The names of the saved choices in [all], the one that counts last. One
+/// without a number and a folder counts most, so that no start passes it over.
+List<({String file, int number, String? folder})> _choices(String all) {
+  final form = RegExp('^current-([1-9][0-9]{0,8})-($_name)\$');
+  final found = [
+    if (Directory(all).existsSync())
+      for (final entry in Directory(all).listSync(followLinks: false))
+        if (_nameOf(entry) case final file when file.startsWith('current'))
+          if (form.firstMatch(file) case final match?)
+            (file: file, number: int.parse(match[1]!), folder: match[2])
+          else
+            (file: file, number: 1 << 30, folder: null),
+  ];
+  return found..sort((a, b) {
+    final order = a.number.compareTo(b.number);
+    return order == 0 ? a.file.compareTo(b.file) : order;
+  });
+}
 
 /// Whether there are keys of a device in [folder].
 bool hasKeys(String folder) => File('$folder/identity.cbor').existsSync();
@@ -71,8 +97,7 @@ List<String> savedProfiles(Map<String, String> environment) {
   final names = [
     if (Directory(all).existsSync())
       for (final entry in Directory(all).listSync(followLinks: false))
-        if (entry is Directory)
-          entry.uri.pathSegments.lastWhere((s) => s != ''),
+        if (entry is Directory) _nameOf(entry),
   ]..sort();
   // Built as in [startProfile]: Windows lists them with another separator.
   return [
@@ -81,45 +106,54 @@ List<String> savedProfiles(Map<String, String> environment) {
   ];
 }
 
-/// The profile that a start opens: the one that joined last. A plain line in
-/// `current` names its folder; without that file it is `default`.
+/// The profile that a start opens: the one that joined last. An empty file
+/// `current-3-NAME` says that the third choice was the folder NAME; without
+/// one it is `default`. See doc/design/membership.md, "In the app".
 String startProfile(Map<String, String> environment) {
   if (chosenProfile(environment) case final chosen?) return chosen;
   final all = profiles(environment);
-  final file = _current(environment);
-  final type = FileSystemEntity.typeSync(file.path, followLinks: false);
-  if (type == FileSystemEntityType.notFound) return '$all/default';
-  String? name;
-  if (type == FileSystemEntityType.file) {
-    try {
-      final line = RegExp('^($_name)\n\$');
-      name = line.firstMatch(file.readAsStringSync())?[1];
-    } on FileSystemException {
-      // Said below.
-    }
-  }
+  final choices = _choices(all);
+  if (choices.isEmpty) return '$all/default';
+  final last = choices.last;
   // Never an empty new profile beside the one that this should have named.
-  if (name == null || !Directory('$all/$name').existsSync()) {
+  if (last.folder == null || !Directory('$all/${last.folder}').existsSync()) {
+    final before = choices.where((c) => c.folder != null && c != last);
     throw CoreFailure(
-      'Lalia cannot tell which profile to open, because ${file.path} is '
-      'damaged. Nothing was changed. Write the name of one of the folders '
-      'beside it into that file.',
+      'Lalia cannot tell which profile to open, because $all/${last.file} '
+      'names none of the folders beside it. Nothing was changed. Rename that '
+      'file to current-${(before.lastOrNull?.number ?? 0) + 1}-NAME, with the '
+      'name of one of those folders.',
     );
   }
-  return '$all/$name';
+  return '$all/${last.folder}';
 }
 
-/// The next start opens [folder]. The change is one step: a crash leaves the
-/// old name or the new one.
+/// The next start opens [folder]. Making the file is one step: a crash leaves
+/// the old choice or the new one, and nobody who reads can be in the way.
 Future<void> chooseProfile(
   Map<String, String> environment,
   String folder,
 ) async {
+  // Always so when the folder was chosen for this start.
   if (folder == startProfile(environment)) return;
-  final file = _current(environment);
-  final next = File('${file.path}.new');
-  await next.writeAsString('${folder.split('/').last}\n', flush: true);
-  await next.rename(file.path);
+  final all = profiles(environment);
+  final number = (_choices(all).lastOrNull?.number ?? 0) + 1;
+  await File('$all/current-$number-${folder.split('/').last}').create();
+  if (startProfile(environment) != folder) {
+    throw const CoreFailure(
+      'Another sign-in on this computer was finished at the same moment, and '
+      'Lalia opens that one from now on. Close this window and start Lalia '
+      'again.',
+    );
+  }
+  // The one before stays, for a start that lists the folder just now.
+  for (final old in _choices(all).where((c) => c.number < number - 1)) {
+    try {
+      await File('$all/${old.file}').delete();
+    } on FileSystemException {
+      // It does not count.
+    }
+  }
 }
 
 /// Opens the profile in `LALIA_V2_PROFILE`, or the last one. Null means that

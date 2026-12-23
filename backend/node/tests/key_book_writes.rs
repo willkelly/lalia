@@ -73,6 +73,7 @@ async fn open(path: &Path, offer: Option<SignedEnvelope>) -> Arc<Node> {
                 peers: Vec::new(),
             },
             offer,
+            Arc::new(lalia_node::SystemClock),
         )
         .await
         .unwrap()

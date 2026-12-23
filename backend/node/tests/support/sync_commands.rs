@@ -57,6 +57,10 @@ impl Request {
                 assert_eq!(seq, next);
                 assert!(prior.is_none());
                 staged = Some(seq);
+                let ChatPayload::Post { count, .. } = decode(payload).unwrap() else {
+                    panic!("not a post");
+                };
+                assert!(count.unwrap().now >= self.stamp);
                 let expected = ChatPayload::Post {
                     posted_time_ms: self.stamp,
                     text: text.into(),
@@ -66,6 +70,7 @@ impl Request {
                     mentioned_member_ids: None,
                     bridge_author: None,
                     sent_ms: Some(self.stamp),
+                    count,
                 };
                 assert_eq!(payload, encode(&expected).unwrap());
                 let post = Post::signed(

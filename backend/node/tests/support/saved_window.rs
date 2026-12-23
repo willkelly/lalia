@@ -5,13 +5,20 @@ use lalia_node::{ChatStatus, WindowCursor, WindowPage, WindowRow};
 pub fn pages(
     bound: usize,
     limit: usize,
-    fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
+    mut fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
 ) -> WindowPage {
     let mut rows = Vec::new();
+    let mut arrival = None;
+    let fetch = |before: Option<&WindowCursor>, limit| {
+        let page = fetch(before, limit);
+        assert_eq!(*arrival.get_or_insert(page.arrival), page.arrival);
+        page
+    };
     let (status, older_cursor) = walk(bound, limit, fetch, |row| rows.push(row));
     rows.reverse();
     WindowPage {
         status,
+        arrival: arrival.unwrap(),
         rows,
         has_more: older_cursor.is_some(),
         older_cursor,

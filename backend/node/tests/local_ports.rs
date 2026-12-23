@@ -32,7 +32,15 @@ async fn open(dir: &std::path::Path, seed: u8, reach: Reach, roster: SignedEnvel
         encryption: seed_enc(seed),
     };
     let writer = Writer::acquire(&dir.join(format!("{seed}.sqlite3"))).unwrap();
-    member.open(writer, reach, Some(roster)).await.unwrap()
+    member
+        .open(
+            writer,
+            reach,
+            Some(roster),
+            Arc::new(lalia_node::SystemClock),
+        )
+        .await
+        .unwrap()
 }
 
 async fn post(node: &Node, chat: AudienceId, text: &str) {

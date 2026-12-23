@@ -135,6 +135,11 @@ impl FeatureRegistry {
             .and_then(|ops| (ops.readable_signed_time)(payload))
     }
 
+    /// The checked count of a Create, if its feature has unread items.
+    pub(crate) fn count(&self, label: FeatureLabel, payload: &[u8]) -> Option<i64> {
+        (self.ops.get(&label.to_tag())?.count)(payload)
+    }
+
     pub fn fold_item(
         &self,
         label: FeatureLabel,

@@ -501,7 +501,7 @@ class Badge extends StatelessWidget {
           : Lalia.text,
       weight: filled || direct ? FontWeight.w700 : FontWeight.w500,
     ).copyWith(height: 1);
-    final figure = Text('$count', style: style);
+    final figure = Text(UiState.unreadLabel(count), style: style);
     if (direct) {
       return m.Row(
         mainAxisSize: MainAxisSize.min,
@@ -536,7 +536,7 @@ String markerLabel(UiState state, String chat) {
     if (conv.draft.isNotEmpty && state.activeChat != chat) ', draft',
     if (state.dimmed(chat)) ', dimmed in sidebar',
     if (state.muted(chat)) ', notifications muted',
-    if (count > 0) ', $count unread',
+    if (count > 0) ', ${UiState.unreadLabel(count)} unread',
   ].join();
 }
 
@@ -1073,7 +1073,7 @@ class _MoreRow extends StatelessWidget {
       label:
           'More channels, ${s.more.length}'
           '${attention ? ', send needs attention' : ''}'
-          '${hidden > 0 ? ', $hidden unread' : ''}',
+          '${hidden > 0 ? ', ${UiState.unreadLabel(hidden)} unread' : ''}',
       selected: false,
       onTap: () => store.dispatch(const ToggleMore()),
       children: [

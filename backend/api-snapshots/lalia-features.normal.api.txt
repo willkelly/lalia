@@ -2,6 +2,7 @@
   pub field lalia_features::ChatItemData.edited: bool
   pub field lalia_features::ChatItemData.post_nr: u64
   pub field lalia_features::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::ChatItemState.count: Option<i64>
   pub field lalia_features::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemState.deleted: bool
   pub field lalia_features::ChatItemState.edited: bool
@@ -16,6 +17,7 @@
   pub field lalia_features::chat::ChatItemData.edited: bool
   pub field lalia_features::chat::ChatItemData.post_nr: u64
   pub field lalia_features::chat::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::chat::ChatItemState.count: Option<i64>
   pub field lalia_features::chat::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemState.deleted: bool
   pub field lalia_features::chat::ChatItemState.edited: bool
@@ -34,7 +36,7 @@
   variant lalia_features::ChatRefuse::EncodeFailed
   variant lalia_features::ChatRefuse::NotCreator
   variant lalia_features::ChatRefuse::TargetMissing
-  variant lalia_features::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
+  variant lalia_features::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
   variant lalia_features::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::PersonalRefuse::Encoding
@@ -46,7 +48,7 @@
   variant lalia_features::chat::ChatRefuse::EncodeFailed
   variant lalia_features::chat::ChatRefuse::NotCreator
   variant lalia_features::chat::ChatRefuse::TargetMissing
-  variant lalia_features::personal::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef)
+  variant lalia_features::personal::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
   variant lalia_features::personal::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::personal::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::personal::PersonalRefuse::Encoding

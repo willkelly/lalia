@@ -8,6 +8,22 @@ use lalia_proto::seal::{DOMAIN_HISTORY_SEAL, HistorySealBody, signed_content_len
 use lalia_proto::sync::pair::Stage;
 use lalia_proto::wire::decode;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cap {
+    Records,
+    Bytes,
+    /// Versions of one event that wait for a seal. A node makes one version
+    /// of an event, so only a limit of none is reached here. A sealed one is
+    /// stored because it costs nothing. The count up to eight is checked in
+    /// the store history.
+    Versions,
+}
+
+pub(super) const OWNED: [[&str; 5]; 2] = [
+    ["N", "limit", "versions", "seal", "stored"],
+    ["N", "limit", "versions", "listedAgain", "stored"],
+];
+
 #[derive(Clone, Debug)]
 pub(super) struct Plan {
     now: i64,
@@ -16,7 +32,7 @@ pub(super) struct Plan {
     // Room left over what this device already holds, in one of its rooms.
     room: Room,
     spare: u64,
-    bytes: bool,
+    cap: Cap,
     // The hub seals at once, with this device offline, or not at all.
     seal: Option<bool>,
     restarts: [bool; 3],
@@ -44,7 +60,8 @@ pub(super) fn draw(now: i64, tc: &hegel::TestCase) -> Option<Plan> {
         room: posts[tc.draw(gs::integers::<usize>().max_value(count - 1))],
         posts,
         spare: tc.draw(gs::integers::<u64>().max_value(3)),
-        bytes: coin(),
+        cap: [Cap::Records, Cap::Bytes, Cap::Versions]
+            [tc.draw(gs::integers::<usize>().max_value(2))],
         seal: coin().then(coin),
         restarts: [coin(), coin(), coin()],
     })
@@ -149,7 +166,10 @@ impl History {
             let cost = self.cost(tight, r, hash, &o.env);
             o.env.signer == id(tight.signer)
                 && cost > 0
-                && (used[0] >= tight.limits.records || used[1] + cost > tight.limits.bytes)
+                && (used[0] >= tight.limits.records
+                    || used[1] + cost > tight.limits.bytes
+                    || (o.env.domain == lalia_proto::sync_gate::DOMAIN_ENTRY
+                        && tight.limits.per_event == 0))
         });
         let open = [0, leaf].into_iter().all(|j| {
             let remote = id(self.peers[leaf - j].seed);
@@ -255,10 +275,10 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
         .map(|(_, env)| size(env))
         .collect();
     let mut limits = Limits::default();
-    if plan.bytes {
-        limits.bytes = held.iter().sum::<u64>() + plan.spare * 400;
-    } else {
-        limits.records = u64::try_from(held.len()).unwrap() + plan.spare;
+    match plan.cap {
+        Cap::Records => limits.records = u64::try_from(held.len()).unwrap() + plan.spare,
+        Cap::Bytes => limits.bytes = held.iter().sum::<u64>() + plan.spare * 400,
+        Cap::Versions => limits.per_event = 0,
     }
     h.peers[x].node.shutdown().await.unwrap();
     h.peers[x].limits = limits;
@@ -304,7 +324,11 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
         }
         h.settle_edges(&[x], &[]).await;
         h.within(&before);
-        totals.sealed += refused - h.behind(x);
+        let sealed = refused - h.behind(x);
+        if plan.cap == Cap::Versions && sealed > 0 {
+            t.observed("N", "limit", "versions", "seal", "stored");
+        }
+        totals.sealed += sealed;
     }
     if plan.restarts[1] {
         h.cut(x, t).await;
@@ -333,6 +357,9 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
     h.connect().await;
     h.settle_edges(&[1, 2], &[]).await;
     assert_eq!(h.waiters(), 0);
+    if plan.cap == Cap::Versions && behind > 0 {
+        t.observed("N", "limit", "versions", "listedAgain", "stored");
+    }
     h.tight = None;
     h.check(true);
 }

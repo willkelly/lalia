@@ -1,0 +1,1851 @@
+//! After a peer history has settled, change one thing at a time while its
+//! Links stay up. Then no other event can hide a lost trigger.
+//! The model here is only the list of chats, their posts and who is in them.
+//! The log also covers the history before: it checks what a device wrote to
+//! its Links and how it ended its streams. The walk, push and list rows of
+//! the wiring are not checked here: they need the originals and the fixed
+//! chat list of the history before. The pairs are, once all have ended.
+use super::*;
+use lalia_contract::{FeatureOps, UnreadCount};
+use lalia_core::CoreStore;
+use lalia_core::sync::Leave;
+use lalia_node::sync::Observation;
+use lalia_node::{ChatCommand, WindowReadError};
+use lalia_proto::link::State as LinkState;
+use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
+use lalia_proto::sync::{Network, Open};
+use lalia_proto::trust::DmBody;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+use tokio::io::AsyncWrite;
+use tokio::sync::watch;
+
+// --- how the devices open their files ---
+
+/// The node adds the built-in features that its caller left out.
+pub(super) fn forget_features(seed: u8, features: &mut Vec<FeatureOps>) {
+    let built_in: Vec<_> = lalia_node::builtin_features()
+        .into_iter()
+        .map(|f| f.label)
+        .collect();
+    features.retain(|f| match seed {
+        2 => !built_in.contains(&f.label),
+        3 => f.label != built_in[0],
+        _ => true,
+    });
+}
+
+/// Close the device and read the chat list that the app finds in its file:
+/// every channel of the roster and every private chat with a known body.
+pub(super) async fn close(p: &Peer) {
+    p.node.shutdown().await.unwrap();
+    check_list(p.seed, &p.core, p.limits, &p.node.trust().unwrap());
+}
+
+fn check_list(seed: u8, core: &CoreConfig, limits: Limits, trust: &trust::Trust) {
+    let chats = trust.dm_ids().filter(|&a| trust.body(a).is_some());
+    let expected = chats.chain([Channel.a(), Bridged.a()]).collect();
+    let config = lalia_core::sync::Config {
+        network: network(),
+        service: seed_dev(SERVICE),
+        local: id(seed),
+        limits,
+    };
+    let store = CoreStore::open(core.clone(), config).unwrap();
+    assert_eq!(store.listed_chats(), &expected, "chat list of {seed}");
+}
+
+// --- a network stream that takes only so many frames ---
+
+type Output = Box<dyn AsyncWrite + Unpin + Send>;
+
+#[derive(Default)]
+struct Valve {
+    left: usize,
+    waiting: Vec<Waker>,
+}
+
+/// A device without a valve can write as much as it wants.
+#[derive(Clone, Default)]
+pub(super) struct Valves(Arc<Mutex<BTreeMap<DeviceId, Valve>>>, watch::Sender<()>);
+
+impl Valves {
+    pub(super) fn wrap(&self, local: DeviceId, output: Output) -> Output {
+        Box::new(Writer {
+            local,
+            output,
+            valves: self.clone(),
+        })
+    }
+    fn close(&self, d: DeviceId) {
+        self.0.lock().unwrap().insert(d, Valve::default());
+    }
+    async fn pass(&self, d: DeviceId) {
+        let mut written = self.1.subscribe();
+        let left = |frames: usize| {
+            let mut valves = self.0.lock().unwrap();
+            let valve = valves.get_mut(&d).unwrap();
+            valve.left += frames;
+            valve.waiting.drain(..).for_each(Waker::wake);
+            valve.left
+        };
+        let mut frames = 1;
+        while left(frames) > 0 {
+            frames = 0;
+            written.changed().await.unwrap();
+        }
+    }
+    fn open(&self, d: DeviceId) {
+        let valve = self.0.lock().unwrap().remove(&d).unwrap();
+        valve.waiting.into_iter().for_each(Waker::wake);
+    }
+}
+
+struct Writer {
+    local: DeviceId,
+    output: Output,
+    valves: Valves,
+}
+
+impl AsyncWrite for Writer {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if let Some(valve) = self.valves.0.lock().unwrap().get_mut(&self.local) {
+            if valve.left == 0 {
+                valve.waiting.push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            valve.left -= 1;
+            self.valves.1.send_replace(());
+        }
+        Pin::new(&mut self.output).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.output).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.output).poll_shutdown(cx)
+    }
+}
+
+// --- what one process wrote and how it ended its streams ---
+
+type Place = (DeviceId, AudienceId);
+
+enum Fact {
+    Roster(Handle, EntryHash),
+    List(Handle),
+    Want(Handle, AudienceId),
+    // The Links that carried the current Want, or None if none is due.
+    Demand(Place, Option<BTreeSet<Handle>>),
+    Bound(Session),
+    Ended(Session, Reason),
+    Refused(Session, Reason),
+}
+
+#[derive(Default)]
+pub(super) struct Log {
+    facts: Vec<Fact>,
+    allowed: bool,
+}
+
+impl Log {
+    pub(super) fn record(&mut self, fact: &Observation<'_>) {
+        use Observation as O;
+        match fact {
+            O::NetworkWrite(h, frame, _, Poll::Ready(Ok(_))) => self.facts.push(match frame {
+                Network::Roster(env) => Fact::Roster(*h, entry_envelope_hash(env)),
+                Network::List(_) => Fact::List(*h),
+                Network::Want(a, _) => Fact::Want(*h, *a),
+                _ => return,
+            }),
+            O::Begin(start, _) => self.facts.push(Fact::Bound(start.binding.id)),
+            O::Write(start, bytes, 0, Poll::Ready(Ok(n))) if *n == bytes.len() => {
+                self.facts.push(Fact::Bound(start.binding.id));
+            }
+            O::PairInput(key, pair, facts, event) => {
+                self.allowed = facts.trust.session(key.0, key.1) != SyncScope::None;
+                if let Input::Ended(Binding { id, .. }, why) = event
+                    && matches!(pair.state(), PairState::Open(s, _) if s.binding.id == *id)
+                {
+                    self.facts
+                        .push(Fact::Ended(*id, why.unwrap_or(Reason::Local)));
+                }
+            }
+            O::PairResult(key, pair, effects) => {
+                for effect in *effects {
+                    match effect {
+                        Effect::Cancel(b, why) => self.facts.push(Fact::Ended(b.id, *why)),
+                        Effect::Refuse(h, o, why) => {
+                            self.facts.push(Fact::Refused(session(h.peer, o), *why));
+                        }
+                        _ => {}
+                    }
+                }
+                let due = match pair.demand() {
+                    Demand::High {
+                        pending: true,
+                        sent,
+                        ..
+                    } if self.allowed => Some(sent.clone()),
+                    _ => None,
+                };
+                self.facts.push(Fact::Demand(*key, due));
+            }
+            _ => {}
+        }
+    }
+
+    fn wants(&self) -> Vec<AudienceId> {
+        let wants = self.facts.iter().filter_map(|f| match f {
+            Fact::Want(_, a) => Some(*a),
+            _ => None,
+        });
+        wants.collect()
+    }
+
+    /// The process has ended and its log is whole.
+    pub(super) fn check(&self, local: DeviceId, h: &History) {
+        let mut offered = BTreeSet::new();
+        let mut bound = BTreeSet::new();
+        let mut ends = Vec::new();
+        for (at, fact) in self.facts.iter().enumerate() {
+            match *fact {
+                Fact::Roster(link, id) => {
+                    assert!(
+                        offered.insert((link, id)),
+                        "offered {id:?} twice on {link:?}"
+                    );
+                }
+                Fact::Bound(id) => drop(bound.insert(id)),
+                Fact::Ended(id, why) if bound.contains(&id) => ends.push((at, id, why)),
+                Fact::Refused(id, why) => ends.push((at, id, why)),
+                _ => {}
+            }
+        }
+        let mut stopped = false;
+        let mut last = BTreeSet::new();
+        for (at, id, mut why) in ends {
+            let remote = id.peer;
+            let id = Session { peer: local, ..id };
+            let traffic = h.traffic_between(local, remote).lock().unwrap();
+            // A closing process ends all its streams at once, before its
+            // pairs hear that the Links are gone. It sends nothing after.
+            if !stopped && traffic.resets.get(&id) != Some(&why) {
+                stopped = true;
+                let quiet = |f: &Fact| matches!(f, Fact::Ended(..) | Fact::Demand(..));
+                assert!(
+                    self.facts[at..].iter().all(quiet),
+                    "{id:?} ended by {why:?}"
+                );
+            }
+            if stopped {
+                assert!(last.insert((remote, id.audience)), "{id:?} ended late");
+                why = Reason::Local;
+            }
+            // The other device learns why, instead of a silent end.
+            assert_eq!(traffic.resets.get(&id), Some(&why), "reset of {id:?}");
+            assert_eq!(traffic.stops.get(&id), Some(&why), "stop of {id:?}");
+        }
+        self.check_turns();
+    }
+
+    // Nothing that waits for a Link can be overtaken twice by the same
+    // chat, or by two lists in a row.
+    fn check_turns(&self) {
+        let mut due = BTreeMap::<Place, (usize, BTreeSet<Handle>)>::new();
+        let mut wanted = BTreeMap::<(Handle, AudienceId), usize>::new();
+        let mut listed = BTreeMap::<Handle, usize>::new();
+        for (i, fact) in self.facts.iter().enumerate() {
+            let (link, chat, before) = match fact {
+                Fact::Demand(key, None) => {
+                    due.remove(key);
+                    continue;
+                }
+                Fact::Demand(key, Some(sent)) => {
+                    let entry = due.entry(*key).or_insert_with(|| (i, BTreeSet::new()));
+                    if sent.is_empty() && !entry.1.is_empty() {
+                        entry.0 = i;
+                    }
+                    entry.1.clone_from(sent);
+                    continue;
+                }
+                Fact::Want(link, a) => {
+                    listed.remove(link);
+                    (link, Some(*a), wanted.insert((*link, *a), i))
+                }
+                Fact::List(link) => (link, None, listed.insert(*link, i)),
+                _ => continue,
+            };
+            let Some(before) = before else { continue };
+            for (&(peer, a), (since, sent)) in &due {
+                assert!(
+                    peer != link.peer || Some(a) == chat || *since > before || sent.contains(link),
+                    "{a:?} waited on {link:?} while {chat:?} had two turns"
+                );
+            }
+        }
+    }
+}
+
+fn session(peer: DeviceId, o: &Open) -> Session {
+    Session {
+        peer,
+        audience: o.audience,
+        start: o.start,
+        counter: o.counter,
+    }
+}
+
+impl History {
+    fn traffic_between(&self, a: DeviceId, b: DeviceId) -> &Mutex<link::Traffic> {
+        if a == id(3) || b == id(3) {
+            &self.secondary_traffic
+        } else {
+            &self.traffic
+        }
+    }
+}
+
+// --- the drawn steps ---
+
+#[derive(Clone, Copy, Debug)]
+enum Stop {
+    Once,
+    Twice,
+    // Drop the future after this many polls, then ask again.
+    Cancelled(usize),
+    // Commands before and after it in the same queue.
+    Racing(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Make {
+        by: usize,
+        three: bool,
+        count: usize,
+        both: bool,
+    },
+    Post {
+        by: usize,
+        chat: usize,
+        again: bool,
+    },
+    // A full page of entries waits for the key that arrives with them.
+    Burst {
+        by: usize,
+        count: usize,
+    },
+    Leave {
+        by: usize,
+        chat: usize,
+    },
+    // One stream ends, with or without a reason. Then someone posts.
+    Lose {
+        leaf: usize,
+        chat: usize,
+        silent: bool,
+        by: usize,
+    },
+    // One more Link to the same device. Then one of the two goes away.
+    Second {
+        newest: bool,
+        silent: bool,
+        chat: usize,
+        by: usize,
+    },
+    Choke {
+        leaf: usize,
+        chat: usize,
+        turns: [bool; 3],
+    },
+    Rebuild {
+        by: usize,
+        chats: [usize; 3],
+        steps: usize,
+        barred: bool,
+    },
+    Replay {
+        by: usize,
+        post: usize,
+        damaged: bool,
+    },
+    /// Lose the saved body of a private chat, and close once without it.
+    Body {
+        by: usize,
+        chat: usize,
+    },
+    /// Make a DM while apart. Its only witness goes bad before it is sent.
+    Witness {
+        by: usize,
+        three: bool,
+    },
+    Reopen {
+        by: usize,
+        stop: Stop,
+    },
+}
+
+/// What a step sets out to do. A step that finds nothing to do says why.
+pub(super) const KINDS: [&str; 20] = [
+    "make",
+    "make at both ends",
+    "post",
+    "post again",
+    "burst",
+    "leave",
+    "lose a stream",
+    "lose a stream silently",
+    "second Link",
+    "second Link lost silently",
+    "choke",
+    "rebuild",
+    "rebuild and bar",
+    "replay",
+    "replay damaged",
+    "body",
+    "witness",
+    "reopen",
+    "reopen after half a stop",
+    "remove",
+];
+
+/// How often each kind was drawn, and how often it did all of its work.
+pub(super) type Counts = [[usize; 2]; KINDS.len()];
+
+impl Step {
+    fn kind(&self) -> &'static str {
+        match self {
+            Step::Make { both: false, .. } => "make",
+            Step::Make { .. } => "make at both ends",
+            Step::Post { again: false, .. } => "post",
+            Step::Post { .. } => "post again",
+            Step::Burst { .. } => "burst",
+            Step::Leave { .. } => "leave",
+            Step::Lose { silent: false, .. } => "lose a stream",
+            Step::Lose { .. } => "lose a stream silently",
+            Step::Second { silent: false, .. } => "second Link",
+            Step::Second { .. } => "second Link lost silently",
+            Step::Choke { .. } => "choke",
+            Step::Rebuild { barred: false, .. } => "rebuild",
+            Step::Rebuild { .. } => "rebuild and bar",
+            Step::Replay { damaged: false, .. } => "replay",
+            Step::Replay { .. } => "replay damaged",
+            Step::Body { .. } => "body",
+            Step::Witness { .. } => "witness",
+            Step::Reopen {
+                stop: Stop::Cancelled(_),
+                ..
+            } => "reopen after half a stop",
+            Step::Reopen { .. } => "reopen",
+        }
+    }
+}
+
+fn count(counts: &mut Counts, kind: &str, done: bool) {
+    let [drawn, whole] = &mut counts[KINDS.iter().position(|&k| k == kind).unwrap()];
+    *drawn += 1;
+    *whole += usize::from(done);
+}
+
+type Done = Result<(), &'static str>;
+
+#[derive(Clone, Copy, Debug)]
+struct Removal {
+    by: usize,
+    leaf: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct Plan {
+    steps: Vec<(Step, bool)>,
+    removal: Option<Removal>,
+    stops: [Stop; 3],
+}
+
+pub(super) fn draw(tc: &hegel::TestCase) -> Plan {
+    let coin = || tc.draw(gs::booleans());
+    let upto = |n: usize| tc.draw(gs::integers::<usize>().max_value(n));
+    // Reduced to the number of peers, chats or posts when it runs.
+    let any = || upto(59);
+    let stop = || match upto(3) {
+        0 => Stop::Once,
+        1 => Stop::Twice,
+        2 => Stop::Cancelled(upto(12)),
+        _ => Stop::Racing(upto(2), 1 + upto(5)),
+    };
+    let steps = (0..2 + upto(4))
+        .map(|_| {
+            let (by, chat) = (any(), any());
+            let step = match upto(13) {
+                0 | 1 => Step::Make {
+                    by,
+                    three: coin(),
+                    count: 1 + upto(2),
+                    both: coin(),
+                },
+                2 => Step::Post {
+                    by,
+                    chat,
+                    again: coin(),
+                },
+                3 => Step::Burst {
+                    by,
+                    count: 17 + upto(3),
+                },
+                4 => Step::Leave { by, chat },
+                5 => Step::Lose {
+                    leaf: any(),
+                    chat,
+                    silent: coin(),
+                    by,
+                },
+                6 => Step::Second {
+                    newest: coin(),
+                    silent: coin(),
+                    chat,
+                    by,
+                },
+                7 => Step::Choke {
+                    leaf: any(),
+                    chat,
+                    turns: [coin(), coin(), coin()],
+                },
+                8 => Step::Rebuild {
+                    by,
+                    chats: [any(), any(), any()],
+                    steps: upto(9),
+                    barred: coin(),
+                },
+                9 | 10 => Step::Replay {
+                    by,
+                    post: any(),
+                    damaged: coin(),
+                },
+                11 => Step::Body { by, chat },
+                12 => Step::Witness { by, three: coin() },
+                _ => Step::Reopen { by, stop: stop() },
+            };
+            (step, upto(2) != 0)
+        })
+        .collect();
+    Plan {
+        steps,
+        removal: coin().then(|| Removal {
+            by: any(),
+            leaf: any(),
+        }),
+        stops: [stop(), stop(), stop()],
+    }
+}
+
+// --- the model ---
+
+struct Post {
+    signer: DeviceId,
+    event: EventId,
+    stamp: i64,
+    text: String,
+}
+
+struct Chat {
+    a: AudienceId,
+    // None for a chat that was made in this phase.
+    room: Option<Room>,
+    people: BTreeSet<u8>,
+    left: BTreeSet<u8>,
+    // Only those of this phase. The kit of the features knows all of them.
+    posts: Vec<Post>,
+}
+
+/// What the app shows of one chat.
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    // Only the visible part of a running rebuild.
+    status: String,
+    unread: UnreadCount,
+    rows: Vec<WindowRow>,
+    // Read before the rest. A Link can change the chat meanwhile.
+    token: lalia_node::sync::app::TimelineToken,
+}
+
+#[derive(Default)]
+struct Seat {
+    // The change counter that the app watches, read before the look.
+    seen: Option<(u64, BTreeMap<AudienceId, Look>)>,
+    // Which jobs and classes still waited when this one had its last turn.
+    jobs: BTreeMap<i64, BTreeSet<i64>>,
+    classes: [BTreeSet<usize>; 3],
+}
+
+struct Live<'a> {
+    h: &'a mut History,
+    first: usize,
+    chats: Vec<Chat>,
+    seats: Vec<Seat>,
+    events: u64,
+    /// The last count that a device used in a chat, since its first post here.
+    /// The store is asked only before that one.
+    counts: BTreeMap<(AudienceId, DeviceId), i64>,
+}
+
+fn post_request(
+    chat: AudienceId,
+    event: EventId,
+    text: &str,
+    now: i64,
+) -> CommandRequest<ChatCommand> {
+    CommandRequest {
+        chat,
+        action_id: hex::encode(event.as_bytes()),
+        explicit_event_id: Some(event),
+        base_nr: None,
+        base_fingerprint: None,
+        command: chat_command::post_body(text.into(), None, now),
+    }
+}
+
+pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut Counts) {
+    let chats: Vec<_> = SHARED
+        .into_iter()
+        .map(|r| Chat {
+            a: r.a(),
+            room: Some(r),
+            people: [1, 2].into(),
+            left: BTreeSet::new(),
+            posts: Vec::new(),
+        })
+        .collect();
+
+    let seats = h.peers.iter().map(|_| Seat::default()).collect();
+    let mut live = Live {
+        h,
+        first,
+        chats,
+        seats,
+        events: 0,
+        counts: BTreeMap::new(),
+    };
+    live.settle().await;
+    live.check();
+    for &(step, settle) in &plan.steps {
+        eprintln!("peer-live-step {step:?} settle={settle}");
+        let done = live.step(step).await;
+        if let Err(why) = done {
+            eprintln!("peer-live-skipped {}: {why}", step.kind());
+        }
+        count(counts, step.kind(), done.is_ok());
+        live.look_all();
+        if settle {
+            live.settle().await;
+            live.check();
+        }
+    }
+    live.settle().await;
+    live.check();
+    if let Some(removal) = plan.removal {
+        live.remove(removal).await;
+        count(counts, "remove", true);
+    }
+    for i in (0..live.h.peers.len()).rev() {
+        let quiet = plan.removal.is_none() && i + 1 == live.h.peers.len();
+        live.stop(i, plan.stops[i], quiet).await;
+    }
+}
+
+impl Live<'_> {
+    fn node(&self, i: usize) -> &Arc<Node> {
+        &self.h.peers[i].node
+    }
+    fn device(&self, i: usize) -> DeviceId {
+        id(self.h.peers[i].seed)
+    }
+    fn person(&self, d: DeviceId) -> u8 {
+        // Both approved devices belong to person 1, like device 1 itself.
+        if d == id(2) { 2 } else { 1 }
+    }
+    fn reads(&self, i: usize, c: usize) -> bool {
+        let (p, chat) = (&self.h.peers[i], &self.chats[c]);
+        let person = self.person(id(p.seed));
+        self.h.head.active(p.seed)
+            && match chat.room {
+                Some(r) => p.model.reads(r, p.seed),
+                None => chat.people.contains(&person) && !chat.left.contains(&person),
+            }
+    }
+    /// Whether somebody on a Link of this device reads the chat.
+    fn heard(&self, i: usize, c: usize) -> bool {
+        let mut linked = if i == 0 { 1..self.h.peers.len() } else { 0..1 };
+        linked.any(|j| self.reads(j, c))
+    }
+    fn knows(&self, i: usize, c: usize) -> bool {
+        let chat = &self.chats[c];
+        chat.room.is_some_and(|r| !r.dm()) || self.node(i).trust().unwrap().body(chat.a).is_some()
+    }
+    fn event(&mut self) -> EventId {
+        self.events += 1;
+        seed_event(1_000_000 + self.events)
+    }
+    fn cut(&self, leaf: usize) -> Option<&CancellationToken> {
+        if leaf == 1 {
+            self.h.connected.as_ref()
+        } else {
+            self.h.secondary.as_ref()
+        }
+    }
+    async fn step(&mut self, step: Step) -> Done {
+        let n = self.h.peers.len();
+        let leaves = n - 1;
+        match step {
+            Step::Make {
+                by,
+                three,
+                count,
+                both,
+            } => {
+                for _ in 0..count {
+                    self.make(by % n, three, both).await;
+                }
+            }
+            Step::Post { by, chat, again } => {
+                let post = self.post(by % n, chat % self.chats.len(), again).await;
+                post.ok_or("cannot write there")?;
+            }
+            Step::Burst { by, count } => self.burst(by % n, count).await,
+            Step::Leave { by, chat } => self.leave(by % n, chat).await,
+            Step::Lose {
+                leaf,
+                chat,
+                silent,
+                by,
+            } => {
+                self.lose(1 + leaf % leaves, chat, silent, by).await;
+            }
+            Step::Second {
+                newest,
+                silent,
+                chat,
+                by,
+            } => {
+                self.second(newest, silent, chat, by).await?;
+            }
+            Step::Choke { leaf, chat, turns } => self.choke(1 + leaf % leaves, chat, turns).await,
+            Step::Rebuild {
+                by,
+                chats,
+                steps,
+                barred,
+            } => {
+                self.rebuild(by % n, chats, steps, barred).await;
+            }
+            Step::Replay { by, post, damaged } => self.replay(by % n, post, damaged).await?,
+            Step::Body { by, chat } => self.lose_body(by % n, chat).await?,
+            Step::Witness { by, three } => self.lose_witness(by % n, three).await,
+            Step::Reopen { by, stop } => {
+                self.reopen(by % n, stop, None).await;
+                self.join().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn make(&mut self, i: usize, three: bool, both: bool) -> usize {
+        let people: BTreeSet<u8> = if three {
+            [1, 2, 3].into()
+        } else {
+            [1, 2].into()
+        };
+        let nonce = u8::try_from(self.chats.len()).unwrap();
+        let members = people.iter().map(|&p| seed_member(p)).collect();
+        let body = DmBody::group(network(), members, [nonce; 32]).unwrap();
+        self.node(i).create_dm(body.clone()).await.unwrap();
+        self.chats.push(Chat {
+            a: body.id(),
+            room: None,
+            people,
+            left: BTreeSet::new(),
+            posts: Vec::new(),
+        });
+        if both {
+            let other = (i + 1) % self.h.peers.len();
+            let node = self.node(other);
+            // The first one can come over a Link before this one is made.
+            // Then its id is taken, but it is the same chat.
+            if let Err(error) = node.create_dm(body.clone()).await {
+                let error = error.downcast_ref::<lalia_node::DmError>();
+                let taken = lalia_node::DmError::AudienceIdCollision(body.id());
+                assert_eq!(error, Some(&taken));
+            }
+            assert_eq!(node.trust().unwrap().body(body.id()), Some(&body));
+        }
+        self.chats.len() - 1
+    }
+
+    async fn confirm(&self, i: usize, a: AudienceId, readers: impl IntoIterator<Item = usize>) {
+        for j in readers {
+            if j != i {
+                let result = self
+                    .node(i)
+                    .confirm_reader(a, self.device(j))
+                    .await
+                    .unwrap();
+                assert_ne!(result, Confirmation::Refused, "{i} cannot confirm {j}");
+            }
+        }
+    }
+
+    async fn post(&mut self, i: usize, c: usize, again: bool) -> Option<EventId> {
+        if !self.reads(i, c) || !self.knows(i, c) {
+            return None;
+        }
+        let chat = &self.chats[c];
+        let a = chat.a;
+        if chat.room.is_none_or(Room::private) {
+            let readers: Vec<_> = (0..self.h.peers.len())
+                .filter(|&j| self.reads(j, c))
+                .collect();
+            self.confirm(i, a, readers).await;
+        }
+        let event = self.event();
+        let text = format!("live {}", self.events);
+        let stamp = self.h.peers[i].now;
+        let request = post_request(a, event, &text, stamp);
+        let signer = self.device(i);
+        self.counting(i, c);
+        for replay in [false, true].into_iter().take(1 + usize::from(again)) {
+            let node = self.node(i);
+            let high = node.inclusion_page(a, 0, 1).unwrap().0;
+            let answer = node.command::<ChatFeature>(request.clone()).await.unwrap();
+            assert!(
+                matches!(answer, CommandOutcome::Done { device, event_id, replayed, .. }
+                    if (device, event_id, replayed) == (signer, event, replay)),
+                "{answer:?}"
+            );
+            let own = node.inclusion_page(a, high, 1000).unwrap().2;
+            assert_eq!(own.iter().any(|row| row.origin.is_none()), !replay);
+        }
+        self.posted(c, signer, event, stamp, text);
+        Some(event)
+    }
+
+    /// Before this device posts here.
+    fn counting(&mut self, i: usize, c: usize) {
+        let a = self.chats[c].a;
+        let node = &self.h.peers[i].node;
+        let count = self.counts.entry((a, node.device_id()));
+        count.or_insert_with(|| features::last_count(node, a));
+    }
+
+    fn posted(&mut self, c: usize, signer: DeviceId, event: EventId, stamp: i64, text: String) {
+        let chat = &mut self.chats[c];
+        let last = self.counts.get_mut(&(chat.a, signer)).unwrap();
+        let id = MessageRef {
+            device: signer,
+            event_id: event,
+        };
+        let written = features::imported((chat.a, id), text.clone(), stamp, last);
+        self.h.features.record(&written);
+        chat.posts.push(Post {
+            signer,
+            event,
+            stamp,
+            text,
+        });
+    }
+
+    // The reader gets every entry before it opens the key. Then more than
+    // one page of entries waits, next to the work of a new head.
+    async fn burst(&mut self, i: usize, count: usize) {
+        self.settle().await;
+        let c = self.make(i, true, false).await;
+        for _ in 0..count {
+            self.post(i, c, false).await.unwrap();
+        }
+        let a = self.chats[c].a;
+        let j = if i == 0 { 1 } else { 0 };
+        let node = self.node(j).clone();
+        let mut progress = Moves::new([&node]);
+        while !self.chats[c].posts.iter().all(|p| {
+            let (_, _, rows) = node.inclusion_page(a, 0, 1000).unwrap();
+            rows.iter()
+                .any(|row| node.record(a, row.key.id()).unwrap().unwrap().event == Some(p.event))
+        }) {
+            progress.changed().await;
+        }
+        let head = self.h.head.next();
+        self.roster(j, head).await;
+    }
+
+    async fn leave(&mut self, i: usize, pick: usize) {
+        self.settle().await;
+        let fresh: Vec<_> = (0..self.chats.len())
+            .filter(|&c| self.chats[c].people.len() == 3 && self.reads(i, c))
+            .collect();
+        let c = match fresh.get(pick % fresh.len().max(1)) {
+            Some(&c) => c,
+            None => self.make(i, true, false).await,
+        };
+        let event = self.event();
+        let request = Leave {
+            operation: "leave".into(),
+            action_id: hex::encode(event.as_bytes()),
+            fingerprint: [0; 32],
+        };
+        let a = self.chats[c].a;
+        let receipt = self.node(i).leave(a, request.clone()).await.unwrap();
+        assert_eq!(self.node(i).leave(a, request).await.unwrap().id, receipt.id);
+        let person = self.person(self.device(i));
+        assert!(self.chats[c].left.insert(person));
+    }
+
+    // A chat that both ends of this Link read, so they keep a stream open.
+    fn shared(&self, leaf: usize, pick: usize) -> Option<usize> {
+        let shared: Vec<_> = (0..self.chats.len())
+            .filter(|&c| self.reads(0, c) && self.reads(leaf, c))
+            .collect();
+        shared.get(pick % shared.len().max(1)).copied()
+    }
+
+    async fn end_stream(&self, leaf: usize, a: AudienceId, why: Option<Reason>) {
+        let traffic = self.h.wire_of(leaf);
+        let mut progress = Moves::new([0, leaf].map(|i| self.node(i)));
+        let ends = [(0, leaf), (leaf, 0)];
+        let current = |(i, j): (usize, usize)| {
+            let streams = self.node(i).live_streams();
+            streams
+                .get(&(self.device(j), a))
+                .map(|&(binding, _)| binding)
+        };
+        let old = ends.map(current);
+        assert!(old.iter().all(Option::is_some));
+        traffic.lock().unwrap().lose(old[0].unwrap().id, why);
+        // Another Link can carry the next one before this task looks.
+        while ends
+            .map(current)
+            .iter()
+            .zip(&old)
+            .any(|(now, old)| now == old)
+        {
+            progress.changed().await;
+        }
+    }
+
+    async fn lose(&mut self, leaf: usize, pick: usize, silent: bool, by: usize) {
+        self.settle().await;
+        let c = self.shared(leaf, pick).unwrap();
+        let why = (!silent).then_some(Reason::Local);
+        self.end_stream(leaf, self.chats[c].a, why).await;
+        // A stream that ends without a reason takes its Link with it.
+        assert_eq!(self.cut(leaf).unwrap().is_cancelled(), silent);
+        if silent {
+            self.join().await;
+        }
+        self.post([0, leaf][by % 2], c, false).await;
+    }
+
+    async fn second(&mut self, newest: bool, silent: bool, pick: usize, by: usize) -> Done {
+        self.settle().await;
+        let (a, b) = (&self.h.peers[0], &self.h.peers[1]);
+        let dialling = b.node.inspect_sync(|keeper, _, _, _| {
+            keeper.snapshot(id(a.seed), 0).unwrap().outgoing.is_some()
+        });
+        if !dialling {
+            return Err("device 2 does not dial");
+        }
+        let release = CancellationToken::new();
+        release.cancel();
+        let cut = b
+            .route
+            .connect(&b.node, &a.node, self.h.traffic.clone(), release);
+        for (p, other) in [(a, b), (b, a)] {
+            self.links(p, other, 2).await;
+        }
+        let c = self.shared(1, pick).unwrap();
+        self.post([0, 1][by % 2], c, false).await;
+        let old = self.h.connected.take().unwrap();
+        if silent {
+            self.settle_on(&[&old, &cut]).await;
+            self.end_stream(1, self.chats[c].a, None).await;
+            assert_ne!(old.is_cancelled(), cut.is_cancelled());
+        } else if newest {
+            cut.cancel();
+        } else {
+            old.cancel();
+        }
+        self.h.connected = Some(if old.is_cancelled() { cut } else { old });
+        let (a, b) = (&self.h.peers[0], &self.h.peers[1]);
+        for (p, other) in [(a, b), (b, a)] {
+            self.links(p, other, 1).await;
+        }
+        Ok(())
+    }
+
+    async fn links(&self, p: &Peer, other: &Peer, count: usize) {
+        // The end of a Link is no progress, but the device then asks the time.
+        let mut progress = Moves::new([&p.node]);
+        let mut asked = p.route.asked.subscribe();
+        while p.node.inspect_sync(|keeper, _, _, _| {
+            let links = keeper.snapshot(id(other.seed), 0).unwrap().links;
+            links.keys().filter(|&&h| keeper.agreed(h)).count() != count
+        }) {
+            tokio::select! {
+                asks = asked.changed() => asks.unwrap(),
+                () = progress.changed() => {}
+            }
+        }
+    }
+
+    // The higher device can send one frame at a time. Its chats ask again
+    // and again, and new chats add lists.
+    async fn choke(&mut self, leaf: usize, pick: usize, turns: [bool; 3]) {
+        self.settle().await;
+        let (high, low) = if self.device(leaf) > self.device(0) {
+            (leaf, 0)
+        } else {
+            (0, leaf)
+        };
+        let valves = self.h.wire_of(leaf).lock().unwrap().valves.clone();
+        let device = self.device(high);
+        valves.close(device);
+        let busy = self.shared(leaf, pick).unwrap();
+        let others = [self.shared(leaf, pick + 1), self.shared(leaf, pick + 2)];
+        let asks: BTreeSet<_> = [Some(busy), others[0], others[1]]
+            .into_iter()
+            .flatten()
+            .collect();
+        for c in asks {
+            self.ask(leaf, high, c).await;
+        }
+        for make in turns {
+            let written = self.wants(high).len();
+            if make {
+                self.make(high, false, false).await;
+            }
+            valves.pass(device).await;
+            self.node(high).barrier().await.unwrap();
+            // Whichever chat had its turn asks again at once.
+            let last = self.wants(high).split_off(written).pop();
+            let last = last.and_then(|a| self.chats.iter().position(|c| c.a == a));
+            if let Some(c) = last.filter(|&c| self.reads(low, c) && self.knows(low, c)) {
+                self.streaming(leaf, c).await;
+                self.ask(leaf, high, c).await;
+            }
+        }
+        valves.open(device);
+    }
+
+    fn wants(&self, i: usize) -> Vec<AudienceId> {
+        self.h.peers[i].wiring.live(Log::wants)
+    }
+
+    async fn ask(&mut self, leaf: usize, high: usize, c: usize) {
+        self.end_stream(leaf, self.chats[c].a, Some(Reason::Local))
+            .await;
+        self.post(high, c, false).await.unwrap();
+    }
+
+    async fn streaming(&self, leaf: usize, c: usize) {
+        let a = self.chats[c].a;
+        let [hub, other] = [0, leaf].map(|i| self.h.peers[i].end());
+        let mut progress = Moves::new([0, leaf].map(|i| self.node(i)));
+        loop {
+            progress.seen();
+            if hub.settled(other, a) && other.settled(hub, a) {
+                return;
+            }
+            progress.changed().await;
+        }
+    }
+
+    async fn rebuild(&mut self, i: usize, picks: [usize; 3], steps: usize, barred: bool) {
+        self.settle().await;
+        // Small pages let a rebuild meet other work.
+        self.h.peers[i].core.chunk_size = 3;
+        self.reopen(i, Stop::Once, None).await;
+        self.join().await;
+        self.settle().await;
+        let node = self.node(i).clone();
+        let mut chosen: Vec<_> = picks.map(|p| self.chats[p % self.chats.len()].a).into();
+        // Its settings decide what the other chats show, so they go first.
+        chosen.push(Personal.a());
+        for a in chosen {
+            let readable = node.trust().unwrap().rights(node.device_id(), a).reads;
+            let progress = node.watch_progress();
+            assert_eq!(node.rebuild(a).await.is_ok(), readable);
+            if readable {
+                assert!(progress.has_changed().unwrap());
+                let empty = node.inclusion_page(a, 0, 1).unwrap().2.is_empty();
+                assert!(
+                    empty || self.running(i).contains_key(&a),
+                    "no rebuild of {a:?}"
+                );
+            }
+        }
+        self.look(i);
+        if !barred {
+            return;
+        }
+        let person = self.person(self.device(i));
+        let bar = |head: &Head, barred| Head {
+            barred,
+            ..head.next()
+        };
+        node.rebuild(Channel.a()).await.unwrap();
+        for _ in 0..steps {
+            self.work(i).await;
+        }
+        let head = bar(&self.h.head, Some((Channel, person)));
+        self.roster(i, head).await;
+        self.settle().await;
+        self.check();
+        assert!(node.rebuild(Channel.a()).await.is_err());
+        let head = bar(&self.h.head, None);
+        self.roster(steps % self.h.peers.len(), head).await;
+    }
+
+    // One signed head at one device. The Links carry it to the others, or
+    // go down because it takes a chat away from one of their ends.
+    async fn roster(&mut self, i: usize, head: Head) {
+        self.h.head = head;
+        self.node(i)
+            .apply_roster(self.h.head.signed())
+            .await
+            .unwrap();
+        for p in &mut self.h.peers {
+            p.model.head = self.h.head.clone();
+        }
+        self.join().await;
+    }
+
+    /// Bring every Link up, until all devices agree on the current head.
+    /// It can reach a device over either Link, so wait for both at once.
+    async fn join(&mut self) {
+        let version = self.h.head.version;
+        let leaves = 1..self.h.peers.len();
+        loop {
+            for leaf in leaves.clone() {
+                if self.cut(leaf).is_none_or(CancellationToken::is_cancelled) {
+                    self.dial(leaf).await;
+                }
+            }
+            let mut progress = Moves::new(self.h.peers.iter().map(|p| &p.node));
+            let cuts: Vec<_> = leaves.clone().map(|leaf| self.cut(leaf).unwrap()).collect();
+            let mut lost: Vec<_> = cuts.iter().map(|cut| Box::pin(cut.cancelled())).collect();
+            loop {
+                progress.seen();
+                if cuts.iter().any(|cut| cut.is_cancelled()) {
+                    break;
+                }
+                if leaves.clone().all(|leaf| self.agreed(leaf, version)) {
+                    return;
+                }
+                let cut = poll_fn(|cx| {
+                    if lost.iter_mut().any(|l| l.as_mut().poll(cx).is_ready()) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                tokio::select! {
+                    () = cut => break,
+                    () = progress.changed() => {}
+                }
+            }
+        }
+    }
+
+    fn agreed(&self, leaf: usize, version: u64) -> bool {
+        [(0, leaf), (leaf, 0)].into_iter().all(|(i, j)| {
+            self.node(i).inspect_sync(|keeper, trust, _, _| {
+                trust.roster().version() == version
+                    && keeper
+                        .snapshot(self.device(j), 0)
+                        .is_some_and(|s| s.links.keys().any(|&h| keeper.agreed(h)))
+            })
+        })
+    }
+
+    async fn met(&self, leaf: usize, version: u64) {
+        let mut progress = Moves::new([0, leaf].map(|i| self.node(i)));
+        while !self.agreed(leaf, version) {
+            progress.changed().await;
+        }
+    }
+
+    // Until its last Link to the other device has ended, a device closes a
+    // new one at once.
+    async fn ended(p: &Peer, other: DeviceId) {
+        let mut progress = Moves::new([&p.node]);
+        let mut asked = p.route.asked.subscribe();
+        while !p.node.inspect_sync(|keeper, _, _, _| {
+            keeper.snapshot(other, 0).is_none_or(|s| {
+                s.state != LinkState::Ending
+                    && s.links.is_empty()
+                    && s.closing.is_empty()
+                    && s.attempts
+                        .values()
+                        .all(|a| !a.cancelled && a.hello_due.is_none())
+            })
+        }) {
+            tokio::select! {
+                asks = asked.changed() => asks.unwrap(),
+                () = progress.changed() => {}
+            }
+        }
+    }
+
+    async fn dial(&mut self, leaf: usize) {
+        let (a, b) = (&self.h.peers[0], &self.h.peers[leaf]);
+        for (p, other) in [(a, b), (b, a)] {
+            Self::ended(p, id(other.seed)).await;
+        }
+        let (from, to) = if leaf == 1 { (a, b) } else { (b, a) };
+        let release = CancellationToken::new();
+        release.cancel();
+        let cut = from
+            .route
+            .connect(&from.node, &to.node, self.h.wire_of(leaf).clone(), release);
+        let slot = if leaf == 1 {
+            &mut self.h.connected
+        } else {
+            &mut self.h.secondary
+        };
+        *slot = Some(cut);
+    }
+
+    // The app repeats a command whose answer it never saw.
+    async fn replay(&mut self, i: usize, pick: usize, damaged: bool) -> Done {
+        self.settle().await;
+        let signer = self.device(i);
+        self.post(i, pick % self.chats.len(), false).await;
+        self.settle().await;
+        let own: Vec<_> = (0..self.chats.len())
+            .filter(|&c| self.reads(i, c))
+            .flat_map(|c| self.chats[c].posts.iter().map(move |p| (c, p)))
+            .filter(|(_, p)| p.signer == signer)
+            .collect();
+        if own.is_empty() {
+            return Err("has no post of its own");
+        }
+        let (c, post) = own[pick % own.len()];
+        let a = self.chats[c].a;
+        let request = post_request(a, post.event, &post.text, post.stamp);
+        let event = post.event;
+        let hash = {
+            let node = self.node(i);
+            let (_, _, rows) = node.inclusion_page(a, 0, 1000).unwrap();
+            rows.iter()
+                .map(|row| row.key.id())
+                .find(|&h| node.record(a, h).unwrap().unwrap().event == Some(event))
+                .unwrap()
+        };
+        // Another device must be able to send it again.
+        let alone = damaged && !self.heard(i, c);
+        let damaged = damaged && !alone;
+        if damaged {
+            let fault = DiskCorruption::CorruptSyncRecord {
+                audience_id: a,
+                id: hash,
+                bytes: vec![0xff],
+            };
+            self.reopen(i, Stop::Once, Some(fault)).await;
+            assert_eq!(self.node(i).record(a, hash).unwrap().unwrap().damage, None);
+        }
+        let answer = self.node(i).command::<ChatFeature>(request).await.unwrap();
+        assert!(
+            matches!(answer, CommandOutcome::Done { device, event_id, replayed: true, .. }
+                if (device, event_id) == (signer, event)),
+            "{answer:?}"
+        );
+        if damaged {
+            // It must not confirm bytes that it can no longer send.
+            let row = self.node(i).record(a, hash).unwrap().unwrap();
+            assert!(row.damage.is_some(), "unnoticed damage");
+            self.join().await;
+        }
+        if alone {
+            return Err("nobody else has the post");
+        }
+        Ok(())
+    }
+
+    async fn lose_body(&mut self, i: usize, pick: usize) -> Done {
+        self.settle().await;
+        let private: Vec<_> = (0..self.chats.len())
+            .filter(|&c| self.chats[c].room.is_none_or(Room::dm))
+            .filter(|&c| self.reads(i, c) && self.heard(i, c))
+            .collect();
+        if private.is_empty() {
+            return Err("shares no private chat");
+        }
+        let a = self.chats[private[pick % private.len()]].a;
+        let fault = DiskCorruption::CorruptDmBody {
+            audience_id: a,
+            bytes: vec![0xff],
+        };
+        self.reopen(i, Stop::Once, Some(fault)).await;
+        let node = self.node(i);
+        assert!(node.trust().unwrap().body(a).is_none());
+        let page = node.window::<ChatFeature>(a, None, 50).unwrap();
+        assert_eq!(page.status, ChatStatus::Denied);
+        assert!(page.rows.is_empty());
+        // It is off the saved chat list. A peer that has the chat sends the
+        // body again, and then the chat is back with all its posts.
+        self.reopen(i, Stop::Once, None).await;
+        self.join().await;
+        self.settle().await;
+        assert!(self.knows(i, private[pick % private.len()]));
+        Ok(())
+    }
+
+    async fn lose_witness(&mut self, i: usize, three: bool) {
+        self.settle().await;
+        self.reopen(i, Stop::Once, None).await;
+        let c = self.make(i, three, false).await;
+        let a = self.chats[c].a;
+        let node = self.node(i);
+        while node.step_due(None).await.unwrap() {}
+        let hash = node.trust().unwrap().witness(a).unwrap();
+        let bytes = vec![0xff];
+        let fault = DiskCorruption::CorruptSyncRecord {
+            audience_id: a,
+            id: hash,
+            bytes: bytes.clone(),
+        };
+        let path = self.h.peers[i].core.path.as_deref().unwrap();
+        assert_eq!(corrupt_open_store(path, fault).unwrap(), 1);
+        assert_eq!(node.record(a, hash).unwrap().unwrap().raw, bytes);
+        // The other device asks for it. Then this one signs it again.
+        self.join().await;
+        self.settle().await;
+        let witness = self.node(i).trust().unwrap().witness(a).unwrap();
+        assert_ne!(self.node(i).record(a, witness).unwrap().unwrap().raw, bytes);
+    }
+
+    async fn reopen(&mut self, i: usize, stop: Stop, fault: Option<DiskCorruption>) {
+        let core = self.h.peers[i].core.clone();
+        let (seed, now, limits, model, clocks) = {
+            let p = &self.h.peers[i];
+            (p.seed, p.now, p.limits, p.model.clone(), p.clocks.clone())
+        };
+        self.stop(i, stop, false).await;
+        if let Some(fault) = fault {
+            let path = core.path.as_deref().unwrap();
+            assert_eq!(apply_disk_corruption(path, fault).unwrap(), 1);
+        }
+        let mut p = Peer::open_with(seed, core, now, limits).await;
+        p.model = model;
+        p.clocks = clocks;
+        self.seats.insert(i, Seat::default());
+        self.h.peers.insert(i, p);
+    }
+
+    // Until its transport tasks end, a stopped device can keep the attempts
+    // that it cancelled.
+    fn unlinked(&self, node: &Node, how: Stop, ended: bool) {
+        for j in 0..self.h.peers.len() {
+            let gone = node.inspect_sync(|keeper, _, _, _| {
+                keeper.snapshot(self.device(j), 0).is_none_or(|s| {
+                    s.links.is_empty() && s.attempts.values().all(|a| a.cancelled && !ended)
+                })
+            });
+            assert!(gone, "{how:?} still counts a Link to {j}");
+        }
+    }
+
+    /// Stop the device and take it out of the history.
+    async fn stop(&mut self, i: usize, how: Stop, quiet: bool) {
+        let node = self.node(i).clone();
+        let local = node.device_id();
+        let streams = node.live_streams();
+        let interrupted = match how {
+            Stop::Once => {
+                node.shutdown().await.unwrap();
+                false
+            }
+            Stop::Twice => {
+                let (a, b) = tokio::join!(node.shutdown(), node.shutdown());
+                a.unwrap();
+                b.unwrap();
+                node.shutdown().await.unwrap();
+                false
+            }
+            Stop::Cancelled(polls) => {
+                let mut left = polls;
+                let mut finished = false;
+                {
+                    let mut stop = std::pin::pin!(node.shutdown());
+                    poll_fn(|cx| {
+                        if left == 0 {
+                            return Poll::Ready(());
+                        }
+                        left -= 1;
+                        stop.as_mut().poll(cx).map(|r| {
+                            r.unwrap();
+                            finished = true;
+                        })
+                    })
+                    .await;
+                }
+                let closed = node.endpoint().is_closed();
+                // From then on it refuses every change, so no peer may
+                // still count on one of its Links.
+                if node.barrier().await.is_err() {
+                    self.unlinked(&node, how, false);
+                }
+                match node.shutdown().await {
+                    // Whoever closes the endpoint must also see that end.
+                    Ok(()) => {
+                        assert!(finished || !closed, "{polls} polls lost the router");
+                        false
+                    }
+                    Err(e) => {
+                        eprintln!("peer-live-interrupted polls={polls} closed={closed}");
+                        assert_eq!(e.to_string(), "router shutdown was interrupted");
+                        assert!(node.shutdown().await.is_err());
+                        true
+                    }
+                }
+            }
+            Stop::Racing(before, after) => {
+                self.race(i, before, after).await;
+                false
+            }
+        };
+        assert!(node.live_streams().is_empty(), "{how:?} left a stream");
+        assert_eq!(
+            node.barrier().await.unwrap_err().to_string(),
+            "writer closed",
+            "{how:?} left the writer running"
+        );
+        for traffic in [&self.h.traffic, &self.h.secondary_traffic] {
+            let traffic = traffic.lock().unwrap();
+            for (d, socket) in &traffic.sockets {
+                assert!(
+                    *d != local || socket.upgrade().is_none(),
+                    "{how:?} left a Link"
+                );
+            }
+        }
+        for (key, (binding, _)) in streams {
+            let id = Session {
+                peer: local,
+                ..binding.id
+            };
+            let traffic = self.h.traffic_between(local, key.0).lock().unwrap();
+            // Nobody knows of a stream that was still being opened.
+            if traffic.opened(id) {
+                let why = traffic.resets.get(&id);
+                assert!(why.is_some(), "{how:?} left {key:?} without a reset");
+                assert!(!quiet || why == Some(&Reason::Local));
+            }
+        }
+        self.unlinked(&node, how, true);
+        self.seats.remove(i);
+        node.set_sync_observer(None);
+        let trust = node.trust().unwrap();
+        let p = self.h.peers.remove(i);
+        self.h.retired.push(p.wiring);
+        let weak = Arc::downgrade(&node);
+        drop((node, p.node));
+        assert!(
+            weak.upgrade().is_none(),
+            "{how:?} left a task: {interrupted}"
+        );
+        check_list(p.seed, &p.core, p.limits, &trust);
+    }
+
+    // All of these enter one queue in this order. Whatever is behind the
+    // shutdown must fail and leave nothing.
+    async fn race(&mut self, i: usize, before: usize, after: usize) {
+        let node = self.node(i).clone();
+        let c = (0..self.chats.len()).find(|&c| self.reads(i, c) && self.knows(i, c));
+        if let Some(c) = c {
+            self.counting(i, c);
+        }
+        let mut posts = Vec::new();
+        let mut turns: Vec<Pin<Box<dyn Future<Output = bool>>>> = Vec::new();
+        for turn in 0..=before + after {
+            if turn == before {
+                let node = node.clone();
+                turns.push(Box::pin(async move { node.shutdown().await.is_ok() }));
+                continue;
+            }
+            let Some(c) = c else { continue };
+            let event = self.event();
+            let text = format!("live {}", self.events);
+            let stamp = self.h.peers[i].now;
+            let request = post_request(self.chats[c].a, event, &text, stamp);
+            let node = node.clone();
+            turns.push(Box::pin(async move {
+                node.command::<ChatFeature>(request).await.is_ok()
+            }));
+            if turn < before {
+                posts.push((event, stamp, text));
+            }
+        }
+        let mut results = vec![None; turns.len()];
+        poll_fn(|cx| {
+            for (turn, result) in turns.iter_mut().zip(&mut results) {
+                if result.is_none()
+                    && let Poll::Ready(ok) = turn.as_mut().poll(cx)
+                {
+                    *result = Some(ok);
+                }
+            }
+            if results.iter().all(Option::is_some) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        for (turn, ok) in results.into_iter().enumerate() {
+            let expected = c.is_none() || turn <= before;
+            assert_eq!(
+                ok,
+                Some(expected),
+                "command {turn} around shutdown {before}"
+            );
+        }
+        for (event, stamp, text) in posts {
+            self.posted(c.unwrap(), self.device(i), event, stamp, text);
+        }
+    }
+
+    // A linked device loses its place in the roster. Every other device
+    // forgets it at once, whoever learned of it first.
+    async fn remove(&mut self, removal: Removal) {
+        let n = self.h.peers.len();
+        let leaf = 1 + removal.leaf % (n - 1);
+        let mut by = removal.by % n;
+        if by == leaf {
+            by = 0;
+        }
+        let gone = self.device(leaf);
+        self.h.head = self.h.head.next().with(self.h.peers[leaf].seed, Missing);
+        let version = self.h.head.version;
+        let signed = self.h.head.signed();
+        self.node(by).apply_roster(signed.clone()).await.unwrap();
+        if by != 0 {
+            self.met(by, version).await;
+        }
+        self.cut(leaf).unwrap().cancelled().await;
+        for i in (0..n).filter(|&i| i != leaf) {
+            if i != 0 && i != by {
+                self.met(i, version).await;
+            }
+            let node = self.node(i);
+            assert!(node.live_streams().keys().all(|key| key.0 != gone));
+            node.inspect_sync(|_, _, lists, _| {
+                assert_eq!(lists.outgoing(gone), None, "still offers lists");
+                assert!(lists.offers(gone).is_none(), "still keeps offers");
+            });
+        }
+        Self::ended(&self.h.peers[0], gone).await;
+        link::Route::rejected(self.node(leaf), self.node(0)).await;
+        self.node(leaf).apply_roster(signed).await.unwrap();
+        for c in 0..self.chats.len() {
+            let a = self.chats[c].a;
+            let state = self.node(leaf).chat_state(a).unwrap();
+            assert_eq!(state, (ChatStatus::Denied, UnreadCount::None));
+        }
+    }
+
+    // --- the ordinary work of one device ---
+
+    // Pages done of every rebuild that is not finished.
+    fn running(&self, i: usize) -> BTreeMap<AudienceId, u64> {
+        let node = self.node(i);
+        self.chats
+            .iter()
+            .map(|c| c.a)
+            .chain([Personal.a()])
+            .filter_map(|a| match node.chat_state(a).unwrap().0 {
+                ChatStatus::Preparing { done, .. } => Some((a, done)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn due(&self, i: usize) -> (BTreeSet<AudienceId>, BTreeMap<i64, Position>) {
+        let node = self.node(i);
+        let attest = node.inspect_sync(|_, trust, _, _| {
+            trust
+                .dm_ids()
+                .filter(|&a| trust.needs_attestation(a))
+                .collect()
+        });
+        let jobs = node.jobs(0).unwrap().into_iter();
+        let jobs = jobs.map(|j| (j.position.generation, j.position));
+        (attest, jobs.collect())
+    }
+
+    async fn work(&mut self, i: usize) -> bool {
+        let node = self.node(i).clone();
+        let progress = node.watch_progress();
+        let (attest, jobs) = self.due(i);
+        let running = self.running(i);
+        let ran = node.step_due(None).await.unwrap();
+        if !ran {
+            return false;
+        }
+        let (attest_now, jobs_now) = self.due(i);
+        let running_now = self.running(i);
+        // A new key or head replaces a job that waits. That is no turn.
+        let target = |p: &Position| (p.kind, p.audience, p.signer);
+        let page = jobs.iter().find(|(g, old)| match jobs_now.get(g) {
+            Some(new) => new != *old,
+            None => !jobs_now.values().any(|new| target(new) == target(old)),
+        });
+        let rebuilt = running
+            .iter()
+            .any(|(a, done)| running_now.get(a) != Some(done));
+        let seat = &mut self.seats[i];
+        if let Some((&g, _)) = page {
+            // No signer gets a second page before the others had one.
+            let waited = seat.jobs.remove(&g).unwrap_or_default();
+            assert!(
+                !waited.iter().any(|g| jobs_now.contains_key(g)),
+                "job {g} ran again before {waited:?}"
+            );
+            for others in seat.jobs.values_mut() {
+                others.remove(&g);
+            }
+            if jobs_now.contains_key(&g) {
+                let others = jobs.keys().copied().filter(|&o| o != g).collect();
+                seat.jobs.insert(g, others);
+            }
+        }
+        if rebuilt {
+            assert!(progress.has_changed().unwrap(), "a silent rebuild page");
+            assert!(
+                running.get(&Personal.a()) != running_now.get(&Personal.a())
+                    || !running.contains_key(&Personal.a()),
+                "another chat went before the settings"
+            );
+        }
+        // The same for the three classes of work.
+        let ran = [attest != attest_now, page.is_some(), rebuilt];
+        let before = [!attest.is_empty(), !jobs.is_empty(), !running.is_empty()];
+        let after = [
+            !attest_now.is_empty(),
+            !jobs_now.is_empty(),
+            !running_now.is_empty(),
+        ];
+        for class in 0..3 {
+            if ran[class] || !after[class] {
+                for others in &mut seat.classes {
+                    others.remove(&class);
+                }
+            }
+        }
+        // A Link can change the first two at any time. Then it is not
+        // clear which of them ran.
+        if ran.iter().filter(|&&r| r).count() == 1 {
+            let class = ran.iter().position(|&r| r).unwrap();
+            let waited = std::mem::take(&mut seat.classes[class]);
+            assert!(
+                waited.is_empty(),
+                "class {class} ran again before {waited:?}"
+            );
+            seat.classes[class] = (0..3)
+                .filter(|&c| c != class && before[c] && after[c])
+                .collect();
+        } else {
+            seat.classes = Default::default();
+        }
+        true
+    }
+
+    async fn settle(&mut self) {
+        let cuts: Vec<_> = (1..self.h.peers.len())
+            .map(|leaf| self.cut(leaf).unwrap().clone())
+            .collect();
+        self.settle_on(&cuts.iter().collect::<Vec<_>>()).await;
+    }
+
+    async fn settle_on(&mut self, cuts: &[&CancellationToken]) {
+        let mut progress = Moves::new(self.h.peers.iter().map(|p| &p.node));
+        loop {
+            progress.seen();
+            let mut ran = false;
+            for i in [self.first, 1 - self.first, 2] {
+                if i < self.h.peers.len() {
+                    ran |= self.work(i).await;
+                }
+            }
+            if ran {
+                continue;
+            }
+            // A record can still arrive while this looks at the others.
+            for p in &self.h.peers {
+                p.node.barrier().await.unwrap();
+            }
+            let waits = self.waits();
+            if progress.moved() {
+                continue;
+            }
+            let Some(waits) = waits else { break };
+            eprintln!("peer-live-wait {waits}");
+            assert!(!cuts.iter().any(|cut| cut.is_cancelled()), "lost a Link");
+            progress.changed_or(|| waits).await;
+        }
+    }
+
+    /// What is not finished yet, if anything.
+    fn waits(&self) -> Option<String> {
+        let n = self.h.peers.len();
+        for (i, c) in (0..n).flat_map(|i| (0..self.chats.len()).map(move |c| (i, c))) {
+            if self.reads(i, c) && !self.knows(i, c) {
+                return Some(format!("{i} does not know chat {c}"));
+            }
+        }
+        let all: Vec<_> = self
+            .chats
+            .iter()
+            .map(|c| c.a)
+            .chain([Personal.a()])
+            .collect();
+        for (i, j) in (1..n).flat_map(|leaf| [(0, leaf), (leaf, 0)]) {
+            let (node, remote) = (self.node(i), self.device(j));
+            if let Some(key) = node.live_streams().iter().find(|s| s.1.1).map(|s| s.0) {
+                return Some(format!("{i} has unsent work for {key:?}"));
+            }
+            for (c, &a) in all.iter().enumerate() {
+                let (scope, synced, pair) = node.inspect_sync(|keeper, trust, _, pairs| {
+                    let pair = pairs.get(&(remote, a));
+                    (
+                        trust.session(remote, a),
+                        pair.is_some_and(|pair| pair.in_sync(keeper, trust)),
+                        format!("{:?}", pair.map(|p| (p.state(), p.demand()))),
+                    )
+                });
+                if scope != SyncScope::None && !synced {
+                    return Some(format!("{i} is not in sync with {j} on chat {c}: {pair}"));
+                }
+                let ids = |i: usize| -> BTreeSet<EntryHash> {
+                    let (_, _, rows) = self.node(i).inclusion_page(a, 0, 1000).unwrap();
+                    rows.iter().map(|row| row.key.id()).collect()
+                };
+                if scope == SyncScope::Full && ids(i) != ids(j) {
+                    return Some(format!("{i} and {j} hold different records of chat {c}"));
+                }
+            }
+        }
+        for (i, c) in (0..n).flat_map(|i| (0..self.chats.len()).map(move |c| (i, c))) {
+            // Only a reader confirms, and the last one can have left.
+            let open = self.reads(i, c) && self.chats[c].left.is_empty() && self.heard(i, c);
+            if open && self.node(i).unconfirmed(self.chats[c].a).unwrap() > 0 {
+                return Some(format!("{i} has unconfirmed posts in chat {c}"));
+            }
+        }
+        None
+    }
+
+    // --- what the app shows ---
+
+    fn look_all(&mut self) {
+        for i in 0..self.h.peers.len() {
+            self.look(i);
+        }
+    }
+
+    /// Whatever looks different now must have woken the app.
+    fn look(&mut self, i: usize) {
+        let node = self.node(i).clone();
+        let revision = *node.watch_state().borrow();
+        let mut looks = BTreeMap::new();
+        for chat in &self.chats {
+            let token = node.timeline_token(chat.a).unwrap();
+            let (status, unread) = node.chat_state(chat.a).unwrap();
+            let mut status = match status {
+                ChatStatus::Preparing { done, total, .. } => format!("{done} of {total}"),
+                other => format!("{other:?}"),
+            };
+            let mut rows = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = match node.window::<ChatFeature>(chat.a, cursor.as_ref(), 50) {
+                    Err(WindowReadError::StoreIntegrity(_)) => {
+                        // Until another device sends the record again.
+                        status = "damaged".into();
+                        rows.clear();
+                        break;
+                    }
+                    page => page.unwrap(),
+                };
+                rows.extend(page.rows);
+                cursor = page.older_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            let look = Look {
+                status,
+                unread,
+                rows,
+                token,
+            };
+            looks.insert(chat.a, look);
+        }
+        let now = *node.watch_state().borrow();
+        let tokens: BTreeMap<_, _> = looks
+            .keys()
+            .map(|&a| (a, node.timeline_token(a).unwrap()))
+            .collect();
+        if let Some((before, old)) = &self.seats[i].seen {
+            for (a, look) in &looks {
+                let Some(old) = old.get(a) else { continue };
+                let same = (&old.status, &old.rows) == (&look.status, &look.rows);
+                assert!(
+                    same || old.token != tokens[a],
+                    "{i} kept the token of {a:?}"
+                );
+                assert!(
+                    (same && old.unread == look.unread) || *before != now,
+                    "{i} did not wake the app for {a:?}: {old:?} {look:?}"
+                );
+            }
+        }
+        self.seats[i].seen = Some((revision, looks));
+    }
+
+    fn check(&mut self) {
+        self.look_all();
+        let looks: Vec<_> = self
+            .seats
+            .iter()
+            .map(|s| s.seen.as_ref().unwrap().1.clone())
+            .collect();
+        for (i, looks) in looks.iter().enumerate() {
+            let node = self.node(i);
+            assert!(node.stalled_work().is_empty());
+            assert!(node.jobs(0).unwrap().is_empty());
+            for c in 0..self.chats.len() {
+                self.check_chat(i, c, &looks[&self.chats[c].a]);
+            }
+            // What every chat shows, and what is unread in it.
+            let settled = self.chats.iter().enumerate();
+            let settled = settled.filter(|&(c, _)| self.reads(i, c));
+            let settled: Vec<_> = settled.map(|(_, chat)| chat.a).collect();
+            let kit = &self.h.features;
+            kit.check(&self.h.peers[i], Personal.a(), &settled);
+        }
+    }
+
+    fn check_chat(&self, i: usize, c: usize, look: &Look) {
+        if !self.reads(i, c) {
+            assert_eq!(look.unread, UnreadCount::None);
+            assert_eq!(look.status, format!("{:?}", ChatStatus::Denied));
+            assert!(look.rows.is_empty());
+            return;
+        }
+        assert!(look.status.starts_with("Ready"), "{}", look.status);
+    }
+}

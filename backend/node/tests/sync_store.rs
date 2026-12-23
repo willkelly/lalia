@@ -192,6 +192,7 @@ impl Post {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: Some(lalia_proto::chat::Count { now: 1, prev: 0 }),
         };
         Self::signed(
             writers,

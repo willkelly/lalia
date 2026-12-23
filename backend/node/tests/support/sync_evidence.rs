@@ -127,7 +127,14 @@ pub fn side_by_side<S: Default + Send>(
         let ended: Vec<_> = running.into_iter().map(|(n, t)| (n, t.join())).collect();
         ended
             .into_iter()
-            .map(|(n, end)| end.unwrap_or_else(|_| panic!("{name}: LALIA_BATCH={n} failed")))
+            .map(|(n, end)| {
+                end.unwrap_or_else(|why| {
+                    // Hegel ends some runs without printing why.
+                    let text = why.downcast_ref::<String>().map(String::as_str);
+                    let text = text.or_else(|| why.downcast_ref::<&str>().copied());
+                    panic!("{name}: LALIA_BATCH={n} failed: {}", text.unwrap_or("?"))
+                })
+            })
             .collect()
     })
 }

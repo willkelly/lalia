@@ -47,6 +47,7 @@ Future<Store> pumpApp(
   Future<bool> Function(Uri) launch = _unexpectedLaunch,
   Future<LinkPreview?> Function(String) preview = _unexpectedPreview,
   Klipy? klipy,
+  String clientId = 't',
   bool disposeAtEnd = true,
   bool passOn = false,
   int Function()? clock,
@@ -80,7 +81,7 @@ Future<Store> pumpApp(
   // where the test put it.
   final store = Store(
     core ?? ReferenceCore(chats: chats),
-    clientId: 't',
+    clientId: clientId,
     launch: launch,
     preview: preview,
     klipy: klipy ?? Klipy(''),

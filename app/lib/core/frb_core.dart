@@ -242,6 +242,7 @@ Map<String, Object?> _withTimelineBounds(
     for (final shown in _messageWindows(windows))
       toUiChatId(shown.window.chatIdHex): {
         'has_more': shown.window.hasMore,
+        'arrival': shown.window.arrival,
         'error': ?shown.error,
         'limit': shown.window.limit,
         'show_number': showNumber.toInt(),
@@ -399,6 +400,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             muted: c.muted,
             dimmed: c.dimmed,
             archived: c.archived,
+            unread: c.unreadCount,
           ),
       ];
       final pendingReshares = [
@@ -764,7 +766,7 @@ class FrbCore implements DraftStore {
   }
 
   /// As [openLocal], but without a core if the profile has not joined a
-  /// network or another Lalia has it open.
+  /// network, has lost its database or is open in another Lalia.
   static Future<(StartStateDto, FrbCore?)> start({
     required String dataDir,
     required bool localOnly,
@@ -1062,6 +1064,7 @@ class FrbCore implements DraftStore {
             chatIdHex: chat,
             opId: newActionId(),
             targetUiIdHex: evId,
+            arrival: command.args['arrival']! as int,
           );
           await _finishSaved(seq, answer);
         case 'set_flag':

@@ -11,11 +11,13 @@
 pub(crate) mod observe;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use anyhow::Result;
-use lalia_contract::ChatStatus;
-use lalia_proto::ids::AudienceId;
+use lalia_contract::{ChatStatus, CommandRefusal};
+use lalia_proto::ids::{AudienceId, DeviceId};
+use lalia_proto::personal::ItemRef;
 
 use crate::clock::Clock;
 use crate::rebuild::RebuildChunkOutcome;
@@ -110,13 +112,33 @@ impl RebuildWorker {
         self.priority_chat = chat;
     }
 
+    /// `CoreStore::seen` for a chat that a member can have on a screen.
+    pub fn read_marks(
+        &self,
+        store: &CoreStore,
+        chat: AudienceId,
+        item: &ItemRef,
+        arrival: i64,
+    ) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>> {
+        let failed = |e: anyhow::Error| CommandRefusal::StoreError(format!("{e:#}"));
+        match self.chat_status(store, chat).map_err(failed)? {
+            ChatStatus::Ready { .. } => {}
+            ChatStatus::Denied => return Err(CommandRefusal::NoAccess),
+            ChatStatus::Preparing { done, total, .. } | ChatStatus::Stalled { done, total, .. } => {
+                return Err(CommandRefusal::NotOpenYet { done, total });
+            }
+        }
+        let risen = store.seen(chat, item, arrival).map_err(failed)?;
+        risen.ok_or(CommandRefusal::NotFound)
+    }
+
     pub fn chat_summary(
         &self,
         store: &CoreStore,
         aud: AudienceId,
     ) -> Result<(ChatStatus, crate::Summary)> {
         let status = self.chat_status(store, aud)?;
-        let summary = crate::Summary::read(&store.conn, aud, &status)?;
+        let summary = crate::Summary::read(&store.conn, aud, &status, store.unread_limit)?;
         Ok((status, summary))
     }
 

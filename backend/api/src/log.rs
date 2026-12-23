@@ -77,11 +77,21 @@ impl Subscriber for Log {
     fn exit(&self, _: &Id) {}
 }
 
-/// Appends the warnings, errors and panics of this process to `path`. A
+/// Appends which release this is, and the warnings, errors and panics of this process, to `path`. A
 /// second call changes nothing.
 pub(crate) fn start(path: &str) -> std::io::Result<()> {
     let file = File::options().append(true).create(true).open(path)?;
     if FILE.set(file).is_ok() && tracing::subscriber::set_global_default(Log).is_ok() {
+        line(
+            "rust",
+            &match lalia_release::Built::this() {
+                Some(built) => format!(
+                    "RELEASE keys={} number={}",
+                    built.keys.generation, built.number
+                ),
+                None => "RELEASE none".to_owned(),
+            },
+        );
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The payload is formatted text. The place is enough.
@@ -111,11 +121,12 @@ mod tests {
             .unwrap_err();
         let log = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines.len(), 3, "{log}");
-        assert!(lines[0].contains("ERROR lalia_api::log::tests:"), "{log}");
-        assert!(lines[0].ends_with(" count=7 ok=false"), "{log}");
-        assert!(lines[1].ends_with(" app open"), "{log}");
-        assert!(lines[2].contains(" rust PANIC log.rs:"), "{log}");
+        assert_eq!(lines.len(), 4, "{log}");
+        assert!(lines[0].ends_with(" rust RELEASE none"), "{log}");
+        assert!(lines[1].contains("ERROR lalia_api::log::tests:"), "{log}");
+        assert!(lines[1].ends_with(" count=7 ok=false"), "{log}");
+        assert!(lines[2].ends_with(" app open"), "{log}");
+        assert!(lines[3].contains(" rust PANIC log.rs:"), "{log}");
         assert!(!log.contains(secret), "{log}");
     }
 }

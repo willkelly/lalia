@@ -13,11 +13,13 @@ default = ["libfido2"]
 libfido2 = ["lalia-node/libfido2"]
 bundled-sqlite = ["lalia-node/bundled-sqlite"]
 test-support = ["lalia-node/test-support"]
+updates = ["lalia-release/updates"]
 
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
 hex = "0.4"
 lalia-node = { path = "../node", default-features = false }
+lalia-release = { path = "../release" }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }

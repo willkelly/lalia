@@ -12,6 +12,7 @@ use crate::Summary;
 use crate::checkpoint::MaintenanceProblem;
 use crate::rebuild::chat_run_state_conn;
 use crate::store::CoreStore;
+use crate::summary::UNREAD_LIMIT;
 use crate::worker::StalledRun;
 
 /// An observation at the start of a serialized node mutation.
@@ -101,7 +102,7 @@ pub(crate) fn chat_status(
 fn summary(db: &Connection, chat: AudienceId) -> Result<Summary> {
     // Preparing and Stalled both have an unknown count. Their progress
     // and the view version are independent of settings.
-    Summary::read(db, chat, &chat_status(db, chat, 0, None)?)
+    Summary::read(db, chat, &chat_status(db, chat, 0, None)?, UNREAD_LIMIT)
 }
 
 // next_nr is an internal seek cursor. A pending page may have advanced it
@@ -131,6 +132,8 @@ fn same_status(before: &ChatStatus, after: &ChatStatus) -> bool {
 pub(crate) struct Changes {
     before: BTreeMap<AudienceId, ChatStatus>,
     summaries: BTreeMap<AudienceId, Summary>,
+    /// Whether the read marks were readable before. All counts follow it.
+    marks: Option<bool>,
     pub(crate) listed: Option<BTreeSet<AudienceId>>,
     pub(crate) personal: Option<AudienceId>,
     version: u32,
@@ -151,6 +154,9 @@ impl Changes {
     }
 
     pub(crate) fn capture(&mut self, db: &Connection, chat: AudienceId) -> Result<()> {
+        if self.marks.is_none() {
+            self.marks = Some(crate::summary::marks_ready(db)?);
+        }
         if let std::collections::btree_map::Entry::Vacant(e) = self.before.entry(chat) {
             // A plan cannot change the in-memory stall reason or deadline. Its progress
             // comes from the same run row in Preparing and Stalled.
@@ -250,6 +256,15 @@ impl Changes {
         let mut changed = self.lifecycle;
         for (chat, before) in self.summaries {
             self.global |= before != summary(&tx, chat)?;
+        }
+        if let Some(before) = self.marks
+            && before != crate::summary::marks_ready(&tx)?
+        {
+            // Every readable chat turns between a number and "unknown".
+            for chat in crate::summary::listed(&tx)? {
+                let status = chat_status(&tx, chat, 0, None)?;
+                self.global |= matches!(status, ChatStatus::Ready { .. });
+            }
         }
         self.rows
             .extend(self.notices.into_iter().map(|(chat, _)| chat));

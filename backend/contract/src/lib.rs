@@ -17,9 +17,8 @@
 
 use std::collections::BTreeMap;
 
-use lalia_proto::chat::{AuthorId, MAX_ORDER_TIMESTAMP_MS};
+use lalia_proto::chat::{AuthorId, Count, MAX_ORDER_TIMESTAMP_MS};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId};
-use lalia_proto::personal::ItemRef;
 use lalia_proto::sender_keys::CryptoError;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{RecordTooLarge, WireError};
@@ -206,19 +205,15 @@ pub enum CommandTarget {
     NewOn(Vec<u8>),
     /// Targets an existing item (`needs_existing_item = true`; core folds it into `now`).
     Existing(Vec<u8>),
-    /// A member setting, optionally referring to a Create in another audience.
-    Slot {
-        name: Vec<u8>,
-        refers: Option<(AudienceId, ItemRef)>,
-    },
+    /// A member setting.
+    Slot(Vec<u8>),
 }
 
 impl CommandTarget {
     pub fn item_bytes(&self) -> &[u8] {
         match self {
             Self::New { draft_scope } => draft_scope.as_slice(),
-            Self::NewOn(k) | Self::Existing(k) => k.as_slice(),
-            Self::Slot { name, .. } => name,
+            Self::NewOn(k) | Self::Existing(k) | Self::Slot(k) => k.as_slice(),
         }
     }
 
@@ -226,7 +221,7 @@ impl CommandTarget {
     pub fn saved_item(self, device: DeviceId, event: EventId) -> Vec<u8> {
         match self {
             Self::New { .. } | Self::NewOn(_) => default_item_key(device, event),
-            Self::Existing(item) | Self::Slot { name: item, .. } => item,
+            Self::Existing(item) | Self::Slot(item) => item,
         }
     }
 
@@ -255,6 +250,19 @@ pub fn clock_reading(now: i64) -> i64 {
 /// The first place that a new item ignores.
 pub fn follow_limit(now: i64) -> i64 {
     clock_reading(now).saturating_add(FOLLOW_LIMIT_MS)
+}
+
+/// The count of a new item: how far its device is in the chat. It rises
+/// with each one, also after a restore, because it follows the clock. It
+/// travels inside the encryption, since a clock would tell a holder more
+/// than the public hour does.
+pub fn next_count(now: i64, last: i64) -> Option<i64> {
+    checked_count(clock_reading(now).max(last.checked_add(1)?))
+}
+
+/// An item without a count in this range is shown, but is never unread.
+pub fn checked_count(count: i64) -> Option<i64> {
+    checked_stamp(count).filter(|&n| n > 0)
 }
 
 /// What a command's stamp has to respect besides the sender's clock.
@@ -346,6 +354,9 @@ pub struct WindowPage {
     pub rows: Vec<WindowRow>,
     pub has_more: bool,
     pub older_cursor: Option<WindowCursor>,
+    /// The latest entry number of the store when these rows were read. What
+    /// a reader saw in this window arrived no later.
+    pub arrival: i64,
 }
 
 /// Typed read error returned by `window<F>`. `StoreIntegrity`: some items do not
@@ -547,8 +558,11 @@ pub struct ItemRowView {
     /// The time shown to people. Order never depends on it.
     pub time: i64,
     pub after: Option<Vec<u8>>,
-    /// `0` if this item does not count as unread; otherwise the highest counting entry `nr`.
+    /// `0` if this item can never be unread; otherwise the `nr` of its Create.
     pub unread: i64,
+    /// The checked count of the Create's device. Read marks compare it, so
+    /// it is present exactly when `unread` is not 0.
+    pub count: Option<i64>,
     /// Highest `nr` across ALL valid `entries` rows for this item (marks included).
     pub changed: i64,
     /// Small CBOR metadata (`items.data`); never carries large note bodies.
@@ -573,13 +587,8 @@ pub struct CommandContext<'a> {
     pub stamp_ms: i64,
     /// The sender's own clock, or the requested time of an import.
     pub sent_ms: i64,
-    pub read: Option<ReadContext>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadContext {
-    pub requested_nr: i64,
-    pub prior: Option<(ItemRef, i64)>,
+    /// The next count of the device in this chat, for a new item only.
+    pub count: Option<Count>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
@@ -595,7 +604,8 @@ pub enum SummaryFlag {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum SummaryEffect {
     #[n(0)]
-    ReadThrough(#[n(0)] AudienceId, #[n(1)] ItemRef),
+    /// The member has seen what the device made up to this count.
+    ReadUpTo(#[n(0)] AudienceId, #[n(1)] DeviceId, #[n(2)] i64),
     #[n(1)]
     Flag(#[n(0)] AudienceId, #[n(1)] SummaryFlag, #[n(2)] bool),
 }
@@ -603,7 +613,7 @@ pub enum SummaryEffect {
 impl SummaryEffect {
     pub fn target(&self) -> AudienceId {
         match self {
-            Self::ReadThrough(chat, _) | Self::Flag(chat, ..) => *chat,
+            Self::ReadUpTo(chat, ..) | Self::Flag(chat, ..) => *chat,
         }
     }
 }
@@ -626,8 +636,9 @@ pub trait FeatureDef: 'static {
     type Command;
     type Refuse: std::fmt::Debug + std::fmt::Display + Clone + PartialEq + Eq;
     const LABEL: FeatureLabel;
-    /// Raise when saved entries would produce different rows or effects.
-    /// Every chat is then rebuilt when the store next opens.
+    /// What saved entries become, as a digest of fixed inputs. A test works it
+    /// out (`view_versions.rs`), so nobody chooses it. Every chat is rebuilt
+    /// when a store opens that has another one, older or newer.
     const VIEW_VERSION: u32;
     /// Absent for features where every historical contribution matters.
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = None;
@@ -635,6 +646,10 @@ pub trait FeatureDef: 'static {
     /// Declaring this capability confines commands to the member's personal audience.
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = None;
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded);
+    /// The count that a Create carries, if the feature has unread items.
+    fn count(_decoded: &Self::Decoded) -> Option<i64> {
+        None
+    }
     fn who(entry: &ItemEntry<'_, Self::Decoded>) -> WriteWho {
         match Self::REDUCTION {
             Some(plan) => plan.roles[(plan.role)(&entry.decoded)].who(),
@@ -711,6 +726,7 @@ pub struct FeatureOps {
     roles: &'static [Reduction],
     pub aim: AimFn,
     pub readable_signed_time: fn(&[u8]) -> Option<i64>,
+    pub count: fn(&[u8]) -> Option<i64>,
     pub fold_row: FoldRowFn,
     pub select: for<'a> fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>,
     pub start_fold: StartFoldFn,
@@ -800,6 +816,7 @@ impl FeatureOps {
             },
             aim: aim_fn::<F>,
             readable_signed_time: readable_signed_time_fn::<F>,
+            count: |payload| F::count(&classify::<F>(payload).2).and_then(checked_count),
             fold_row: project::<F>,
             select: select_page::<F>,
             start_fold: start_fold::<F>,

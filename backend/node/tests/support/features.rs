@@ -31,8 +31,8 @@ pub type Items<R> = BTreeMap<AudienceId, Rows<R>>;
 
 pub struct Projection<R> {
     pub rows: Items<R>,
-    // Local number of the last counting fact, omitted for non-counting rows.
-    pub unread: BTreeMap<Key, u64>,
+    // What can be unread. A read mark decides by the count.
+    pub unread: BTreeMap<Key, personal::Counted>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -178,7 +178,7 @@ pub struct Proposal {
 
 pub trait DecodeRow: FeatureDef<Command: Send> {
     const UNASSIGNED: Unassigned;
-    type Row: Eq;
+    type Row: Eq + std::fmt::Debug;
     type Request: Clone;
     fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64>;
     fn action(request: &Self::Request) -> Action;
@@ -215,6 +215,7 @@ pub fn fingerprint<F: FeatureDef>(stamp: i64, data: Vec<u8>) -> [u8; 32] {
         time: stamp,
         after: None,
         unread: 0,
+        count: None,
         changed: 0,
         data,
         text: None,
@@ -270,6 +271,8 @@ pub struct Writer {
     pub author: AuthorId,
     pub now: i64,
     pub id: Option<MessageRef>,
+    /// The highest count used before, if more than the history shows.
+    pub last: i64,
 }
 
 impl Writer {
@@ -278,6 +281,7 @@ impl Writer {
             author: AuthorId::Member(seed_member(1)),
             now: EPOCH,
             id: None,
+            last: 0,
         }
     }
 }
@@ -365,9 +369,6 @@ pub trait Exchange: DecodeRow {
         let key = fact.item.as_ref()?;
         Some((key.0, personal::message(&key.2).unwrap()))
     }
-    fn read_mark(_: &Self::Request) -> Option<(AudienceId, personal::Item)> {
-        None
-    }
     // The place of an entry that the feature cannot read.
     fn damage(_: &[u8]) -> Option<i64> {
         None
@@ -382,14 +383,6 @@ pub fn of_feature(
     tape.winners().into_iter().filter_map(move |(&id, e)| {
         let key = e.item.as_ref()?;
         (key.1 == label).then_some((id, key, &e.value))
-    })
-}
-
-// A Create names itself. Any feature's Create can be read or replied to.
-pub fn creates(tape: &Inputs) -> BTreeMap<(AudienceId, personal::Item), u64> {
-    personal::creates(tape, |e| {
-        let key = e.item.as_ref()?;
-        (key.2 == personal::key((key.1, e.id.1))).then_some(key.1)
     })
 }
 

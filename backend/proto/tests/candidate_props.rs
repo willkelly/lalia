@@ -10,6 +10,7 @@ use lalia_proto::roster::{self, AudienceKind, Role, RosterEffect, RosterEvent, R
 use lalia_proto::sync::{Head, ListPage, Network};
 use lalia_proto::wire::SignedEnvelope;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
 use test_common::{TestRosterBuilder, seed_aud, seed_dev};
 
 const ROWS: [&str; 24] = [
@@ -377,7 +378,9 @@ impl World {
 
 fn history(tc: &TestCase) -> Vec<&'static str> {
     let mut w = World::new();
-    if tc.draw(gs::integers::<u8>().max_value(9)) > 0 {
+    // Hegel makes many histories out of an earlier one, so a start that is
+    // rare is always the same few.
+    if tc.draw(gs::integers::<u8>().max_value(2)) > 0 {
         let first = signed(tc, 1);
         w.roster(&first);
     }
@@ -459,13 +462,19 @@ fn history(tc: &TestCase) -> Vec<&'static str> {
 
 #[test]
 fn candidate_table() {
+    // The rows are looked at after the draws, where Hegel says no seed.
+    let seed = match std::env::var("HEGEL_SEED") {
+        Ok(seed) => seed.parse().unwrap(),
+        Err(_) => RandomState::new().hash_one(()),
+    };
+    eprintln!("HEGEL_SEED={seed}");
     let mut counts = BTreeMap::<_, u64>::new();
     Hegel::new(|tc| {
         for row in history(&tc) {
             *counts.entry(row).or_default() += 1;
         }
     })
-    .settings(Settings::new().test_cases(300))
+    .settings(Settings::new().test_cases(300).seed(Some(seed)))
     .run();
     for (row, n) in &counts {
         eprintln!("candidate\t{n}\t{row}");

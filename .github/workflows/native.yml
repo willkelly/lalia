@@ -5,6 +5,9 @@ name: Desktop apps
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Number and version of a release, like "7 0.3.0". Empty for a build without updates.
 
 permissions:
   contents: read
@@ -70,6 +73,15 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
           rustc -vV
+      # Only so that our own build of the release can be compared with this one.
+      - name: Say which release this is
+        if: inputs.release != ''
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          [[ "$RELEASE" =~ ^[1-9][0-9]*\ [A-Za-z0-9.+-]{1,64}$ ]]
+          echo "LALIA_RELEASE=$RELEASE $GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "FEATURES=$FEATURES,updates" >> "$GITHUB_ENV"
       - name: Look for the licenses of the Rust crates
         # For all three systems, and before the long build.
         run: python3 tool/desktop-notices-test.py

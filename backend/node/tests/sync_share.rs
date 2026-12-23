@@ -933,6 +933,28 @@ fn generated_signer_intervals() {
     });
 }
 
+/// A member who leaves one channel stays active and keeps every other chat.
+/// The next message there needs a key that they do not get.
+#[test]
+fn a_member_who_leaves_one_channel_ends_its_key_only() {
+    let mut trace = Trace::default();
+    let mut h = History::new(&mut trace);
+    let mut head = Head::new().with(8, Member(4));
+    head.guest = true;
+    h.step(Roster(head));
+    let keys = [(Channel, Key(W, 11), true), (Bridged, Key(W, 12), true)];
+    h.step(Install(keys.to_vec()));
+    h.drain();
+    let mut left = h.m.head.next();
+    left.guest = false;
+    h.step(Roster(left));
+    assert!(h.m.head.active(8) && !h.m.reads(Channel, 8));
+    let out = h.m.keys.iter().map(|(&(r, _), &out)| (r, out));
+    assert!(out.eq([(Channel, false), (Bridged, true)]));
+    h.step(Reopen);
+    h.drain();
+}
+
 #[test]
 fn mixed_signed_histories() {
     evidence::histories("share-mixed", 64, |tc, trace| {
@@ -998,6 +1020,11 @@ fn mixed_signed_histories() {
                     let mut next = h.m.head.next().with(d, kind());
                     if tc.draw(gs::booleans()) {
                         next = next.revoke(d);
+                    }
+                    // One channel also gains and loses a member who stays in
+                    // the network. That must retire the key of that channel.
+                    if tc.draw(gs::booleans()) {
+                        next.guest = !next.guest;
                     }
                     Roster(next)
                 }

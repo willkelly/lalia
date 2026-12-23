@@ -119,6 +119,18 @@ fn local_left(turn: i64) -> Control {
     left(1, 1, None, turn)
 }
 
+pub(super) fn first_witness(received: i64) -> Control {
+    Control {
+        a: dm(),
+        env: witness(3, 0),
+        fact: ControlFact::Witness,
+        received,
+        inclusion: None,
+        damaged: false,
+        charge: 0,
+    }
+}
+
 fn witness(signer: u8, extension: u8) -> SignedEnvelope {
     let value = Witness {
         audience: dm(),
@@ -1114,6 +1126,27 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
     inputs.swap(0, first);
     let mut book = m.book.clone();
     book.keys.clear();
+    let offer = |p: &Post, book: &PersistedKeyBook| {
+        action(Action::Record {
+            audience: a,
+            records: vec![Incoming {
+                envelope: p.envelope.clone(),
+                plaintext: Some(p.open_with(book)),
+            }],
+            origin: Some(sibling(a)),
+            received_ms: 1,
+        })
+    };
+    // How many versions of this event wait for a seal in a store.
+    let held = |store: &CoreStore, p: &Post| {
+        let db = store.sync().unwrap();
+        let slot = m.saved[&p.id()].slot();
+        let versions = m.saved.values().filter(|r| r.slot() == slot);
+        let rows = versions.filter_map(|r| db.record(a, r.post.id()).unwrap());
+        rows.filter(|r| r.status == Status::HeldSeal).count() as u64
+    };
+    let limit = Limits::default().per_event;
+    let mut refused = Vec::new();
     let mut rest = inputs.split_off(1);
     while let Some(input) = inputs.pop() {
         let plan = match input {
@@ -1147,18 +1180,23 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
                 origin: Some(sibling(a)),
                 received_ms: c.received,
             }),
-            Input::Post(p) => action(Action::Record {
-                audience: a,
-                records: vec![Incoming {
-                    envelope: p.envelope.clone(),
-                    plaintext: Some(p.open_with(&book)),
-                }],
-                origin: Some(sibling(a)),
-                received_ms: 1,
-            }),
+            Input::Post(p) => offer(p, &book),
         };
         let result = other.commit_tx_plan(&plan).unwrap();
-        assert!(result.sync.outcomes.iter().all(|o| *o == Outcome::Stored));
+        if result.sync.outcomes == [Outcome::RefusedCap] {
+            // Too many versions of this event wait for a seal already. The
+            // peer offers this one again in a later session.
+            let Input::Post(p) = input else {
+                panic!("only a post has this limit")
+            };
+            assert_eq!(held(&other, p), limit);
+            refused.push(p);
+        } else {
+            assert!(result.sync.outcomes.iter().all(|o| *o == Outcome::Stored));
+            if let Input::Post(p) = input {
+                assert!(held(&other, p) <= limit);
+            }
+        }
         if !rest.is_empty() {
             inputs.push(rest.swap_remove(pick(tc, &rest)));
         }
@@ -1182,8 +1220,22 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
             other.commit_tx_plan(&plan).unwrap();
         }
     }
+    // All seals are here now, so only a post that waits here too is refused.
+    let mut waiting = BTreeSet::new();
+    for p in refused {
+        let plan = offer(p, &book);
+        let result = other.commit_tx_plan(&plan).unwrap();
+        if result.sync.outcomes == [Outcome::RefusedCap] {
+            assert_eq!(m.saved[&p.id()].status, Status::HeldSeal, "a lost message");
+            assert_eq!(held(&other, p), limit);
+            waiting.insert(p.id());
+        } else {
+            assert_eq!(result.sync.outcomes, [Outcome::Stored]);
+            t.observed("N", "arrival", "refusedAtCap", "offeredAgain", "stored");
+        }
+    }
     let (here, there) = (store.sync().unwrap(), other.sync().unwrap());
-    for r in posts() {
+    for r in posts().filter(|r| !waiting.contains(&r.post.id())) {
         // A key can be withdrawn again after it opened a message here.
         if r.status == Status::Admitted && !m.installed(&r.post) {
             continue;

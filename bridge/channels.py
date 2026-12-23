@@ -33,6 +33,19 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f"
 _URL = re.compile(r"//|[Ww]{3}\.|(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\S")
 
 
+_EPOCH = 1_420_070_400_000
+
+
+def snowflake(ms):
+    """The smallest Discord ID of a moment."""
+    return str((ms - _EPOCH) << 22)
+
+
+def milliseconds(snowflake):
+    """The moment of a Discord ID."""
+    return (int(snowflake) >> 22) + _EPOCH
+
+
 def valid_title(name):
     # 100 Unicode scalars fit the signer's 400-byte UTF-8 limit.
     return (isinstance(name, str) and 1 <= len(name) <= 100 and not name.isspace()

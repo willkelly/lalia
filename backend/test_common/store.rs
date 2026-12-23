@@ -1,6 +1,6 @@
 //! A store of device 1 that reads the given channels, and signed entries of
 //! devices 1 and 2 put into it. For tests of the saved view, below the exchange.
-use super::test_common::{TestRosterBuilder, seed_dev, seed_sk};
+use super::test_common::{TestRosterBuilder, seed_dev, seed_member, seed_sk};
 use anyhow::{Result, ensure};
 use lalia_contract::AcceptedInput;
 use lalia_core::sync::{Action, Config, Incoming, Plaintext};
@@ -8,7 +8,7 @@ use lalia_core::{
     AcceptedEntryWrite, CommitPlanResult, CoreConfig, CoreStore, RebuildWorker, StepWorkerOutcome,
     SystemClock, TxPlan,
 };
-use lalia_proto::chat::{ChatPayload, payload_posted_ms};
+use lalia_proto::chat::{ChatPayload, derive_personal_replica_id, payload_posted_ms};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId, Nonce};
 use lalia_proto::roster::{AudienceKind, Role};
 use lalia_proto::sender_keys::{
@@ -56,8 +56,13 @@ pub fn grant(store: &mut CoreStore, version: u64, chats: &[AudienceId]) {
         .member(2, Role::Member, true)
         .device(1, 1, true)
         .device(2, 2, true);
+    let own = derive_personal_replica_id(network(), seed_member(1));
     let roster = chats.iter().fold(roster, |r, &chat| {
-        r.audience(chat, AudienceKind::Channel, &[1, 2])
+        if chat == own {
+            r.audience(chat, AudienceKind::Personal, &[1])
+        } else {
+            r.audience(chat, AudienceKind::Channel, &[1, 2])
+        }
     });
     let sync = store.sync().unwrap();
     let staged = sync.stage(Event::Roster(roster.sign())).unwrap();

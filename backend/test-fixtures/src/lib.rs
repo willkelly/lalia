@@ -232,11 +232,11 @@ fn require_rank_schema(db: &Connection) -> Result<()> {
     let current: bool = db.query_row(
         "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
          ('chats','items','item_texts','refold_keys','ranks','chat_access'))=6
-         AND NOT EXISTS(SELECT 1 FROM chats WHERE version!=8)",
+         AND NOT EXISTS(SELECT 1 FROM chats WHERE version!=9)",
         [],
         |r| r.get(0),
     )?;
-    ensure!(current, "expected version 8 with ranks");
+    ensure!(current, "expected version 9 with ranks");
     Ok(())
 }
 
@@ -470,7 +470,18 @@ pub enum DiskCorruption {
 
 /// Apply one typed `DiskCorruption` directly to a SQLite database file on disk.
 pub fn apply_disk_corruption(db_path: &Path, fault: DiskCorruption) -> Result<usize> {
-    let (_guard, mut db) = open(db_path)?;
+    let (_guard, db) = open(db_path)?;
+    corrupt(db, fault)
+}
+
+/// The same while a store has the file open: opening it again would find
+/// some of these faults before anybody reads the bytes.
+pub fn corrupt_open_store(db_path: &Path, fault: DiskCorruption) -> Result<usize> {
+    let db = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    corrupt(db, fault)
+}
+
+fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
     let conn = db.transaction()?;
     let expected = match &fault {
         DiskCorruption::CorruptEnvelope {

@@ -117,7 +117,7 @@ if [ "${1:-}" = --paired ]; then
         test/network_notes_peers_test.dart test/network_calendar_peers_test.dart \
         test/network_watch_peers_test.dart \
         test/network_pairing_test.dart test/network_signup_test.dart \
-        test/process_core_test.dart test/voice_process_test.dart test/network_pairing_screen_test.dart \
+        test/process_core_test.dart test/voice_process_test.dart \
         test/differential_test.dart
     exit
 fi

@@ -207,6 +207,8 @@ pub(crate) fn rebuild_chat_chunk_conn(
     // reactivated. It earns its original credit but no longer has a rank.
     let mut reactivated = std::collections::BTreeSet::new();
     let mut skipped_bad_entries = 0usize;
+    // An older version could save an entry without knowing its count.
+    let mut counts = std::collections::BTreeMap::new();
 
     let mut changes = Changes::new(version);
     changes.capture(&tx, aud)?;
@@ -278,6 +280,10 @@ pub(crate) fn rebuild_chat_chunk_conn(
                 nr,
                 ..
             } => {
+                if let Some(count) = registry.count(label, payload) {
+                    let last = counts.entry(device).or_insert(count);
+                    *last = count.max(*last);
+                }
                 let entry = Entry {
                     chat: aud,
                     device,
@@ -322,6 +328,9 @@ pub(crate) fn rebuild_chat_chunk_conn(
     }
 
     drop(ranks);
+    for (device, count) in counts {
+        crate::summary::used_count(&tx, aud, device, count)?;
+    }
     let mut turn = Turn {
         chat: aud,
         generation,

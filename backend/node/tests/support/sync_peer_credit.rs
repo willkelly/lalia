@@ -276,7 +276,7 @@ pub(super) struct Page {
     room: Room,
     start: Start,
     covered: Vec<(Entry, i64, Status)>,
-    returned: u64,
+    returned: BTreeSet<EntryHash>,
     visible: Option<Entry>,
 }
 
@@ -321,7 +321,7 @@ impl History {
             }
             let (_, _, rows) = p.node.inclusion_page(a, 0, 1000).unwrap();
             let mut covered = Vec::new();
-            let mut returned = 0;
+            let mut returned = BTreeSet::new();
             for row in rows {
                 if row.signer != id(p.seed) || row.set != Set::Entries {
                     continue;
@@ -331,7 +331,9 @@ impl History {
                 if row.origin == Some(proof.session) {
                     assert!(row.sequence > proof.cut);
                     let saved = p.node.record(a, hash).unwrap().unwrap();
-                    returned += u64::from(!saved.delivered);
+                    if !saved.delivered {
+                        returned.insert(hash);
+                    }
                 }
                 if row.sequence > proof.cut {
                     continue;
@@ -356,7 +358,7 @@ impl History {
             }
             // A post-cut id might still receive an Ack in this very turn.
             // Require the entire outstanding count to be inside this page.
-            if u64::try_from(covered.len()).unwrap() + returned == count {
+            if u64::try_from(covered.len() + returned.len()).unwrap() == count {
                 let mut shown = covered.iter().filter(|(entry, _, status)| {
                     *status == Status::Admitted && !self.restored.contested(room, entry.hash)
                 });
@@ -378,6 +380,18 @@ impl History {
 }
 
 impl Page {
+    /// Own posts that this contact brought back after the cut.
+    fn waiting(&self, p: &Peer) -> BTreeSet<EntryHash> {
+        let (a, start) = (self.room.a(), &self.start);
+        let (_, _, rows) = p.node.inclusion_page(a, start.cut, 1000).unwrap();
+        rows.iter()
+            .filter(|row| row.signer == id(p.seed) && row.set == Set::Entries)
+            .filter(|row| row.origin == Some(start.binding.id))
+            .map(|row| row.key.id())
+            .filter(|&hash| !p.node.record(a, hash).unwrap().unwrap().delivered)
+            .collect()
+    }
+
     pub(super) fn check(self, i: usize, h: &mut History, after: &[Job]) {
         let p = &h.peers[i];
         if after
@@ -390,7 +404,19 @@ impl Page {
             p.reader(self.start.binding.id.peer, self.room),
             Some(self.start)
         );
-        assert_eq!(p.node.unconfirmed(self.room.a()).unwrap(), self.returned);
+        // The peer can push more own posts back at any moment. They wait for
+        // a later proof, like those that were there before the step.
+        // One that comes back now and wrongly counts as sent is not seen here:
+        // `!saved.delivered` in sync_peers.rs (`helper`) guards that.
+        let first = self.waiting(p);
+        let count = p.node.unconfirmed(self.room.a()).unwrap();
+        let last = self.waiting(p);
+        assert!(self.returned.is_subset(&first) && first.is_subset(&last));
+        let bounds = [first, last].map(|w| u64::try_from(w.len()).unwrap());
+        assert!(
+            bounds[0] <= count && count <= bounds[1],
+            "{count} unconfirmed, but {bounds:?} came back after the cut"
+        );
         for (entry, sequence, status) in self.covered {
             let row = if status == Status::Admitted {
                 entry.own(p)

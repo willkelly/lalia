@@ -2,10 +2,18 @@
 //!
 //! Exposes `next_frame`, which the app calls in a loop, and `do_` operations backed directly by `lalia-node` (`iroh` + SQLite + `lalia-proto` reducers).
 
+mod bridge;
 #[cfg(feature = "test-support")]
 mod observe;
+#[cfg(not(feature = "test-support"))]
+mod observe {
+    pub(super) fn clock() -> std::sync::Arc<dyn lalia_node::Clock> {
+        std::sync::Arc::new(lalia_node::SystemClock)
+    }
+}
 mod profile;
 mod refusal;
+pub use bridge::{Mirror, Mirrored, MirroredRow, MirroredState, admit_bridge, found_trial};
 #[cfg(feature = "test-support")]
 pub use observe::{
     App, administer_session, cached_windows, connect_sessions, read_window, rows, session_node,
@@ -291,6 +299,8 @@ impl SessionRuntime {
         let limit = request.limit.max(1) as usize;
         let mut rows = Vec::new();
         let mut cursor = None;
+        // Later pages can only know more, so the first one speaks for all.
+        let mut arrival = None;
         loop {
             let mut read = self.node.window_with_names::<F>(
                 *chat,
@@ -301,6 +311,7 @@ impl SessionRuntime {
             if !matches!(read.page.status, ChatStatus::Ready { .. }) {
                 rows.clear();
             }
+            let arrival = *arrival.get_or_insert(read.page.arrival);
             let page = std::mem::take(&mut read.page.rows).into_iter().rev();
             rows.extend(page.map(|row| item_row::<F>(row, &read, self.member_id)));
             cursor = read.page.older_cursor;
@@ -316,6 +327,7 @@ impl SessionRuntime {
                             .collect(),
                     ),
                     has_more: read.page.has_more,
+                    arrival,
                     ..WindowDto::new(request, read.page.status.into())
                 });
             }
@@ -341,6 +353,7 @@ impl WindowDto {
             status,
             rows: None,
             has_more: false,
+            arrival: 0,
         }
     }
 }
@@ -428,8 +441,8 @@ pub struct SettingBodyDto {
     pub chat_id_hex: String,
     pub muted: Option<bool>,
     pub dimmed: Option<bool>,
-    /// The item that is read, and everything before it.
-    pub read: Option<String>,
+    /// How far one writer is read, by the count in their posts.
+    pub read: Option<i64>,
 }
 
 /// The newest `limit` items of a feature in a chat, or only `item`.
@@ -493,6 +506,8 @@ pub struct WindowDto {
     /// Absent if they are the same as in the frame before.
     pub rows: Option<Vec<ItemRowDto>>,
     pub has_more: bool,
+    /// Goes back with `do_mark_read`: what came later was not on this page.
+    pub arrival: i64,
 }
 
 /// Everything the app shows now. It covers every commit up to `state_rev`.
@@ -672,6 +687,9 @@ pub enum StartStateDto {
     NotJoined,
     /// Another Lalia has it open: the app waits with [`wait_for_profile`].
     InUse,
+    /// The keys are here, the database is not. The sign-in brings both back
+    /// together with the newest roster.
+    DatabaseLost,
 }
 
 /// Only `Open` has a session.
@@ -686,6 +704,7 @@ pub fn start_session(data_dir: String, local_only: bool) -> Result<StartDto, Api
         Ok(session) => (StartStateDto::Open, Some(session)),
         Err(ApiError::ProfileNotJoined) => (StartStateDto::NotJoined, None),
         Err(ApiError::ProfileInUse) => (StartStateDto::InUse, None),
+        Err(ApiError::DatabaseLost) => (StartStateDto::DatabaseLost, None),
         Err(e) => return Err(e),
     };
     Ok(StartDto { state, session })
@@ -747,7 +766,7 @@ pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join
             signature: proof.into(),
         },
     });
-    let admit = rt.administer(Admin::Wish(admit));
+    let admit = rt.administer(Admin::Wish(Box::new(admit)));
     Ok(rt.join_offer(runtime().block_on(admit)?))
 }
 
@@ -984,30 +1003,32 @@ where
     let outcome = runtime()
         .block_on(rt.node.command::<F>(request))
         .map_err(|e| e.to_string())?;
-    let (item, refusal, reason) = match outcome {
+    let item = match outcome {
         CommandOutcome::Done {
             device, event_id, ..
-        } => (
-            Some(target.saved_item(device, event_id)),
-            None,
-            String::new(),
-        ),
-        CommandOutcome::Refused(refusal) => {
-            let (kind, reason) = refusal::command(&refusal);
-            let item = if let CommandRefusal::Conflict(item) = refusal {
-                item
-            } else {
-                None
-            };
-            (item, Some(kind), reason)
-        }
+        } => Some(target.saved_item(device, event_id)),
+        CommandOutcome::Refused(refusal) => return Ok(refused(&rt, refusal)),
     };
     Ok(AnswerDto {
         state_rev: *rt.node.watch_state().borrow(),
         item: item.map(hex::encode),
-        refusal,
-        reason,
+        refusal: None,
+        reason: String::new(),
     })
+}
+
+fn refused<R: std::fmt::Display>(rt: &SessionRuntime, refusal: CommandRefusal<R>) -> AnswerDto {
+    let (kind, reason) = refusal::command(&refusal);
+    let item = match refusal {
+        CommandRefusal::Conflict(item) => item,
+        _ => None,
+    };
+    AnswerDto {
+        state_rev: *rt.node.watch_state().borrow(),
+        item: item.map(hex::encode),
+        refusal: Some(kind),
+        reason,
+    }
 }
 
 pub fn do_send_post(
@@ -1106,24 +1127,43 @@ pub fn do_set_reaction(
 }
 
 /// Settings of a chat live in the member's own Personal chat.
+/// The person saw the chat up to the target, in a window with this `arrival`.
+/// Each writer whose mark rises gets one entry.
 pub fn do_mark_read(
     session_id: u64,
     personal_chat_id_hex: String,
     chat_id_hex: String,
     op_id: String,
     target_ui_id_hex: String,
+    arrival: i64,
 ) -> Result<AnswerDto, ApiError> {
-    let chat = AudienceId::from_bytes(parse_hex32("chat_id", &chat_id_hex)?);
+    let (rt, chat) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
     let item = ItemRef {
         feature: FeatureLabel::Chat,
         item: chat_item_key(parse_message(&target_ui_id_hex)?),
     };
-    run::<PersonalFeature>(
-        session_id,
-        &personal_chat_id_hex,
-        op_id,
-        PersonalCommand::MarkRead(chat, item),
-    )
+    let risen = match rt.node.read_marks(chat, &item, arrival) {
+        Ok(risen) => risen,
+        Err(refusal) => return Ok(refused(&rt, refusal)),
+    };
+    let mut answer = AnswerDto {
+        state_rev: *rt.node.watch_state().borrow(),
+        item: None,
+        refusal: None,
+        reason: String::new(),
+    };
+    for (device, count) in risen {
+        answer = run::<PersonalFeature>(
+            session_id,
+            &personal_chat_id_hex,
+            format!("{op_id}/{}", hex::encode(device.as_bytes())),
+            PersonalCommand::MarkRead(chat, device, count),
+        )?;
+        if answer.refusal.is_some() {
+            break;
+        }
+    }
+    Ok(answer)
 }
 
 pub fn do_set_flag(

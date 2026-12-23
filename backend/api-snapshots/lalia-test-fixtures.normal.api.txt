@@ -47,6 +47,7 @@ impl Default for lalia_test_fixtures::EntryChange
 pub enum lalia_test_fixtures::DiskCorruption
 pub enum lalia_test_fixtures::IncompatibleSetting
 pub fn lalia_test_fixtures::apply_disk_corruption(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
+pub fn lalia_test_fixtures::corrupt_open_store(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
 pub fn lalia_test_fixtures::import_legacy(path: &std::path::Path, expected: usize) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::incompatible_store(path: &std::path::Path, setting: IncompatibleSetting) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::lose_answers(path: &std::path::Path) -> anyhow::Result<()>

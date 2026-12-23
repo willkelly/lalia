@@ -25,6 +25,7 @@ struct ExistingItemRow {
     time: i64,
     after: Option<Vec<u8>>,
     unread: i64,
+    count: Option<i64>,
     changed: i64,
     data: Vec<u8>,
     text: Option<String>,
@@ -53,18 +54,18 @@ impl<'a> FoldStmts<'a> {
             generation: tx.query_row("SELECT generation FROM chats WHERE chat=?1", [chat.as_bytes()], |r| r.get(0))?,
             existing: tx.prepare(
                 "SELECT i.row, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.generation,
-                    i.primary_device,i.primary_event,i.create_nr,i.effect_chat,i.effect
+                    i.primary_device,i.primary_event,i.create_nr,i.effect_chat,i.effect,i.count
                  FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.chat=?1 AND i.feature=?2 AND i.is_damage=0 AND i.item=?3",
             )?,
             stamp_generation: tx.prepare("UPDATE items SET generation=?1 WHERE row=?2")?,
             upd_item: tx.prepare(
                 "UPDATE items SET status=?1, stamp=?2, place=?3, time=?4, after=?5, unread=?6, changed=?7, data=?8, generation=?9,
-                    primary_device=?10,primary_event=?11,create_nr=?12,effect_chat=?13,effect=?14 WHERE row=?15",
+                    primary_device=?10,primary_event=?11,create_nr=?12,effect_chat=?13,effect=?14,count=?16 WHERE row=?15",
             )?,
             ins_item: tx.prepare(
                 "INSERT INTO items(chat, feature, is_damage, item, status, stamp, place, time, after, unread, changed, data, generation,
-                    primary_device,primary_event,create_nr,effect_chat,effect)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13,?14,?15,?16,?17)",
+                    primary_device,primary_event,create_nr,effect_chat,effect,count)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13,?14,?15,?16,?17,?18)",
             )?,
             del_item: tx.prepare("DELETE FROM items WHERE row=?1")?,
             upd_text: tx.prepare(
@@ -105,6 +106,7 @@ impl<'a> FoldStmts<'a> {
                         time: r.get(4)?,
                         after: r.get(5)?,
                         unread: r.get(6)?,
+                        count: r.get(16)?,
                         changed: r.get(7)?,
                         data: r.get(8)?,
                         text: r.get(9)?,
@@ -159,6 +161,7 @@ impl<'a> FoldStmts<'a> {
                         old.place,
                         old.time,
                         old.unread,
+                        old.count,
                         old.changed,
                     ) == (
                         new_status,
@@ -166,6 +169,7 @@ impl<'a> FoldStmts<'a> {
                         new_place,
                         new_time,
                         view.unread,
+                        view.count,
                         view.changed,
                     ) && old.after == view.after
                         && old.data == view.data
@@ -187,6 +191,7 @@ impl<'a> FoldStmts<'a> {
                             target_bytes,
                             effect,
                             old.row_id,
+                            view.count,
                         ])?;
                     } else if old.generation != self.generation {
                         self.stamp_generation
@@ -213,6 +218,7 @@ impl<'a> FoldStmts<'a> {
                         primary.create_nr,
                         target_bytes,
                         effect,
+                        view.count,
                     ])?;
                     (tx.raw().last_insert_rowid(), None, true)
                 };

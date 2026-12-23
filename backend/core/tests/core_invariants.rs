@@ -138,6 +138,7 @@ fn r_post(n: u64, at: i64, parent: Option<u64>) -> AcceptedInput {
         mentioned_member_ids: None,
         bridge_author: None,
         sent_ms: None,
+        count: Some(lalia_proto::chat::Count { now: 1, prev: 0 }),
     })
     .unwrap();
     AcceptedInput {
@@ -629,46 +630,48 @@ fn v4_r11_damaged_parent_never_pushes_reply_down_and_repair_refolds() {
     }
 }
 
+/// Also one that a later Lalia has written.
 #[test]
-fn v5_view_version_2_store_auto_rebuilds_to_current_on_startup() {
-    let dir = tempdir().unwrap();
-    let db_path = dir.path().join("v5.sqlite3");
+fn v5_a_store_with_another_view_version_is_rebuilt_at_the_start() {
     let aud = seed_aud(1);
-    {
+    for version in [CURRENT_VIEW_VERSION - 1, CURRENT_VIEW_VERSION + 1] {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v5.sqlite3");
+        {
+            let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
+            r_accept(&mut store, r_post(1, 200, None));
+            r_accept(&mut store, r_post(2, 50, Some(1)));
+            assert_eq!(r_order(&store, 2), 50);
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE chats SET version = ?2, next = NULL WHERE chat = ?1",
+                rusqlite::params![aud.as_bytes().as_slice(), version],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE items SET place = 201 WHERE chat = ?1 AND feature = ?2 AND item = ?3",
+                rusqlite::params![
+                    aud.as_bytes().as_slice(),
+                    i64::from(FeatureLabel::Chat.to_tag()),
+                    chat_item_key(r_message(2)).as_slice(),
+                ],
+            )
+            .unwrap();
+        }
         let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
-        r_accept(&mut store, r_post(1, 200, None));
-        r_accept(&mut store, r_post(2, 50, Some(1)));
+        let mut rebuilt = 0usize;
+        for a in store.pending_rebuild_chats().unwrap() {
+            rebuilt += saved::rebuild(&mut store, a).unwrap();
+        }
+        assert!(rebuilt >= 2);
+        assert_eq!(
+            store.chat_run_state(aud).unwrap().unwrap().version,
+            CURRENT_VIEW_VERSION
+        );
         assert_eq!(r_order(&store, 2), 50);
     }
-    {
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute(
-            "UPDATE chats SET version = 2, next = NULL WHERE chat = ?1",
-            [aud.as_bytes().as_slice()],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE items SET place = 201 WHERE chat = ?1 AND feature = ?2 AND item = ?3",
-            rusqlite::params![
-                aud.as_bytes().as_slice(),
-                i64::from(FeatureLabel::Chat.to_tag()),
-                chat_item_key(r_message(2)).as_slice(),
-            ],
-        )
-        .unwrap();
-    }
-    let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
-    let mut rebuilt = 0usize;
-    for a in store.pending_rebuild_chats().unwrap() {
-        rebuilt += saved::rebuild(&mut store, a).unwrap();
-    }
-    assert!(rebuilt >= 2);
-    assert_eq!(
-        store.chat_run_state(aud).unwrap().unwrap().version,
-        CURRENT_VIEW_VERSION
-    );
-    assert_eq!(CURRENT_VIEW_VERSION, 8);
-    assert_eq!(r_order(&store, 2), 50);
 }
 
 #[test]
@@ -1344,6 +1347,7 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
             mentioned_member_ids: None,
             bridge_author: None,
             sent_ms: None,
+            count: None,
         })
         .unwrap();
         let edit_pl = encode(&ChatPayload::Edit {
@@ -1826,6 +1830,7 @@ impl FeatureDef for PanicFeature {
             time: 100,
             after: None,
             unread: 0,
+            count: None,
             changed: 0,
             data: vec![0xa0],
             text: Some("ok".to_owned()),
@@ -2079,8 +2084,8 @@ fn t3_invalid_chat_widths_purged_from_chats_and_items_stay_in_store_damage() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, changed, data)
-                 VALUES (?1, 1, X'01', 0, 100, 100, 100, 1, ?2, X'a0')",
+                "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, count, changed, data)
+                 VALUES (?1, 1, X'01', 0, 100, 100, 100, 1, 1, ?2, X'a0')",
                 rusqlite::params![*bad, nr],
             )
             .unwrap();

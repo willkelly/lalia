@@ -89,6 +89,7 @@ pub struct CoreStore {
     writer: Option<std::fs::File>,
     view_version: u32,
     chunk_size: usize,
+    pub(crate) unread_limit: u32,
     local_author: Option<AuthorId>,
     pub(crate) registry: FeatureRegistry,
     pub(crate) fault: FaultState,
@@ -148,6 +149,7 @@ impl CoreStore {
             writer,
             view_version: config.view_version,
             chunk_size: config.chunk_size.max(1),
+            unread_limit: config.unread_limit,
             local_author: None,
             registry: FeatureRegistry::from_features(config.features),
             fault: FaultState::default(),
@@ -243,9 +245,11 @@ impl CoreStore {
     /// reported about its rows is forgotten: a read reports it again.
     pub fn rebuild_view(&mut self, aud: AudienceId, version: u32) -> Result<ChatRunState> {
         let tx = self.conn.transaction()?;
-        let st = crate::rebuild::start_chat_rebuild_tx(&tx, aud, version)?;
         let mut changes = crate::changes::Changes::default();
         changes.lifecycle.insert(aud);
+        // Without the personal chat the unread counts are unknown.
+        changes.capture(&tx, aud)?;
+        let st = crate::rebuild::start_chat_rebuild_tx(&tx, aud, version)?;
         changes.forget_reports(&mut self.wakes, aud);
         changes.commit(tx, &mut self.wakes, &mut self.fault.plan)?;
         Ok(st)

@@ -72,6 +72,11 @@ has libfido2:
     cargo test --workspace --locked
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
+`tools/landing-tests.toml` names every suite of the repository and what no landing
+runs. A new test file, crate or feature has to be added there:
+
+    python3 tools/landing_tests.py check
+
 The app's tests run with `flutter test` in `app`. On Linux, a security key also needs
 access to `/dev/hidraw*`; the package libfido2 of most systems brings the rule for it.
 

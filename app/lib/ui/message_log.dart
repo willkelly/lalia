@@ -221,7 +221,8 @@ class _LogState extends State<Log> with _TranscriptSelection {
         // Rows built by the jump may have moved the end again.
         _follow();
         SchedulerBinding.instance.scheduleFrame();
-      } else {
+      } else if (!_scroll.position.isScrollingNotifier.value) {
+        // Rows that only pass by are not read.
         _reportDisplay();
       }
     });
@@ -585,8 +586,10 @@ class _LogState extends State<Log> with _TranscriptSelection {
       );
     }
     // The end can also come to the reader, when the window grows.
-    final list = NotificationListener<ScrollMetricsNotification>(
-      onNotification: (_) {
+    final list = NotificationListener<Notification>(
+      onNotification: (change) {
+        if (change is ScrollEndNotification) _follow();
+        if (change is! ScrollMetricsNotification) return false;
         SchedulerBinding.instance.addPostFrameCallback((_) {
           if (mounted && _scroll.hasClients) _onScroll(layout: true);
         });

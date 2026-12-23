@@ -36,6 +36,8 @@ mod payload;
 #[path = "sync_store_share.rs"]
 mod sharing;
 use sharing::own_home;
+#[path = "sync_scenes.rs"]
+mod scenes;
 pub(super) use sharing::{FixedShares, home, scopes};
 #[path = "sync_sources.rs"]
 mod sources;
@@ -1724,6 +1726,10 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
         store = h.drain(&tc, store, trace, group::concerns);
         cells::spares_records(&before, &h.seen);
     }
+    let turn = 3 * (2 * turns + 1);
+    if tc.draw(gs::booleans()) {
+        store = h.returned_under_proof(&tc, store, trace, turn);
+    }
     let mut store = h.drain(&tc, store, trace, |_| true);
     for a in audiences() {
         if h.model.writes(a, seed_dev(1)) && h.model.winners.keys().any(|slot| slot.0 == a) {
@@ -1740,6 +1746,9 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
     if tc.draw(gs::booleans()) {
         payload::old_reader(&tc, trace);
     }
+    if tc.draw(gs::booleans()) {
+        scenes::many_versions(&tc, trace);
+    }
 }
 
 #[test]
@@ -1751,7 +1760,9 @@ fn interleaved_store_history() {
         "1102", "1103", "1104", "1105",
     ];
     match std::env::var("LALIA_STORE_SHARD") {
-        Err(std::env::VarError::NotPresent) => evidence::histories("store", 100, schedule),
+        Err(std::env::VarError::NotPresent) => {
+            evidence::owning("store", 100, &scenes::OWNED, schedule)
+        }
         Ok(seed) if SEEDS.contains(&seed.as_str()) => {
             assert_eq!(std::env::var("HEGEL_SEED").unwrap(), seed);
             evidence::histories(&format!("store-{seed}"), 25, schedule);

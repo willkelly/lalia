@@ -60,16 +60,17 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         actor: &act_alice,
         stamp_ms: 0,
         sent_ms: 0,
-        read: None,
+        count: None,
     };
     let act_bob = lalia_contract::CommandContext {
         actor: &act_bob,
         stamp_ms: 0,
         sent_ms: 0,
-        read: None,
+        count: None,
     };
 
     let live_mine = ChatItemState {
+        count: None,
         target,
         creator: alice,
         post_stamp: 1_000,

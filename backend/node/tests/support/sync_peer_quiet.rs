@@ -27,6 +27,8 @@ pub(super) enum Change {
     Inclusion(usize, Room, usize),
     /// What one window shows of a post goes bad, not its signed entry.
     Shown(usize, Room, usize),
+    /// Another Lalia has changed how it saves what this chat shows.
+    Outdated(usize, Room),
     Leave(usize),
 }
 
@@ -48,13 +50,14 @@ pub(super) fn draw(peers: usize, tc: &hegel::TestCase) -> Vec<Change> {
     let mut changes = Vec::new();
     for _ in 0..=coin() {
         let i = any(peers);
-        changes.push(match tc.draw(gs::integers::<u8>().max_value(6)) {
+        changes.push(match tc.draw(gs::integers::<u8>().max_value(7)) {
             0 => Change::Damage(i, SHARED[any(4)], Part::Entry, any(1000)),
             1 => Change::Damage(i, SHARED[any(4)], Part::Wrap, any(1000)),
             2 => Change::Damage(i, PRIVATE[coin()], Part::Attestation, any(1000)),
             3 => Change::Damage(i, PRIVATE[coin()], Part::Body, 0),
             4 => Change::Damage(i, CHANNELS[coin()], Part::Sequence, any(1000)),
             5 => Change::Shown(i, SHARED[any(4)], any(1000)),
+            6 => Change::Outdated(i, [Personal, SHARED[any(4)]][coin()]),
             _ => Change::Inclusion(1 + any(peers - 1), CHANNELS[coin()], i),
         });
     }
@@ -95,6 +98,12 @@ pub(super) async fn run(
                     continue;
                 }
                 totals.quiet_shown += 1;
+            }
+            Change::Outdated(i, r) => {
+                if !h.outdate(i, r, t).await {
+                    continue;
+                }
+                totals.quiet_outdated += usize::from(r == Personal);
             }
             Change::Leave(i) => {
                 h.leave(i).await;
@@ -290,6 +299,38 @@ impl History {
         }
         let count = if hashes.len() > 1 { "several" } else { "one" };
         t.observed("N", "quiet", "entries", "sequence", count);
+        true
+    }
+
+    /// One chat prepares alone, the others are ready. Before the settings are,
+    /// nobody knows what is unread.
+    async fn outdate(&mut self, i: usize, r: Room, t: &mut Trace) -> bool {
+        let p = &self.peers[i];
+        if !p.model.reads(r, p.seed) {
+            return false;
+        }
+        self.disconnect(t).await;
+        while self.peers[i].node.step_due(None).await.unwrap() {}
+        self.peers[i].node.shutdown().await.unwrap();
+        let other = DiskCorruption::SetChatState {
+            audience_id: Some(r.a()),
+            version: Some(0),
+            next: None,
+        };
+        self.reopen(i, Some(other)).await;
+        let p = &self.peers[i];
+        let state = |r: Room| p.node.chat_state(r.a()).unwrap().0;
+        for other in p.rooms() {
+            let ready = matches!(state(other), ChatStatus::Ready { .. });
+            assert_eq!(ready, other != r, "{other:?} while {r:?} prepares");
+        }
+        self.features.check(p, Personal.a(), &[]);
+        while p.node.step_due(None).await.unwrap() {
+            if !matches!(state(Personal), ChatStatus::Ready { .. }) {
+                self.features.check(p, Personal.a(), &[]);
+            }
+        }
+        self.connect().await;
         true
     }
 

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart' show Size, TargetPlatform, TextField;
 import 'package:flutter/services.dart' show MethodCall;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
-import 'package:lalia/core/friend_folders_io.dart';
 import 'package:lalia/core/network_pairing.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
@@ -83,87 +82,6 @@ class _Folders implements FriendFolders {
 }
 
 void main() {
-  test(
-    'private shortcuts survive restart; stale edits preserve other bindings',
-    () async {
-      final root = await Directory.systemTemp.createTemp('lalia-friends-');
-      addTearDown(() => root.delete(recursive: true));
-      LocalFriendFolders open() => LocalFriendFolders(
-        environment: {
-          'XDG_STATE_HOME': root.path,
-          'HOME': '${root.path}/unused',
-        },
-      );
-      final a = (
-        path: '/home/a b/🌲',
-        network: _one,
-        endpoint: _here,
-        account: _me,
-      );
-      final b = (
-        path: '/second',
-        network: _two,
-        endpoint: _here,
-        account: _sam,
-      );
-      final first = open(), other = open();
-      expect((await first.read()).folders, isEmpty);
-      expect(await root.list().isEmpty, isTrue);
-      await first.save(a, remove: false);
-      expect((await open().read()).folders, {a});
-      await other.save(b, remove: false);
-      await first.save(a, remove: true);
-      expect((await open().read()).folders, {b});
-      final changed = (
-        path: b.path,
-        network: b.network,
-        endpoint: b.endpoint,
-        account: _me,
-      );
-      await expectLater(
-        other.save(changed, remove: false),
-        throwsFormatException,
-      );
-      await other.save(changed, remove: true);
-      expect((await open().read()).folders, {b});
-      final file = File('${root.path}/lalia/friends.json');
-      expect(file.statSync().mode & 0x3f, 0);
-      expect(file.parent.statSync().mode & 0x3f, 0);
-      final dir = file.parent.path;
-      expect((await Process.run('chmod', ['0755', dir])).exitCode, 0);
-      expect((await other.read()).folders, {b});
-      expect(file.parent.statSync().mode & 0x1ff, 0x1c0);
-      await file.writeAsString('[[1]]');
-      expect((await first.save(a, remove: false)).reset, isTrue);
-      expect((await open().read()).folders, {a});
-      final backup = file.parent.listSync().whereType<Directory>().single;
-      expect(backup.statSync().mode & 0x3f, 0);
-      expect(File('${backup.path}/friends.json').readAsStringSync(), '[[1]]');
-      expect((await Process.run('chmod', ['0644', file.path])).exitCode, 0);
-      final reset = await open().read();
-      expect(reset.reset, isTrue);
-      expect(reset.folders, isEmpty);
-      expect((await other.read()).reset, isFalse);
-      expect(file.existsSync(), isFalse);
-      final target = File('${root.path}/separate')
-        ..writeAsStringSync('untouched');
-      Link(file.path).createSync(target.path);
-      expect((await other.save(b, remove: false)).reset, isTrue);
-      expect((await first.read()).folders, {b});
-      expect(target.readAsStringSync(), 'untouched');
-      file.deleteSync();
-      Directory(file.path).createSync();
-      expect((await first.read()).reset, isTrue);
-      expect((await first.save(a, remove: false)).reset, isFalse);
-      expect((await other.read()).folders, {a});
-      final moved = file.parent.renameSync('$dir-kept');
-      expect((await Process.run('chmod', ['0755', moved.path])).exitCode, 0);
-      Link(dir).createSync(moved.path);
-      await expectLater(first.read(), throwsA(isA<FileSystemException>()));
-      expect(moved.statSync().mode & 0x1ff, 0x1ed);
-    },
-  );
-
   testWidgets(
     'relaunch rechecks saved folders; Remove forgets only on success',
     (t) async {

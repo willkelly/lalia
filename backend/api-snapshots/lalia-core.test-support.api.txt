@@ -22,6 +22,7 @@
   pub field lalia_core::CoreConfig.chunk_size: usize
   pub field lalia_core::CoreConfig.features: Vec<lalia_contract::FeatureOps>
   pub field lalia_core::CoreConfig.path: Option<std::path::PathBuf>
+  pub field lalia_core::CoreConfig.unread_limit: u32
   pub field lalia_core::CoreConfig.view_version: u32
   pub field lalia_core::CoreSnapshot.accepted_entry_count: usize
   pub field lalia_core::CoreSnapshot.chats: Vec<SnapshotChatRun>
@@ -33,12 +34,11 @@
   pub field lalia_core::CoreSnapshot.item_count: usize
   pub field lalia_core::CoreSnapshot.items: Vec<SnapshotItem>
   pub field lalia_core::CoreSnapshot.items_truncated: bool
+  pub field lalia_core::CoreSnapshot.last_counts: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), i64>
   pub field lalia_core::CoreSnapshot.muted: std::collections::BTreeMap<lalia_proto::ids::AudienceId, bool>
   pub field lalia_core::CoreSnapshot.next_author_seq: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), u64>
   pub field lalia_core::CoreSnapshot.next_nr: i64
-  pub field lalia_core::CoreSnapshot.read_arrivals: std::collections::BTreeMap<lalia_proto::ids::AudienceId, i64>
-  pub field lalia_core::CoreSnapshot.read_references: std::collections::BTreeMap<lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef>
-  pub field lalia_core::CoreSnapshot.read_thresholds: std::collections::BTreeMap<lalia_proto::ids::AudienceId, i64>
+  pub field lalia_core::CoreSnapshot.read_marks: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), i64>
   pub field lalia_core::CoreSnapshot.sent: Vec<SnapshotSent>
   pub field lalia_core::CoreSnapshot.store_damage: Vec<lalia_contract::StoreDamageRow>
   pub field lalia_core::CoreSnapshot.worker: Option<WorkerObservation>
@@ -84,6 +84,7 @@
   pub field lalia_core::SnapshotItem.after: Option<Vec<u8>>
   pub field lalia_core::SnapshotItem.changed: i64
   pub field lalia_core::SnapshotItem.chat: Vec<u8>
+  pub field lalia_core::SnapshotItem.count: Option<i64>
   pub field lalia_core::SnapshotItem.data: Vec<u8>
   pub field lalia_core::SnapshotItem.feature: i64
   pub field lalia_core::SnapshotItem.is_damage: bool
@@ -120,7 +121,6 @@
   pub field lalia_core::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
   pub field lalia_core::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
-  pub field lalia_core::TxPlan.read_arrival: Option<ReadArrival>
   pub field lalia_core::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
@@ -166,12 +166,11 @@
   pub field lalia_core::observe::CoreSnapshot.item_count: usize
   pub field lalia_core::observe::CoreSnapshot.items: Vec<SnapshotItem>
   pub field lalia_core::observe::CoreSnapshot.items_truncated: bool
+  pub field lalia_core::observe::CoreSnapshot.last_counts: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), i64>
   pub field lalia_core::observe::CoreSnapshot.muted: std::collections::BTreeMap<lalia_proto::ids::AudienceId, bool>
   pub field lalia_core::observe::CoreSnapshot.next_author_seq: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), u64>
   pub field lalia_core::observe::CoreSnapshot.next_nr: i64
-  pub field lalia_core::observe::CoreSnapshot.read_arrivals: std::collections::BTreeMap<lalia_proto::ids::AudienceId, i64>
-  pub field lalia_core::observe::CoreSnapshot.read_references: std::collections::BTreeMap<lalia_proto::ids::AudienceId, lalia_proto::personal::ItemRef>
-  pub field lalia_core::observe::CoreSnapshot.read_thresholds: std::collections::BTreeMap<lalia_proto::ids::AudienceId, i64>
+  pub field lalia_core::observe::CoreSnapshot.read_marks: std::collections::BTreeMap<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId), i64>
   pub field lalia_core::observe::CoreSnapshot.sent: Vec<SnapshotSent>
   pub field lalia_core::observe::CoreSnapshot.store_damage: Vec<lalia_contract::StoreDamageRow>
   pub field lalia_core::observe::CoreSnapshot.worker: Option<WorkerObservation>
@@ -206,6 +205,7 @@
   pub field lalia_core::observe::SnapshotItem.after: Option<Vec<u8>>
   pub field lalia_core::observe::SnapshotItem.changed: i64
   pub field lalia_core::observe::SnapshotItem.chat: Vec<u8>
+  pub field lalia_core::observe::SnapshotItem.count: Option<i64>
   pub field lalia_core::observe::SnapshotItem.data: Vec<u8>
   pub field lalia_core::observe::SnapshotItem.feature: i64
   pub field lalia_core::observe::SnapshotItem.is_damage: bool
@@ -297,6 +297,7 @@
   pub field lalia_core::schema::CoreConfig.chunk_size: usize
   pub field lalia_core::schema::CoreConfig.features: Vec<lalia_contract::FeatureOps>
   pub field lalia_core::schema::CoreConfig.path: Option<std::path::PathBuf>
+  pub field lalia_core::schema::CoreConfig.unread_limit: u32
   pub field lalia_core::schema::CoreConfig.view_version: u32
   pub field lalia_core::sync::Charge.bytes: u64
   pub field lalia_core::sync::Charge.records: u64
@@ -406,7 +407,6 @@
   pub field lalia_core::tx::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::tx::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
   pub field lalia_core::tx::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
-  pub field lalia_core::tx::TxPlan.read_arrival: Option<ReadArrival>
   pub field lalia_core::tx::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::tx::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::tx::TxPlan.sync: Option<crate::sync::Action>
@@ -627,7 +627,6 @@ impl Debug for lalia_core::EntryVisits
 impl Debug for lalia_core::IncompatibleSqlite
 impl Debug for lalia_core::MaintenanceProblem
 impl Debug for lalia_core::ManualClock
-impl Debug for lalia_core::ReadArrival
 impl Debug for lalia_core::RebuildWork
 impl Debug for lalia_core::SentCommandWrite
 impl Debug for lalia_core::SnapshotChatRun
@@ -701,7 +700,6 @@ impl Debug for lalia_core::sync::Waiting
 impl Debug for lalia_core::sync::Work
 impl Debug for lalia_core::tx::AcceptedEntryWrite
 impl Debug for lalia_core::tx::CommitPlanResult
-impl Debug for lalia_core::tx::ReadArrival
 impl Debug for lalia_core::tx::SentCommandWrite
 impl Debug for lalia_core::tx::StagedEnvelopeWrite
 impl Debug for lalia_core::tx::TxPlan
@@ -950,6 +948,7 @@ pub enum lalia_core::sync::Status
 pub enum lalia_core::sync::Target
 pub enum lalia_core::worker::StepWorkerOutcome
 pub fn lalia_core::clock::unix_now_ms() -> i64
+pub fn lalia_core::observe::run_sql(path: &std::path::Path, sql: &str) -> anyhow::Result<i64>
 pub fn lalia_core::observe::snapshot(store: &crate::CoreStore, worker: Option<WorkerObservation>) -> anyhow::Result<SnapshotCursor>
 pub fn lalia_core::observe::snapshot_file(path: &std::path::Path) -> anyhow::Result<SnapshotCursor>
 pub fn lalia_core::observe::sqlite_settings(store: &crate::CoreStore) -> anyhow::Result<SqliteSettings>
@@ -994,6 +993,7 @@ pub lalia_core::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
 pub lalia_core::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
 pub lalia_core::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
+pub lalia_core::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
 pub lalia_core::CoreStore::fn set_fault(self: &mut Self, fault: StoreFault)
 pub lalia_core::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
 pub lalia_core::CoreStore::fn start_chat_rebuild_version(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
@@ -1027,6 +1027,7 @@ pub lalia_core::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64>
 pub lalia_core::RebuildWorker::fn observation(self: &Self, store: &CoreStore) -> Result<WorkerObservation>
 pub lalia_core::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
 pub lalia_core::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
+pub lalia_core::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
 pub lalia_core::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
 pub lalia_core::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
 pub lalia_core::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
@@ -1106,6 +1107,7 @@ pub lalia_core::store::CoreStore::fn register_feature<F: FeatureDef>(self: &mut 
 pub lalia_core::store::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
 pub lalia_core::store::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
+pub lalia_core::store::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
 pub lalia_core::store::CoreStore::fn set_fault(self: &mut Self, fault: StoreFault)
 pub lalia_core::store::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
 pub lalia_core::store::CoreStore::fn start_chat_rebuild_version(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
@@ -1158,6 +1160,7 @@ pub lalia_core::worker::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64
 pub lalia_core::worker::RebuildWorker::fn observation(self: &Self, store: &CoreStore) -> Result<WorkerObservation>
 pub lalia_core::worker::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
 pub lalia_core::worker::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
+pub lalia_core::worker::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
 pub lalia_core::worker::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
 pub lalia_core::worker::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
 pub lalia_core::worker::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
@@ -1186,7 +1189,6 @@ pub struct lalia_core::EntryVisits
 pub struct lalia_core::FeatureRegistry
 pub struct lalia_core::IncompatibleSqlite
 pub struct lalia_core::ManualClock
-pub struct lalia_core::ReadArrival
 pub struct lalia_core::RebuildWork
 pub struct lalia_core::RebuildWorker
 pub struct lalia_core::SentCommandWrite
@@ -1251,7 +1253,6 @@ pub struct lalia_core::sync::Waiting
 pub struct lalia_core::sync::Work
 pub struct lalia_core::tx::AcceptedEntryWrite
 pub struct lalia_core::tx::CommitPlanResult
-pub struct lalia_core::tx::ReadArrival
 pub struct lalia_core::tx::SentCommandWrite
 pub struct lalia_core::tx::StagedEnvelopeWrite<R>
 pub struct lalia_core::tx::TxPlan
@@ -1281,7 +1282,6 @@ pub use lalia_core::ManualClock (= observe::ManualClock)
 pub use lalia_core::REBUILD_BACKOFF_INITIAL_MS (= worker::REBUILD_BACKOFF_INITIAL_MS)
 pub use lalia_core::REBUILD_BACKOFF_MAX_MS (= worker::REBUILD_BACKOFF_MAX_MS)
 pub use lalia_core::REBUILD_CHUNK_SIZE (= schema::REBUILD_CHUNK_SIZE)
-pub use lalia_core::ReadArrival (= tx::ReadArrival)
 pub use lalia_core::RebuildWork (= work::RebuildWork)
 pub use lalia_core::RebuildWorker (= worker::RebuildWorker)
 pub use lalia_core::SentCommandWrite (= tx::SentCommandWrite)

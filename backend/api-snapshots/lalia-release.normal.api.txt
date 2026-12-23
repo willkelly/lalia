@@ -1,0 +1,104 @@
+  pub field lalia_release::BadKeys.0: &'static str
+  pub field lalia_release::Built.commit: [u8; 20]
+  pub field lalia_release::Built.keys: crate::keys::Keys
+  pub field lalia_release::Built.number: u64
+  pub field lalia_release::Built.version: String
+  pub field lalia_release::File.sha256: [u8; 32]
+  pub field lalia_release::File.size: u64
+  pub field lalia_release::Keys.generation: u64
+  pub field lalia_release::Manifest.commit: [u8; 20]
+  pub field lalia_release::Manifest.files: std::collections::BTreeMap<String, File>
+  pub field lalia_release::Manifest.keys: u64
+  pub field lalia_release::Manifest.list: [u8; 32]
+  pub field lalia_release::Manifest.number: u64
+  pub field lalia_release::Manifest.version: String
+  variant lalia_release::Answer::BadSignature
+  variant lalia_release::Answer::Newer { release: crate::manifest::Manifest, file: crate::manifest::File }
+  variant lalia_release::Answer::NotForThisSystem { version: String }
+  variant lalia_release::Answer::OtherContent
+  variant lalia_release::Answer::SameOrOlder
+  variant lalia_release::Answer::UnknownKey
+  variant lalia_release::Answer::Unreadable
+  variant lalia_release::Refused::Hash
+  variant lalia_release::Refused::Kind
+  variant lalia_release::Refused::Length
+  variant lalia_release::Refused::Magic
+  variant lalia_release::Refused::Manifest
+  variant lalia_release::Refused::Namespace
+  variant lalia_release::Refused::NoSignature
+  variant lalia_release::Refused::NoTouch
+  variant lalia_release::Refused::Reserved
+  variant lalia_release::Refused::Signature
+  variant lalia_release::Refused::Text
+  variant lalia_release::Refused::TooLarge
+  variant lalia_release::Refused::UnknownKey
+  variant lalia_release::Refused::Version
+impl Clone for lalia_release::Answer
+impl Clone for lalia_release::BadKeys
+impl Clone for lalia_release::Built
+impl Clone for lalia_release::File
+impl Clone for lalia_release::Keys
+impl Clone for lalia_release::Manifest
+impl Clone for lalia_release::Refused
+impl Clone for lalia_release::Unreadable
+impl Copy for lalia_release::BadKeys
+impl Copy for lalia_release::Refused
+impl Copy for lalia_release::Unreadable
+impl Debug for lalia_release::Answer
+impl Debug for lalia_release::BadKeys
+impl Debug for lalia_release::Built
+impl Debug for lalia_release::File
+impl Debug for lalia_release::Keys
+impl Debug for lalia_release::Manifest
+impl Debug for lalia_release::Refused
+impl Debug for lalia_release::Unreadable
+impl Display for lalia_release::BadKeys
+impl Display for lalia_release::Unreadable
+impl Eq for lalia_release::Answer
+impl Eq for lalia_release::BadKeys
+impl Eq for lalia_release::File
+impl Eq for lalia_release::Manifest
+impl Eq for lalia_release::Refused
+impl Eq for lalia_release::Unreadable
+impl Error for lalia_release::BadKeys
+impl Error for lalia_release::Unreadable
+impl From<Refused> for lalia_release::Answer
+impl From<Refused> for lalia_release::Refused
+impl PartialEq for lalia_release::Answer
+impl PartialEq for lalia_release::BadKeys
+impl PartialEq for lalia_release::File
+impl PartialEq for lalia_release::Manifest
+impl PartialEq for lalia_release::Refused
+impl PartialEq for lalia_release::Unreadable
+impl StructuralPartialEq for lalia_release::Answer
+impl StructuralPartialEq for lalia_release::BadKeys
+impl StructuralPartialEq for lalia_release::File
+impl StructuralPartialEq for lalia_release::Manifest
+impl StructuralPartialEq for lalia_release::Refused
+impl StructuralPartialEq for lalia_release::Unreadable
+pub enum lalia_release::Answer
+pub enum lalia_release::Refused
+pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<crate::manifest::Manifest, Refused>
+pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
+pub lalia_release::Built::fn find(library: &[u8]) -> Option<Self>
+pub lalia_release::Built::fn this() -> Option<Self>
+pub lalia_release::Keys::fn lines(self: &Self) -> impl Iterator<Item = String>
+pub lalia_release::Keys::fn read(text: &str) -> Result<Self, BadKeys>
+pub lalia_release::Keys::fn sha256(self: &Self) -> [u8; 32]
+pub lalia_release::Manifest::fn write(self: &Self) -> Result<String, Unreadable>
+pub mod lalia_release
+pub struct lalia_release::BadKeys
+pub struct lalia_release::Built
+pub struct lalia_release::File
+pub struct lalia_release::Keys
+pub struct lalia_release::Manifest
+pub struct lalia_release::Unreadable
+pub use lalia_release::Answer (= answer::Answer)
+pub use lalia_release::BadKeys (= keys::BadKeys)
+pub use lalia_release::Built (= built::Built)
+pub use lalia_release::File (= manifest::File)
+pub use lalia_release::Keys (= keys::Keys)
+pub use lalia_release::Manifest (= manifest::Manifest)
+pub use lalia_release::Refused (= signature::Refused)
+pub use lalia_release::Unreadable (= manifest::Unreadable)
+pub use lalia_release::open (= signature::open)

@@ -9,10 +9,10 @@ use common::*;
 
 // Devices 1 and 3 belong to the same member in every synthetic roster.
 pub fn fixture_author(device: DeviceId) -> AuthorId {
-    static DEVICES: std::sync::LazyLock<[DeviceId; 3]> =
-        std::sync::LazyLock::new(|| [1, 2, 3].map(seed_dev));
-    let [local, remote, sibling] = *DEVICES;
-    let member = if device == remote {
+    static DEVICES: std::sync::LazyLock<[DeviceId; 4]> =
+        std::sync::LazyLock::new(|| [1, 2, 3, 4].map(seed_dev));
+    let [local, remote, sibling, second] = *DEVICES;
+    let member = if device == remote || device == second {
         2
     } else {
         assert!(

@@ -24,7 +24,10 @@ Row? _post(UiState s, String text) =>
     s.rowsOf(_general).where((r) => r.text == text).firstOrNull;
 
 void main() {
-  LiveTestWidgetsFlutterBinding.ensureInitialized();
+  // Every frame is drawn, as in a real window. Otherwise only `pump` draws
+  // one, and what the app does while it draws would wait for ever.
+  LiveTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
+      LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('two people write, react, edit and come back after a restart', (
     tester,
@@ -164,7 +167,11 @@ void main() {
     expect(mine.state.core.chats.where(isNew), hasLength(1));
     await until(other, (s) => s.listed(dm));
     other.dispatch(SelectChat(dm));
+    await tester.pumpAndSettle();
+    await tester.tap(byId(ident('chat', _general)));
+    await until(mine, (s) => s.activeChat == _general);
     bob.send(Command.submit(chat: dm, id: 'd1', text: 'just us'), 902);
+    await until(mine, (s) => s.badgeCount(dm) == 1);
     await tester.pumpAndSettle();
     await tester.tap(byId(ident('chat', dm)));
     await until(mine, (s) => s.rowsOf(dm).any((r) => r.text == 'just us'));
@@ -250,18 +257,25 @@ void main() {
     await until(mine, (s) => s.dialog == null);
     await until(other, (s) => s.chat(tea)?.name == 'tea room');
     await tester.pumpAndSettle();
+    await tester.enterText(composer(tea), 'half written');
     await channelMenu('Archive channel');
     await tester.tap(find.text('Archive'));
     await until(other, (s) => s.archived(tea));
     await until(mine, (s) => s.dialog == null && !s.canSendText(tea));
     if (!mine.state.moreExpanded) mine.dispatch(const ToggleMore());
     await tester.pumpAndSettle();
+    // What is written stays, and the box says why it cannot go.
+    const kept = 'This channel is archived. Your text stays here.';
+    expect(find.text(kept), findsOneWidget);
+    expect(find.text('half written'), findsOneWidget);
     await picture(tester, 'archived');
     await channelMenu('Restore channel');
     await tester.tap(find.text('Restore'));
     await until(other, (s) => s.canSendText(tea));
     await until(mine, (s) => s.dialog == null && s.canSendText(tea));
     await tester.pumpAndSettle();
+    expect(find.text(kept), findsNothing);
+    await tester.enterText(composer(tea), '');
     await tester.tap(byId(ident('chat', _general)));
     await until(mine, (s) => s.activeChat == _general);
 

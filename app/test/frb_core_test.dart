@@ -114,6 +114,7 @@ WindowDto _window(
   status: _status(error),
   rows: rows,
   hasMore: hasMore,
+  arrival: 7,
 );
 
 String _rustUiId(String deviceHex, String eventIdHex) => deviceHex + eventIdHex;
@@ -1069,7 +1070,7 @@ void main() {
     expect((await sent).error, isNull);
 
     bob = await FrbCore.openLocal(dataDir: '${tmp.path}/bob', localOnly: true);
-    connect(alice.opened.sessionId, bob.opened.sessionId);
+    connect(alice, bob);
     await listed(bob, chat);
     final heard = bob.snapshots.firstWhere(
       (s) => s.rows.any((r) => r.chat == chat && r.text == 'when you wake'),
@@ -1489,7 +1490,14 @@ void main() {
         expect((await bareEditAck).error, isNotNull);
 
         final bareDispAck = core.snapshots.firstWhere((s) => s.seq == 16);
-        core.send(Command.displayed(generalChannel.id, p1RawEventHex), 16);
+        core.send(
+          Command.displayed(
+            generalChannel.id,
+            p1RawEventHex,
+            arrival: post2Snap.arrivalOf(generalChannel.id),
+          ),
+          16,
+        );
         expect((await bareDispAck).error, isNotNull);
 
         // Edit Post 2 using frozen `UiState.messageId(post2Row)` (`uiIdHex`)!
@@ -1543,7 +1551,14 @@ void main() {
         );
 
         final dispAck = core.snapshots.firstWhere((s) => s.seq == 19);
-        core.send(Command.displayed(generalChannel.id, post2MsgId), 19);
+        core.send(
+          Command.displayed(
+            generalChannel.id,
+            post2MsgId,
+            arrival: replySnap.arrivalOf(generalChannel.id),
+          ),
+          19,
+        );
         expect((await dispAck).error, isNull);
       } finally {
         await core?.close();

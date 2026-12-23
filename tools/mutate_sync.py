@@ -11,7 +11,12 @@ A run without any mutant also writes down which mutants it came past. One
 that no run came past behaves like the original, so it is reported as "not
 reached" and is not run.
 
-    python3 tools/mutate_sync.py --work ../mutated --cpus 16-31 --report ../report.tsv
+The history decides. What it does not catch by a message also runs against
+the other tests of the same targets. "elsewhere" names the one that failed:
+the history still has a gap there. A hang is no catch either, since nobody
+can tell a lost step from a slow one. Its output is kept and printed.
+
+    python3 tools/mutate_sync.py --work ../mutated --report ../report.tsv
 
 Python standard library only. See `--help`; the list of accepted mutants is
 mutate_sync.accepted, next to this file.
@@ -27,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,10 +47,18 @@ SKIPPED_FILES = {"observe.rs"}
 SWITCH_FILE = SOURCES / "sync.rs"
 SWITCH = "crate::sync::mutation"
 HARNESS = Path("backend/node/tests/support/sync_evidence.rs")
-HARNESS_LINE = "pub fn histories(name: &str, draws: u64, mut run: impl FnMut(TestCase, &mut Trace)) {\n"
-TEST = ["-p", "lalia-node", "--test", "sync_peers"]
+# One batch with the given draws and the seed of the run, in place of all.
+HARNESS_LINE = '    let only = std::env::var("LALIA_BATCH").ok();\n'
+HISTORY = Path("backend/node/tests/sync_peers.rs")
+# Few draws do not reach every command of every feature.
+HISTORY_LINE = "    seen.check();\n"
+TARGETS = ("sync_peers", "sync_dispatch", "sync_fanout")
+TEST = ["-p", "lalia-node", *(word for t in TARGETS for word in ("--test", t))]
 TEST_NAME = "commands_loss_and_restart"
 MEMORY = 40 << 30
+# A test that used no processor time for this long waits for something lost.
+# One that waits for its turn on a full machine still gains some.
+IDLE = 120
 
 SWITCH_CODE = """
 /// Only in the scratch copy that tools/mutate_sync.py builds.
@@ -364,8 +378,8 @@ def innermost(spans: dict[int, tuple[int, int]], a: int, b: int) -> int | None:
     return min(around)[1] if around else None
 
 
-def build(work: Path, mutants: list[Mutant]) -> tuple[Path, dict[int, str]]:
-    """Compile, leaving out what the compiler rejects. Returns the binary and the rejects."""
+def build(work: Path, mutants: list[Mutant]) -> tuple[list[Path], dict[int, str]]:
+    """Compile, leaving out what the compiler rejects. Returns the binaries and the rejects."""
     ignored = shutil.ignore_patterns(".git", "target", "app")
     work.mkdir(parents=True, exist_ok=True)
     for entry in ROOT.iterdir():
@@ -375,9 +389,17 @@ def build(work: Path, mutants: list[Mutant]) -> tuple[Path, dict[int, str]]:
             shutil.copy2(entry, work / entry.name)
     harness = (ROOT / HARNESS).read_text()
     if HARNESS_LINE not in harness:
-        sys.exit(f"{HARNESS}: histories() has changed; adapt HARNESS_LINE")
-    draws = '    let draws = std::env::var("MUTATE_DRAWS").map_or(draws, |v| v.parse().unwrap());\n'
-    replace_file(work / HARNESS, harness.replace(HARNESS_LINE, HARNESS_LINE + draws))
+        sys.exit(f"{HARNESS}: side_by_side() has changed; adapt HARNESS_LINE")
+    draws = (
+        '    let given = std::env::var("MUTATE_DRAWS").ok().map(|v| v.parse().unwrap());\n'
+        "    let (batches, draws) = given.map_or((batches, draws), |n| (1, n));\n"
+    )
+    replace_file(work / HARNESS, harness.replace(HARNESS_LINE, draws + HARNESS_LINE))
+    history = (ROOT / HISTORY).read_text()
+    if HISTORY_LINE not in history:
+        sys.exit(f"{HISTORY}: the final check has changed; adapt HISTORY_LINE")
+    unless = '    if std::env::var_os("MUTATE_DRAWS").is_none() {\n        seen.check();\n    }\n'
+    replace_file(work / HISTORY, history.replace(HISTORY_LINE, unless))
 
     rejected: dict[int, str] = {}
     by_file = collections.defaultdict(list)
@@ -402,10 +424,8 @@ def build(work: Path, mutants: list[Mutant]) -> tuple[Path, dict[int, str]]:
         )
         messages = [json.loads(line) for line in result.stdout.splitlines() if line[:1] == "{"]
         if result.returncode == 0:
-            for m in messages:
-                if m.get("executable") and m["target"]["name"] == TEST[-1]:
-                    return Path(m["executable"]), rejected
-            sys.exit("cargo built no test binary")
+            built = {m["target"]["name"]: Path(m["executable"]) for m in messages if m.get("executable")}
+            return [built[t] for t in TARGETS], rejected
         blamed = {}
         errors = [m["message"] for m in messages if m["reason"] == "compiler-message"]
         errors = [e for e in errors if e["level"] == "error" and e["spans"]]
@@ -436,48 +456,101 @@ class Outcome:
     result: str  # passed, failed, crashed or hung
     seconds: float
     reason: str = ""
+    output: str = ""
+
+
+@dataclasses.dataclass
+class Suite:
+    """The history alone, with fewer draws, or all other tests of one target."""
+
+    binary: Path
+    draws: int | None = None
+
+    def command(self) -> list:
+        which = ["--exact", TEST_NAME] if self.draws else ["--skip", TEST_NAME]
+        return [self.binary, *which, "--test-threads=1", "--nocapture"]
+
+    def __str__(self):
+        return f"{self.draws} draws" if self.draws else f"the other tests of {self.binary.name.rpartition('-')[0]}"
+
+
+def used_time(group: int) -> int:
+    """Processor time of a process group so far, with children that ended."""
+    used = 0
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # The name comes before the last bracket and can hold spaces.
+            fields = stat.read_text().rpartition(")")[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[2]) == group:
+            used += sum(map(int, fields[11:15]))
+    return used
+
+
+def wait(test: subprocess.Popen) -> int:
+    used, since = -1, time.monotonic()
+    while True:
+        try:
+            return test.wait(5)
+        except subprocess.TimeoutExpired:
+            now = used_time(test.pid)
+        if now != used:
+            used, since = now, time.monotonic()
+        elif time.monotonic() - since > IDLE:
+            os.killpg(test.pid, signal.SIGKILL)
+            return test.wait()
 
 
 class Runner:
-    def __init__(self, binary: Path, args, scratch: Path):
-        self.binary, self.args, self.scratch = binary, args, scratch
+    def __init__(self, args, scratch: Path):
+        self.args, self.scratch = args, scratch
         self.pool = concurrent.futures.ThreadPoolExecutor(args.jobs)
 
-    def one(self, mutant: int, draws: int, seed: int, limit: float, log: Path | None = None) -> Outcome:
+    def one(self, suite: Suite, mutant: int, seed: int, limit: float, log: Path | None = None) -> Outcome:
         with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
             env = os.environ | {
                 "TMPDIR": tmp,
                 "MUTANT": str(mutant),
-                "MUTATE_DRAWS": str(draws),
                 "HEGEL_PHASES": "generate",
                 "HEGEL_DATABASE": "disabled",
                 "HEGEL_SEED": str(seed),
             }
+            if suite.draws:
+                env["MUTATE_DRAWS"] = str(suite.draws)
             if log:
                 env["MUTANTS_REACHED"] = str(log)
             memory = MEMORY // self.args.jobs
-            # timeout(1) ends the whole group, even if this script is gone.
-            command = ["prlimit", f"--data={memory}", "timeout", "--signal=KILL", str(limit), self.binary]
-            command += ["--exact", TEST_NAME, "--test-threads=1", "--nocapture"]
+            # timeout(1) leads a group of its own and ends all of it, even if
+            # this script is gone.
+            command = ["prlimit", f"--data={memory}", "timeout", "--signal=KILL", str(limit), *suite.command()]
             output = Path(tmp) / "output"
             start = time.monotonic()
             with output.open("wb") as out:
-                code = subprocess.run(command, env=env, cwd=tmp, stdout=out, stderr=out).returncode
+                code = wait(subprocess.Popen(command, env=env, cwd=tmp, stdout=out, stderr=out))
             seconds = time.monotonic() - start
             if code == 0:
                 return Outcome("passed", seconds)
             text = output.read_text(errors="replace")
-        panic = re.search(r"panicked at ([^\n]*):\n([^\n]*)", text)
+        killed = code in (137, -9)
+        # One test runs at a time. An earlier one can have passed with a panic.
+        name, last = (["no test", text] + re.split(r"^test (\S+) \.\.\. ", text, flags=re.M)[1:])[-2:]
+        panic = re.search(r"panicked at ([^\n]*):\n([^\n]*)", last if killed else text)
         if panic:
-            # It can leave the other peer waiting. The limit then only cleans up.
-            return Outcome("failed", seconds, f"{panic[1]}: {panic[2][:140]}")
-        if code in (137, -9):
-            return Outcome("hung", seconds)
-        if "environment changed between executions" in text:
+            # It can leave the other peer waiting. Ending it then only cleans up.
+            result, reason = "failed", f"{panic[1]}: {panic[2][:140]}"
+        elif killed:
+            result, reason = "hung", ""
+        elif "environment changed between executions" in text:
             # Hegel repeats a failing draw. This one depends on timing.
-            return Outcome("failed", seconds, "failed once, but not when repeated")
-        # Such as running out of memory.
-        return Outcome("crashed", seconds, " ".join(text[-200:].split()))
+            result, reason = "failed", "failed once, but not when repeated"
+        else:
+            # Such as running out of memory.
+            result, reason = "crashed", " ".join(text[-200:].split())
+        if not suite.draws:
+            failures = re.search(r"\nfailures:\n((?:    \S+\n)+)", text)
+            reason = f"{', '.join(failures[1].split()) if failures else name}. {reason}"
+        return Outcome(result, seconds, reason, text)
 
     def all(self, tasks: list[tuple]) -> list[Outcome]:
         return list(self.pool.map(lambda task: self.one(*task), tasks))
@@ -518,68 +591,94 @@ def main():
     if not args.work:
         parser.error("--work is required")
     begun = time.monotonic()
-    binary, rejected = build(args.work.resolve(), mutants)
+    work = args.work.resolve()
+    binaries, rejected = build(work, mutants)
     print(f"{len(mutants)} mutants, {len(rejected)} cannot compile; built in {time.monotonic() - begun:.0f} s", flush=True)
     if args.cpus:
         low, _, high = args.cpus.partition("-")
         os.sched_setaffinity(0, range(int(low), int(high or low) + 1))
+    history = [Suite(binaries[0], draws) for draws in args.draws]
+    others = [Suite(binary) for binary in binaries]
+    kept = work / "output"
+    shutil.rmtree(kept, ignore_errors=True)
+    kept.mkdir()
 
     with tempfile.TemporaryDirectory(prefix="mutate-sync-", dir=args.scratch) as scratch:
-        runner = Runner(binary, args, Path(scratch))
+        runner = Runner(args, Path(scratch))
         # The original, as busy as the mutants will be: how long does it take,
         # does it ever fail by itself, and what does it come past?
-        few, many = args.draws
-        limits, reached = {}, set()
-        for draws in (few, many):
-            logs = [Path(scratch) / f"reached-{draws}-{i}" for i in range(args.jobs)]
+        limits, reached = {}, {}
+        for k, suite in enumerate([*history, *others]):
+            logs = [Path(scratch) / f"reached-{k}-{i}" for i in range(args.jobs)]
             seeds = [args.seeds[i % len(args.seeds)] for i in range(args.jobs)]
-            runs = runner.all([(0, draws, s, 3600, log) for s, log in zip(seeds, logs)])
+            runs = runner.all([(suite, 0, s, 3600, log) for s, log in zip(seeds, logs)])
             for run in runs:
                 if run.result != "passed":
-                    sys.exit(f"the original {run.result} with {draws} draws: {run.reason}")
+                    (kept / "original").write_text(run.output)
+                    sys.exit(f"the original {run.result} with {suite}: {run.reason}\nsee {kept}/original")
             slowest = max(run.seconds for run in runs)
-            limits[draws] = 5 * slowest
-            reached |= {int(n) for log in logs for n in log.read_text().split()}
-            print(f"original: {args.jobs} runs of {draws} draws pass, slowest {slowest:.1f} s", flush=True)
+            limits[str(suite)] = 5 * slowest
+            # A run that comes past no mutant leaves no file.
+            logs = [log.read_text() for log in logs if log.exists()]
+            reached[str(suite)] = {int(n) for log in logs for n in log.split()}
+            print(f"original: {args.jobs} runs of {suite} pass, slowest {slowest:.1f} s", flush=True)
 
-        results = {}
-        waiting = []
-        for n, m in enumerate(mutants, 1):
-            if n in rejected:
-                results[n] = Outcome("cannot compile", 0, rejected[n])
-            elif n not in reached:
-                results[n] = Outcome("not reached", 0)
-            elif re.search(args.only, m.name):
-                waiting.append(n)
-        passes = [(few, args.seeds[0])] + [(many, seed) for seed in args.seeds]
+        seed = args.seeds[0]
+        passes = [(history[0], seed)] + [(history[1], s) for s in args.seeds]
 
-        def judge(n: int) -> Outcome:
-            for draws, seed in passes:
-                run = runner.one(n, draws, seed, limits[draws])
-                if run.result != "passed":
-                    run.reason = f"{draws} draws, seed {seed}. {run.reason}"
+        def judge(n: int, passes: list) -> Outcome:
+            verdict = Outcome("not reached", 0)
+            seconds = 0
+            for suite, seed in passes:
+                if not any(n in reached[str(s)] for s in (history if suite.draws else [suite])):
+                    continue
+                verdict = runner.one(suite, n, seed, limits[str(suite)])
+                seconds += verdict.seconds
+                if verdict.result != "passed":
+                    verdict.reason = f"{suite}, seed {seed}. {verdict.reason}"
+                    (kept / f"{n}{'' if suite.draws else '-elsewhere'}").write_text(verdict.output)
                     break
-            return run
+            verdict.seconds = seconds
+            return verdict
 
-        results |= zip(waiting, runner.pool.map(judge, waiting))
+        def both(n: int) -> tuple[Outcome, Outcome | None]:
+            first = judge(n, passes)
+            if first.result in ("failed", "crashed"):
+                return first, None
+            return first, judge(n, [(suite, seed) for suite in others])
+
+        waiting = [n for n, m in enumerate(mutants, 1) if n not in rejected and re.search(args.only, m.name)]
+        results = dict(zip(waiting, runner.pool.map(both, waiting)))
 
     shown = {"failed": "assertion", "hung": "hang", "crashed": "crash", "passed": "survived"}
     counts = collections.Counter()
     rows, surprises = [], 0
     for n, m in enumerate(mutants, 1):
-        if n not in results:
+        if n in rejected:
+            r, other = Outcome("cannot compile", 0, rejected[n]), None
+        elif n in results:
+            r, other = results[n]
+        else:
             continue
-        r = results[n]
         kind = shown.get(r.result, r.result)
-        if m.name in accepted and kind in ("survived", "not reached"):
-            kind = "accepted"
+        reason = r.reason
+        if other and other.result in ("failed", "crashed"):
+            reason = f"{kind} in the history. {other.reason}"
+            kind = "elsewhere"
+        elif m.name in accepted and kind in ("survived", "not reached"):
+            reason = accepted[m.name]
+            kind = "open" if reason.startswith("open: ") else "accepted"
+        elif other and other.result == "hung":
+            reason = f"{reason} hang: {other.reason}".strip()
         counts[kind] += 1
-        reason = accepted[m.name] if kind == "accepted" else r.reason
         rows.append((kind, f"{m.file}:{m.line}", m.name, f"{r.seconds:.1f}", reason))
-        if kind in ("survived", "not reached"):
+        if kind in ("survived", "not reached", "hang", "elsewhere"):
             surprises += 1
-            print(f"{kind}\t{m.file}:{m.line}\t{m.name}")
-        elif m.name in accepted and kind != "accepted":
+            print(f"{kind}\t{m.file}:{m.line}\t{m.name}\t{reason}")
+        if kind == "hang":
+            print(f"    its output is in {kept}/{n} and ends with")
+            print("".join(f"    {line[:200]}\n" for line in r.output.splitlines()[-15:]), end="")
+        if m.name in accepted and kind not in ("accepted", "open", "cannot compile"):
             print(f"accepted but {kind}: {m.name}")
     if args.report:
         args.report.write_text("".join("\t".join(row) + "\n" for row in rows))

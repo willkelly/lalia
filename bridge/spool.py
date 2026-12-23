@@ -507,7 +507,8 @@ class Spool:
         _id(channel)
         page = sorted(_array(messages), key=lambda m: int(_id(_object(m).get("id"))))
         for msg in page:
-            if not self._store(channel, msg["id"], msg, through, backlog=backlog):
+            if (not self._store(channel, msg["id"], msg, through, backlog=backlog)
+                    and not self._unreadable(channel, msg["id"], through)):
                 raise ValueError("Incomplete REST message")
         if advance and page and int(page[-1]["id"]) > int(self.cursor(channel)):
             self._db.execute(
@@ -536,6 +537,14 @@ class Spool:
         """Return False if the caller must REST-fill this gateway message."""
         with _transaction(self._db):
             return self._store(_id(channel), _id(_object(message).get("id")), message, through)
+
+    def _unreadable(self, channel, message_id, through):
+        """Take a message whose full copy cannot be stored. False stops the collector."""
+        return False
+
+    def unreadable(self, channel: str, message_id: str, through: int | None = None) -> bool:
+        with _transaction(self._db):
+            return self._unreadable(_id(channel), _id(message_id), through)
 
     def delete(self, channel: str, message_ids: list[str]):
         _id(channel)

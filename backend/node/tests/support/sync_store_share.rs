@@ -187,7 +187,10 @@ impl Model {
                 .collect::<BTreeSet<_>>()
         };
         let keys = installed(self);
-        if keys != installed(next) || self.readers(a) != next.readers(a) {
+        // Who is reached matters only to a device that writes here: it signs
+        // the wraps. Getting that right back is a cause of its own, below.
+        let reached = next.writes(a, id(1)) && self.readers(a) != next.readers(a);
+        if keys != installed(next) || reached {
             return true;
         }
         // Nobody can tell whom a wrap without its record had reached.

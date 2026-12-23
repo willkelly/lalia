@@ -124,20 +124,14 @@ class ComposerBar extends StatelessWidget {
                     if (s.fileWork(chat) != null)
                       FileWork(store: store, chat: chat),
                     if (s.canTransferIn(chat) && s.attachNotice != null)
-                      Semantics(
-                        identifier: 'file-offer-notice',
-                        container: true,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Text(
-                            s.attachNotice ?? '',
-                            strutStyle: logStrut,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Lalia.amber,
-                            ),
-                          ),
-                        ),
+                      _notice('file-offer-notice', s.attachNotice!),
+                    // An empty field says it itself.
+                    if (s.archived(chat) &&
+                        s.conv(chat).draft.isNotEmpty &&
+                        !s.hasCommand(chat))
+                      _notice(
+                        ident('archived', chat),
+                        'This channel is archived. Your text stays here.',
                       ),
                     if (s.conv(chat).sentAs case final sent?)
                       _alreadySent(s, chat, sent),
@@ -215,6 +209,19 @@ class ComposerBar extends StatelessWidget {
       },
     );
   }
+
+  Widget _notice(String identifier, String text) => Semantics(
+    identifier: identifier,
+    container: true,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Text(
+        text,
+        strutStyle: logStrut,
+        style: const TextStyle(fontSize: 13, color: Lalia.amber),
+      ),
+    ),
+  );
 
   Widget _readOnly(BuildContext context, String reason, double width) {
     const full = 'Read-only', short = 'Paused';

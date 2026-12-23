@@ -208,6 +208,10 @@ class Conv {
   String? displayed;
   int? displayFailedAt;
 
+  /// The arrival of the window that [displayed] was seen in. A late message
+  /// can come to stand above it.
+  int? displayedArrival;
+
   Conv copy() => Conv()
     ..composer = composer
     .._commandTarget = _commandTarget
@@ -222,6 +226,7 @@ class Conv {
     ..catchUp = catchUp
     ..displayed = displayed
     ..displayFailedAt = displayFailedAt
+    ..displayedArrival = displayedArrival
     ..unread = unread;
 
   Map<String, Object?> toJson() => {

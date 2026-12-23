@@ -32,7 +32,7 @@ pub use lalia_core::fault::StoreFault;
 #[cfg(any(test, feature = "test-support"))]
 pub use lalia_core::observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
-    SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation,
+    SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation, run_sql,
 };
 pub use lalia_core::{
     CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, FeatureRegistry,

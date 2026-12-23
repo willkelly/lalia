@@ -1919,7 +1919,7 @@ void main() {
     expect(driver.ops('displayed'), isEmpty);
   });
 
-  test('browsing writes only the final conversation on close', () async {
+  test('the open conversation is saved without a close', () async {
     final dir = Directory.systemTemp.createTempSync('network-browse-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final file = File('${dir.path}/network-$_network-$_local.channels');
@@ -1927,9 +1927,15 @@ void main() {
     await store.flushChannelPreferences();
     for (final chat in [_chat, _general, _chat]) {
       store.dispatch(SelectChat(chat));
-      expect(store.channelPreferencesBusy, isFalse);
-      expect(file.existsSync(), isFalse);
+      expect(store.channelPreferencesBusy, isTrue, reason: 'saves by itself');
+      expect(file.existsSync(), isFalse, reason: 'one write for all of them');
     }
+    await store.flushChannelPreferences();
+    expect(jsonDecode(file.readAsStringSync())['lastChat'], _chat);
+    store.dispatch(const SelectChat(_general));
+    await store.flushChannelPreferences();
+    expect(jsonDecode(file.readAsStringSync())['lastChat'], _general);
+    store.dispatch(const SelectChat(_chat));
     await store.close();
     expect(jsonDecode(file.readAsStringSync())['lastChat'], _chat);
     final saved = file.statSync().modified;

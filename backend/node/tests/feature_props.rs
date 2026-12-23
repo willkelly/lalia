@@ -141,6 +141,7 @@ fn post(at: i64, text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         mentioned_member_ids: None,
         bridge_author: None,
         sent_ms: None,
+        count: Some(lalia_proto::chat::Count { now: 1, prev: 0 }),
     }
 }
 
@@ -354,7 +355,7 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
     // including opaque payloads, and all re-extracted metadata for every label.
     let saved = sql::read(sql::collect(snapshot(store, None).unwrap()));
     assert!(
-        saved.read_thresholds.values().all(|&n| n == 0),
+        saved.settings.marks.is_empty(),
         "{phase}: RECEIVE advanced a read mark"
     );
     assert!(

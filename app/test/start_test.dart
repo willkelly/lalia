@@ -73,10 +73,13 @@ Future<void> _oldData(TestCase tc, String data) async {
 }
 
 /// Spoils one file so that it cannot pass for what it was.
-Future<void> _damage(TestCase tc, String profile) async {
+/// Returns what the reason of the failed start has to say.
+Future<String> _damage(TestCase tc, String profile) async {
   final identity = File('$profile/identity.cbor');
   final store = File('$profile/lalia.sqlite3');
-  switch (tc.draw(sampled(const ['gone', 'cut', 'byte', 'store']))) {
+  switch (tc.draw(
+    sampled(const ['gone', 'cut', 'byte', 'store', 'lost', 'empty']),
+  )) {
     case 'gone':
       await identity.delete();
     case 'cut':
@@ -92,7 +95,14 @@ Future<void> _damage(TestCase tc, String profile) async {
       final bytes = Uint8List.fromList(await store.readAsBytes());
       bytes.fillRange(0, 16, 0x2a);
       await store.writeAsBytes(bytes);
+    case 'lost':
+      await store.delete();
+      return 'missing or empty';
+    case 'empty':
+      await store.writeAsBytes(const []);
+      return 'missing or empty';
   }
+  return 'Could not start Lalia';
 }
 
 Future<void> _prepare(String root, String profile) async {
@@ -136,6 +146,7 @@ void main() {
       final before = await _tree(old);
 
       final found = tc.draw(sampled(_Found.values));
+      var reason = '';
       switch (found) {
         case _Found.nothing:
           break;
@@ -145,7 +156,7 @@ void main() {
           final core = await foundCore(profile, memberName: 'alice');
           open.add(core);
           if (found != _Found.inUse) await core.close();
-          if (found == _Found.damaged) await _damage(tc, profile);
+          if (found == _Found.damaged) reason = await _damage(tc, profile);
       }
       final folder = Directory(profile);
       final spoiled = found == _Found.damaged ? await _tree(folder) : null;
@@ -186,7 +197,7 @@ void main() {
             expect(frames, isNotEmpty);
             expect(frames.map((f) => f.networkReadOnly), everyElement(isNull));
           case _Found.damaged:
-            expect(core, isA<FailedCore>());
+            expect((core! as FailedCore).reason, contains(reason));
             final after = await _tree(folder);
             for (final MapEntry(:key, :value) in spoiled!.entries) {
               expect(after[key], value, reason: key);
@@ -209,44 +220,49 @@ void main() {
     );
   });
 
-  property('the saved name says which profile opens, or the start stops', (
+  property('the last choice says which profile opens, or the start stops', (
     tc,
   ) async {
     final tmp = await Directory.systemTemp.createTemp('lalia_current_');
     try {
       final environment = {'XDG_DATA_HOME': tmp.path};
       final all = await Directory('${tmp.path}/lalia-profiles').create();
-      final current = '${all.path}/current';
-      for (final name in ['default', 'ab12', 'ab12-2']) {
+      const names = ['default', 'ab12', 'ab12-2'];
+      for (final name in names) {
         if (tc.draw(booleans())) await Directory('${all.path}/$name').create();
       }
-      final name = tc.draw(sampled(const ['default', 'ab12', 'ab12-2']));
-      final there = Directory('${all.path}/$name').existsSync();
-      final kind = tc.draw(
-        sampled(const ['none', 'name', 'other', 'folder', 'link']),
-      );
-      switch (kind) {
-        case 'name':
-          await File(current).writeAsString('$name\n');
-        case 'other':
-          final other = tc.draw(
-            sampled([
-              '', name, '$name\n\n', '../$name\n', '/etc\n', ' $name\n', //
-              '$name\n$name\n', 'NAME\n', '\u0000\n', '${'a' * 81}\n',
-            ]),
-          );
-          await File(current).writeAsString(other);
-        case 'folder':
-          await Directory(current).create();
-        case 'link':
-          await File('${tmp.path}/elsewhere').writeAsString('$name\n');
-          await Link(current).create('${tmp.path}/elsewhere');
+      final choices = <(int, String)>[];
+      for (var n = tc.draw(integers(min: 0, max: 3)); n > 0; n--) {
+        final choice = (
+          tc.draw(sampled(const [1, 2, 9, 10])),
+          tc.draw(sampled(names)),
+        );
+        choices.add(choice);
+        await File('${all.path}/current-${choice.$1}-${choice.$2}').create();
       }
+      final damaged = tc.draw(
+        sampled(const [
+          null, null, 'current', 'current-', 'current-0-ab12', //
+          'current--ab12', 'current-1', 'current-1-AB12', 'current.new',
+          'current-1-ab12 (1)', 'current-1234567890-ab12',
+        ]),
+      );
+      if (damaged != null) await File('${all.path}/$damaged').create();
+      // The highest number counts, and of two the later name.
+      final last = choices.fold<(int, String)?>(
+        null,
+        (a, b) =>
+            a == null || b.$1 > a.$1 || b.$1 == a.$1 && b.$2.compareTo(a.$2) > 0
+            ? b
+            : a,
+      );
+      final wrong = damaged ?? 'current-${last?.$1}-${last?.$2}';
       final before = await _tree(tmp);
-      if (kind == 'none') {
+      if (damaged == null && last == null) {
         expect(startProfile(environment), '${all.path}/default');
-      } else if (kind == 'name' && there) {
-        expect(startProfile(environment), '${all.path}/$name');
+      } else if (damaged == null &&
+          Directory('${all.path}/${last!.$2}').existsSync()) {
+        expect(startProfile(environment), '${all.path}/${last.$2}');
       } else {
         final core = await openCore(environment: environment);
         expect(
@@ -254,7 +270,7 @@ void main() {
           isA<FailedCore>().having(
             (c) => c.reason,
             'reason',
-            contains(current),
+            contains('${all.path}/$wrong names'),
           ),
         );
       }

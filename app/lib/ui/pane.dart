@@ -1015,7 +1015,7 @@ class PaneView extends StatelessWidget {
         ? 'Jump to latest'
         : unread == 1
         ? '1 new message'
-        : '$unread new messages';
+        : '${UiState.unreadLabel(unread)} new messages';
     return Positioned(
       bottom: 9,
       left: 0,

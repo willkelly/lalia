@@ -91,7 +91,7 @@
   variant lalia_node::sync::WorkItem::Rebuild(lalia_proto::ids::AudienceId)
   variant lalia_node::sync::WorkItem::SeekAfter(i64)
   variant lalia_node::sync::profile::Admin::Reader(lalia_proto::ids::MemberId, lalia_proto::ids::X25519Public)
-  variant lalia_node::sync::profile::Admin::Wish(Wish)
+  variant lalia_node::sync::profile::Admin::Wish(Box<Wish>)
   variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<std::net::SocketAddrV4> }
   variant lalia_node::sync::profile::Reach::Relays(Relays)
   variant lalia_node::sync::profile::Refusal::Audience(lalia_proto::ids::AudienceId, lalia_proto::roster::RosterError)
@@ -189,6 +189,7 @@ pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Ref
 pub lalia_node::sync::Node::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_node::sync::Node::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_node::sync::Node::fn now_ms(self: &Self) -> i64
+pub lalia_node::sync::Node::fn read_marks(self: &Self, a: AudienceId, item: &ItemRef, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
 pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
 pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>
 pub lalia_node::sync::Node::fn set_priority_rebuild_chat(self: &Self, chat: Option<AudienceId>)
@@ -206,7 +207,7 @@ pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: Device
 pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_
 pub lalia_node::sync::app::Directory::fn is_admin(self: &Self) -> bool
 pub lalia_node::sync::app::Directory::fn member_name(self: &Self, member: MemberId) -> Option<&str>
-pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer, reach: Reach, offer: Option<SignedEnvelope>) -> Result<Arc<Node>>
+pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer, reach: Reach, offer: Option<SignedEnvelope>, clock: Arc<dyn Clock>) -> Result<Arc<Node>>
 pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
 pub lalia_node::sync::profile::Relays::fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self
 pub mod lalia_node

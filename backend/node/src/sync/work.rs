@@ -66,7 +66,8 @@ impl Node {
                         lalia_core::timer::wait_until_due_or_notified(&notify, clock.as_ref(), due)
                             .await;
                     }
-                    Ok((true, _)) => tokio::task::yield_now().await,
+                    // The next turn waits for the writer, which runs elsewhere.
+                    Ok((true, _)) => {}
                     Err(error) => {
                         tracing::error!(?error, "sync work failed");
                         if weak

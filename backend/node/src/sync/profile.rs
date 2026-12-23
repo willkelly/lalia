@@ -2,7 +2,7 @@
 //! including idempotence and the bytes sent to a joiner.
 use super::*;
 use crate::link_io::{IoFuture, Socket, Transport};
-use crate::{SystemClock, link_timer};
+use crate::link_timer;
 use iroh::endpoint::{Builder, NetReportConfig, QuicTransportConfig, VarInt, presets};
 use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 pub use lalia_core::{StoreInUse, Writer};
@@ -122,6 +122,7 @@ impl Member {
         writer: Writer,
         reach: Reach,
         offer: Option<SignedEnvelope>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Arc<Node>> {
         let (relays, port, peers) = match reach {
             Reach::Relays(relays) => (Some(relays), None, Vec::new()),
@@ -154,7 +155,7 @@ impl Member {
             transport,
             endpoint,
             deadlines: Arc::new(link_timer::System::new()?),
-            clock: Arc::new(SystemClock),
+            clock,
         };
         let node = Node::launch_with_writer(setup, Some(writer), relays).await?;
         let result = async {
@@ -183,7 +184,7 @@ impl Member {
 
 pub enum Admin {
     Reader(MemberId, X25519Public),
-    Wish(Wish),
+    Wish(Box<Wish>),
 }
 
 #[derive(Debug)]
@@ -314,7 +315,7 @@ impl State {
         }
         let (saved, body) = self.saved_roster()?;
         let wish = match request {
-            Admin::Wish(wish) => wish,
+            Admin::Wish(wish) => *wish,
             Admin::Reader(member, key) => self.reader(actor, member, key)?,
         };
         let Some(next) = signer::propose(&saved, &body, actor, wish)? else {

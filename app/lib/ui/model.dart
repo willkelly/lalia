@@ -1301,6 +1301,9 @@ class UiState {
   /// (including Alt+A) use the actual unread count.
   int badgeCount(String id) => muted(id) ? 0 : conv(id).unread;
 
+  /// The core counts no further than 1,000 for each chat.
+  static String unreadLabel(int count) => count > 999 ? '999+' : '$count';
+
   String get notesPauseLabel =>
       core.notesUnavailable ? 'Notes unavailable' : 'Continuing notes…';
 
@@ -2281,6 +2284,15 @@ class UiState {
       return false;
     }
     final c = conv(row.chat);
+    if (core.opensWindows) {
+      if ((chat(row.chat)?.unread ?? 0) == 0 || !core.rows.contains(row)) {
+        return false;
+      }
+      final arrival = core.arrivalOf(row.chat);
+      return arrival != null &&
+          ((event, arrival) != (c.displayed, c.displayedArrival) ||
+              c.displayFailedAt != null && c.displayFailedAt != core.rev);
+    }
     if (event == c.displayed &&
         (c.displayFailedAt == null || c.displayFailedAt == core.rev)) {
       return false;
@@ -3098,7 +3110,9 @@ Step step(
   _settleNotes(s, wiring);
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
-  if (id != null && s.readable(id)) s.convs[id]?.unread = 0;
+  if (id != null && !s.core.opensWindows && s.readable(id)) {
+    s.convs[id]?.unread = 0;
+  }
   return Step(s, effects);
 }
 
@@ -3426,7 +3440,11 @@ void _installView(UiState s, Snapshot snap) {
 
   s.numberChats();
   for (final c in snap.chats) {
-    s.convs.putIfAbsent(c.id, Conv.new);
+    final conv = s.convs.putIfAbsent(c.id, Conv.new);
+    // A number that the core does not know, as while a chat is prepared, is
+    // not shown.
+    final unread = snap.opensWindows ? c.unread ?? 0 : conv.unread;
+    conv.unread = unread;
     if (snap.networkId != null) s.reconcilePosts(c.id);
   }
   if (s.activeItem == null && snap.networkId == null) {
@@ -3436,7 +3454,7 @@ void _installView(UiState s, Snapshot snap) {
     if (first != null) _select(s, first.id, beside: false);
   }
 
-  if (wasBaseline) {
+  if (wasBaseline && !snap.opensWindows) {
     // Directory counts include tombstones. Loading, paging or renaming a
     // channel doesn't count as a new delivery; neither does an edit.
     final channels = snap.discordChannels;
@@ -4581,13 +4599,15 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       c.restoreAnchor = null;
       c.catchUp = null;
     case Displayed(:final row):
-      final eventId = row.eventId;
-      if (eventId == null || !s.shouldReportDisplay(row)) return;
+      if (!s.shouldReportDisplay(row)) return;
+      final eventId = row.eventId!;
+      final arrival = s.core.arrivalOf(row.chat);
       s.convs[row.chat]!
         ..displayed = eventId
+        ..displayedArrival = arrival
         ..displayFailedAt = null;
       s.displaying[s.nextSeq] = (row.chat, eventId);
-      _send(s, effects, Command.displayed(row.chat, eventId));
+      _send(s, effects, Command.displayed(row.chat, eventId, arrival: arrival));
     case JumpToLatest(:final chat):
       if (!_focus(s, chat)) return;
       s.convs[chat]?.restoreAnchor = null;

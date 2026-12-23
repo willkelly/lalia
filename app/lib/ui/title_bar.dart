@@ -300,7 +300,7 @@ class TitleBar extends StatelessWidget {
   Widget _activity(UiState state, String id, double target) {
     final label = [
       state.labelName(id),
-      '${state.badgeCount(id)} unread',
+      '${UiState.unreadLabel(state.badgeCount(id))} unread',
       if (state.spaces[state.place(id)!.space].name case final name?)
         'in $name',
     ].join(', ');

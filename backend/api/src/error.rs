@@ -13,6 +13,7 @@ pub enum ApiError {
     ProfileInUse,
     ProfileNotJoined,
     ProfileNotPrepared,
+    DatabaseLost,
     ProfileNotFounder,
     RecordTooLarge(RecordTooLarge),
     ReaderEnrolled {
@@ -72,6 +73,10 @@ impl std::fmt::Display for ApiError {
             Self::IncompatibleStore(reason) => write!(f, "incompatible profile: {reason}"),
             Self::ProfileInUse => f.write_str("this profile is already open in another Lalia"),
             Self::ProfileNotJoined => f.write_str("this profile has not joined a network yet"),
+            Self::DatabaseLost => f.write_str(
+                "the database of this profile is missing or empty; what is left of it stays in \
+                 its folder; put lalia.sqlite3 back from a copy, or join the network again",
+            ),
             Self::ProfileNotPrepared => f.write_str("this profile is not prepared to join yet"),
             Self::ProfileNotFounder => f.write_str("this profile was prepared to join a network"),
             Self::RecordTooLarge(size) => size.fmt(f),

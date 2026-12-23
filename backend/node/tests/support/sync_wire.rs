@@ -4,7 +4,9 @@ use super::*;
 use lalia_core::sync::Inclusion;
 use lalia_node::sync::Observation as O;
 use lalia_proto::sync::discovery::Recovery;
-use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Stage, Start, State};
+use lalia_proto::sync::pair::{
+    Binding, Demand, Effect, Event as Input, Reason, Stage, Start, State,
+};
 use lalia_proto::sync::{Head as Current, Message, Network, Open, walk};
 use std::task::Poll;
 
@@ -25,6 +27,7 @@ struct Log {
     walk: wire_walk::Log,
     push: wire_push::Log,
     lists: wire_lists::Log,
+    live: live::Log,
 }
 
 impl Process {
@@ -38,10 +41,11 @@ impl Process {
             // Only the serialized writer can access this buffer until
             // detachment. Never acquire a node or transport lock here.
             last.record(&fact);
-            let mut log = capture.try_lock().unwrap();
+            let mut log = capture.lock().unwrap();
             log.walk.record(local, &fact);
             log.push.record(local, &fact);
             log.lists.record(local, &fact);
+            log.live.record(&fact);
             if let Some(sample) = Fact::capture(fact) {
                 log.pairs.push(sample);
             }
@@ -53,6 +57,10 @@ impl Process {
             tail: None,
             replaced: None,
         }
+    }
+
+    pub(super) fn live<T>(&self, look: impl FnOnce(&live::Log) -> T) -> T {
+        look(&self.log.lock().unwrap().live)
     }
 }
 
@@ -78,8 +86,10 @@ enum Fact {
     Written(Handle, AudienceId, u64, Vec<u8>),
     Begin(Start),
     First(Start, Vec<u8>),
-    Failed(Binding, Option<lalia_proto::sync::pair::Reason>),
+    Failed(Binding, Option<Reason>),
     Complete(Binding, SyncScope, bool),
+    /// The first part of the history ends here, and `check` runs.
+    Settled,
 }
 
 impl Fact {
@@ -134,16 +144,21 @@ type Opens = BTreeMap<Session, Open>;
 pub(super) fn check(history: &History, t: &mut Trace) {
     for peer in &history.peers {
         assert_eq!(peer.node.recovery().unwrap(), Recovery::NoHolder);
-        peer.node.set_sync_observer(None);
     }
-    let mut opens = Opens::new();
-    let mut processes = Vec::new();
-    for p in history
-        .retired
-        .iter()
-        .chain(history.peers.iter().map(|p| &p.wiring))
-    {
-        let log = std::mem::take(&mut *p.log.lock().unwrap());
+    let open = history.peers.iter().map(|p| &p.wiring);
+    for p in history.retired.iter().chain(open) {
+        let log = {
+            let mut log = p.log.lock().unwrap();
+            log.pairs.push(Fact::Settled);
+            // The rest follows its pairs until the process ends.
+            Log {
+                pairs: Vec::new(),
+                walk: std::mem::take(&mut log.walk),
+                push: std::mem::take(&mut log.push),
+                lists: std::mem::take(&mut log.lists),
+                live: live::Log::default(),
+            }
+        };
         if let Some(tail) = &p.tail {
             log.push.check_tail(tail);
             t.observed("N", "queue", "draining", "skippedTail", "draining");
@@ -152,6 +167,18 @@ pub(super) fn check(history: &History, t: &mut Trace) {
         log.walk.check(p.local, replaced, history, t);
         log.push.check(p.local, replaced, history, t);
         log.lists.check(p.local, history, t);
+    }
+}
+
+/// Every process has ended. Follow the pairs of all of them, also of those
+/// that ran after the first check.
+pub(super) fn check_ended(history: &History, t: &mut Trace) {
+    assert!(history.peers.is_empty());
+    let mut opens = Opens::new();
+    let mut processes = Vec::new();
+    for p in &history.retired {
+        let log = std::mem::take(&mut *p.log.lock().unwrap());
+        log.live.check(p.local, history);
         let mut opening = BTreeMap::new();
         for fact in &log.pairs {
             match fact {
@@ -191,6 +218,7 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
     let mut completed = None;
     let mut failed = None;
     let mut closing = BTreeSet::new();
+    let mut first = facts.iter().any(|f| matches!(f, Fact::Settled));
     for fact in facts {
         let (key, state, demand, effects) = match fact {
             Fact::Before(b) => {
@@ -230,6 +258,10 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 continue;
             }
             Fact::First(..) => continue,
+            Fact::Settled => {
+                first = false;
+                continue;
+            }
         };
         let b = before.take().unwrap();
         assert_eq!(b.key, key);
@@ -241,8 +273,16 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
         match b.event {
             Input::Trigger if prior.is_none() && !b.agreed.is_empty() => {
                 assert!(fresh[&peer].is_some_and(|h| b.agreed.contains(&h)));
-                assert!(b.head.is_some() && b.scope != SyncScope::None);
-                t.wiring("Pair", "Event", "Trigger");
+                assert!(b.head.is_some());
+                if b.scope != SyncScope::None {
+                    t.wiring("Pair", "Event", "Trigger");
+                } else {
+                    // A new chat, or one whose comparison is ready again,
+                    // calls all linked devices, also those that may not have
+                    // it. Nothing may come of that.
+                    assert!(!first && effects.is_empty());
+                    assert_eq!(state, State::Idle(Reason::Permission));
+                }
             }
             Input::Lost(h) => {
                 assert_eq!(h.peer, peer);

@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
+// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
@@ -181,18 +181,22 @@ Future<AnswerDto> doSetReaction({
 );
 
 /// Settings of a chat live in the member's own Personal chat.
+/// The person saw the chat up to the target, in a window with this `arrival`.
+/// Each writer whose mark rises gets one entry.
 Future<AnswerDto> doMarkRead({
   required BigInt sessionId,
   required String personalChatIdHex,
   required String chatIdHex,
   required String opId,
   required String targetUiIdHex,
+  required PlatformInt64 arrival,
 }) => RustLib.instance.api.crateApiDoMarkRead(
   sessionId: sessionId,
   personalChatIdHex: personalChatIdHex,
   chatIdHex: chatIdHex,
   opId: opId,
   targetUiIdHex: targetUiIdHex,
+  arrival: arrival,
 );
 
 Future<AnswerDto> doSetFlag({
@@ -1110,8 +1114,8 @@ class SettingBodyDto {
   final bool? muted;
   final bool? dimmed;
 
-  /// The item that is read, and everything before it.
-  final String? read;
+  /// How far one writer is read, by the count in their posts.
+  final PlatformInt64? read;
 
   const SettingBodyDto({
     required this.chatIdHex,
@@ -1163,6 +1167,10 @@ enum StartStateDto {
 
   /// Another Lalia has it open: the app waits with [`wait_for_profile`].
   inUse,
+
+  /// The keys are here, the database is not. The sign-in brings both back
+  /// together with the newest roster.
+  databaseLost,
 }
 
 enum StateDto {
@@ -1221,6 +1229,9 @@ class WindowDto {
   final List<ItemRowDto>? rows;
   final bool hasMore;
 
+  /// Goes back with `do_mark_read`: what came later was not on this page.
+  final PlatformInt64 arrival;
+
   const WindowDto({
     required this.chatIdHex,
     required this.feature,
@@ -1229,6 +1240,7 @@ class WindowDto {
     required this.status,
     this.rows,
     required this.hasMore,
+    required this.arrival,
   });
 
   @override
@@ -1239,7 +1251,8 @@ class WindowDto {
       limit.hashCode ^
       status.hashCode ^
       rows.hashCode ^
-      hasMore.hashCode;
+      hasMore.hashCode ^
+      arrival.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1252,7 +1265,8 @@ class WindowDto {
           limit == other.limit &&
           status == other.status &&
           rows == other.rows &&
-          hasMore == other.hasMore;
+          hasMore == other.hasMore &&
+          arrival == other.arrival;
 }
 
 /// The newest `limit` items of a feature in a chat, or only `item`.

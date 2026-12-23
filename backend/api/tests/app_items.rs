@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use hegel::{TestCase, generators as gs};
+use hegel::{HealthCheck, TestCase, generators as gs};
 use lalia_api::api::*;
 use lalia_contract::{DecideResult, ItemEntry};
 use lalia_node::{
@@ -331,8 +331,14 @@ impl World {
         (device.frames, device.latest) = watch(session.session_id, &self.general, &self.personal);
     }
 
-    fn connect(&self) {
+    /// Until both are linked, for the same reason.
+    fn connect(&mut self) {
         connect_sessions(self.devices[0].id, self.devices[1].id).unwrap();
+        for device in &mut self.devices {
+            while !device.latest.channels.online {
+                device.latest = device.frames.next().unwrap();
+            }
+        }
     }
 
     fn close(&mut self, at: usize) {
@@ -392,10 +398,20 @@ impl World {
             Ask::Edit(item, text) => do_edit_post(id, chat, action, item, text),
             Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
-            Ask::Read(item) => do_mark_read(id, personal, chat, action, item),
+            Ask::Read(item) => {
+                let page = window(&self.devices[at].latest, FeatureDto::Chat).arrival;
+                do_mark_read(id, personal, chat, action, item, page)
+            }
             Ask::Mute(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Muted, on),
             Ask::Dim(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Dimmed, on),
         }
+    }
+
+    /// Both devices are of one member, who has nothing unread and so writes
+    /// no mark.
+    fn read(&self, at: usize, action: &str, ask: &Ask) {
+        let answer = self.send(at, action, ask).unwrap();
+        assert_eq!((answer.refusal, answer.item), (None, None), "{ask:?}");
     }
 
     /// Send something new. The answer must name the item it acted on.
@@ -441,7 +457,7 @@ impl World {
                     }
                 }
             }
-            Ask::Read(_) => assert_eq!(item, slot("read/")),
+            Ask::Read(_) => unreachable!("answered above"),
             Ask::Mute(on) => {
                 assert_eq!(item, slot("mute/"));
                 self.flags.0 = *on;
@@ -451,7 +467,7 @@ impl World {
                 self.flags.1 = *on;
             }
         }
-        if matches!(ask, Ask::Read(_) | Ask::Mute(_) | Ask::Dim(_)) {
+        if matches!(ask, Ask::Mute(_) | Ask::Dim(_)) {
             self.devices[at].settings.insert(item.clone());
         }
         Saved { action, ask, item }
@@ -569,6 +585,8 @@ impl World {
             assert!(self.send(at, &action, &ask).is_err());
         } else if self.deleted(&ask) {
             self.refused(at, &action, &ask, RefusalKindDto::Feature);
+        } else if let Ask::Read(_) = ask {
+            self.read(at, &action, &ask);
         } else {
             self.ask(at, action, ask);
         }
@@ -577,9 +595,13 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        for device in &self.devices {
-            drop(close_session(device.id));
-        }
+        // Together, because a device that is left alone dials the other one,
+        // and closing during that takes 3 seconds, until QUIC gives up.
+        std::thread::scope(|scope| {
+            for device in &self.devices {
+                scope.spawn(|| drop(close_session(device.id)));
+            }
+        });
     }
 }
 
@@ -597,7 +619,13 @@ fn shown(row: &ItemRowDto) -> Shown {
     }
 }
 
-#[hegel::test(test_cases = 40, show_statistics = true)]
+// Each case opens two whole profiles. On a busy machine that is slow, which
+// says nothing about the draws. Both tests together took 111 seconds there.
+#[hegel::test(
+    test_cases = 40,
+    show_statistics = true,
+    suppress_health_check = [HealthCheck::TooSlow]
+)]
 fn an_id_names_one_item_everywhere(tc: TestCase) {
     let mut w = World::new();
     for step in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
@@ -635,7 +663,7 @@ fn altered(ask: &Ask, other: &str) -> Ask {
         Ask::Edit(id, text) => Ask::Edit(id, text + "!"),
         Ask::Withdraw(_) => Ask::Withdraw(other),
         Ask::React(id, on) => Ask::React(id, !on),
-        Ask::Read(_) => Ask::Read(other),
+        Ask::Read(_) => unreachable!("a read is not saved as a command"),
         Ask::Mute(on) => Ask::Mute(!on),
         Ask::Dim(on) => Ask::Dim(!on),
     }
@@ -655,7 +683,11 @@ fn answer_again(tc: &TestCase, w: &World, saved: &[Saved]) {
     assert_eq!(named.as_ref(), Some(item), "{ask:?}");
 }
 
-#[hegel::test(test_cases = 40, show_statistics = true)]
+#[hegel::test(
+    test_cases = 40,
+    show_statistics = true,
+    suppress_health_check = [HealthCheck::TooSlow]
+)]
 fn a_command_has_one_answer(tc: TestCase) {
     let mut w = World::new();
     let founder = w.devices[0].id;
@@ -669,6 +701,10 @@ fn a_command_has_one_answer(tc: TestCase) {
     // two connect takes 3 seconds, until QUIC gives up on an answer.
     for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
         let (action, ask) = (w.action(), w.draw(&tc));
+        if let Ask::Read(_) = ask {
+            w.read(0, &action, &ask);
+            continue;
+        }
         let setting = matches!(ask, Ask::Mute(_) | Ask::Dim(_));
         let deleted = w.deleted(&ask);
         match pick(&tc, 8) {

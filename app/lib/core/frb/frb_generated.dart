@@ -143,6 +143,7 @@ abstract class RustLibApi extends BaseApi {
     required String chatIdHex,
     required String opId,
     required String targetUiIdHex,
+    required PlatformInt64 arrival,
   });
 
   Future<DmRecoveryReportDto> crateApiDoRecoverDms({
@@ -718,6 +719,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String chatIdHex,
     required String opId,
     required String targetUiIdHex,
+    required PlatformInt64 arrival,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -728,6 +730,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(chatIdHex, serializer);
           sse_encode_String(opId, serializer);
           sse_encode_String(targetUiIdHex, serializer);
+          sse_encode_i_64(arrival, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -747,6 +750,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           chatIdHex,
           opId,
           targetUiIdHex,
+          arrival,
         ],
         apiImpl: this,
       ),
@@ -761,6 +765,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "chatIdHex",
       "opId",
       "targetUiIdHex",
+      "arrival",
     ],
   );
 
@@ -1595,6 +1600,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_i_64(raw);
+  }
+
+  @protected
   Join dco_decode_box_autoadd_join(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_join(raw);
@@ -1959,6 +1970,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
+  }
+
+  @protected
   RecoveryStopDto? dco_decode_opt_box_autoadd_recovery_stop_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_recovery_stop_dto(raw);
@@ -2118,7 +2135,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       chatIdHex: dco_decode_String(arr[0]),
       muted: dco_decode_opt_box_autoadd_bool(arr[1]),
       dimmed: dco_decode_opt_box_autoadd_bool(arr[2]),
-      read: dco_decode_opt_String(arr[3]),
+      read: dco_decode_opt_box_autoadd_i_64(arr[3]),
     );
   }
 
@@ -2188,8 +2205,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WindowDto dco_decode_window_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return WindowDto(
       chatIdHex: dco_decode_String(arr[0]),
       feature: dco_decode_feature_dto(arr[1]),
@@ -2198,6 +2215,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       status: dco_decode_status_dto(arr[4]),
       rows: dco_decode_opt_list_item_row_dto(arr[5]),
       hasMore: dco_decode_bool(arr[6]),
+      arrival: dco_decode_i_64(arr[7]),
     );
   }
 
@@ -2288,6 +2306,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_chat_body_dto(deserializer));
+  }
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_i_64(deserializer));
   }
 
   @protected
@@ -2805,6 +2829,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_i_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   RecoveryStopDto? sse_decode_opt_box_autoadd_recovery_stop_dto(
     SseDeserializer deserializer,
   ) {
@@ -3030,7 +3065,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_chatIdHex = sse_decode_String(deserializer);
     var var_muted = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_dimmed = sse_decode_opt_box_autoadd_bool(deserializer);
-    var var_read = sse_decode_opt_String(deserializer);
+    var var_read = sse_decode_opt_box_autoadd_i_64(deserializer);
     return SettingBodyDto(
       chatIdHex: var_chatIdHex,
       muted: var_muted,
@@ -3109,6 +3144,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_status = sse_decode_status_dto(deserializer);
     var var_rows = sse_decode_opt_list_item_row_dto(deserializer);
     var var_hasMore = sse_decode_bool(deserializer);
+    var var_arrival = sse_decode_i_64(deserializer);
     return WindowDto(
       chatIdHex: var_chatIdHex,
       feature: var_feature,
@@ -3117,6 +3153,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       status: var_status,
       rows: var_rows,
       hasMore: var_hasMore,
+      arrival: var_arrival,
     );
   }
 
@@ -3197,6 +3234,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_chat_body_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self, serializer);
   }
 
   @protected
@@ -3625,6 +3671,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_i_64(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_recovery_stop_dto(
     RecoveryStopDto? self,
     SseSerializer serializer,
@@ -3836,7 +3895,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.chatIdHex, serializer);
     sse_encode_opt_box_autoadd_bool(self.muted, serializer);
     sse_encode_opt_box_autoadd_bool(self.dimmed, serializer);
-    sse_encode_opt_String(self.read, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.read, serializer);
   }
 
   @protected
@@ -3903,6 +3962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_status_dto(self.status, serializer);
     sse_encode_opt_list_item_row_dto(self.rows, serializer);
     sse_encode_bool(self.hasMore, serializer);
+    sse_encode_i_64(self.arrival, serializer);
   }
 
   @protected

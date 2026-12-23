@@ -1,6 +1,10 @@
 //! Connects offline sessions for tests.
 use super::*;
+use lalia_node::{Clock, SystemClock};
+use std::ffi::{CStr, c_char};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::pin::{Pin, pin};
+use std::sync::atomic::AtomicI64;
 use std::task::{Context, Poll, Waker};
 
 /// Look once whether a call for a frame has its answer.
@@ -173,6 +177,67 @@ pub extern "C" fn lalia_test_connect_sessions(a: u64, b: u64) -> bool {
     connect_sessions(a, b).is_ok()
 }
 
+/// Sets the clock of every session in this process.
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_test_clock(ms: i64) {
+    NOW_MS.store(ms, Ordering::Relaxed);
+}
+
+static NOW_MS: AtomicI64 = AtomicI64::new(0);
+
+/// The clock that the app opens its sessions with: the time that a test has
+/// set, or else the time of the system.
+struct TestClock;
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> i64 {
+        match NOW_MS.load(Ordering::Relaxed) {
+            0 => SystemClock.now_ms(),
+            ms => ms,
+        }
+    }
+}
+
+pub(super) fn clock() -> Arc<dyn Clock> {
+    Arc::new(TestClock)
+}
+
+/// How far the node of a session has come. A test waits until its app has
+/// shown that much.
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_test_state(id: u64) -> u64 {
+    get_session(id).map_or(0, |rt| *rt.node.watch_state().borrow())
+}
+
+/// How many entries of the member's settings no other device has yet. The app
+/// is told this only of the chats that it lists.
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_test_unsent_settings(id: u64) -> u64 {
+    let rt = get_session(id).unwrap();
+    rt.node
+        .unconfirmed(derive_personal_replica_id(rt.network_id, rt.member_id))
+        .unwrap()
+}
+
+/// The roster that a session holds, as a number to compare.
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_test_roster(id: u64) -> u64 {
+    let mut hash = DefaultHasher::new();
+    let roster = get_session(id).unwrap().node.export_roster().unwrap();
+    roster.hash(&mut hash);
+    hash.finish()
+}
+
+/// [`lalia_node::run_sql`] for the store of a profile, or -1 if it fails.
+///
+/// # Safety
+/// Both are C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lalia_test_sql(path: *const c_char, sql: *const c_char) -> i64 {
+    let [path, sql] = [path, sql].map(|s| unsafe { CStr::from_ptr(s) }.to_str().unwrap());
+    lalia_node::run_sql(path.as_ref(), sql).unwrap_or(-1)
+}
+
 /// The node behind a session, for entries that the app cannot write.
 #[frb(ignore)]
 pub fn session_node(id: u64) -> Result<Arc<Node>, String> {
@@ -194,6 +259,6 @@ pub fn administer_session(
     request: lalia_node::TypedRosterRequest,
 ) -> Result<(), ApiError> {
     let rt = get_session(id)?;
-    runtime().block_on(rt.administer(Admin::Wish(Wish::Request(request))))?;
+    runtime().block_on(rt.administer(Admin::Wish(Box::new(Wish::Request(request)))))?;
     Ok(())
 }

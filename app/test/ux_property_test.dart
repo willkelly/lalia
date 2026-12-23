@@ -424,7 +424,23 @@ Future<String> act(
       if (n == 0) return 'room (absent)';
       final at = tc.draw(integers(min: 0, max: n - 1));
       final id = tester.getSemantics(f.at(at)).identifier;
-      return tapIfThere(f.at(at), 'room $id');
+      final what = await tapIfThere(f.at(at), 'room $id');
+      // The menu of speeds has the keyboard while it is open. Judge what
+      // comes after it.
+      final speeds = find.byType(PopupMenuItem<void>);
+      final count = speeds.evaluate().length;
+      if (count == 0) return what;
+      // It is still opening, and its entries move.
+      await settle(tester);
+      final to = tc.draw(integers(min: 0, max: count));
+      if (to == count) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      } else {
+        await tester.tap(speeds.at(to));
+      }
+      await settle(tester);
+      expect(speeds, findsNothing, reason: 'the menu of speeds is closed');
+      return to == count ? '$what, Escape' : '$what, speed $to';
     case 21:
       // A wheel turned sideways over the window scrolls the strip.
       final by = pick(const [-stripNotch, stripNotch]);

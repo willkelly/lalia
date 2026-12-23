@@ -2,7 +2,7 @@
 //! bytes, never through the registered feature.
 use super::personal::{self, Field, Setting, Value};
 use super::*;
-use lalia_node::{ItemRef, PersonalCommand, PersonalPayload};
+use lalia_node::{PersonalCommand, PersonalPayload};
 use lalia_proto::personal::Setting as Wire;
 use lalia_proto::wire::decode;
 use submit::profile;
@@ -16,18 +16,11 @@ pub struct Request {
     pub base: Option<saved::Base>,
 }
 
-fn reference(item: personal::Item) -> ItemRef {
-    ItemRef {
-        feature: item.0,
-        item: personal::key(item),
-    }
-}
-
-pub fn mark(chat: AudienceId, item: personal::Item, action: &str) -> Request {
+pub fn mark(chat: AudienceId, (device, count): personal::Seen, action: &str) -> Request {
     Request {
         audience: profile::personal(),
         chat,
-        value: Value::Read(item),
+        value: Value::Read(device, count),
         action: action.into(),
         base: None,
     }
@@ -38,7 +31,7 @@ fn expected(setting: Setting) -> PersonalPayload {
     let value = match setting.value {
         Value::Mute(b) => Wire::Mute(c, b),
         Value::Dim(b) => Wire::Dim(c, b),
-        Value::Read(key) => Wire::Read(c, reference(key)),
+        Value::Read(device, count) => Wire::Read(c, device, count),
     };
     PersonalPayload {
         stamp_ms: setting.stamp,
@@ -65,10 +58,7 @@ pub fn meaning(bytes: &[u8]) -> Setting {
     let (chat, value) = match &setting {
         Wire::Mute(chat, on) => (*chat, Value::Mute(*on)),
         Wire::Dim(chat, on) => (*chat, Value::Dim(*on)),
-        Wire::Read(chat, r) => (
-            *chat,
-            Value::Read((r.feature, personal::message(&r.item).unwrap())),
-        ),
+        Wire::Read(chat, device, count) => (*chat, Value::Read(*device, *count)),
         Wire::Unknown(_) => unreachable!("an unknown setting has no slot"),
     };
     let setting = Setting {
@@ -78,6 +68,16 @@ pub fn meaning(bytes: &[u8]) -> Setting {
     };
     assert_eq!(setting.bytes(), bytes);
     setting
+}
+
+/// The marks of the person whose own chat this is.
+pub fn marks(tape: &Inputs) -> personal::Marks {
+    personal::marks(&slots(tape, profile::personal()))
+}
+
+/// The device that made this item.
+pub fn writer(key: &Key) -> DeviceId {
+    DeviceId::from_bytes(key.2[..32].try_into().unwrap())
 }
 
 fn slots(tape: &Inputs, audience: AudienceId) -> personal::Slots {
@@ -105,7 +105,7 @@ impl DecodeRow for PersonalFeature {
         let operation = match request.value.field() {
             Field::Mute => "mute",
             Field::Dim => "dim",
-            Field::Read => "read",
+            Field::Read(_) => "read",
         };
         (request.audience, operation.into(), request.action.clone())
     }
@@ -114,7 +114,7 @@ impl DecodeRow for PersonalFeature {
         let command = match request.value {
             Value::Mute(b) => PersonalCommand::SetMute(c, b),
             Value::Dim(b) => PersonalCommand::SetDim(c, b),
-            Value::Read(key) => PersonalCommand::MarkRead(c, reference(key)),
+            Value::Read(device, count) => PersonalCommand::MarkRead(c, device, count),
         };
         with_base(
             CommandRequest {
@@ -173,10 +173,7 @@ impl Exchange for PersonalFeature {
             "a person changes only their own settings",
         ),
         ("command:deleted", "a setting cannot be deleted"),
-        (
-            "command:missing",
-            "only a read position has a target: read:missing",
-        ),
+        ("command:missing", "a setting has no target"),
         ("ready:mark", "a read position is marked in another chat"),
         (
             "preparing:mark",
@@ -200,17 +197,28 @@ impl Exchange for PersonalFeature {
         seen: &Inputs,
         by: Writer,
     ) -> Request {
-        let field = [Field::Mute, Field::Dim, Field::Read, Field::Read][pick.next(4)];
+        // Half of the time it changes a setting that exists.
+        let old: Vec<_> = slots(seen, audience).into_values().collect();
+        let old = pick.of(&old).filter(|_| pick.next(2) == 0);
+        let kind = pick.next(4);
         let on = pick.next(2) == 1;
-        let chat = pick.of(rooms).unwrap();
-        let creates = creates(seen);
-        let n = creates.keys().filter(|(c, _)| *c == chat).count();
-        let draw = u64::try_from(pick.next(n.max(1))).unwrap() + 1;
-        let read = personal::choose(&creates, chat, draw);
-        let value = match (field, read) {
-            (Field::Read, Some(item)) => Value::Read(item),
-            (Field::Dim, _) => Value::Dim(on),
-            (Field::Mute | Field::Read, _) => Value::Mute(on),
+        let chat = old.map_or_else(|| pick.of(rooms).unwrap(), |s| s.chat);
+        // What can be unread there, and one count beyond it.
+        let posts = ChatFeature::project(seen, None).unread;
+        let posts: Vec<_> = posts
+            .into_iter()
+            .filter(|(key, _)| key.0 == chat)
+            .map(|(key, (_, count))| (writer(&key), count))
+            .collect();
+        let read = pick.of(&posts);
+        let more = i64::from(pick.next(4) == 0);
+        let value = match (old.map(|s| s.value), kind, read) {
+            (Some(Value::Read(device, count)), ..) => Value::Read(device, count + more),
+            (Some(Value::Dim(_)), ..) => Value::Dim(on),
+            (Some(Value::Mute(_)), ..) => Value::Mute(on),
+            (None, 2 | 3, Some((device, count))) => Value::Read(device, count + more),
+            (None, 1, _) => Value::Dim(on),
+            (None, ..) => Value::Mute(on),
         };
         Request {
             audience,
@@ -231,26 +239,9 @@ impl Exchange for PersonalFeature {
         }
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
-        use saved::Target;
         let slots = slots(tape, req.audience);
         let prior = slots.get(&(req.chat, req.value.field()));
-        let (value, target) = match req.value {
-            Value::Mute(_) | Value::Dim(_) => (req.value, Target::Slot),
-            Value::Read(item) => {
-                let posts = creates(tape);
-                match posts.get(&(req.chat, item)) {
-                    None => (req.value, Target::Missing),
-                    Some(_) => (
-                        personal::advance(&slots, &posts, req.chat, item),
-                        // Neither ownership nor withdrawal matters.
-                        Target::Item {
-                            creator: false,
-                            deleted: false,
-                        },
-                    ),
-                }
-            }
-        };
+        let value = personal::advance(&slots, req.chat, req.value);
         let setting = |value, stamp| Setting {
             chat: req.chat,
             value,
@@ -274,7 +265,7 @@ impl Exchange for PersonalFeature {
             key,
             base: req.base,
             original,
-            target,
+            target: saved::Target::Slot,
             creator_only: false,
             allow_deleted: true,
             content: setting(req.value, 0).bytes(),
@@ -307,23 +298,12 @@ impl Exchange for PersonalFeature {
     fn changes(_: &Fact<Payload>) -> bool {
         false
     }
-    fn refers(fact: &Fact<Payload>) -> Option<Id> {
-        let setting = meaning(&fact.value);
-        match setting.value {
-            Value::Read((_, id)) => Some((setting.chat, id)),
-            Value::Mute(_) | Value::Dim(_) => None,
-        }
-    }
-    fn read_mark(req: &Request) -> Option<(AudienceId, personal::Item)> {
-        match req.value {
-            Value::Read(item) => Some((req.chat, item)),
-            Value::Mute(_) | Value::Dim(_) => None,
-        }
+    fn refers(_: &Fact<Payload>) -> Option<Id> {
+        None
     }
 }
 
-// The effect of one person's settings on their other chats, apart from
-// the read positions that this device marked by itself.
+// The effect of one person's settings on their other chats.
 pub fn effects(tape: &Inputs, audience: AudienceId) -> sql::Settings {
     let mut settings = sql::Settings::default();
     for ((chat, _), setting) in slots(tape, audience) {
@@ -334,10 +314,8 @@ pub fn effects(tape: &Inputs, audience: AudienceId) -> sql::Settings {
             Value::Dim(on) => {
                 settings.dimmed.insert(chat, on);
             }
-            Value::Read(item) => {
-                settings
-                    .references
-                    .insert(chat, (item.0, personal::key(item)));
+            Value::Read(device, count) => {
+                settings.marks.insert((chat, device), count);
             }
         }
     }

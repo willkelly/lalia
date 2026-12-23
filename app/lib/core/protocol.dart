@@ -83,10 +83,15 @@ class Chat {
     this.muted = false,
     this.dimmed = false,
     this.archived = false,
+    this.unread,
   });
 
   final String id;
   final String name;
+
+  /// From the core, for every chat, open or not. Null while the core cannot
+  /// say. See [Snapshot.opensWindows].
+  final int? unread;
 
   /// The person's own settings, the same on all their devices. See
   /// [Snapshot.keepsFlags].
@@ -131,6 +136,7 @@ class Chat {
       _ => null,
     },
     person: _opt<String>(j, 'person'),
+    unread: _opt<int>(j, 'unread'),
     muted: j['muted'] == true,
     dimmed: j['dimmed'] == true,
     archived: j['archived'] == true,
@@ -1699,8 +1705,14 @@ class Snapshot {
   /// Whether the core reads only the messages of the chats it was asked for,
   /// each once with [Command.openWindow]. Others send the rows of every chat.
   bool get opensWindows => _extensions['chat_windows'] == true;
-  bool hasWindow(String chat) =>
-      _opt<Map>(_extensions, 'timeline_bounds')?.containsKey(chat) ?? false;
+  Map? get _bounds => _opt<Map>(_extensions, 'timeline_bounds');
+  bool hasWindow(String chat) => _bounds?.containsKey(chat) ?? false;
+
+  /// See [Command.displayed].
+  int? arrivalOf(String chat) => switch (_bounds?[chat]) {
+    {'arrival': final int arrival} => arrival,
+    _ => null,
+  };
 
   /// Whether this device may make, rename and archive channels. A core that
   /// says nothing about it can only make them.
@@ -2958,8 +2970,15 @@ class Command {
 
   Command.online(bool value) : this('online', {'value': value});
 
-  Command.displayed(String chat, String eventId)
-    : this('displayed', {'chat': chat, 'event_id': eventId});
+  /// The person saw the chat down to this message. [arrival] is what the core
+  /// gave with these rows: what came later was not on screen, wherever it
+  /// stands. Only a core that opens no windows has none.
+  Command.displayed(String chat, String eventId, {required int? arrival})
+    : this('displayed', {
+        'chat': chat,
+        'event_id': eventId,
+        'arrival': ?arrival,
+      });
 
   /// See [Chat.muted]. [flag] is `muted` or `dimmed`.
   Command.setFlag(String chat, String flag, {required bool on})

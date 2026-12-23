@@ -182,6 +182,11 @@ class Session {
 
   /// Reads a chat through a window of the test's own, whether the app has it
   /// open or not. Then the app's windows are shown again.
+  /// The arrival of the page that the core gave last.
+  late int arrival;
+  Command seenTo(String message, {String scope = chat}) =>
+      Command.displayed(scope, message, arrival: arrival);
+
   Future<({List<ItemRowDto> rows, bool hasMore})> read(
     int limit, {
     String? scope,
@@ -201,6 +206,7 @@ class Session {
     await shown;
     final ChatWindowState(:window, :items) = core.adapterState.chatWindow(id)!;
     expect(window.status.state, StateDto.ready);
+    arrival = window.arrival;
     await dispatch(Command('snapshot', {'chat': chat}));
     return (
       rows: [for (final item in items) item.head],
@@ -521,7 +527,7 @@ Future<void> rejectReferences(Session s, String missing) async {
         want: want,
         opid: 'missing-$want',
       ),
-    Command.displayed(chat, missing),
+    s.seenTo(missing),
   ]) {
     expect(
       await s.send(command, reject: true),
@@ -604,7 +610,7 @@ void main() {
               case 'react':
                 await s.react(m);
               case 'displayed':
-                await s.send(Command.displayed(chat, m.gesture!));
+                await s.send(s.seenTo(m.gesture!));
                 m.record('displayed');
                 await s.check();
               default:
@@ -691,7 +697,7 @@ void main() {
         'opid': 'withdraw',
         'ts': epoch + 2,
       });
-      final displayed = Command.displayed(id, target);
+      final displayed = a.seenTo(target, scope: id);
       String? replyEvent;
       int? replied;
       Future<ItemRowDto> update(Command command) async {
@@ -763,7 +769,7 @@ void main() {
           await s.edit(target);
           await s.react(target);
           await s.react(target);
-          await s.send(Command.displayed(chat, target.gesture!));
+          await s.send(s.seenTo(target.gesture!));
           target.record('displayed');
           await s.check();
           await s.post(parent: target);
