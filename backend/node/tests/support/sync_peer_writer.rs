@@ -332,15 +332,15 @@ impl History {
 
     async fn received(&self, i: usize, r: Room, h: EntryHash) -> Record {
         let n = &self.peers[i].node;
-        let mut progress = n.watch_progress();
+        let mut progress = Moves::new([n]);
         loop {
-            progress.borrow_and_update();
+            progress.seen();
             if let Some(row) = n.record(r.a(), h).unwrap() {
                 self.original(r, h, &row);
                 assert_eq!(row.origin.unwrap().peer, id(1));
                 return row;
             }
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
     }
 
@@ -398,14 +398,14 @@ impl History {
         // Thus the new wrap can only arrive on the subsequent push.
         for (j, remote) in [(0, d), (i, 1)] {
             let n = &self.peers[j].node;
-            let mut progress = n.watch_progress();
+            let mut progress = Moves::new([n]);
             while !n.inspect_sync(|keeper, trust, _, pairs| {
                 assert_eq!(trust.session(id(remote), r.a()), SyncScope::Full);
                 pairs
                     .get(&(id(remote), r.a()))
                     .is_some_and(|pair| pair.in_sync(keeper, trust))
             }) {
-                progress.changed().await.unwrap();
+                progress.changed().await;
             }
         }
     }

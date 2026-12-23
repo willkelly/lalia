@@ -175,6 +175,10 @@ impl Trust {
         }
     }
 
+    /// Whether a seal counts. In a DM any active device of an original
+    /// participant can give it, present or departed: like every signature it
+    /// lasts until the device is revoked. Signing a new one also requires the
+    /// right to write.
     pub fn can_seal(&self, sealer: DeviceId, audience: AudienceId, target: DeviceId) -> bool {
         if sealer == target
             || member(&self.roster, sealer).is_none()
@@ -183,12 +187,12 @@ impl Trust {
             return false;
         }
         match audience_kind_of(audience) {
-            AudienceKind::Dm => {
-                self.rights(sealer, audience).writes
-                    && self
-                        .body(audience)
-                        .is_some_and(|body| body.member_device(&self.roster, target))
-            }
+            AudienceKind::Dm => self.dms.get(&audience).is_some_and(|dm| {
+                dm.available(&self.roster)
+                    && self.roster.is_device_active(sealer)
+                    && dm.body.member_device(&self.roster, sealer)
+                    && dm.body.member_device(&self.roster, target)
+            }),
             AudienceKind::Channel | AudienceKind::Personal => {
                 seal::can_seal(&self.roster, sealer, target, audience)
             }

@@ -151,8 +151,18 @@ jobs:
               python3 tool/two-copies.py unpacked/lalia/lalia.exe "$tool.exe" result ;;
             macos)
               chmod +x "$tool"
-              python3 tool/two-copies.py unpacked/lalia.app/Contents/MacOS/lalia "$tool" result ;;
+              python3 tool/two-copies.py unpacked/Lalia.app/Contents/MacOS/Lalia "$tool" result ;;
           esac
+      - name: Ask what this Windows offers for voice and screen
+        if: always() && runner.os == 'Windows'
+        # The answers do not decide about the app, so this step cannot fail it.
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cmake -S tool/windows-probe -B probe
+          cmake --build probe --config Release
+          mkdir -p result
+          probe/Release/windows-probe.exe | tee result/windows-probe.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && hashFiles('result/**') != ''
         with:

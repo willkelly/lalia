@@ -41,6 +41,7 @@ impl Node {
         self.state.lock().unwrap().observer.0 = sink;
     }
 
+    /// Announces every change of the jobs, of a pair and of its stream.
     pub fn watch_progress(&self) -> watch::Receiver<()> {
         self.state.lock().unwrap().progress.subscribe()
     }

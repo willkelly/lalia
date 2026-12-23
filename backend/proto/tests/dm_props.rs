@@ -213,7 +213,7 @@ fn dm_and_fido2_kdf_known_answer_vectors() {
 }
 
 #[hegel::test]
-fn direct_dm_id_is_symmetric_and_deduplicates_pairs(tc: TestCase) {
+fn direct_dm_id_is_symmetric_and_no_group_id(tc: TestCase) {
     let a = tc.draw(gs::integers::<u8>().min_value(1).max_value(200));
     let b = tc.draw(gs::integers::<u8>().min_value(1).max_value(200));
     tc.assume(a != b);

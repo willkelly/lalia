@@ -124,6 +124,7 @@ struct Side {
     route: Arc<link::Route>,
     node: Arc<Node>,
     facts: Arc<Mutex<Facts>>,
+    asks: Asks,
 }
 
 impl Side {
@@ -153,15 +154,22 @@ impl Side {
     }
 
     // Every audience the two devices share, by this node's own authority.
-    fn synced(&self, remote: DeviceId) -> bool {
-        self.node.inspect_sync(|keeper, trust, _, pairs| {
-            ROOMS.into_iter().all(|r| {
-                trust.session(remote, r.a()) == SyncScope::None
-                    || pairs
-                        .get(&(remote, r.a()))
-                        .is_some_and(|pair| pair.in_sync(keeper, trust))
-            })
+    fn synced(&self, other: &Side) -> bool {
+        let trust = self.node.trust().unwrap();
+        ROOMS.into_iter().all(|r| {
+            let a = r.a();
+            trust.session(other.id(), a) == SyncScope::None || self.end().settled(other.end(), a)
         }) && self.clean()
+    }
+
+    // Both ends of this pair have heard all that the other one asked for.
+    fn heard(&self, other: &Side, r: Room) -> bool {
+        let (p, q) = (self.end(), other.end());
+        p.heard(q, r.a()) && q.heard(p, r.a())
+    }
+
+    fn end(&self) -> End<'_> {
+        End(&self.node, &self.asks)
     }
 
     fn clean(&self) -> bool {
@@ -235,7 +243,10 @@ impl World {
         let node = Node::manual(setup).await.unwrap();
         let facts = Arc::new(Mutex::new(Facts::default()));
         let (capture, seen) = (facts.clone(), self.seen.clone());
+        let asks = Asks::default();
+        let wants = asks.clone();
         node.set_sync_observer(Some(Arc::new(move |fact| {
+            wants.record(&fact);
             capture.lock().unwrap().record(fact);
             seen.send_replace(());
         })));
@@ -247,6 +258,7 @@ impl World {
             route,
             node,
             facts,
+            asks,
         }
     }
 
@@ -372,8 +384,8 @@ impl World {
             }
             let done = self.edges.iter().all(|e| {
                 let [a, b] = e.ends.map(|i| &self.sides[i]);
-                a.synced(b.id())
-                    && b.synced(a.id())
+                a.synced(b)
+                    && b.synced(a)
                     && ROOMS.into_iter().all(|r| {
                         a.node.trust().unwrap().session(b.id(), r.a()) == SyncScope::None
                             || a.ids(r) == b.ids(r)
@@ -548,8 +560,9 @@ async fn run_held(case: Held, t: &mut Trace) {
     let incomplete = |w: &World, refused: &BTreeSet<EntryHash>| {
         let [s, x, p] = [0, hub, reader].map(|i| &w.sides[i]);
         let whole = x.ids(r);
-        s.synced(x.id())
+        s.synced(x)
             && whole == s.ids(r)
+            && x.heard(p, r)
             && p.ids(r).is_disjoint(refused)
             && p.ids(r).len() + refused.len() == whole.len()
             && [(x, p), (p, x)].into_iter().all(|(a, b)| {
@@ -629,6 +642,7 @@ async fn run_held(case: Held, t: &mut Trace) {
 
     while !held.is_empty() {
         let mark = w.sides[reader].mark();
+        let from = [w.sides[hub].mark(), mark];
         let (before, _) = stage(&w.sides[reader], id(1), r).unwrap();
         let waited = held.clone();
         assert!(held.remove(&seal_next(&w, 0, r).await));
@@ -649,12 +663,15 @@ async fn run_held(case: Held, t: &mut Trace) {
             }
             _ => None,
         });
+        // A Want that comes during the next session replaces it once more.
+        let wants = w.wants([hub, reader], from, r);
         let consumed = p.steps(mark, id(1), r, |step| {
             let n = step.effects.iter().find_map(|e| match e {
                 Effect::ConsumeRoom(n) => Some(*n),
                 _ => None,
             })?;
-            assert!(matches!(step.after, PairState::Open(s, _) if s.binding == after));
+            assert!(matches!(step.after, PairState::Open(s, _)
+                if s.binding == after || wants > 0 && s.binding != before));
             Some(n)
         });
         assert_eq!(rooms.len(), 1);
@@ -1074,16 +1091,26 @@ impl World {
         }
     }
 
+    // The Wants that either end has read since these marks.
+    fn wants(&self, [i, j]: [usize; 2], from: [usize; 2], r: Room) -> usize {
+        let want = |s: &Step| matches!(s.event, Input::Want(..)).then_some(());
+        [(i, j, from[0]), (j, i, from[1])]
+            .map(|(p, q, mark)| self.sides[p].steps(mark, self.sides[q].id(), r, want).len())
+            .into_iter()
+            .sum()
+    }
+
     fn apart(&self, i: usize, j: usize, r: Room) -> bool {
         let (a, b) = (&self.sides[i], &self.sides[j]);
-        idle_local(a, b.id(), r) && idle_local(b, a.id(), r)
+        a.heard(b, r) && idle_local(a, b.id(), r) && idle_local(b, a.id(), r)
     }
 
     fn together(&self, i: usize, j: usize, r: Room) -> bool {
         let (a, b) = (&self.sides[i], &self.sides[j]);
-        [(a, b), (b, a)]
-            .into_iter()
-            .all(|(p, q)| p.clean() && stage(p, q.id(), r).is_some_and(|(_, complete)| complete))
+        a.heard(b, r)
+            && [(a, b), (b, a)].into_iter().all(|(p, q)| {
+                p.clean() && stage(p, q.id(), r).is_some_and(|(_, complete)| complete)
+            })
             && a.ids(r) == b.ids(r)
     }
 
@@ -1096,6 +1123,7 @@ impl World {
         t: &mut Trace,
     ) {
         let [xid, yid] = [x, y].map(|i| self.sides[i].id());
+        let from = [x, y].map(|i| self.sides[i].mark());
         let (mark, commits);
         match when {
             When::Push => {
@@ -1155,7 +1183,8 @@ impl World {
             });
             let causes = match when {
                 When::Push => posts.iter().filter(|p| p.1 == r).count(),
-                When::Contact(_) => 1,
+                // The contact itself, and each Want that came during it.
+                When::Contact(_) => 1 + self.wants([x, y], from, r),
             };
             assert!((1..=causes).contains(&ended.len()));
             let wire = self.edges[0].traffic.lock().unwrap();

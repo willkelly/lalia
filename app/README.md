@@ -1068,18 +1068,11 @@ as the character it stands after.
 
     flutter run -d linux
 
-On Linux, the bundled app opens network setup on first launch, resumes an
-unfinished setup or opens an installed network. The default profile is
-`$XDG_DATA_HOME/lalia/default` (normally `~/.local/share/lalia/default`).
-Opening the setup screen doesn't create that directory.
-
-**Try the offline demo** opens the bundled `lalia-core` simulator without
-a profile, saved state or link previews fetched from the web. Close it
-and relaunch to return to setup. Run `lalia --offline-demo` to open the
-same demo even after setup, without opening your profile.
-To run the simulator directly, set
-`LALIA_CORE` to the executable. `LALIA_STATE` names its optional state
-file. The simulation bar is shown only when the core reports `simulated`.
+On Linux, a plain launch opens the profile in
+`$XDG_DATA_HOME/lalia-profiles/default` (normally
+`~/.local/share/lalia-profiles/default`), or the one that
+`LALIA_V2_PROFILE` names. If it has not joined a network, the window only
+says so. The steps below are for earlier versions; joining comes back later.
 
 ### Add a Linux device to your network account
 

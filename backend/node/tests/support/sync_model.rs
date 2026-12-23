@@ -85,11 +85,14 @@ pub(super) struct Roles {
     pub granted: bool,
     pub blind: bool,
     pub unlisted: bool,
+    // Device 2 stays in the roster, but no longer active.
+    pub revoked: bool,
     pub sealer: Sealer,
 }
 
-// A separate channel administrator. Losing this source need not change
-// either the local device's ability to seal or the target's listing.
+// The device of a third person: a channel administrator, and a member of
+// the group DM. Losing this source need not change either the local
+// device's ability to seal or the target's listing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Sealer {
     #[default]
@@ -117,7 +120,6 @@ pub(super) struct Model {
     // The old-reader, relay and final re-enrollment branches change
     // devices outside the ordinary roster draw.
     pub absent: Option<DeviceId>,
-    pub inactive: Option<DeviceId>,
     pub second_owner: u8,
     pub body: bool,
     pub introduced: bool,
@@ -149,7 +151,6 @@ impl Model {
             head_hash,
             roles: Roles::default(),
             absent: None,
-            inactive: None,
             second_owner: 2,
             body: false,
             introduced: false,
@@ -160,7 +161,7 @@ impl Model {
             saved: BTreeMap::new(),
             controls: BTreeMap::new(),
             frozen: BTreeMap::new(),
-            high: audiences().map(|a| (a, 0)).into(),
+            high: scopes().map(|a| (a, 0)).collect(),
             nr: 0,
             winners: BTreeMap::new(),
             departures: BTreeMap::new(),
@@ -172,17 +173,21 @@ impl Model {
     }
 
     pub fn writes(&self, a: AudienceId, d: DeviceId) -> bool {
-        if self.absent == Some(d) || self.inactive == Some(d) {
+        if !self.active(d) {
             return false;
         }
-        if d == device(4) {
-            return !a.is_group_dm_id() && self.roles.sealer == Sealer::Active;
+        if a.is_personal_id() {
+            return [1, 2, 4]
+                .into_iter()
+                .any(|p| a == home(p) && self.owner(d) == Some(seed_member(p)));
         }
         if a.is_group_dm_id() {
             return self.established() && self.member(d) && !self.departed(d);
         }
-        if d == device(2) && self.second_owner == 2 {
-            self.listed(d) && (a == rooms()[0] || self.roles.granted)
+        if d == device(4) {
+            true
+        } else if d == device(2) && self.second_owner == 2 {
+            a == rooms()[0] || self.roles.granted
         } else {
             (d != device(1) || !self.roles.blind) && (a == rooms()[1] || !self.roles.closed)
         }
@@ -192,6 +197,22 @@ impl Model {
         self.absent != Some(d)
             && (d != device(2) || !self.roles.unlisted)
             && (d != device(4) || self.roles.sealer != Sealer::Unlisted)
+    }
+
+    pub fn active(&self, d: DeviceId) -> bool {
+        self.listed(d)
+            && (d != device(2) || !self.roles.revoked)
+            && (d != device(4) || self.roles.sealer != Sealer::Inactive)
+    }
+
+    // Whether a record signed by this device needs another signature to
+    // count. In the DM that depends on the device, never on a departure.
+    pub fn distrusted(&self, a: AudienceId, d: DeviceId) -> bool {
+        if a.is_group_dm_id() {
+            !(self.body && self.active(d) && self.member(d))
+        } else {
+            !self.writes(a, d)
+        }
     }
 
     pub fn member(&self, d: DeviceId) -> bool {
@@ -302,8 +323,8 @@ impl Model {
             .filter(|&((chat, _, peer), _)| chat != a || self.full_pair(a, peer))
             .collect();
         for d in [seed_dev(1), seed_dev(2), seed_dev(3), seed_dev(4)] {
-            let changed = self.writes(a, d) != before.writes(a, d);
-            if changed && self.writes(a, d) {
+            let changed = self.distrusted(a, d) != before.distrusted(a, d);
+            if changed && !self.distrusted(a, d) {
                 self.room(a, d);
             }
             if changed
@@ -317,10 +338,16 @@ impl Model {
         }
     }
 
-    // All seals in this history name device 2 in a channel. An active
+    // All seals in this history name device 2. In a channel an active
     // administrator can attest even outside the audience. This does not
     // confer access to classify an entry or exempt a control from charge.
-    pub fn sealer(&self, d: DeviceId) -> bool {
+    pub fn sealer(&self, a: AudienceId, d: DeviceId) -> bool {
+        if a.is_group_dm_id() {
+            return self.established()
+                && self.listed(device(2))
+                && d != device(2)
+                && !self.distrusted(a, d);
+        }
         self.listed(seed_dev(2))
             && (d == seed_dev(3)
                 || d == seed_dev(1) && !self.roles.blind
@@ -329,7 +356,7 @@ impl Model {
 
     pub fn sources(&self, post: &Post) -> BTreeSet<EntryHash> {
         let p = &post.input;
-        if p.device != seed_dev(2) || p.chat.is_group_dm_id() {
+        if p.device != seed_dev(2) {
             return BTreeSet::new();
         }
         let pair = (p.event_id, post.id());
@@ -339,7 +366,7 @@ impl Model {
                 (c.a == p.chat
                     && !c.damaged
                     && matches!(&c.fact, ControlFact::Seal(pairs) if pairs.contains(&pair))
-                    && self.sealer(c.env.signer))
+                    && self.sealer(c.a, c.env.signer))
                 .then_some(id)
             })
             .collect()
@@ -349,16 +376,12 @@ impl Model {
         let r = &self.saved[&id];
         let (a, d, _) = r.slot();
         let local = seed_dev(1);
-        let can_seal = if a.is_group_dm_id() {
-            self.writes(a, local)
-        } else {
-            self.sealer(local)
-        };
         !r.damaged
             && r.status == Status::Admitted
             && d == seed_dev(2)
             && self.uncovered(&r.post) == Some(Status::HeldSeal)
-            && can_seal
+            && self.writes(a, local)
+            && self.sealer(a, local)
             && self.sources(&r.post).is_empty()
     }
 
@@ -388,8 +411,7 @@ impl Model {
         };
         !c.damaged
             && self.writes(c.a, seed_dev(1))
-            && (self.writes(c.a, c.env.signer)
-                || c.env.signer == seed_dev(4) && self.roles.sealer == Sealer::Inactive)
+            && self.role(c.a, c.env.signer, k.sender_device, seed_dev(1))
             && !self.book.keys.iter().any(|key| {
                 key.audience_id == c.a
                     && key.sender_device == k.sender_device
@@ -417,16 +439,10 @@ impl Model {
         {
             return None;
         }
-        let d = post.input.device;
-        let author = if a.is_group_dm_id() {
-            self.member(d) && self.inactive != Some(d) && d != device(4)
-        } else {
-            self.writes(a, d)
-        };
-        Some(if author {
-            self.eligible(post)
-        } else {
+        Some(if self.distrusted(a, post.input.device) {
             Status::HeldSeal
+        } else {
+            self.eligible(post)
         })
     }
 
@@ -525,10 +541,10 @@ impl Model {
         let id = record_id(&c.env);
         let a = c.a;
         let d = c.env.signer;
-        c.charge = if self.writes(a, d) {
-            0
-        } else {
+        c.charge = if self.distrusted(a, d) {
             charge_bytes(&c.env)
+        } else {
+            0
         };
         if let Some(old) = self.controls.get(&id) {
             if !old.damaged {
@@ -543,7 +559,7 @@ impl Model {
         }
         c.damaged = false;
         c.inclusion = self.include(a, origin);
-        if matches!(c.fact, ControlFact::Seal(_)) && self.sealer(d) {
+        if matches!(c.fact, ControlFact::Seal(_)) && self.sealer(a, d) {
             self.room(a, seed_dev(2));
         }
         self.controls.insert(id, c);
@@ -764,7 +780,7 @@ impl Model {
                 }
             }
             Due::Recount(a, d) => {
-                let writes = self.writes(a, d);
+                let charged = self.distrusted(a, d);
                 for (&id, c) in &mut self.controls {
                     if !c.fact.membership()
                         && c.a == a
@@ -772,7 +788,7 @@ impl Model {
                         && id.as_bytes().as_slice() > cursor
                         && through.is_none_or(|end| id.as_bytes().as_slice() <= end)
                     {
-                        c.charge = if writes { 0 } else { charge_bytes(&c.env) };
+                        c.charge = if charged { charge_bytes(&c.env) } else { 0 };
                     }
                 }
                 if through.is_none() {

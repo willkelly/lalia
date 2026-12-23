@@ -62,6 +62,24 @@ abstract interface class LocalCore implements Core {
   String? get stateFile;
 }
 
+/// A text that was not sent, or whose send has no answer yet. [item] is the
+/// message that it answers, or edits when there is a [base].
+typedef SavedDraft = ({
+  String chat,
+  String? item,
+  String action,
+  String text,
+  String? base,
+});
+
+/// A core that keeps the drafts of this device.
+abstract interface class DraftStore implements Core {
+  Future<List<SavedDraft>> loadDrafts();
+
+  /// [drafts] replace the ones of [chat].
+  Future<void> saveDrafts(String chat, List<SavedDraft> drafts);
+}
+
 /// Optional desktop rendezvous. Only launch identity crosses the UI.
 abstract interface class VoiceRunner {
   Future<String?> prepare();

@@ -11,8 +11,9 @@ import '../core/private_files.dart';
 import '../core/protocol.dart' show isEndpointId;
 import 'drafts.dart';
 
-NoteDrafts? draftsFor(Core core) =>
-    core is LocalCore && core.stateFile != null && Platform.isLinux
+NoteDrafts? draftsFor(Core core) => core is DraftStore
+    ? NoteDrafts.using(NodeDraftStorage(core))
+    : core is LocalCore && core.stateFile != null && Platform.isLinux
     ? NoteDrafts.using(
         DraftWorker(core.stateFile!, peer: core is LineCore ? core : null),
       )

@@ -21,6 +21,8 @@ use std::rc::Rc;
 #[path = "features.rs"]
 #[allow(dead_code)]
 mod adapters;
+#[path = "sync_peer_later.rs"]
+mod later;
 #[path = "saved_model.rs"]
 #[allow(dead_code)]
 mod model;
@@ -100,12 +102,12 @@ pub fn makes_item(fact: &Fact<Payload>) -> bool {
 type Facts = BTreeMap<Id, Fact<Payload>>;
 
 // The version of the app that a device runs.
-struct Version {
+pub struct Version {
     known: BTreeSet<FeatureLabel>,
 }
 
 impl Version {
-    fn of(p: &Peer) -> Self {
+    pub fn of(p: &Peer) -> Self {
         Self {
             known: p.core.features.iter().map(|f| f.label).collect(),
         }
@@ -162,7 +164,9 @@ impl Device {
         }
         let tape = Inputs::numbered(saved.entries.iter().map(|e| {
             let id = (e.chat, e.id);
-            let unread = waits(e);
+            // The time of a later operation can be readable without it.
+            let later = facts.get(&id).is_some_and(|f| f.item.is_none());
+            let unread = waits(e) || later && e.item.is_empty();
             // An entry that waited for its feature gets a new number when the
             // device can first read it. Nothing else changes a number here.
             if let Some(b) = before.filter(|_| !kit.sent_twice(id))
@@ -203,8 +207,8 @@ impl Device {
             let shown = version.known.contains(&e.feature);
             if unread {
                 // Kept for a later version, or not yet read again by it.
-                assert!(!shown || !ready(e.chat), "unread entry {id:?}");
                 found.item = facts[&id].item.clone();
+                assert!(later || !shown || !ready(e.chat), "unread entry {id:?}");
             } else {
                 assert!(shown, "read without its feature: {id:?}");
             }
@@ -213,7 +217,7 @@ impl Device {
                     let loser = || kit.losers.values().any(|w| w.fact == found);
                     assert!(
                         *fact == found || fresh == Some(id) || loser(),
-                        "changed on the way: {id:?}"
+                        "changed on the way: {fact:?} {found:?}"
                     );
                 }
                 None => assert_eq!(fresh, Some(id), "unknown entry"),
@@ -315,7 +319,12 @@ trait Feature {
     fn write<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Saved>;
     /// Ask for a drawn change of a Slot that the device must still refuse.
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()>;
-    fn share<'a>(&'a self, pick: Pick, other: Writer<'a>, place: Place<'a>) -> Later<'a, Saved>;
+    fn share<'a>(
+        &'a self,
+        pick: Pick,
+        other: (Writer<'a>, &'a Version),
+        place: Place<'a>,
+    ) -> Later<'a, Saved>;
     fn change<'a>(&'a self, pick: Pick, item: &'a Key, place: Place<'a>) -> Later<'a, Saved>;
     /// Repeat the command of an entry that this device has forgotten. The
     /// device can refuse it, because what it refers to can be gone as well.
@@ -345,9 +354,11 @@ pub enum Ask<'a> {
     Again(&'a Fact<Payload>, bool),
     /// A drawn command of this feature, on an item that another device can
     /// then change as well. Both changes then get the next stamp.
-    Shared(FeatureLabel, (DeviceId, i64)),
+    Shared(FeatureLabel, (DeviceId, i64), &'a Version),
     /// A drawn change of this item.
     Change(&'a Key),
+    /// An entry of a later version of the app.
+    Later(Pick),
 }
 
 // The local number of each row that counts as unread.
@@ -577,20 +588,32 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             self.send(req, &mut before, place).await
         })
     }
-    fn share<'a>(&'a self, pick: Pick, other: Writer<'a>, place: Place<'a>) -> Later<'a, Saved> {
+    fn share<'a>(
+        &'a self,
+        pick: Pick,
+        (other, version): (Writer<'a>, &'a Version),
+        place: Place<'a>,
+    ) -> Later<'a, Saved> {
         Box::pin(async move {
             let Place { a, rooms, by, .. } = place;
             let mut before = Device::read(place.node, place.version, place.kit, None);
             let receiver = Some(before.receiver(place.node));
             let by = Writer { receiver, ..by };
             let tape = &before.tape;
+            // An older app cannot, for example, mark a post that it only keeps.
+            let entries = before.saved.entries.iter();
+            let kept: BTreeSet<_> = entries
+                .filter(|e| !version.known.contains(&e.feature))
+                .map(|e| (e.chat, e.id))
+                .collect();
+            let none = BTreeSet::new();
             let found = Self::find(pick, tape, tape, (a, rooms), by, |write| {
                 let mut then = tape.prefix(tape.nr());
                 then.accept(write.clone());
                 let item = write.item.as_ref().unwrap();
                 // The next change of either device must come right after it.
                 // The fold can ignore a write, and one clock can be later.
-                [by, other].into_iter().all(|by| {
+                [(by, &none), (other, &kept)].into_iter().all(|(by, kept)| {
                     let next = Writer {
                         id: by.id.map(|id| MessageRef {
                             event_id: submit::common::seed_event(u64::MAX),
@@ -598,7 +621,8 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
                         }),
                         ..by
                     };
-                    let change = Self::find_change(pick, item, &then, (a, rooms), next);
+                    let seen = then.excluding(|id| kept.contains(id));
+                    let change = Self::find_change(pick, item, &seen, (a, rooms), next);
                     change.is_some_and(|(_, stamp)| stamp == Self::stamp(write) + 1)
                 })
             });
@@ -804,6 +828,10 @@ impl Seen {
             ("repeated".to_owned(), self.repeated),
             ("repeated twice".to_owned(), self.repeated_twice),
         ];
+        for key in later::ALL {
+            let n = self.commands.get(&key).map_or(0, |n| n.received);
+            cells.push((format!("{} {} received", key.0, key.1), n));
+        }
         for f in registered() {
             let name = f.name();
             for (cell, all) in [("older", &self.older), ("tie", &self.ties)] {
@@ -984,6 +1012,9 @@ impl Kit {
     ) -> Option<Written> {
         let mut pick = self.picks[self.facts.len() % self.picks.len()];
         let home = !rooms.contains(&a);
+        if let Ask::Later(pick) = ask {
+            return Some(self.later(pick, p, (a, id), home).await);
+        }
         let version = Version::of(p);
         let able: Vec<_> = (self.features.iter())
             .filter(|f| f.lives(home) && version.known.contains(&f.ops().label))
@@ -1009,14 +1040,16 @@ impl Kit {
                 feature.write(pick, place).await
             }
             Ask::Again(fact, changed) => {
-                let feature = of(fact.item.as_ref().unwrap().1)?;
+                // Only the later version could repeat its own operation.
+                let feature = of(fact.item.as_ref()?.1)?;
                 feature.again(fact, changed, place).await?
             }
-            Ask::Shared(label, (device, now)) => {
-                let other = writer(device, now);
+            Ask::Shared(label, (device, now), version) => {
+                let other = (writer(device, now), version);
                 of(label).unwrap().share(pick, other, place).await
             }
             Ask::Change(item) => of(item.1).unwrap().change(pick, item, place).await,
+            Ask::Later(_) => unreachable!("written above"),
         };
         if let Some((chat, nr)) = read {
             let mark = self.marks.entry((p.seed, chat)).or_default();
@@ -1093,6 +1126,8 @@ impl Kit {
     pub fn forget(&mut self, id: Id) {
         assert!(self.facts.remove(&id).is_some());
         self.stamps.remove(&id);
+        // Its writer can send it again, and then no first version comes back.
+        self.lost.remove(&id);
     }
 
     /// How far this device has marked each chat as read by itself.
@@ -1274,6 +1309,9 @@ impl Kit {
                 .entry((w.feature, w.command))
                 .or_default();
             count.received += 1;
+            if w.fact.item.is_none() {
+                continue;
+            }
             let same = self.facts.values().filter(|f| f.item == w.fact.item);
             let tied = same
                 .filter(|f| f.id.1.device != w.fact.id.1.device)

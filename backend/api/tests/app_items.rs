@@ -363,8 +363,8 @@ impl World {
             let settings = window(&w.devices[at].latest, FeatureDto::Personal);
             settings.status.state
         };
-        let (id, chat, none) = (self.devices[at].id, self.general.clone(), String::new);
-        let commit = || do_save_draft(id, chat.clone(), none(), none(), none(), 0, none()).unwrap();
+        let (id, chat) = (self.devices[at].id, self.general.clone());
+        let commit = || do_save_drafts(id, chat.clone(), Vec::new()).unwrap();
         let failed = settings(self) == StateDto::Failed;
         for (broken, state) in [(true, StateDto::Failed), (false, StateDto::Ready)] {
             if !broken {

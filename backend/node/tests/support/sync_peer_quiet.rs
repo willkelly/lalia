@@ -2,7 +2,6 @@
 //! can start a session then, so a lost trigger keeps the devices apart.
 //! Damage needs a closed file: its device reconnects before the change,
 //! and only reads the bad bytes after all sessions have finished.
-use super::edges::changed;
 use super::*;
 use lalia_core::sync::Leave;
 use lalia_node::WindowReadError;
@@ -159,9 +158,9 @@ impl History {
                 // The register still holds the same witness, so only the
                 // body itself is news when it returns.
                 let p = &mut self.peers[i];
-                let mut progress = p.node.watch_progress();
+                let mut progress = Moves::new([&p.node]);
                 while p.node.trust().unwrap().body(a).is_none() {
-                    progress.changed().await.unwrap();
+                    progress.changed().await;
                 }
                 let join = Join(r, share::device(signer));
                 p.model.apply(&join, join.event().as_ref(), &[], p.now);
@@ -284,19 +283,16 @@ impl History {
         self.connect(t).await;
         for leaf in 1..self.peers.len() {
             let ends = [0, leaf];
-            let mut watches = ends.map(|j| self.peers[j].node.watch_progress()).to_vec();
-            watches.push(self.wire_of(leaf).lock().unwrap().reads.subscribe());
+            let mut progress = Moves::new(ends.map(|j| &self.peers[j].node));
             loop {
-                for watch in &mut watches {
-                    watch.borrow_and_update();
-                }
+                progress.seen();
                 if SHARED.into_iter().all(|r| {
                     let open = ends.map(|j| ready(self, j, r));
                     self.refused(leaf, r, open)
                 }) {
                     break;
                 }
-                changed(watches.iter_mut()).await;
+                progress.changed().await;
             }
         }
         // Both ends are idle. Let the late jobs finish, then nothing else.
@@ -385,9 +381,9 @@ impl History {
             envelope,
         };
         for p in &mut self.peers {
-            let mut progress = p.node.watch_progress();
+            let mut progress = Moves::new([&p.node]);
             while p.node.record(a, receipt.id).unwrap().is_none() {
-                progress.changed().await.unwrap();
+                progress.changed().await;
             }
             p.model.leaver = person;
             p.model.apply(&Depart(by), Some(&event), &[], p.now);

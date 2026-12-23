@@ -352,6 +352,21 @@ fn signed_membership_histories() {
                             .collect()
                     );
                     assert_eq!(t.roster().version(), version);
+                    // The moving signer can stop speaking for either owner.
+                    for a in rooms.iter().map(DmBody::id) {
+                        for &d in &DEVICES[..2] {
+                            let scope = |t: &Trust| t.rights(d, a).syncs;
+                            if (scope(&old), scope(&t)) == (SyncScope::Controls, SyncScope::Full) {
+                                trace.observed(
+                                    "R",
+                                    "presence",
+                                    "left",
+                                    "lostLastSigner",
+                                    "present",
+                                );
+                            }
+                        }
+                    }
                 }
                 Turn::Restore => {
                     let mut restored = Trust::new(network(), seed_dev(250), DEVICES[0]);

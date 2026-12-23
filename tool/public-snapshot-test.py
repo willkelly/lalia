@@ -12,7 +12,7 @@ snapshot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(snapshot)
 
 
-def found(text, name="doc/a.md", words=()):
+def found(text, name="doc/files.md", words=()):
     data = text if isinstance(text, bytes) else text.encode()
     return list(snapshot.problems(name, data, words))
 
@@ -32,13 +32,19 @@ class Snapshot(unittest.TestCase):
 
     def test_names_of_this_computer(self):
         self.assertEqual(found("on Mybox, today", words=["mybox"]), ["line 1: the name mybox"])
-        self.assertEqual(found("", "doc/mybox.md", ["mybox"]), ["line 0: the name mybox"])
+        self.assertEqual(found("", "app/mybox.dart", ["mybox"]), ["line 0: the name mybox"])
         self.assertEqual(found("myboxes", words=["mybox"]), [])
 
     def test_links_to_files_left_out(self):
         text = "See [the\nplan](history.md#a), [this](files.md) and [that](https://example.org/history.md)."
         self.assertEqual(snapshot.unlink("doc/a.md", text),
                          "See the\nplan, [this](files.md) and [that](https://example.org/history.md).")
+
+    def test_only_documents_that_somebody_has_read(self):
+        for name in ("doc/new-notes.md", "doc/new.json", "NOTES.md", "backend/notes.MD"):
+            self.assertEqual(len(found("harmless", name)), 1, name)
+        for name in ("doc/files.md", "README.md", "backend/notes.rs"):
+            self.assertEqual(found("harmless", name), [], name)
 
     def test_unknown_files(self):
         self.assertEqual(found(b"\xff\x00", "a.sqlite3"), ["an unknown binary file"])

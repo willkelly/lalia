@@ -6,9 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `read_window`, `read`, `refusal_kind`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
+// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refusal_kind`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -20,6 +20,15 @@ Future<SessionOpenDto> openLocalSession({
   required String dataDir,
   required bool localOnly,
 }) => RustLib.instance.api.crateApiOpenLocalSession(
+  dataDir: dataDir,
+  localOnly: localOnly,
+);
+
+/// As `open_local_session`, for a start that goes on without an open profile.
+Future<StartDto> startSession({
+  required String dataDir,
+  required bool localOnly,
+}) => RustLib.instance.api.crateApiStartSession(
   dataDir: dataDir,
   localOnly: localOnly,
 );
@@ -186,35 +195,20 @@ Future<AnswerDto> doSetFlag({
   on_: on_,
 );
 
-Future<void> doSaveDraft({
+/// The unsent texts of one chat replace the ones before, in this order.
+/// They stay on this device.
+Future<void> doSaveDrafts({
   required BigInt sessionId,
   required String chatIdHex,
-  required String itemHex,
-  required String actionId,
-  required String text,
-  required PlatformInt64 baseNr,
-  required String baseFpHex,
-}) => RustLib.instance.api.crateApiDoSaveDraft(
+  required List<DraftDto> drafts,
+}) => RustLib.instance.api.crateApiDoSaveDrafts(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
-  itemHex: itemHex,
-  actionId: actionId,
-  text: text,
-  baseNr: baseNr,
-  baseFpHex: baseFpHex,
+  drafts: drafts,
 );
 
-Future<DraftDto?> doLoadDraft({
-  required BigInt sessionId,
-  required String chatIdHex,
-  required String itemHex,
-  required String actionId,
-}) => RustLib.instance.api.crateApiDoLoadDraft(
-  sessionId: sessionId,
-  chatIdHex: chatIdHex,
-  itemHex: itemHex,
-  actionId: actionId,
-);
+Future<List<DraftDto>> doLoadDrafts({required BigInt sessionId}) =>
+    RustLib.instance.api.crateApiDoLoadDrafts(sessionId: sessionId);
 
 /// Create locally. Other participants receive the chat by Introduce.
 Future<DmCreatedDto> doCreateDm({
@@ -273,11 +267,17 @@ Future<void> doConfirmReader({
 void startLog({required String path}) =>
     RustLib.instance.api.crateApiStartLog(path: path);
 
-/// Wait until no other process holds a lock on the file at `path`. The app
-/// cannot wait for it by itself: a blocked thread of Dart keeps the whole
-/// process from ending, and a person must be able to close the window.
-Future<void> waitUntilUnlocked({required String path}) =>
-    RustLib.instance.api.crateApiWaitUntilUnlocked(path: path);
+/// Adds a line of the app to that file. After [`start_log`] every line goes
+/// this way: two open files would write over each other.
+void logLine({required String text}) =>
+    RustLib.instance.api.crateApiLogLine(text: text);
+
+/// Wait until no other Lalia has this profile open. Another one can be
+/// faster, so opening can still be refused. The app cannot wait by itself: a
+/// blocked thread of Dart keeps the whole process from ending, and a person
+/// must be able to close the window.
+Future<void> waitForProfile({required String dataDir}) =>
+    RustLib.instance.api.crateApiWaitForProfile(dataDir: dataDir);
 
 /// Save what was asked for and take no more. After this the process may end
 /// at any moment; [`close_session`] still says goodbye to the network.
@@ -608,13 +608,19 @@ class DmRecoveryReportDto {
           stopped == other.stopped;
 }
 
-/// Persisted draft returned by `do_load_draft` (`C10`).
+/// A text that was not sent, or whose send has no answer yet.
 class DraftDto {
   final String chatIdHex;
+
+  /// The message that it answers or edits, or empty.
   final String itemHex;
+
+  /// Unique among the drafts of one item. If it is the ID of an action,
+  /// saving that action removes the draft.
   final String actionId;
   final String text;
-  final PlatformInt64 baseNr;
+
+  /// For an edit: a fingerprint of the text that the person changes.
   final String baseFpHex;
 
   const DraftDto({
@@ -622,7 +628,6 @@ class DraftDto {
     required this.itemHex,
     required this.actionId,
     required this.text,
-    required this.baseNr,
     required this.baseFpHex,
   });
 
@@ -632,7 +637,6 @@ class DraftDto {
       itemHex.hashCode ^
       actionId.hashCode ^
       text.hashCode ^
-      baseNr.hashCode ^
       baseFpHex.hashCode;
 
   @override
@@ -644,7 +648,6 @@ class DraftDto {
           itemHex == other.itemHex &&
           actionId == other.actionId &&
           text == other.text &&
-          baseNr == other.baseNr &&
           baseFpHex == other.baseFpHex;
 }
 
@@ -1053,6 +1056,36 @@ class SettingBodyDto {
           muted == other.muted &&
           dimmed == other.dimmed &&
           read == other.read;
+}
+
+/// Only `Open` has a session.
+class StartDto {
+  final StartStateDto state;
+  final SessionOpenDto? session;
+
+  const StartDto({required this.state, this.session});
+
+  @override
+  int get hashCode => state.hashCode ^ session.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StartDto &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          session == other.session;
+}
+
+/// What a start of the app finds in a profile folder.
+enum StartStateDto {
+  open,
+
+  /// The app offers to join a network.
+  notJoined,
+
+  /// Another Lalia has it open: the app waits with [`wait_for_profile`].
+  inUse,
 }
 
 enum StateDto {

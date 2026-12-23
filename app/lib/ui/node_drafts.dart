@@ -1,0 +1,87 @@
+part of 'drafts.dart';
+
+// The core wants one ID for every draft. A text that was never sent has
+// none, and must not look as if it had been sent.
+const _unsent = 'unsent-';
+
+/// The drafts of the new node, in the core's own store. The core removes a
+/// draft together with saving its message, so none is sent twice.
+class NodeDraftStorage implements DraftWriter {
+  NodeDraftStorage(this.store);
+  final DraftStore store;
+  final _written = <String, List<SavedDraft>>{};
+
+  @override
+  Future<DraftBook> open(DraftProfile profile) async {
+    final chats = <String, _ChatDrafts>{};
+    final edits = <EditKey, EditDraft>{};
+    for (final d in await _io(store.loadDrafts)) {
+      (_written[d.chat] ??= []).add(d);
+      final action = d.action.startsWith(_unsent) ? null : d.action;
+      if (d.base case final base?) {
+        edits[(d.chat, d.item!)] = (text: d.text, base: base, action: action);
+        continue;
+      }
+      final end = d.text.length;
+      (chats[d.chat] ??= _ChatDrafts({}, [], readIds: {})).copies.add((
+        draft: (text: d.text, quote: d.item, base: end, extent: end),
+        legacyQuote: false,
+        postId: action,
+        tail: const [],
+        rename: null,
+      ));
+      if (action != null) chats[d.chat]!.readIds.add(action);
+    }
+    return DraftBook._({}, chats, const {}, const {}, edits);
+  }
+
+  @override
+  Future<void> replace(DraftCheckpoint checkpoint) async {
+    final lists = <String, List<SavedDraft>>{};
+    void add(String chat, String? item, String? id, String text, String? base) {
+      final list = lists[chat] ??= [];
+      final action = id ?? '$_unsent${list.length}';
+      list.add((
+        chat: chat,
+        item: item,
+        action: action,
+        text: text,
+        base: base,
+      ));
+    }
+
+    for (final entry in checkpoint.chats) {
+      final data = {...entry};
+      final chat = _text(data.remove('chat'));
+      for (final copy in NetworkDraftStorage._readChat(chat, data).copies) {
+        final d = copy.draft;
+        if (d.text.isEmpty && d.quote == null) continue;
+        add(chat, d.quote, copy.postId, d.text, null);
+      }
+    }
+    for (final MapEntry(key: (chat, msg), value: edit)
+        in checkpoint.edits.entries) {
+      add(chat, msg, edit.action, edit.text, edit.base);
+    }
+    for (final chat in {..._written.keys, ...lists.keys}) {
+      final list = lists[chat] ?? const [];
+      if (listEquals(_written[chat] ?? const [], list)) continue;
+      await _io(() => store.saveDrafts(chat, list));
+      _written[chat] = list;
+    }
+  }
+
+  static Future<T> _io<T>(Future<T> Function() action) async {
+    try {
+      return await action();
+    } on Object {
+      throw DraftFailure.storage;
+    }
+  }
+
+  @override
+  String setAside() => throw DraftFailure.storage;
+
+  @override
+  void close() {}
+}

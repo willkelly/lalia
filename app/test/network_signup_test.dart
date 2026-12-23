@@ -11,7 +11,6 @@ import 'package:lalia/core/network_pairing.dart';
 import 'package:lalia/core/network_pairing_io.dart';
 import 'package:lalia/core/network_signup.dart';
 import 'package:lalia/core/network_signup_io.dart';
-import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/network_pairing_screen.dart';
 import 'package:lalia/ui/theme.dart';
@@ -460,15 +459,6 @@ void main() {
         expect(
           await pairProfile(dir.path, environment: _settings),
           PairProfile.enrolling,
-        );
-        final core = await openCore(environment: {'LALIA_PROFILE': dir.path});
-        expect(
-          core,
-          isA<FailedCore>().having(
-            (core) => core.reason,
-            'reason',
-            contains('recovery enrollment'),
-          ),
         );
       }
       await marker.delete();

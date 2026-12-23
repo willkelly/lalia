@@ -138,6 +138,7 @@ impl State {
             .record(|| O::PairInput(key, pair, &facts, event));
         let effects = pair.step(&facts, event);
         self.observer.record(|| O::PairResult(key, pair, &effects));
+        self.progress.send_replace(());
         for effect in effects {
             match effect {
                 Effect::Cancel(_, why) => {

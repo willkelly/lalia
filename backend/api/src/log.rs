@@ -4,24 +4,27 @@
 use std::fmt::{Debug, Write as _};
 use std::fs::File;
 use std::io::Write as _;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-struct Log(File);
+static FILE: OnceLock<File> = OnceLock::new();
 
-impl Log {
-    fn line(&self, text: &str) {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |t| t.as_millis());
-        // One write per line, because the app appends to the same file. If
-        // it fails there is nowhere left to say so, and the app goes on.
-        drop((&self.0).write_all(format!("{ms} rust {text}\n").as_bytes()));
-    }
+/// Adds a line of the `app` or of `rust`. Nobody else writes to the file while it is open here.
+pub(crate) fn line(who: &str, text: &str) {
+    let Some(mut file) = FILE.get() else { return };
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis());
+    // One write per line, because many threads come here. If it fails there
+    // is nowhere left to say so, and the app goes on.
+    drop(file.write_all(format!("{ms} {who} {text}\n").as_bytes()));
 }
+
+struct Log;
 
 #[derive(Default)]
 struct Numbers(String);
@@ -62,7 +65,7 @@ impl Subscriber for Log {
     fn event(&self, event: &Event<'_>) {
         let mut numbers = Numbers::default();
         event.record(&mut numbers);
-        self.line(&(place(event.metadata()) + &numbers.0));
+        line("rust", &(place(event.metadata()) + &numbers.0));
     }
     // `enabled` refuses every span, so none of these is ever asked for.
     fn new_span(&self, _: &Attributes<'_>) -> Id {
@@ -78,14 +81,13 @@ impl Subscriber for Log {
 /// second call changes nothing.
 pub(crate) fn start(path: &str) -> std::io::Result<()> {
     let file = File::options().append(true).create(true).open(path)?;
-    let panics = Log(file.try_clone()?);
-    if tracing::subscriber::set_global_default(Log(file)).is_ok() {
+    if FILE.set(file).is_ok() && tracing::subscriber::set_global_default(Log).is_ok() {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The payload is formatted text. The place is enough.
             let (file, line) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
             let file = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            panics.line(&format!("PANIC {file}:{line}"));
+            self::line("rust", &format!("PANIC {file}:{line}"));
             before(info);
         }));
     }
@@ -103,13 +105,17 @@ mod tests {
         tracing::error!(count = 7, ok = false, secret, error = ?secret, other = %secret, "x {secret}");
         tracing::info!(count = 8, "too quiet");
         tracing::error!(target: "iroh", count = 9, "not ours");
-        std::thread::spawn(move || panic!("{secret}")).join().unwrap_err();
+        super::line("app", "open");
+        std::thread::spawn(move || panic!("{secret}"))
+            .join()
+            .unwrap_err();
         let log = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines.len(), 3, "{log}");
         assert!(lines[0].contains("ERROR lalia_api::log::tests:"), "{log}");
         assert!(lines[0].ends_with(" count=7 ok=false"), "{log}");
-        assert!(lines[1].contains(" rust PANIC log.rs:"), "{log}");
+        assert!(lines[1].ends_with(" app open"), "{log}");
+        assert!(lines[2].contains(" rust PANIC log.rs:"), "{log}");
         assert!(!log.contains(secret), "{log}");
     }
 }

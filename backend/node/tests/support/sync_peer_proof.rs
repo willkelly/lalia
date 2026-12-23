@@ -5,7 +5,7 @@ use super::*;
 use credit::{Entry, Push};
 use lalia_core::StoreFault;
 use lalia_core::sync::{Job, Record};
-use lalia_proto::sync::pair::Reason;
+use lalia_proto::sync::pair::{Reason, Start};
 use link::{Delay, Reply, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -203,12 +203,31 @@ impl History {
         }
     }
 
+    fn session(&self, e: Edge) -> Start {
+        let reader = id(self.peers[e.reader].seed);
+        self.peers[e.writer].reader(reader, e.room).unwrap()
+    }
+
+    /// The held Ack answers a push, so this session must still be the same.
+    async fn arrived(&self, delay: &Delay, e: Edge, start: Start) {
+        let mut moves = Moves::new([e.writer, e.reader].map(|i| &self.peers[i].node));
+        loop {
+            moves.seen();
+            assert_eq!(self.session(e), start, "another session took over");
+            tokio::select! {
+                () = delay.arrived.cancelled() => return,
+                () = moves.changed() => {}
+            }
+        }
+    }
+
     // The ledger names the row while it takes the Link down.
     async fn lost_ack(&mut self, e: Edge, t: &mut Trace, totals: &mut Totals) {
+        let start = self.session(e);
         let delay = e.delay_ack(self);
         self.post(e.writer, e.room, totals).await;
         let (hash, _, _) = self.last_post(e.writer, e.room);
-        delay.arrived.cancelled().await;
+        self.arrived(&delay, e, start).await;
         assert!(e.row(self, e.reader, hash).is_some());
         assert!(!e.row(self, e.writer, hash).unwrap().delivered);
         self.disconnect(t).await;
@@ -222,13 +241,23 @@ impl History {
         let delay = e.delay_ack(self);
         self.post(e.writer, e.room, totals).await;
         let (hash, _, _) = self.last_post(e.writer, e.room);
-        delay.arrived.cancelled().await;
-        let mut progress = self.peers[e.writer].node.watch_progress();
-        while !e.row(self, e.writer, hash).unwrap().delivered {
-            progress.changed().await.unwrap();
+        // Any reader and any way of delivery may bring the tick. A late Want
+        // can move the post into a new walk, and then no push Ack comes. That
+        // was shown with delayed Wants. A wait for the push Ack once stood
+        // still here (seed 1093, batch 4), but that run was never caught.
+        let mut moves = Moves::new([&self.peers[e.writer].node]);
+        loop {
+            moves.seen();
+            if e.row(self, e.writer, hash).unwrap().delivered {
+                break;
+            }
+            if !self.step(e.writer).await {
+                moves.changed().await;
+            }
         }
         assert_eq!(self.peers[e.writer].node.unconfirmed(a).unwrap(), 0);
         let &(reader, start) = readers.iter().find(|(j, _)| *j == e.reader).unwrap();
+        self.arrived(&delay, e, start).await;
         let entry = Entry {
             writer: e.writer,
             room: e.room,
@@ -287,9 +316,10 @@ impl History {
     }
 
     async fn large(&mut self, e: Edge, sizes: [usize; 3], totals: &mut Totals) {
+        let start = self.session(e);
         let delay = e.delay_ack(self);
         self.post(e.writer, e.room, totals).await;
-        delay.arrived.cancelled().await;
+        self.arrived(&delay, e, start).await;
         for size in sizes {
             let text = format!("{} {}", self.posts.len(), "x".repeat(size));
             self.post_text(e.writer, e.room, text, totals).await;
@@ -307,6 +337,9 @@ impl History {
     ) {
         let (i, a) = (e.writer, e.room.a());
         self.disconnect(t).await;
+        // A second walk of one contact would confirm a post that the first
+        // one brought back.
+        let early = std::mem::replace(&mut self.early, false);
         let mut posts = Vec::new();
         for n in 0..2 {
             // The window reads the signed bytes of a post that it shows.
@@ -317,12 +350,12 @@ impl History {
         // One session saves the proof. Its own job must not run yet.
         self.connected = Some(self.connect_edge(1, false, t).await);
         let end = e.row(self, i, posts[1]).unwrap().sequence.unwrap();
-        let mut progress = self.peers[i].node.watch_progress();
+        let mut progress = Moves::new([&self.peers[i].node]);
         let job = loop {
             if let Some(job) = proof_job(&self.peers[i].node, e.room) {
                 break job;
             }
-            progress.changed().await.unwrap();
+            progress.changed().await;
         };
         let cut = job.proof.unwrap().cut;
         assert!(cut >= end && job.next.is_none());
@@ -369,24 +402,25 @@ impl History {
         t.observed("N", "proofId", "unconfirmed", event, "unconfirmed");
         // A repair came from this contact. Only a later one can confirm it.
         self.disconnect(t).await;
+        self.early = early;
     }
 
     async fn repair(&mut self, e: Edge, lost: EntryHash, cut: i64, t: &mut Trace) {
         self.connected = Some(self.connect_edge(1, false, t).await);
         let p = &self.peers[e.writer];
-        let mut progress = p.node.watch_progress();
+        let mut progress = Moves::new([&p.node]);
         let row = loop {
             let row = e.row(self, e.writer, lost).unwrap();
             if row.damage.is_none() {
                 break row;
             }
-            progress.changed().await.unwrap();
+            progress.changed().await;
         };
         self.original(e.room, lost, &row);
         assert!(row.sequence.unwrap() > cut && !row.delivered);
         // Wait for the whole walk. Its equal cut adds no later proof.
         while p.reader(id(self.peers[e.reader].seed), e.room).is_none() {
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
         let start = p.reader(id(self.peers[e.reader].seed), e.room).unwrap();
         assert_eq!(start.binding.id.peer, id(self.peers[e.reader].seed));

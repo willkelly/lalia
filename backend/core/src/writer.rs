@@ -30,6 +30,21 @@ impl Writer {
     }
 
     pub fn acquire(path: &Path) -> Result<Self> {
+        let (path, file) = Self::sidecar(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { path, file }),
+            Err(TryLockError::WouldBlock) => Err(StoreInUse { path }.into()),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// Block until the owner is gone. Someone else can still be faster.
+    pub fn wait_until_free(path: &Path) -> Result<()> {
+        let (_, file) = Self::sidecar(path)?;
+        Ok(file.lock()?)
+    }
+
+    fn sidecar(path: &Path) -> Result<(PathBuf, File)> {
         let name = path.file_name().context("missing database filename")?;
         let parent = path
             .parent()
@@ -60,10 +75,6 @@ impl Writer {
             .create(true)
             .truncate(false)
             .open(sidecar)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { path, file }),
-            Err(TryLockError::WouldBlock) => Err(StoreInUse { path }.into()),
-            Err(TryLockError::Error(e)) => Err(e.into()),
-        }
+        Ok((path, file))
     }
 }

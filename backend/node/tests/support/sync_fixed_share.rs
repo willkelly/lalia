@@ -1,6 +1,7 @@
 //! The comparison, version and membership histories use a fixed roster.
 //! Only channels have installed keys. All three devices read those channels;
 //! no input wraps a channel key. Membership changes can queue empty DM jobs.
+//! The Personal chat of every member has a job as well, which owes nothing.
 use super::*;
 
 pub(crate) struct FixedShares {
@@ -9,11 +10,21 @@ pub(crate) struct FixedShares {
 }
 
 impl FixedShares {
-    pub fn new(store: &CoreStore, rooms: &[AudienceId], book: Option<&PersistedKeyBook>) -> Self {
+    /// `members` are those with a device in the roster.
+    pub fn new(
+        store: &CoreStore,
+        rooms: &[AudienceId],
+        members: &[u8],
+        book: Option<&PersistedKeyBook>,
+    ) -> Self {
         let jobs = positions(store, &store.sync().unwrap().jobs(0).unwrap());
         assert_eq!(
             jobs.keys().copied().collect::<BTreeSet<_>>(),
-            rooms.iter().copied().collect()
+            rooms
+                .iter()
+                .copied()
+                .chain(members.iter().map(|&p| home(p)))
+                .collect()
         );
         let keys = book.map(|b| b.keys.clone()).unwrap_or_default();
         let expected = Self { jobs, keys };

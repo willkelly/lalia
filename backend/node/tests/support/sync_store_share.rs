@@ -3,8 +3,27 @@
 //! commit the independently expected answers without drawing further inputs.
 use super::*;
 use lalia_core::sync::{Job, JobKind, Kind, Need};
+use lalia_proto::chat::derive_personal_replica_id;
 use lalia_proto::trust::Readers;
 use model::{DEVICES, device as id};
+
+/// The Personal chat of a member. Nobody has a key for one in these fixtures.
+pub(crate) fn home(member: u8) -> AudienceId {
+    derive_personal_replica_id(network(), seed_member(member))
+}
+
+/// The Personal chats that this device reads.
+pub(in crate::history) fn own_home(m: &Model) -> impl Iterator<Item = AudienceId> {
+    [1, 2, 4]
+        .map(home)
+        .into_iter()
+        .filter(|&a| m.writes(a, seed_dev(1)))
+}
+
+/// Every chat of the store.
+pub(crate) fn scopes() -> impl Iterator<Item = AudienceId> {
+    audiences().into_iter().chain([1, 2, 4].map(home))
+}
 
 pub(super) type Shares = BTreeMap<AudienceId, Position>;
 
@@ -40,10 +59,7 @@ impl Model {
             .copied()
             .collect();
         for d in DEVICES.map(id) {
-            if before.listed(d) && !self.listed(d)
-                || self.inactive == Some(d)
-                || d == id(4) && self.roles.sealer == Sealer::Inactive
-            {
+            if !self.active(d) && (before.listed(d) || self.listed(d)) {
                 spent.insert(d);
                 confirmed.retain(|&(_, target)| target != d);
             }
@@ -81,17 +97,18 @@ impl Model {
         }
     }
 
-    fn role(&self, a: AudienceId, signer: DeviceId, sender: DeviceId, reader: DeviceId) -> bool {
+    pub(super) fn role(
+        &self,
+        a: AudienceId,
+        signer: DeviceId,
+        sender: DeviceId,
+        reader: DeviceId,
+    ) -> bool {
         if a.is_group_dm_id() {
             // A departure changes read access, not historical membership.
-            self.established()
-                && [signer, sender, reader]
-                    .into_iter()
-                    .all(|d| d != id(4) && self.member(d))
+            self.established() && [signer, sender, reader].into_iter().all(|d| self.member(d))
         } else {
-            self.writes(a, signer)
-                || self.inactive == Some(signer)
-                || signer == id(4) && self.roles.sealer == Sealer::Inactive
+            self.writes(a, signer) || self.listed(signer) && !self.active(signer)
         }
     }
 
@@ -116,7 +133,7 @@ impl Model {
             .iter()
             .copied()
             .filter(|&d| {
-                !a.is_group_dm_id()
+                a.is_channel_id()
                     || d == 1
                     || self
                         .book
@@ -292,8 +309,8 @@ fn check_page(store: &CoreStore, position: &Position, owed: Vec<Need>) {
 pub(super) fn check(store: &CoreStore, m: &Model, jobs: &[Job]) -> Shares {
     let db = store.sync().unwrap();
     let shares = positions(store, jobs);
-    assert!(shares.keys().all(|a| audiences().contains(a)));
-    for a in audiences() {
+    assert!(shares.keys().all(|&a| scopes().any(|s| s == a)));
+    for a in scopes() {
         let owed = m.owed(a);
         assert_eq!(db.readers(a).unwrap(), m.readers(a));
         let job = db.job(JobKind::Share, Some(a), None).unwrap();
@@ -322,7 +339,7 @@ pub(super) fn transition(
     new: &Shares,
 ) -> bool {
     let mut work = false;
-    for a in audiences() {
+    for a in scopes() {
         if m.cause(n, a) {
             assert!(
                 new.get(&a)
@@ -358,6 +375,7 @@ fn commit(
         .collect();
     let wraps = outputs.iter().map(|c| c.env.clone()).collect();
     let token = store.chat_token(a);
+    let wakes = store.watch_state();
     let db = store.sync().unwrap();
     let count = db.unconfirmed(a).unwrap();
     let generation = db.generation().unwrap();
@@ -385,6 +403,7 @@ fn commit(
     assert!(result.sync.authority.is_none() && result.sync.leave_receipt.is_none());
     assert_eq!(result.sync.committed, Some(a));
     assert_eq!(store.chat_token(a), token);
+    assert!(!wakes.has_changed().unwrap());
     let db = store.sync().unwrap();
     assert_eq!(db.unconfirmed(a).unwrap(), count);
     assert!(db.job(JobKind::Share, Some(a), None).unwrap().is_none());
@@ -499,7 +518,7 @@ pub(super) fn finish(
             shares
         );
     }
-    for a in audiences() {
+    for a in scopes() {
         assert!(m.owed(a).is_empty());
     }
 }

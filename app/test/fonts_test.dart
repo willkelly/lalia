@@ -119,7 +119,7 @@ void main() {
   });
 
   testWidgets(
-    'a greeting stays inline only while the actual words fit',
+    'a greeting beside the name wraps once at most',
     (tester) async {
       await tester.runAsync(() async {
         for (final family in {
@@ -142,7 +142,11 @@ void main() {
         final author = tester.getRect(find.text('<Christy>'));
         final words = tester.getRect(find.text(text));
         if (words.top == author.top) {
-          expect(words.height, lineHeight, reason: 'wrapped inline at $width');
+          expect(
+            words.height,
+            lessThanOrEqualTo(2 * lineHeight),
+            reason: 'wrapped inline at $width',
+          );
         } else {
           expect(words.left, author.left);
         }

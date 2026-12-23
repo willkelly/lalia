@@ -5,7 +5,8 @@ use lalia_node::{CommandActor, CommandOutcome, CommandRefusal, CommandRequest};
 use lalia_proto::trust::{Change, DOMAIN_ATTESTATION, Discovery, DmBody, Source, SyncScope, Trust};
 
 fn body() -> DmBody {
-    DmBody::group(network(), vec![seed_member(1), seed_member(2)], [47; 32]).unwrap()
+    let people = [1, 2, 4].map(seed_member);
+    DmBody::group(network(), people.into(), [47; 32]).unwrap()
 }
 
 pub(super) fn dm() -> AudienceId {
@@ -35,14 +36,7 @@ pub(super) fn request(changed: bool) -> Leave {
 }
 
 pub(super) fn seed_keys(writers: &mut bulk::Writers, label: &str) -> Vec<PersistedSenderKey> {
-    seed_keys_in(writers, dm(), label)
-}
-
-fn seed_keys_in(
-    writers: &mut bulk::Writers,
-    a: AudienceId,
-    label: &str,
-) -> Vec<PersistedSenderKey> {
+    let a = dm();
     [1, 2]
         .map(|d| {
             let mut seed = blake3::Hasher::new_derive_key("lalia/test/saved-sender-key");
@@ -67,6 +61,26 @@ fn seed_keys_in(
             key
         })
         .into()
+}
+
+// Work that can change what is saved of the group.
+pub(super) fn concerns(due: &Due) -> bool {
+    match *due {
+        Due::Enumerate(_) => true,
+        Due::Inclusion(a, _)
+        | Due::Recount(a, _)
+        | Due::Wraps(a, _)
+        | Due::Recheck(a, _)
+        | Due::Seals(a, _)
+        | Due::Proof(a) => a == dm(),
+    }
+}
+
+pub(super) fn departure(h: &History, step: &Step) -> bool {
+    if let Step::Dm(Operation::LoseSlot(id)) = step {
+        return h.model.controls[id].fact.person().is_some();
+    }
+    matches!(step, Step::Dm(Operation::Left(_) | Operation::Leave(_)))
 }
 
 pub(super) enum Operation {
@@ -172,7 +186,7 @@ pub(super) fn empty_enumeration(trace: &mut Trace) {
 }
 
 fn draw_witness(tc: &TestCase, m: &Model) -> SignedEnvelope {
-    let signers: Vec<_> = [1, 2, 3]
+    let signers: Vec<_> = model::DEVICES
         .into_iter()
         .filter(|&d| m.member(seed_dev(d)))
         .collect();
@@ -216,14 +230,16 @@ fn introduce(attestation: SignedEnvelope) -> Event {
 pub(super) enum Focus {
     Listing,
     Departed,
+    Sealed,
     Leave,
 }
 
 pub(super) fn focus(tc: &TestCase) -> Option<Focus> {
-    match tc.draw(gs::integers::<u8>().max_value(6)) {
+    match tc.draw(gs::integers::<u8>().max_value(8)) {
         0 => Some(Focus::Listing),
         1 => Some(Focus::Departed),
         2 => Some(Focus::Leave),
+        3 | 4 => Some(Focus::Sealed),
         _ => None,
     }
 }
@@ -340,13 +356,13 @@ impl Focus {
                 }
             }
             _ if !m.established() => Some(witness_step()),
-            Self::Departed if !m.listed(d) => {
+            Self::Departed | Self::Sealed if !m.listed(d) => {
                 roles.unlisted = false;
                 Some(roster(roles))
             }
-            _ if !h.seen.ready.contains(&a) => {
-                due(Due::Inclusion(a, d)).or_else(|| due(Due::Enumerate(d)))
-            }
+            _ if !h.seen.ready.contains(&a) => [d, seed_dev(4)]
+                .into_iter()
+                .find_map(|d| due(Due::Inclusion(a, d)).or_else(|| due(Due::Enumerate(d)))),
             Self::Departed => {
                 let local = seed_dev(1);
                 let waiting = m.waiting.get(&(a, local, s.peer));
@@ -389,6 +405,58 @@ impl Focus {
                     9 => due(Due::Recheck(a, d)),
                     10 => Some(witness_step()),
                     _ => Some(Step::Dm(Operation::Left(left(2, 2, unknown(tc), turn)))),
+                }
+            }
+            // A third person seals the posts of a revoked device. Either of
+            // them may leave, and the key may come, before or after.
+            Self::Sealed => {
+                if !m.writes(a, seed_dev(1)) {
+                    return None;
+                }
+                let third = seed_dev(4);
+                let posts: Vec<_> = m
+                    .saved
+                    .iter()
+                    .filter(|(_, r)| r.slot().0 == a && r.slot().1 == d && !r.damaged)
+                    .map(|(&id, r)| (r.slot().2, id))
+                    .collect();
+                match choice {
+                    2..=4 if !posts.is_empty() && m.listed(third) => {
+                        let mut pairs = posts;
+                        if tc.draw(gs::booleans()) {
+                            pairs = vec![pairs[pick(tc, &pairs)]];
+                        }
+                        Some(Step::Controls(s, vec![seal(a, 4, pairs, turn)]))
+                    }
+                    5 | 6 if !roles.revoked => {
+                        roles.revoked = true;
+                        Some(roster(roles))
+                    }
+                    5 => {
+                        roles.revoked = false;
+                        Some(roster(roles))
+                    }
+                    6 => {
+                        roles.sealer = match roles.sealer {
+                            Sealer::Active if tc.draw(gs::booleans()) => Sealer::Inactive,
+                            Sealer::Active => Sealer::Unlisted,
+                            Sealer::Inactive | Sealer::Unlisted => Sealer::Active,
+                        };
+                        Some(roster(roles))
+                    }
+                    7 if m.listed(third) => Some(Step::Dm(Operation::Left(left(4, 4, None, turn)))),
+                    8 if m.listed(third) => {
+                        Some(Step::Controls(s, vec![h.draw_wrap(tc, a, 4, turn)]))
+                    }
+                    9 => Some(Step::Dm(Operation::Keys)),
+                    10 => due(Due::Recheck(a, d)),
+                    11 => due(Due::Seals(a, d)),
+                    12 => h.denied(tc, turn),
+                    _ => {
+                        let event = tc.draw(gs::integers::<u64>().max_value(3));
+                        let post = h.fresh(a, 2, event, m.next(a, d), turn, false);
+                        Some(Step::Batch(s, vec![post], turn))
+                    }
                 }
             }
             Self::Leave => {
@@ -505,6 +573,28 @@ impl History {
         None
     }
 
+    // The device of a person who left offers a record. Its session carries
+    // only controls, so nothing of this may be taken.
+    fn denied(&self, tc: &TestCase, turn: i64) -> Option<Step> {
+        let (a, m) = (dm(), &self.model);
+        if !m.writes(a, seed_dev(1)) || !m.listed(seed_dev(2)) {
+            return None;
+        }
+        let peers: Vec<_> = [2, 4]
+            .map(seed_dev)
+            .into_iter()
+            .filter(|&d| m.active(d) && m.departed(d))
+            .collect();
+        let peer = *peers.get(tc.draw(gs::integers::<usize>().max_value(1)))?;
+        let s = Session {
+            peer,
+            counter: u64::try_from(turn).unwrap(),
+            ..session(a)
+        };
+        let post = self.fresh(a, 2, 5000, m.next(a, seed_dev(2)), turn, false);
+        Some(Step::Denied(s, post))
+    }
+
     pub(super) fn draw_dm(&self, tc: &TestCase, turn: i64) -> Step {
         let a = dm();
         let m = &self.model;
@@ -566,7 +656,8 @@ impl History {
                 });
             }
         }
-        let op = match tc.draw(gs::integers::<u8>().max_value(24)) {
+        let op = match tc.draw(gs::integers::<u8>().max_value(26)) {
+            24 | 25 if let Some(step) = self.denied(tc, turn) => return step,
             0 if m.body => Operation::LoseBody,
             1 if !members.is_empty() => Operation::LoseSlot(members[pick(tc, &members)]),
             2 | 3 | 13 if m.leave.is_some() => Operation::Replay {
@@ -576,9 +667,10 @@ impl History {
             2 | 3 if local => Operation::Leave(local_left(turn)),
             4 | 5 | 14 if live => {
                 let signer = if m.listed(seed_dev(2)) { 2 } else { 3 };
-                let (signer, person) = match tc.draw(gs::integers::<u8>().max_value(6)) {
+                let (signer, person) = match tc.draw(gs::integers::<u8>().max_value(7)) {
                     0 => (signer, 1),
                     1 => (3, 1),
+                    2 | 3 if m.listed(seed_dev(4)) => (4, 4),
                     _ => (signer, 2),
                 };
                 Operation::Left(left(signer, person, unknown(tc), turn))
@@ -624,8 +716,12 @@ impl History {
                     return Step::Reopen;
                 }
                 let (d, p) = eligible[pick(tc, &eligible)];
-                let signer = [1, 2, 3].into_iter().find(|&n| seed_dev(n) == d).unwrap();
-                let person = if p == seed_member(1) { 1 } else { 2 };
+                let mut devices = model::DEVICES.into_iter();
+                let signer = devices.find(|&n| seed_dev(n) == d).unwrap();
+                let person = [1, 2, 4]
+                    .into_iter()
+                    .find(|&n| seed_member(n) == p)
+                    .unwrap();
                 Operation::Left(left(signer, person, unknown(tc), turn))
             }
             23 if live && !members.is_empty() => {
@@ -903,7 +999,7 @@ pub(super) fn expected_change(op: &Operation, before: &Model, after: &Model) -> 
     // Its effect describes that contest; rights use the whole commit.
     let mut restored = before.clone();
     restored.body = true;
-    let devices = [seed_dev(1), seed_dev(2), seed_dev(3)];
+    let devices = model::DEVICES.map(seed_dev);
     Some(Change::Dm {
         audience: dm(),
         record,
@@ -931,9 +1027,9 @@ fn check_trust(trust: &Trust, m: &Model) {
                 .values()
                 .any(|c| c.env.signer == seed_dev(1) && matches!(c.fact, ControlFact::Witness))
     );
-    for d in [seed_dev(1), seed_dev(2), seed_dev(3)] {
+    for d in model::DEVICES.map(seed_dev) {
         let scope = |d| {
-            if !m.established() || !m.listed(d) {
+            if !m.established() || !m.active(d) {
                 SyncScope::None
             } else if m.departed(d) {
                 SyncScope::Controls
@@ -951,7 +1047,7 @@ fn check_trust(trust: &Trust, m: &Model) {
         assert_eq!(trust.session(d, a), session);
         let discovery = if session != SyncScope::None {
             Discovery::Offer
-        } else if d != local && m.body && !m.established() && m.member(d) {
+        } else if d != local && m.body && !m.established() && m.active(d) && m.member(d) {
             Discovery::Partial
         } else {
             Discovery::Omit
@@ -981,54 +1077,110 @@ fn check_slots(trust: &Trust, m: &Model) {
     }
 }
 
-// A device that learns of every departure first and then gets the same
-// records shows the same messages as the one with the generated history.
-pub(super) fn other_arrival_order(h: &History, store: &CoreStore) {
+// Another device of this person gets the same records in some other order,
+// under the current roster. It shows the same messages, whoever has left
+// and whoever sealed the posts of a revoked device.
+pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore, t: &mut Trace) {
+    enum Input<'a> {
+        Keys,
+        Control(&'a Control),
+        Post(&'a Post),
+    }
     let (a, m) = (dm(), &h.model);
-    if !m.writes(a, seed_dev(1)) || m.roles.blind {
+    if !m.writes(a, seed_dev(1)) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let core = CoreConfig::persistent(dir.path().join("other.sqlite"), builtin_features());
-    let mut other = open_at(&core, m.limits);
+    let mut other = open_at(&core, Limits::default());
     let plan = trust(&other, head(m.head, m.roles));
     other.commit_tx_plan(&plan).unwrap();
-    let (witnesses, lefts): (Vec<_>, Vec<_>) = m
+    let controls = m
         .controls
         .values()
-        .filter(|c| c.fact.membership() && !c.damaged && m.member(c.env.signer))
-        .partition(|c| c.fact.person().is_none());
-    for c in witnesses.into_iter().chain(lefts) {
-        let event = if c.fact.person().is_none() {
-            introduce(c.env.clone())
-        } else {
-            Event::DmControl {
-                audience: a,
-                envelope: c.env.clone(),
-            }
-        };
-        let staged = other.sync().unwrap().stage(event).unwrap();
-        let plan = action(Action::Trust {
-            staged,
-            origin: c.fact.person().map(|_| sibling(a)),
-            received_ms: c.received,
-        });
-        other.commit_tx_plan(&plan).unwrap();
-    }
-    let mut book = m.book.clone();
-    book.keys.retain(|k| k.audience_id == a);
-    let plan = key_plan(&other, book);
-    other.commit_tx_plan(&plan).unwrap();
-    // A revoked author needs a seal here, but not where it was admitted.
-    let active = |d| m.listed(d) && m.member(d) && m.inactive != Some(d);
+        .filter(|c| c.a == a && !c.damaged && m.listed(c.env.signer));
     let posts = || {
-        m.saved
-            .values()
-            .filter(|r| r.slot().0 == a && active(r.slot().1) && !r.damaged)
+        let rows = m.saved.values();
+        rows.filter(|r| r.slot().0 == a && !r.damaged && m.listed(r.slot().1))
     };
-    for r in posts() {
-        let result = other.commit_tx_plan(&relayed(&r.post, m.installed(&r.post)));
-        assert_eq!(result.unwrap().sync.outcomes, [Outcome::Stored]);
+    let mut inputs: Vec<_> = controls
+        .map(Input::Control)
+        .chain(posts().map(|r| Input::Post(&r.post)))
+        .chain([Input::Keys])
+        .collect();
+    // The group has to be known before anything else of it can be saved.
+    let known = |i: &Input| matches!(i, Input::Control(c) if matches!(c.fact, ControlFact::Witness) && m.member(c.env.signer));
+    let first = inputs.iter().position(known).unwrap();
+    inputs.swap(0, first);
+    let mut book = m.book.clone();
+    book.keys.clear();
+    let mut rest = inputs.split_off(1);
+    while let Some(input) = inputs.pop() {
+        let plan = match input {
+            Input::Keys => {
+                book.keys.clone_from(&m.book.keys);
+                book.keys.retain(|k| k.audience_id == a);
+                key_plan(&other, book.clone())
+            }
+            Input::Control(c) if c.fact.membership() => {
+                let event = if c.fact.person().is_none() {
+                    introduce(c.env.clone())
+                } else {
+                    Event::DmControl {
+                        audience: a,
+                        envelope: c.env.clone(),
+                    }
+                };
+                let staged = other.sync().unwrap().stage(event).unwrap();
+                action(Action::Trust {
+                    staged,
+                    origin: c.fact.person().map(|_| sibling(a)),
+                    received_ms: c.received,
+                })
+            }
+            Input::Control(c) => action(Action::Record {
+                audience: a,
+                records: vec![Incoming {
+                    envelope: c.env.clone(),
+                    plaintext: None,
+                }],
+                origin: Some(sibling(a)),
+                received_ms: c.received,
+            }),
+            Input::Post(p) => action(Action::Record {
+                audience: a,
+                records: vec![Incoming {
+                    envelope: p.envelope.clone(),
+                    plaintext: Some(p.open_with(&book)),
+                }],
+                origin: Some(sibling(a)),
+                received_ms: 1,
+            }),
+        };
+        let result = other.commit_tx_plan(&plan).unwrap();
+        assert!(result.sync.outcomes.iter().all(|o| *o == Outcome::Stored));
+        if !rest.is_empty() {
+            inputs.push(rest.swap_remove(pick(tc, &rest)));
+        }
+    }
+    for d in [seed_dev(1), seed_dev(2)] {
+        while let Some(job) = {
+            let db = other.sync().unwrap();
+            db.job(JobKind::Recheck, Some(a), Some(d)).unwrap()
+        } {
+            let work = other.sync().unwrap().work(&job.position).unwrap();
+            let opened = work.open.into_iter().map(|(id, env)| Opened {
+                id,
+                raw_hash: *blake3::hash(env.as_bytes()).as_bytes(),
+                plaintext: m.saved[&id].post.open_with(&book),
+            });
+            let plan = action(Action::Page {
+                position: job.position,
+                opened: opened.collect(),
+                seal: None,
+            });
+            other.commit_tx_plan(&plan).unwrap();
+        }
     }
     let (here, there) = (store.sync().unwrap(), other.sync().unwrap());
     for r in posts() {
@@ -1043,6 +1195,24 @@ pub(super) fn other_arrival_order(h: &History, store: &CoreStore) {
             status(&here),
             "arrival order changed a message"
         );
+        let state = match r.status {
+            Status::Admitted => "admitted",
+            Status::HeldSeal => "held",
+            Status::Key | Status::Blind | Status::Control => continue,
+        };
+        let d = r.slot().1;
+        let mut sealers = m.sources(&r.post).into_iter();
+        if !m.distrusted(a, d) {
+            if m.departed(d) {
+                t.same("arrival", state, "departedAuthor");
+            }
+        } else if state == "held" {
+            t.same("arrival", state, "revokedAuthor");
+        } else if sealers.all(|id| m.departed(m.controls[&id].env.signer)) {
+            t.same("arrival", state, "departedSealer");
+        } else {
+            t.same("arrival", state, "presentSealer");
+        }
     }
 }
 
@@ -1072,7 +1242,7 @@ pub(super) fn change_owner(h: &mut History, mut store: CoreStore, trace: &mut Tr
         .chain(m.marks.iter().copied())
         .any(|(d, person)| person == seed_member(1) && m.member(d));
     let devices = [seed_dev(1), signer, seed_dev(3)];
-    let writes = |d| m.witnessed() && m.member(d) && !departed;
+    let writes = |d| m.witnessed() && m.member(d) && m.active(d) && !departed;
     let db = store.sync().unwrap();
     assert_eq!(
         db.trust().roster().device_owner(signer),
@@ -1193,184 +1363,10 @@ pub(super) fn check(store: &CoreStore, m: &Model) -> Option<Receipt> {
     receipt
 }
 
-// The store history has two people, and the leaver's own seals cannot count
-// there. Here a third person seals the posts of a revoked device and leaves.
-#[hegel::test(test_cases = 50, show_statistics = true)]
-fn a_member_seals_again_after_the_sealer_leaves(tc: TestCase) {
-    let people = [1, 2, 4].map(seed_member);
-    let body = DmBody::group(network(), people.to_vec(), [49; 32]).unwrap();
-    let a = body.id();
-    let (mut writers, _, setup) = bulk::prepare(&rooms(), 2);
-    let mut book = setup.key_book.unwrap();
-    book.keys.extend(seed_keys_in(&mut writers, a, "third"));
-    let count = tc.draw(gs::integers::<u64>().min_value(1).max_value(5));
-    let posts: Vec<_> = (1..=count)
-        .map(|n| Post::new(&writers, a, n, n, 1))
-        .collect();
-    let mut pairs: Vec<_> = posts.iter().map(|p| (p.input.event_id, p.id())).collect();
-    pairs.sort_by_key(|p| p.1);
-    let author_left = tc.draw(gs::booleans());
-    let early = tc.draw(gs::booleans());
-    let dir = tempfile::tempdir().unwrap();
-    let start = |name| {
-        let core = CoreConfig::persistent(dir.path().join(name), builtin_features());
-        let mut s = open_at(&core, Limits::default());
-        s.commit_tx_plan(&trust(&s, head(1, Roles::default())))
-            .unwrap();
-        membership(
-            &mut s,
-            a,
-            Event::Introduce {
-                audience: a,
-                body: body.clone(),
-                attestation: lalia_proto::trust::sign_attestation(&seed_sk(3), a).unwrap(),
-                source: Source::Peer(seed_dev(3)),
-            },
-        );
-        s.commit_tx_plan(&key_plan(&s, book.clone())).unwrap();
-        s
-    };
-    let leave = |s: &mut CoreStore, person| {
-        membership(
-            s,
-            a,
-            Event::DmControl {
-                audience: a,
-                envelope: signed_left(person, a, person, None),
-            },
-        );
-    };
-    let revoke = |s: &mut CoreStore| {
-        let mut roster = roster_builder(2, Roles::default(), 2);
-        let device = roster
-            .devices
-            .iter_mut()
-            .find(|d| d.device_id == seed_dev(2));
-        device.unwrap().active = false;
-        s.commit_tx_plan(&trust(s, roster.sign())).unwrap();
-    };
-    let receive = |s: &mut CoreStore| {
-        for p in &posts {
-            let result = s.commit_tx_plan(&relayed(p, true)).unwrap();
-            assert_eq!(result.sync.outcomes, [Outcome::Stored]);
-        }
-    };
-    let sealed = |s: &mut CoreStore, by: SignedEnvelope| {
-        let plan = action(Action::Record {
-            audience: a,
-            records: vec![Incoming {
-                envelope: by,
-                plaintext: None,
-            }],
-            origin: Some(sibling(a)),
-            received_ms: 2,
-        });
-        assert_eq!(
-            s.commit_tx_plan(&plan).unwrap().sync.outcomes,
-            [Outcome::Stored]
-        );
-    };
-    let shown = |s: &CoreStore, status| {
-        let db = s.sync().unwrap();
-        for p in &posts {
-            assert_eq!(db.record(a, p.id()).unwrap().unwrap().status, status);
-        }
-    };
-
-    // One member device keeps these posts through both departures.
-    let mut kept = start("kept");
-    if author_left {
-        leave(&mut kept, 2);
-    }
-    if early {
-        receive(&mut kept);
-    }
-    revoke(&mut kept);
-    let third = seal(a, 4, pairs.clone(), 2).env;
-    sealed(&mut kept, third.clone());
-    if !early {
-        receive(&mut kept);
-    }
-    assert!(reseal(&mut kept, a).is_empty());
-    shown(&kept, Status::Admitted);
-    leave(&mut kept, 4);
-    shown(&kept, Status::Admitted);
-    assert_eq!(reseal(&mut kept, a), pairs);
-    assert!(reseal(&mut kept, a).is_empty());
-
-    // Another gets everything afterwards. A departed sealer proves
-    // nothing, and the new seal is enough.
-    let mut late = start("late");
-    revoke(&mut late);
-    if author_left {
-        leave(&mut late, 2);
-    }
-    leave(&mut late, 4);
-    sealed(&mut late, third);
-    receive(&mut late);
-    shown(&late, Status::HeldSeal);
-    sealed(&mut late, seal(a, 1, pairs, 789).env);
-    let db = late.sync().unwrap();
-    let due = db.job(JobKind::Recheck, Some(a), Some(seed_dev(2)));
-    let position = due.unwrap().unwrap().position;
-    let opened = db.work(&position).unwrap().open.into_iter();
-    let opened = opened
-        .map(|(id, env)| Opened {
-            id,
-            raw_hash: *blake3::hash(env.as_bytes()).as_bytes(),
-            plaintext: posts.iter().find(|p| p.id() == id).unwrap().opened(),
-        })
-        .collect();
-    let plan = action(Action::Page {
-        position,
-        opened,
-        seal: None,
-    });
-    late.commit_tx_plan(&plan).unwrap();
-    shown(&late, Status::Admitted);
-}
-
-fn membership(store: &mut CoreStore, a: AudienceId, event: Event) {
-    let origin = matches!(event, Event::DmControl { .. }).then(|| sibling(a));
-    let staged = store.sync().unwrap().stage(event).unwrap();
-    let plan = action(Action::Trust {
-        staged,
-        origin,
-        received_ms: 1,
-    });
-    store.commit_tx_plan(&plan).unwrap();
-}
-
-// Run the job that seals the admitted posts of device 2, if it is due.
-fn reseal(store: &mut CoreStore, a: AudienceId) -> Vec<(EventId, EntryHash)> {
-    let db = store.sync().unwrap();
-    let Some(job) = db.job(JobKind::Seals, Some(a), Some(seed_dev(2))).unwrap() else {
-        return vec![];
-    };
-    let pairs = db.work(&job.position).unwrap().seal;
-    let seal = (!pairs.is_empty()).then(|| (seal(a, 1, pairs.clone(), 789).env, 789));
-    let plan = action(Action::Page {
-        position: job.position,
-        opened: vec![],
-        seal,
-    });
-    store.commit_tx_plan(&plan).unwrap();
-    pairs
-}
-
-// The author may have left, so its posts come through a present device.
+// Any author may have left, so everything comes through a present device.
 fn sibling(a: AudienceId) -> Session {
     Session {
         peer: seed_dev(3),
         ..session(a)
     }
-}
-
-fn relayed(post: &Post, installed: bool) -> TxPlan {
-    let mut plan = post.receive(installed);
-    let Some(Action::Record { origin, .. }) = &mut plan.sync else {
-        unreachable!()
-    };
-    *origin = Some(sibling(post.input.chat));
-    plan
 }

@@ -226,7 +226,7 @@ impl Pages {
         next.absent = Some(seed_dev(3));
         next.roles.sealer = Sealer::Unlisted;
         next.roles.unlisted = !listed;
-        next.inactive = (listed && !active).then_some(seed_dev(2));
+        next.roles.revoked = listed && !active;
         let plan = trust(&self.store, env);
         assert!(self.commit_with(&plan, next).sync.authority.is_some());
     }

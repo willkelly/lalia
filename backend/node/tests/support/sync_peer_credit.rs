@@ -364,6 +364,11 @@ impl History {
                 continue;
             };
             let other = &self.peers[reader];
+            // A Want on its way would replace the session during the step.
+            // Ask before reading the session, or it can already be the old one.
+            if !p.settled(other, a) || !other.settled(p, a) {
+                continue;
+            }
             let Some(start) = p.reader(id(other.seed), room) else {
                 continue;
             };

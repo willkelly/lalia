@@ -458,9 +458,7 @@ impl History {
     /// first Want on a Link can still replace a session that ran before it.
     pub(super) async fn walked(&self, r: Room) -> [Stage; 2] {
         let nodes = [0, 1].map(|i| &self.peers[i].node);
-        let [mut x, mut y] = nodes.map(|n| n.watch_progress());
-        // A membership walk ends without a commit.
-        let mut reads = self.traffic.lock().unwrap().reads.subscribe();
+        let mut progress = Moves::new(nodes);
         loop {
             let stages = [0, 1].map(|i| {
                 let peer = nodes[1 - i].device_id();
@@ -483,11 +481,7 @@ impl History {
             if let [Some(a), Some(b)] = stages {
                 return [a, b];
             }
-            tokio::select! {
-                r = x.changed() => r.unwrap(),
-                r = y.changed() => r.unwrap(),
-                r = reads.changed() => r.unwrap(),
-            }
+            progress.changed().await;
         }
     }
 }
@@ -510,12 +504,12 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
         h.post(2, r, &mut totals).await;
         offered.push(h.last_post(2, r).0);
     }
-    let mut progress = h.peers[0].node.watch_progress();
+    let mut progress = Moves::new([&h.peers[0].node]);
     while !offered
         .iter()
         .all(|&id| h.peers[0].node.record(a, id).unwrap().is_some())
     {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
     h.disconnect_secondary(t).await;
     h.service(h.head.next().revoke(3)).await;

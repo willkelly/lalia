@@ -3,6 +3,7 @@
 use super::*;
 use hegel::generators as gs;
 use lalia_core::sync::{Charge, JobKind};
+use lalia_proto::roster::Role;
 use lalia_proto::seal::{HistorySealBody, sign_history_seal};
 use lalia_proto::sender_keys::{SymmetricKey, seal_key_wrap};
 use lalia_proto::trust::{DmBody, Source, SyncScope, Trust, TrustError, sign_attestation};
@@ -11,7 +12,7 @@ fn setup(store: &mut CoreStore) -> FixedShares {
     let a = seed_aud(1);
     let head = trust(store, roster(&[a], 1, |_| false));
     assert!(store.commit_tx_plan(&head).unwrap().sync.work);
-    FixedShares::new(store, &[a], None)
+    FixedShares::new(store, &[a], &[1, 2], None)
 }
 
 fn introduce(body: &DmBody, witness: &SignedEnvelope) -> Event {
@@ -218,6 +219,9 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
     shares.fresh(&store, a, generation);
     let after = state(&store);
     let lost_write = loss != Loss::Left;
+    // Without the body nobody is known to be a member. A lost witness takes
+    // the right to write, but leaves every signature as good as before.
+    let charged = loss == Loss::Body;
     // Startup cannot know the prior rights, even if a left became a mark.
     recount(&mut store, a);
     shares.check(&store);
@@ -256,7 +260,7 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
         ranks.sort();
         check_range(store, a, Set::Membership, &ranks, None, None, 1);
         assert_eq!(db.high_water(a).unwrap(), high);
-        check_charge(store, a, &pair, lost_write);
+        check_charge(store, a, &pair, charged);
     };
     inspect(&store);
     let generation = store.sync().unwrap().generation().unwrap();
@@ -273,6 +277,8 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
     if lost_write {
         assert!(answer.sync.work);
         shares.fresh(&store, a, generation);
+    }
+    if charged {
         recount(&mut store, a);
     }
     shares.check(&store);
@@ -408,6 +414,50 @@ fn unreadable_register_refuses_open_without_changing_any_table() {
         "unchanged",
     );
     trace.emit("register-key");
+}
+
+/// Without its roster or its keys, the store would let in the wrong people or
+/// show nothing. It must refuse, and leave the files for a repair.
+#[test]
+fn damaged_roster_or_key_book_refuses_open_without_changing_any_table() {
+    let head = roster(&[seed_aud(1)], 1, |_| false);
+    let mut signature = head.as_bytes().to_vec();
+    let at = signature
+        .windows(head.signature.len())
+        .position(|w| w == &head.signature[..])
+        .unwrap();
+    signature[at] ^= 1;
+    let service = TestRosterBuilder::new(network(), 251)
+        .member(1, Role::Founder, true)
+        .device(1, 1, true)
+        .sign();
+    let meta = |bytes: &[u8]| DiskCorruption::CorruptMeta {
+        key: "latest_roster_env".into(),
+        bytes: bytes.to_vec(),
+    };
+    for (name, fault) in [
+        ("roster bytes", meta(&[0xff])),
+        ("roster signature", meta(&signature)),
+        ("roster of another service", meta(service.as_bytes())),
+        (
+            "key book",
+            DiskCorruption::CorruptSenderKeys { bytes: vec![0xff] },
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = CoreConfig::persistent(dir.path().join("start.sqlite"), builtin_features());
+        let mut store = open(core.clone());
+        prepare(&mut store, &[seed_aud(1)], true);
+        drop(store);
+        drop(open(core.clone()));
+        apply_disk_corruption(core.path.as_deref().unwrap(), fault).unwrap();
+        let before = closed_files(&core);
+        assert!(
+            CoreStore::open(core.clone(), config()).is_err(),
+            "opened with a damaged {name}"
+        );
+        assert!(closed_files(&core) == before, "{name}: open changed files");
+    }
 }
 
 // Exercise the public restore boundary used by core. The SQL primary keys

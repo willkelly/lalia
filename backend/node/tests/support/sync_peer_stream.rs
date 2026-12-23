@@ -323,25 +323,19 @@ fn live(h: &History, i: usize, r: Room) -> Option<Binding> {
     })
 }
 
-/// A walk of the membership alone commits nothing when it completes, so
-/// follow the reads of the streams as well.
 pub(super) async fn synced(h: &History, r: Room) {
-    let mut reads = h.traffic.lock().unwrap().reads.subscribe();
     for i in [0, 1] {
-        let mut progress = h.peers[i].node.watch_progress();
+        let mut progress = Moves::new([&h.peers[i].node]);
         while live(h, i, r).is_none() {
-            tokio::select! {
-                r = progress.changed() => r.unwrap(),
-                r = reads.changed() => r.unwrap(),
-            }
+            progress.changed().await;
         }
     }
 }
 
-pub(super) async fn delivered(n: &Node, r: Room, hash: EntryHash) {
-    let mut progress = n.watch_progress();
+pub(super) async fn delivered(n: &Arc<Node>, r: Room, hash: EntryHash) {
+    let mut progress = Moves::new([n]);
     while !n.record(r.a(), hash).unwrap().unwrap().delivered {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
 }
 
@@ -350,7 +344,7 @@ pub(super) async fn delivered(n: &Node, r: Room, hash: EntryHash) {
 pub(super) async fn release(h: &History) {
     let low = usize::from(id(2) < id(1));
     let peer = h.peers[1 - low].node.device_id();
-    let mut progress = h.peers[low].node.watch_progress();
+    let mut progress = Moves::new([&h.peers[low].node]);
     while !h.peers[low].node.inspect_sync(|_, _, _, pairs| {
         SHARED.into_iter().all(|r| {
             pairs.get(&(peer, r.a())).is_some_and(|p| {
@@ -359,7 +353,7 @@ pub(super) async fn release(h: &History) {
             })
         })
     }) {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
     gate(h, |g| g.opens.cancel());
 }
@@ -407,7 +401,7 @@ impl Held<'_> {
         // A walk can end before the drawn frame. The next frame is then
         // the live push of a fresh post.
         let mut changed = self.gate(|g| g.changed.subscribe());
-        let mut progress = self.node(s).watch_progress();
+        let mut progress = Moves::new([self.node(s)]);
         loop {
             if self.gate(|g| g.polls != 0) {
                 return;
@@ -419,7 +413,7 @@ impl Held<'_> {
             }
             tokio::select! {
                 r = changed.changed() => r.unwrap(),
-                r = progress.changed() => r.unwrap(),
+                () = progress.changed() => {}
             }
         }
     }
@@ -798,12 +792,9 @@ pub(super) fn ids(node: &Node, r: Room) -> BTreeSet<EntryHash> {
 /// Run all local work and wait until both ends of every session finished
 /// what they have. A departure leaves a session for the membership only.
 pub(super) async fn settle(h: &History, done: impl Fn(&History) -> bool) {
-    let mut progress: Vec<_> = h.peers.iter().map(|p| p.node.watch_progress()).collect();
-    let mut reads = [&h.traffic, &h.secondary_traffic].map(|t| t.lock().unwrap().reads.subscribe());
+    let mut progress = Moves::new(h.peers.iter().map(|p| &p.node));
     loop {
-        for watch in progress.iter_mut().chain(&mut reads) {
-            watch.borrow_and_update();
-        }
+        progress.seen();
         let mut ran = false;
         for p in &h.peers {
             ran |= p.node.step_due(None).await.unwrap();
@@ -833,21 +824,7 @@ pub(super) async fn settle(h: &History, done: impl Fn(&History) -> bool) {
         if quiet && done(h) {
             return;
         }
-        let mut waits: Vec<_> = progress
-            .iter_mut()
-            .chain(&mut reads)
-            .map(|watch| Box::pin(watch.changed()))
-            .collect();
-        std::future::poll_fn(|cx| {
-            for wait in &mut waits {
-                if let Poll::Ready(result) = wait.as_mut().poll(cx) {
-                    return Poll::Ready(result);
-                }
-            }
-            Poll::Pending
-        })
-        .await
-        .unwrap();
+        progress.changed().await;
     }
 }
 

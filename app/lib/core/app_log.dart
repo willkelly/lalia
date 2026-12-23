@@ -2,15 +2,15 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import 'frb/api.dart' show startLog;
+import 'frb/api.dart' show logLine, startLog;
 
 /// Where a person finds the log of the profile at [dir]: beside it, so that
 /// nobody sends the keys inside the profile with it.
 String logPath(String dir) => '$dir-log.txt';
 
 /// The log a person can send when something does not work. Like the Rust side
-/// (backend/api/src/log.rs), which appends to the same file, it takes no text
-/// that a person wrote: callers pass fixed words and numbers.
+/// (backend/api/src/log.rs), which writes the file as soon as it is loaded, it
+/// takes no text that a person wrote: callers pass fixed words and numbers.
 class AppLog {
   AppLog(this.path) {
     try {
@@ -38,13 +38,22 @@ class AppLog {
 
   final String path;
   RandomAccessFile? _file;
+  bool _backend = false;
 
-  /// Adds what the Rust library reports. Call it once that is loaded.
+  /// Adds what the Rust library reports, and from then on lets it write every
+  /// line. Dart finds the end of a file only when it opens it, so two writers
+  /// would write over each other. Call it once the library is loaded.
   void includeBackend() {
-    if (_file != null) startLog(path: path);
+    final file = _file;
+    if (file == null) return;
+    startLog(path: path);
+    _backend = true;
+    _file = null;
+    file.closeSync();
   }
 
   void line(String text) {
+    if (_backend) return logLine(text: text);
     final ms = DateTime.now().millisecondsSinceEpoch;
     try {
       _file?.writeStringSync('$ms app $text\n');

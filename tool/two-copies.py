@@ -13,9 +13,11 @@ needs a desktop session, as the machines of GitHub have one.
 """
 import argparse
 import contextlib
+import itertools
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -53,7 +55,7 @@ class X11:
             self.manager.wait()
 
     def _windows(self):
-        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^lalia$"],
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Lalia$"],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         return set(found.stdout.split())
 
@@ -62,6 +64,17 @@ class X11:
 
     def window(self, process):
         return next(iter(self._windows() - self.old), None)
+
+    def shown(self, window, process):
+        return window in self._windows()
+
+    def places(self, window, process):
+        # Without the frame of the window manager, which knows the screen itself.
+        def ask(*words):
+            return subprocess.run(["xdotool", *words], stdout=subprocess.PIPE, text=True, check=True).stdout
+        place = dict(line.split("=") for line in ask("getwindowgeometry", "--shell", window).split())
+        x, y, width, height = (int(place[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
+        return (x, y, x + width, y + height), (0, 0, *map(int, ask("getdisplaygeometry").split()))
 
     def type(self, window, text):
         subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
@@ -114,6 +127,16 @@ class Windows:
         self.u.EnumWindows(kind(look), 0)
         return next(iter(found), None)
 
+    def shown(self, window, process):
+        return bool(self.u.IsWindowVisible(self.w.HWND(window)))
+
+    def places(self, window, process):
+        place, area = self.w.RECT(), self.w.RECT()
+        if not (self.u.GetWindowRect(self.w.HWND(window), self.c.byref(place))
+                and self.u.SystemParametersInfoW(0x30, 0, self.c.byref(area), 0)):  # SPI_GETWORKAREA
+            raise self.c.WinError(self.c.get_last_error())
+        return tuple((r.left, r.top, r.right, r.bottom) for r in (place, area))
+
     def _send(self, vk, scan, flags):
         event = self.Input(1, self.Key(vk, scan, flags, 0, 0))
         if self.u.SendInput(1, self.c.byref(event), self.c.sizeof(event)) != 1:
@@ -149,6 +172,9 @@ class Windows:
 
 
 class Mac:
+    ways = itertools.cycle(['keystroke "q" using command down',
+                            'click (first button of window 1 whose subrole is "AXCloseButton")'])
+
     def _script(self, process, *lines):
         text = "\n".join(["on run argv", 'tell application "System Events"',
                           "tell (first process whose unix id is (item 1 of argv as integer))",
@@ -165,6 +191,19 @@ class Mac:
     def window(self, process):
         return process if self._script(process, "count windows").stdout.strip() not in ("", "0") else None
 
+    def shown(self, window, process):
+        return self.window(process) is not None
+
+    def places(self, window, process):
+        place = self._script(process, "get {position, size} of window 1").stdout
+        x, y, width, height = (int(n) for n in place.split(","))
+        # macOS counts from the lower edge of the screen, the line above from the upper one.
+        area = subprocess.check_output(["osascript", "-l", "JavaScript", "-e", """
+            ObjC.import("AppKit"); const s = $.NSScreen.mainScreen, v = s.visibleFrame, top = s.frame.size.height;
+            JSON.stringify([v.origin.x, top - v.origin.y - v.size.height,
+                            v.origin.x + v.size.width, top - v.origin.y])"""], text=True)
+        return (x, y, x + width, y + height), tuple(json.loads(area))
+
     def _do(self, window, *lines):
         result = self._script(window, *lines)
         if result.returncode:
@@ -180,7 +219,7 @@ class Mac:
         subprocess.run(["screencapture", "-x", path], check=True)
 
     def close(self, window, process):
-        self._do(window, "set frontmost to true", 'keystroke "q" using command down')
+        self._do(window, "set frontmost to true", next(self.ways))
 
 
 class Copy:
@@ -218,11 +257,27 @@ class Copy:
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as store:
             return sorted(row[0] for row in store.execute("SELECT text FROM item_texts"))
 
-    def stop(self):
+    def leave(self):
+        """Asks the copy to close and returns its process once the window is gone."""
+        asked = time.time()
         self.desk.close(self.window, self.process)
-        until(f"end of {self.name}", lambda: self.process.poll() is not None)
-        if self.process.returncode:
-            raise SystemExit(f"FAILED: {self.name} closed with {self.process.returncode}")
+        sent = time.time()
+        until(f"closed window of {self.name}", lambda: self.process.poll() is not None
+              or not self.desk.shown(self.window, self.process))
+        print(f"{self.name}: asked to close at {asked * 1000:.0f}, asking took {sent - asked:.1f} s, "
+              f"window gone after {time.time() - sent:.1f} s", flush=True)
+        return self.process
+
+    def end(self, process):
+        start = time.time()
+        until(f"end of {self.name}", lambda: process.poll() is not None)
+        # The app says goodbye to the other copy after its window has closed.
+        print(f"{self.name}: the process ended {time.time() - start:.1f} s later", flush=True)
+        if process.returncode:
+            raise SystemExit(f"FAILED: {self.name} closed with {process.returncode}")
+
+    def stop(self):
+        self.end(self.leave())
         self.process = None
 
 
@@ -247,11 +302,14 @@ def main():
     if wine or sys.platform == "win32":
         del clean["HOME"], clean["XDG_DATA_HOME"]
         plain = data / "Lalia/profile"
+        if wine:  # It always sets this folder itself.
+            path = subprocess.check_output(["wine", "cmd", "/c", "echo %LOCALAPPDATA%"], text=True).strip()
+            plain = Path(subprocess.check_output(["winepath", "-u", path], text=True).strip()) / "Lalia/profile"
     elif sys.platform == "darwin":
         (data / "Library/Application Support").mkdir(parents=True)
         plain = data / "Library/Application Support/Lalia/profile"
     else:
-        plain = data / "share/lalia/profile"
+        plain = data / "share/lalia-profiles/default"
 
     copies = []
     try:
@@ -259,9 +317,13 @@ def main():
         first = Copy(desk, [*wine, str(args.app)], args.out, "first", clean, plain)
         copies.append(first)
         first.start()
-        first.logged("not opened")
+        first.logged("app not joined")
         time.sleep(2)  # The picture is for a person. Let the last frame arrive.
         desk.picture(args.out / "first-start.png")
+        window, area = desk.places(first.window, first.process)
+        print(f"The window is at {window}, the screen has room at {area}", flush=True)
+        if window[0] < area[0] or window[1] < area[1] or window[2] > area[2] or window[3] > area[3]:
+            raise SystemExit("FAILED: the window is not fully on the screen")
         first.stop()
 
         def tool(*words):
@@ -302,17 +364,43 @@ def main():
                 desk.show(copy.window)
                 time.sleep(2)
                 desk.picture(args.out / f"run{run}-{copy.name}.png")
-            for copy in pair:
-                copy.stop()
+            if run == 1:
+                for copy in pair:
+                    copy.stop()
+        # The other copy vanishes, so the goodbye to it takes long. Meanwhile
+        # the person starts the app again.
+        stays, vanishes = pair
+        vanishes.process.kill()
+        vanishes.process.wait()
+        vanishes.process = None
+        leaving = stays.leave()
+        try:
+            stays.start()
+            stays.logged("app open")
+            stays.end(leaving)
+        finally:
+            if leaving.poll() is None:
+                leaving.kill()
+                leaving.wait()
+        stays.stop()
         for copy in copies:
             text = copy.log()
             if any(words in text for words in (*said.values(), "Anna", "Ben", str(anna), str(ben))):
                 raise SystemExit(f"FAILED: the log of {copy.name} holds a text, a name or a path")
+            if broken := [line for line in text.splitlines() if not re.match(r"\d{13} (app|rust) ", line)]:
+                raise SystemExit(f"FAILED: the log of {copy.name} has a damaged line: {broken[0]!r}")
         (args.out / "result.json").write_text(json.dumps({"texts": pair[0].texts(), "result": "GREEN"}))
         print("GREEN: two copies exchanged messages, and both kept them over a restart")
     except BaseException:
-        with contextlib.suppress(Exception):
+        # First the screen as it is, then every window that is still there.
+        with contextlib.suppress(Exception, SystemExit):
             desk.picture(args.out / "failure.png")
+        for copy in copies:
+            if copy.process and copy.process.poll() is None:
+                with contextlib.suppress(Exception, SystemExit):
+                    desk.show(copy.window)
+                    time.sleep(1)
+                    desk.picture(args.out / f"failure-{copy.name}.png")
         raise
     finally:
         for copy in copies:

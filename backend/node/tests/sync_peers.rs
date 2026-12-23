@@ -47,6 +47,8 @@ mod oracle;
 mod order;
 #[path = "support/saved_profile.rs"]
 pub mod profile;
+#[path = "support/sync_peer_progress.rs"]
+mod progress;
 #[path = "support/sync_peer_proof.rs"]
 mod proof;
 #[path = "support/sync_peer_quiet.rs"]
@@ -81,7 +83,9 @@ use hegel::generators as gs;
 use lalia_core::CoreConfig;
 use lalia_core::sync::{Confirmation, JobKind, Kind, Limits, Need, Position, Status};
 use lalia_node::sync::Node;
-use lalia_node::{ChatFeature, ChatStatus, CommandOutcome, CommandRequest, ItemStatus, WindowRow};
+use lalia_node::{
+    ChatFeature, ChatStatus, CommandOutcome, CommandRefusal, CommandRequest, ItemStatus, WindowRow,
+};
 use lalia_proto::chat::MessageRef;
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, KeyId, NetworkId};
 use lalia_proto::link::{Handle, State as Contact};
@@ -94,6 +98,7 @@ use lalia_proto::wire::SignedEnvelope;
 use lalia_test_fixtures::{DiskCorruption, apply_disk_corruption};
 use model::{Device::*, Input::*, Room::*, *};
 use profile::common::*;
+use progress::{Asks, End, Moves};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -157,6 +162,16 @@ impl Peer {
     fn keeps(&self, r: Room) -> bool {
         r != Personal || self.seed != 2
     }
+    fn settled(&self, other: &Peer, a: AudienceId) -> bool {
+        self.end().settled(other.end(), a)
+    }
+    async fn know_wants(&self, other: &Peer) {
+        let nodes = [&self.node, &other.node];
+        self.end().know_wants(other.end(), nodes).await;
+    }
+    fn end(&self) -> End<'_> {
+        End(&self.node, &self.wiring.asks)
+    }
     fn message(&self, event_id: EventId) -> MessageRef {
         MessageRef {
             device: id(self.seed),
@@ -188,14 +203,14 @@ impl Peer {
         })
     }
     async fn unlinked(&self, remote: DeviceId) {
-        let mut progress = self.node.watch_progress();
+        let mut progress = Moves::new([&self.node]);
         while self.handle(remote).is_some() {
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
     }
 
     async fn agreed(&self, remote: DeviceId, version: u64) {
-        let mut progress = self.node.watch_progress();
+        let mut progress = Moves::new([&self.node]);
         while !self.node.inspect_sync(|keeper, trust, _, _| {
             trust.roster().version() == version
                 && keeper
@@ -203,7 +218,7 @@ impl Peer {
                     .and_then(|s| s.generation)
                     .is_some_and(|h| keeper.agreed(h))
         }) {
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
     }
 
@@ -288,6 +303,7 @@ enum Change {
     /// Only this leaf meets the hub, until both have the same.
     Only(usize),
     Tie(tie::Tie),
+    Later(features::Pick),
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -548,6 +564,12 @@ impl History {
         // Even an early cut is on a Records frame, after head agreement.
         for i in [0, leaf] {
             self.peers[i].see_head(&head);
+        }
+        if !release.is_cancelled() {
+            tokio::select! {
+                _ = cut.cancelled() => assert!(interrupting, "Link lost before the streams"),
+                () = self.peers[0].know_wants(&self.peers[leaf]) => {}
+            }
         }
         release.cancel();
         cut
@@ -1189,27 +1211,23 @@ impl History {
     fn complete(&self, p: &Peer) -> bool {
         let n = &p.node;
         assert!(n.stalled_work().is_empty());
-        let current = n.inspect_sync(|keeper, trust, _, pairs| {
-            self.peers
-                .iter()
-                .filter(|other| (p.seed == 1) != (other.seed == 1))
-                .all(|other| {
-                    let remote = id(other.seed);
-                    ROOMS.into_iter().all(|r| {
-                        let shared = p.model.reads(r, p.seed) && p.model.reads(r, other.seed);
-                        let scope = if shared {
-                            SyncScope::Full
-                        } else {
-                            SyncScope::None
-                        };
-                        assert_eq!(trust.session(remote, r.a()), scope);
-                        !shared
-                            || pairs
-                                .get(&(remote, r.a()))
-                                .is_some_and(|pair| pair.in_sync(keeper, trust))
-                    })
+        let trust = n.trust().unwrap();
+        let current = self
+            .peers
+            .iter()
+            .filter(|other| (p.seed == 1) != (other.seed == 1))
+            .all(|other| {
+                ROOMS.into_iter().all(|r| {
+                    let shared = p.model.reads(r, p.seed) && p.model.reads(r, other.seed);
+                    let scope = if shared {
+                        SyncScope::Full
+                    } else {
+                        SyncScope::None
+                    };
+                    assert_eq!(trust.session(id(other.seed), r.a()), scope);
+                    !shared || p.settled(other, r.a())
                 })
-        });
+            });
         // A Share job may have signed a wrap after the last post was
         // admitted. A Full push can still have that original in flight.
         if !current
@@ -1230,15 +1248,9 @@ impl History {
     async fn drain(&mut self, first: usize) {
         assert!(self.connected.is_some());
         assert_eq!(self.secondary.is_some(), self.peers.len() == 3);
-        let mut x = self.peers[0].node.watch_progress();
-        let mut y = self.peers[1].node.watch_progress();
-        let mut z = self.peers.get(2).map(|p| p.node.watch_progress());
+        let mut progress = Moves::new(self.peers.iter().map(|p| &p.node));
         loop {
-            x.borrow_and_update();
-            y.borrow_and_update();
-            if let Some(watch) = &mut z {
-                watch.borrow_and_update();
-            }
+            progress.seen();
             let mut advanced = false;
             for i in [first, 1 - first, 2].into_iter().take(self.peers.len()) {
                 advanced |= self.step(i).await;
@@ -1247,28 +1259,14 @@ impl History {
                 continue;
             }
             if self.peers.iter().all(|p| self.complete(p)) {
-                let mut primary = self.traffic.lock().unwrap().reads.subscribe();
-                let mut secondary = self.secondary_traffic.lock().unwrap().reads.subscribe();
                 let clean = self
                     .peers
                     .iter()
                     .all(|p| p.node.live_streams().values().all(|&(_, dirty)| !dirty));
-                if x.has_changed().unwrap()
-                    || y.has_changed().unwrap()
-                    || z.as_ref().is_some_and(|watch| watch.has_changed().unwrap())
-                {
-                    continue;
-                }
-                if clean {
+                if clean && !progress.moved() {
                     break;
                 }
-                tokio::select! {
-                    r = primary.changed() => r.unwrap(),
-                    r = secondary.changed() => r.unwrap(),
-                    r = x.changed() => r.unwrap(),
-                    r = y.changed() => r.unwrap(),
-                    r = async {z.as_mut().unwrap().changed().await}, if z.is_some() => r.unwrap(),
-                }
+                progress.changed().await;
                 continue;
             }
             self.check(false);
@@ -1277,11 +1275,7 @@ impl History {
                     self.check_transfer(i, r);
                 }
             }
-            tokio::select! {
-                r = x.changed() => r.unwrap(),
-                r = y.changed() => r.unwrap(),
-                r = async {z.as_mut().unwrap().changed().await}, if z.is_some() => r.unwrap(),
-            }
+            progress.changed().await;
         }
         self.check(true);
     }
@@ -1418,7 +1412,11 @@ impl History {
                         assert!(self.peers[i].node.record(r.a(), hash).unwrap().is_none());
                         assert!(awaiting.replace(hash).is_none());
                     }
-                    self.connect(t).await
+                    // The answer is checked on the only walk of this contact.
+                    let early = self.early;
+                    self.early &= awaiting.is_none();
+                    self.connect(t).await;
+                    self.early = early;
                 }
                 Change::Restart(i) => {
                     totals.restarts += 1;
@@ -1434,6 +1432,7 @@ impl History {
                 Change::Drain if self.connected.is_some() => self.drain(first).await,
                 Change::Credit(act) => self.act(act, first, t, totals).await,
                 Change::Only(leaf) => self.meet_only(leaf, t).await,
+                Change::Later(pick) => self.later(pick, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
                 Change::Restore(step) => self.restore(step, t, totals).await,
                 Change::Drain => {
@@ -1589,6 +1588,7 @@ fn commands_loss_and_restart() {
         }
         proof::draw(&mut changes, clocks, &tc);
         tie::draw(&mut changes, &tc);
+        tie::draw_later(&mut changes, &tc);
         let third = changes.iter().any(|c| matches!(c, Change::AddPeer(..)));
         let devices = if third { 3 } else { 2 };
         let from = proof::after_blocks(&changes);

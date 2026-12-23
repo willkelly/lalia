@@ -305,6 +305,8 @@ pub(super) fn check_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+const DATABASE: &str = "lalia.sqlite3";
+
 /// A profile held under its writer lock. Inspecting it writes nothing else.
 pub(super) struct Profile {
     dir: PathBuf,
@@ -314,8 +316,12 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub(super) fn wait_until_free(dir: &Path) -> Result<(), ApiError> {
+        Writer::wait_until_free(&dir.join(DATABASE)).map_err(io)
+    }
+
     pub(super) fn inspect(dir: PathBuf) -> Result<Self, ApiError> {
-        let db = dir.join("lalia.sqlite3");
+        let db = dir.join(DATABASE);
         let writer = Writer::acquire(&db).map_err(|e| {
             if e.is::<StoreInUse>() {
                 ApiError::ProfileInUse

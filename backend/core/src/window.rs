@@ -1,10 +1,10 @@
 //! ONE bounded feature window reader (with R9 verification inside), `base N` reconstruction, and durable drafts (`structure-gate.md` §2, `S1`).
 
 use crate::db::Connection;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use lalia_contract::{
-    AimOutcome, ChatStatus, DamageItemData, DraftRecord, FeatureDef, ItemRowView, ItemStatus,
-    StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
+    AimOutcome, ChatStatus, CommandRequest, DamageItemData, DraftRecord, FeatureDef, ItemRowView,
+    ItemStatus, StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
 };
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
 use lalia_proto::sender_keys::SenderKeyState;
@@ -14,6 +14,9 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::registry::FeatureRegistry;
 use crate::schema::MAX_WINDOW_PAGE_SIZE;
+
+/// Far above the longest message, and few enough to write while typing.
+const MAX_DRAFT_BYTES: usize = 4 << 20;
 
 /// Optional R9 per-read cryptographic & content verification context (`core-tables.md:4`, `S1`).
 pub struct WindowVerifyCtx<'a> {
@@ -387,74 +390,78 @@ impl crate::CoreStore {
         Ok(Some(view))
     }
 
-    pub fn save_draft(&self, draft: &DraftRecord) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO drafts(feature, chat, item, action_id, text, base_nr, base_fp)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(feature, chat, item, action_id) DO UPDATE SET
-             text=excluded.text, base_nr=excluded.base_nr, base_fp=excluded.base_fp",
-            params![
-                i64::from(draft.feature.to_tag()),
-                draft.chat.as_bytes().as_slice(),
-                draft.item.as_slice(),
-                draft.action_id.as_str(),
-                draft.text.as_str(),
-                draft.base_nr,
-                draft.base_fp.as_slice(),
-            ],
+    /// The drafts of one feature in one chat, in the app's order, each with
+    /// the command that would send it. They replace the ones before. A
+    /// command and its draft end in the same transaction, so a list made
+    /// before that cannot bring the draft back. Another text with the ID of
+    /// a saved command is still a draft: sending it asks the person.
+    pub fn save_drafts<F: FeatureDef>(
+        &mut self,
+        chat: AudienceId,
+        drafts: &[(DraftRecord, CommandRequest<F::Command>)],
+    ) -> Result<()> {
+        let bytes: usize = drafts
+            .iter()
+            .map(|(d, _)| d.text.len() + d.item.len() + d.action_id.len() + d.base_fp.len())
+            .sum();
+        ensure!(bytes <= MAX_DRAFT_BYTES, "too much unsent text in one chat");
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM drafts WHERE feature=?1 AND chat=?2",
+            params![F::LABEL.to_tag(), chat.as_bytes()],
         )?;
+        {
+            let mut sent = tx.prepare(
+                "SELECT 1 FROM sent
+                 WHERE chat=?1 AND operation=?2 AND action_id=?3 AND fingerprint=?4",
+            )?;
+            let mut insert = tx.prepare(
+                "INSERT INTO drafts(feature, chat, item, action_id, text, base_nr, base_fp)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (d, request) in drafts {
+                let operation = F::command_op(&request.command);
+                if let Ok(fp) = crate::tx::request_fingerprint::<F>(request)
+                    && sent.exists(params![
+                        chat.as_bytes(),
+                        operation,
+                        d.action_id,
+                        fp.as_slice()
+                    ])?
+                {
+                    continue;
+                }
+                insert.execute(params![
+                    F::LABEL.to_tag(),
+                    chat.as_bytes(),
+                    d.item,
+                    d.action_id,
+                    d.text,
+                    d.base_nr,
+                    d.base_fp,
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn load_draft(
-        &self,
-        feature: FeatureLabel,
-        chat: AudienceId,
-        item: &[u8],
-        action_id: &str,
-    ) -> Result<Option<DraftRecord>> {
-        let row: Option<(String, i64, Vec<u8>)> = self
-            .conn
-            .query_row(
-                "SELECT text, base_nr, base_fp FROM drafts
-             WHERE feature=?1 AND chat=?2 AND item=?3 AND action_id=?4",
-                params![
-                    i64::from(feature.to_tag()),
-                    chat.as_bytes().as_slice(),
-                    item,
-                    action_id,
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        Ok(row.map(|(text, base_nr, base_fp)| DraftRecord {
-            feature,
-            chat,
-            item: item.to_vec(),
-            action_id: action_id.to_owned(),
-            text,
-            base_nr,
-            base_fp,
-        }))
-    }
-
-    pub fn list_drafts(&self, chat: AudienceId) -> Result<Vec<DraftRecord>> {
+    pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT feature, item, action_id, text, base_nr, base_fp FROM drafts WHERE chat=?1",
+            "SELECT chat, item, action_id, text, base_nr, base_fp FROM drafts
+             WHERE feature=?1 ORDER BY rowid",
         )?;
-        let rows = stmt
-            .query_map(params![chat.as_bytes().as_slice()], |r| {
-                Ok(DraftRecord {
-                    feature: FeatureLabel::from_tag(r.get(0)?),
-                    chat,
-                    item: r.get(1)?,
-                    action_id: r.get(2)?,
-                    text: r.get(3)?,
-                    base_nr: r.get(4)?,
-                    base_fp: r.get(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let rows = stmt.query_map([feature.to_tag()], |r| {
+            Ok(DraftRecord {
+                feature,
+                chat: AudienceId::from_bytes(r.get(0)?),
+                item: r.get(1)?,
+                action_id: r.get(2)?,
+                text: r.get(3)?,
+                base_nr: r.get(4)?,
+                base_fp: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

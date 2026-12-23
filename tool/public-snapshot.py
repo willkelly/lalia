@@ -8,7 +8,8 @@ COMMIT (HEAD if left out) without their history. With --on it is one commit on
 top of the branch main of REPOSITORY, which is only read; the files are the same,
 and those that were only there are gone. Nothing is sent anywhere.
 A file that looks private stops the script, and OUT is not made. Then clean
-the file, or add it to LEFT_OUT or an example to the lists below.
+the file, or add it to LEFT_OUT or an example to the lists below. A new document
+is refused until somebody has read it and adds it to DOCUMENTS.
 
 Besides the fixed patterns, the name of the person who runs this, the name of
 this computer and every line of tool/private-words.txt and of FILE are refused.
@@ -40,7 +41,25 @@ LEFT_OUT = {
     "tool/two-computer-trial.py": "only for the computers at home",
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
+    "tool/private-linux.py": "only for the private build",
 }
+# Everything in doc/ and every Markdown file is refused until somebody has read it for the public and adds
+# it here. A private note looks like any other text, so no pattern finds it.
+DOCUMENTS = set("""
+    README.md app/README.md app/fonts/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
+    app/tool/toolchain/README.md bridge/README.md cloudflare/README.md deploy/discord/README.md
+    deploy/discord/home/README.md deploy/dns/README.md deploy/relay/README.md doc/blind-holder.md
+    doc/calendar.md doc/catalog.md doc/contract.md doc/conversation-states.md doc/desktop-apps.md
+    doc/direct-courier.md doc/files.md doc/first-network.md doc/library.md doc/linux-distribution.md
+    doc/linux-materials.md doc/linux-playback.md doc/linux-relocation.md doc/local-segments.md
+    doc/native-input.md doc/personal-history.md doc/platforms.md doc/recorder.md doc/recovery.md
+    doc/safe-mode-ui.md doc/sim-account.md doc/sim-files.md doc/sim-watch.md doc/simplification.md
+    doc/storage-sqlite.md doc/storage.md doc/trustees.md doc/vectors/account-fingerprint.py
+    doc/vectors/general-seal.json doc/vectors/general-seal.py doc/vectors/general.json doc/vectors/general.py
+    doc/vectors/links.json doc/vectors/notes.json doc/vectors/recovery-service.json doc/vectors/removal.json
+    doc/vectors/removal.py doc/vectors/safe-event.json doc/vectors/safe-event.py doc/vectors/text.json
+    doc/vectors/text.py doc/vectors/watch-retry.json doc/voice.md doc/watch.md
+""".split())
 # License texts must keep the addresses of their authors.
 NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
 # Files that are not text. Every kind here is looked at by a person first.
@@ -70,6 +89,9 @@ FOLDER = re.compile(r"(?:(?<!\w)/home/|/Users/|[A-Z]:\\+Users\\+)([\w.-]+)|(?<!\
 
 
 def problems(name, data, words):
+    if name.startswith("doc/") or name.lower().endswith(".md"):
+        if name not in DOCUMENTS:
+            yield "a document that nobody has read for the public yet, see DOCUMENTS"
     if name.startswith("app/fonts/") and name.endswith((".ttf", ".otf", ".pack")) and Path(name).stem not in FONTS:
         yield "a font that is not known as free"
     try:

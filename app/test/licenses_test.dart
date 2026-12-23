@@ -243,9 +243,8 @@ void main() {
     expect(store.state.core.account, isNull);
     final chat = store.state.activeChat!;
     await tester.enterText(composer(chat), 'unsent');
-    await chord(tester, LogicalKeyboardKey.space, control: true);
     await tester.pumpAndSettle();
-    expect(exposedIds(tester), contains('licenses'));
+    expect(exposedIds(tester), contains('settings'));
 
     Future<void> key(LogicalKeyboardKey key) async {
       await tester.sendKeyEvent(key);
@@ -271,6 +270,8 @@ void main() {
       fail('Could not reach $target with Tab');
     }
 
+    await tabTo(byId('settings'));
+    await key(LogicalKeyboardKey.enter);
     await tabTo(byId('licenses'));
     await key(LogicalKeyboardKey.enter);
     expect(
@@ -307,7 +308,7 @@ void main() {
     expect(find.text('example'), findsOneWidget);
     expect(find.text('First notice'), findsNothing);
     await key(LogicalKeyboardKey.escape);
-    expect(store.state.dialog, isA<OverviewDialog>());
+    expect(store.state.dialog, isA<SettingsDialog>());
     await key(LogicalKeyboardKey.escape);
     expect(typingIn(tester), [chat]);
     expect(store.state.conv(chat).draft, 'unsent');
@@ -318,7 +319,7 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = 3;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final store = await pumpApp(tester, size: const Size(320, 520));
-    store.dispatch(const OpenOverview());
+    store.dispatch(const OpenSettings());
     await tester.pumpAndSettle();
     final entry = byId('licenses');
     await tester.ensureVisible(entry);

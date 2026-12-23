@@ -48,9 +48,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto dco_decode_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
-  DraftDto dco_decode_box_autoadd_draft_dto(dynamic raw);
-
-  @protected
   Join dco_decode_box_autoadd_join(dynamic raw);
 
   @protected
@@ -64,6 +61,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SessionFrameDto dco_decode_box_autoadd_session_frame_dto(dynamic raw);
+
+  @protected
+  SessionOpenDto dco_decode_box_autoadd_session_open_dto(dynamic raw);
 
   @protected
   SettingBodyDto dco_decode_box_autoadd_setting_body_dto(dynamic raw);
@@ -129,6 +129,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChannelViewDto> dco_decode_list_channel_view_dto(dynamic raw);
 
   @protected
+  List<DraftDto> dco_decode_list_draft_dto(dynamic raw);
+
+  @protected
   List<ItemRowDto> dco_decode_list_item_row_dto(dynamic raw);
 
   @protected
@@ -165,9 +168,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto? dco_decode_opt_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
-  DraftDto? dco_decode_opt_box_autoadd_draft_dto(dynamic raw);
-
-  @protected
   RecoveryStopDto? dco_decode_opt_box_autoadd_recovery_stop_dto(dynamic raw);
 
   @protected
@@ -175,6 +175,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SessionFrameDto? dco_decode_opt_box_autoadd_session_frame_dto(dynamic raw);
+
+  @protected
+  SessionOpenDto? dco_decode_opt_box_autoadd_session_open_dto(dynamic raw);
 
   @protected
   SettingBodyDto? dco_decode_opt_box_autoadd_setting_body_dto(dynamic raw);
@@ -217,6 +220,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingBodyDto dco_decode_setting_body_dto(dynamic raw);
+
+  @protected
+  StartDto dco_decode_start_dto(dynamic raw);
+
+  @protected
+  StartStateDto dco_decode_start_state_dto(dynamic raw);
 
   @protected
   StateDto dco_decode_state_dto(dynamic raw);
@@ -274,9 +283,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  DraftDto sse_decode_box_autoadd_draft_dto(SseDeserializer deserializer);
-
-  @protected
   Join sse_decode_box_autoadd_join(SseDeserializer deserializer);
 
   @protected
@@ -294,6 +300,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SessionFrameDto sse_decode_box_autoadd_session_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionOpenDto sse_decode_box_autoadd_session_open_dto(
     SseDeserializer deserializer,
   );
 
@@ -369,6 +380,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<DraftDto> sse_decode_list_draft_dto(SseDeserializer deserializer);
+
+  @protected
   List<ItemRowDto> sse_decode_list_item_row_dto(SseDeserializer deserializer);
 
   @protected
@@ -417,9 +431,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  DraftDto? sse_decode_opt_box_autoadd_draft_dto(SseDeserializer deserializer);
-
-  @protected
   RecoveryStopDto? sse_decode_opt_box_autoadd_recovery_stop_dto(
     SseDeserializer deserializer,
   );
@@ -431,6 +442,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SessionFrameDto? sse_decode_opt_box_autoadd_session_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionOpenDto? sse_decode_opt_box_autoadd_session_open_dto(
     SseDeserializer deserializer,
   );
 
@@ -481,6 +497,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingBodyDto sse_decode_setting_body_dto(SseDeserializer deserializer);
+
+  @protected
+  StartDto sse_decode_start_dto(SseDeserializer deserializer);
+
+  @protected
+  StartStateDto sse_decode_start_state_dto(SseDeserializer deserializer);
 
   @protected
   StateDto sse_decode_state_dto(SseDeserializer deserializer);
@@ -541,12 +563,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_draft_dto(
-    DraftDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_join(Join self, SseSerializer serializer);
 
   @protected
@@ -570,6 +586,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_session_frame_dto(
     SessionFrameDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_open_dto(
+    SessionOpenDto self,
     SseSerializer serializer,
   );
 
@@ -658,6 +680,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_draft_dto(List<DraftDto> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_item_row_dto(
     List<ItemRowDto> self,
     SseSerializer serializer,
@@ -724,12 +749,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_draft_dto(
-    DraftDto? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_recovery_stop_dto(
     RecoveryStopDto? self,
     SseSerializer serializer,
@@ -744,6 +763,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_session_frame_dto(
     SessionFrameDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_session_open_dto(
+    SessionOpenDto? self,
     SseSerializer serializer,
   );
 
@@ -818,6 +843,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SettingBodyDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_start_dto(StartDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_start_state_dto(StartStateDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_state_dto(StateDto self, SseSerializer serializer);

@@ -715,8 +715,8 @@ impl Route {
         cut
     }
 
-    /// A device that the receiver does not list says Hello. Without a newer
-    /// roster to offer it gets no answer and is closed.
+    /// Either of the two is a removed device, and both hold the roster that
+    /// removed it. A Hello without a newer roster gets no answer, only a close.
     pub async fn rejected(from: &Node, to: &Arc<Node>) {
         let (outgoing, incoming, cut) = Self::sockets(
             from.device_id(),
@@ -735,11 +735,22 @@ impl Route {
         to.accept_link(incoming);
         let (mut send, mut recv) = outgoing.network_stream(true).await.unwrap();
         send.write_all(&hello.encode().unwrap()).await.unwrap();
-        assert!(
-            recv.read_u8().await.is_err(),
-            "an unlisted device got an answer"
-        );
-        cut.cancelled().await;
+        let closed = async {
+            assert!(
+                recv.read_u8().await.is_err(),
+                "an unlisted device got an answer"
+            );
+            cut.cancelled().await;
+        };
+        let mut moves = super::Moves::new([to]);
+        tokio::pin!(closed);
+        loop {
+            moves.seen();
+            tokio::select! {
+                () = &mut closed => return,
+                () = moves.changed() => {}
+            }
+        }
     }
 
     fn sockets(

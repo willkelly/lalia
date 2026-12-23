@@ -3,7 +3,6 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
@@ -15,25 +14,6 @@ import 'support/until.dart';
 void main() {
   final executable = Platform.environment['LALIA_CORE'];
   final skip = executable == null ? 'LALIA_CORE is not set' : null;
-
-  test('first-run demo has no profile, setup or real peers', () async {
-    final core = await openDemo(executable: executable!);
-    try {
-      expect(
-        core,
-        isA<LocalCore>().having((c) => c.stateFile, 'state', isNull),
-      );
-      expect(pairingForChat(core), isNull);
-      final view = core.snapshots.firstWhere((s) => s.seq == 1);
-      core.send(const Command.snapshot(), 1);
-      final snapshot = await view;
-      expect(snapshot.simulated, isTrue);
-      expect(snapshot.networkId, isNull);
-      expect(snapshot.routes, isEmpty);
-    } finally {
-      await core.close();
-    }
-  }, skip: skip);
 
   test('a message goes to the core process and survives a restart', () async {
     final dir = await Directory.systemTemp.createTemp('lalia-test');

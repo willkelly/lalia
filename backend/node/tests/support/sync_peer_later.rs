@@ -1,0 +1,124 @@
+//! Entries of a later version of the app: an operation that nobody here
+//! knows, and a post with one more field. No device may show the first, or
+//! call it damaged, and every device must keep it and pass it on. The second
+//! is a plain post to all of them.
+use super::*;
+use lalia_contract::{
+    CommandContext, CommandTarget, DecideResult, ItemAim, ItemEntry, ItemRowView, ReductionPlan,
+    SummaryEffectFn,
+};
+use lalia_node::PersonalFeature;
+use lalia_proto::wire::{decode, encode};
+
+const OPERATION: &str = "later operation";
+const FIELD: &str = "later field";
+pub const ALL: [(&str, &str); 3] = [
+    ("Chat", OPERATION),
+    ("Chat", FIELD),
+    ("Personal", OPERATION),
+];
+
+/// A feature in its later version. It writes the given bytes.
+struct Later<F>(PhantomData<F>);
+
+impl<F: FeatureDef> FeatureDef for Later<F> {
+    type State = F::State;
+    type Decoded = F::Decoded;
+    type Command = Payload;
+    type Refuse = &'static str;
+    const LABEL: FeatureLabel = F::LABEL;
+    const VIEW_VERSION: u32 = F::VIEW_VERSION;
+    const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
+    const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = F::SUMMARY_EFFECT;
+
+    fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
+        let (aim, stamp, decoded) = F::aim(payload);
+        // Only the later version can read the time of its own operation.
+        let own = decode::<(u32, i64)>(payload).map(|(_, own)| own);
+        let stamp = match aim {
+            ItemAim::ForwardUnknown { .. } => own.unwrap_or(stamp),
+            _ => stamp,
+        };
+        (aim, stamp, decoded)
+    }
+    fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
+        F::start(create)
+    }
+    fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>) {
+        F::add(state, entry);
+    }
+    fn show(state: &Self::State, local: Option<AuthorId>) -> ItemRowView {
+        F::show(state, local)
+    }
+    fn command_op(_: &Payload) -> &'static str {
+        "later"
+    }
+    fn command_target(_: &Payload) -> CommandTarget {
+        CommandTarget::New {
+            draft_scope: Vec::new(),
+        }
+    }
+    fn command_fingerprint(payload: &Payload) -> Result<Vec<u8>, Self::Refuse> {
+        Ok(payload.clone())
+    }
+    fn decide(
+        _: Option<&Self::State>,
+        _: Option<&Self::State>,
+        _: &CommandContext<'_>,
+        payload: &Payload,
+    ) -> DecideResult<Self::Refuse> {
+        DecideResult::Write(payload.clone())
+    }
+}
+
+async fn send<F: FeatureDef<Command: Send, Refuse: Send>>(node: &Node, w: &Written) {
+    let (chat, id) = w.fact.id;
+    let request = CommandRequest {
+        chat,
+        action_id: hex::encode(id.event_id.as_bytes()),
+        explicit_event_id: Some(id.event_id),
+        base_nr: None,
+        base_fingerprint: None,
+        command: w.fact.value.clone(),
+    };
+    let outcome = node.command::<Later<F>>(request).await.unwrap();
+    assert!(
+        matches!(
+            outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+}
+
+impl Kit {
+    pub(super) async fn later(&mut self, mut pick: Pick, p: &Peer, id: Id, home: bool) -> Written {
+        let mut w = Written::post(id, format!("later {}", self.facts.len()), p.now);
+        if home || pick.next(2) == 0 {
+            w.command = OPERATION;
+            w.fact.item = None;
+            w.fact.value = if home {
+                w.feature = "Personal";
+                let time = encode(&p.now).unwrap();
+                [&[0xa2, 0], &time[..], &[1, 0x82, 0x18, 99, 0x80]].concat()
+            } else {
+                encode(&(4u32, p.now)).unwrap()
+            };
+        } else {
+            // One more field at the end of the map in `[0, {...}]`.
+            w.command = FIELD;
+            w.fact.value[2] += 1;
+            w.fact.value.extend([0x18, 99, 0x81, 7]);
+        }
+        if home {
+            send::<PersonalFeature>(&p.node, &w).await;
+        } else {
+            send::<ChatFeature>(&p.node, &w).await;
+        }
+        self.record(&w);
+        w
+    }
+}

@@ -1,17 +1,18 @@
 # Desktop apps for friends
 
-The workflow [`native.yml`](../.github/workflows/native.yml) builds the
-apps for Linux (x86-64), Windows (x86-64) and macOS (Apple and Intel
-processors). It starts only by hand and has read-only rights. Each app is an
-artifact of the run, with its SHA-256. The same run unpacks each app on a
-fresh machine and starts two copies with
-[`two-copies.py`](../tool/two-copies.py). They exchange messages over
-127.0.0.1, close, start again, and must still have the messages. Pictures and
-logs are kept as the artifact `check-…`. No relay is contacted.
+The workflow [`native.yml`](../.github/workflows/native.yml) builds the apps
+for Linux (x86-64), Windows (x86-64) and macOS (Apple and Intel processors). It
+starts only by hand and has read-only rights. Each app is an artifact of the
+run, with its SHA-256. The same run unpacks each app on a fresh machine and
+starts two copies with [`two-copies.py`](../tool/two-copies.py). The first
+window must fit on the screen. The copies exchange messages over 127.0.0.1,
+close, start again, and must still have the messages. Pictures and logs are
+kept for a week as the artifact `check-…`, also when the check fails. No relay
+is contacted.
 
 | | Built on | Needs | Left out |
 | --- | --- | --- | --- |
-| Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL ES (EGL) | voice, player |
+| Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL | voice, player |
 | Windows | Windows Server 2025 | Windows 10 or 11 | voice, player |
 | macOS | macOS 15 | macOS 10.15 | voice, player |
 
@@ -19,6 +20,16 @@ logs are kept as the artifact `check-…`. No relay is contacted.
 fonts than the source. Security keys (FIDO2) are not part of these builds.
 Only the older Linux app has voice, video and screen streaming. The new
 backend does not offer them yet, so no screen shows them.
+
+## Starting on Linux
+
+The program `lalia` in the download is a small static one. It runs
+[`linux.sh`](../tool/start/linux.sh), which asks the system's loader what is
+missing and then becomes `lalia-app`, or names the packages in a window, on the
+terminal and in the log. Tried in clean containers of Ubuntu 22.04 and 24.04,
+Debian 12 and 13, Fedora 45, Arch and openSUSE Tumbleweed on 2026-12-23: the
+message came on the bare system, its command installed everything, and then the
+app started. A real desktop with a graphics card was not part of it.
 
 ## Starting an app that is not signed
 
@@ -33,12 +44,15 @@ on macOS it does not run inside Apple's sandbox.
 
 ## Source snapshot
 
-    python3 tool/public-snapshot.py OUT --words FILE
+    python3 tool/public-snapshot.py OUT --words FILE --on REPOSITORY
 
-makes a repository with one commit in the new folder OUT and lists every file
-it would publish. It refuses private details and sends nothing. FILE
+makes one commit on top of the branch `main` of REPOSITORY, the address of the
+public copy, in the new folder OUT and lists every file it would publish. It refuses private details and sends nothing. FILE
 holds more names that must never appear, one in each line. Keep it outside the
-repository.
+repository. A person reads the difference, then pushes the commit to `main`
+without force. Nothing starts by that. The builds start by hand:
+
+    gh workflow run native.yml --ref main
 
 ## Windows under Wine
 
@@ -47,7 +61,17 @@ repository.
 runs the same check under Wine with its own prefix, display and sound server,
 and removes the prefix at the end. Wine cannot show screen capture (Desktop
 Duplication, Windows Graphics Capture), the sound of a single program,
-hardware video, or keys pressed while another window has the focus.
+hardware video, or keys pressed while another window has the focus. Playing
+sound, recording it, recording everything that plays, and decoding H.264 do
+work there. The app for Windows does none of that yet.
+
+## What a Windows machine offers
+
+[`windows-probe`](../tool/windows-probe/probe.cc) answers with YES or NO and a
+number whether a machine can capture a window, record the sound of a single
+program, see a key while another window has the focus, and encode H.264. The
+workflow runs it on Windows and keeps the answers in `windows-probe.txt`. It
+records only its own window and tones, and presses F8 and F9 itself.
 
 ## Test on a real Windows computer
 

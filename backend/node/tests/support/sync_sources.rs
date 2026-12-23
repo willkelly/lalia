@@ -133,6 +133,7 @@ impl History {
             12 | 13 => {
                 roles.granted = !roles.granted;
                 roles.unlisted = false;
+                roles.revoked = false;
                 return roster(
                     roles,
                     roles.granted && !roles.blind && tc.draw(gs::booleans()),
@@ -258,7 +259,7 @@ impl History {
                 }
                 _ => {
                     if let Some(&other) = [3, 4, 1].iter().find(|&&n| {
-                        m.sealer(seed_dev(n))
+                        m.sealer(chat, seed_dev(n))
                             && !sources
                                 .iter()
                                 .any(|id| m.controls[id].env.signer == seed_dev(n))
@@ -520,7 +521,7 @@ impl History {
         let due = match step {
             Step::Controls(s, cs)
                 if cs.iter().any(|c| {
-                    matches!(&c.fact, ControlFact::Seal(pairs) if c.env.signer != seed_dev(1) && self.model.sealer(c.env.signer)
+                    matches!(&c.fact, ControlFact::Seal(pairs) if c.env.signer != seed_dev(1) && self.model.sealer(s.audience, c.env.signer)
                     && pairs.iter().any(|(_, id)| self.seen.required.contains(id)))
                 }) =>
             {
@@ -638,7 +639,7 @@ impl History {
                     assert!(
                         r.installed
                             && !r.damaged
-                            && !after.writers.contains(&(r.audience, r.signer))
+                            && after.distrusted.contains(&(r.audience, r.signer))
                     );
                     self.sources.overtaken.insert(id);
                 }
@@ -669,7 +670,7 @@ fn need(s: &Observed, id: EntryHash) -> &'static str {
         && r.status == Status::Admitted
         && s.full.contains(&r.audience)
         && s.sealers.contains(&(r.audience, seed_dev(1)))
-        && !s.writers.contains(&(r.audience, r.signer))
+        && s.distrusted.contains(&(r.audience, r.signer))
         && s.coverage.contains_key(&id)
     {
         "covered"
@@ -762,6 +763,11 @@ fn evidence(
     );
 }
 
+// A person who left, on a device that still signs for them.
+fn gone(s: &Observed, signer: (AudienceId, DeviceId)) -> bool {
+    s.full.contains(&signer.0) && !s.writers.contains(&signer) && !s.distrusted.contains(&signer)
+}
+
 fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id: EntryHash) {
     let old = &before.rows[&id];
     let now = &after.rows[&id];
@@ -788,8 +794,8 @@ fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id
             emit(t, "repairAdmitted");
         }
         ("absent", "required")
-            if before.writers.contains(&(a, d))
-                && !after.writers.contains(&(a, d))
+            if !before.distrusted.contains(&(a, d))
+                && after.distrusted.contains(&(a, d))
                 && before.head != after.head =>
         {
             emit(t, "revoked");
@@ -803,10 +809,9 @@ fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id
         }
         ("absent", "absent")
             if page
-                && !before.writers.contains(&(a, d))
+                && before.distrusted.contains(&(a, d))
                 && before.listed.contains(&d)
                 && before.full.contains(&a)
-                && a != dm()
                 && !before.coverage.contains_key(&id) =>
         {
             if !before.sealers.contains(&local) {
@@ -822,6 +827,14 @@ fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id
         ("covered", "covered") if page => {
             assert_eq!(before.coverage[&id], after.coverage[&id]);
             emit(t, "alreadyCovered");
+        }
+        ("covered", "covered")
+            if after.coverage[&id].iter().all(|source| {
+                let sealer = (a, after.rows[source].signer);
+                !gone(before, sealer) && gone(after, sealer)
+            }) =>
+        {
+            emit(t, "sealerLeft");
         }
         ("covered", "covered")
             if after.coverage[&id].is_subset(&before.coverage[&id])
@@ -847,6 +860,9 @@ fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id
                         "sealerUnlisted"
                     },
                 );
+                if gone(before, (a, sealer)) {
+                    emit(t, "departedSealerLost");
+                }
             }
         }
         ("required", "covered") if page => {
@@ -955,7 +971,9 @@ impl Crossings {
                     self.lost_ability.remove(&id);
                 }
             }
-            if retained(old) && before.writers.contains(&writer) && !after.writers.contains(&writer)
+            if retained(old)
+                && !before.distrusted.contains(&writer)
+                && after.distrusted.contains(&writer)
             {
                 self.revoked.insert(id);
             }
@@ -996,7 +1014,7 @@ impl Crossings {
                     && new.status == Status::HeldSeal
                     && self.revoked.contains(&id)
                 {
-                    assert!(!after.writers.contains(&writer));
+                    assert!(after.distrusted.contains(&writer));
                     assert!(old.charge == 0 && new.charge > 0);
                     t.observed(
                         "S",
@@ -1018,7 +1036,9 @@ impl Crossings {
                     }
                 }
             }
-            if !retained(new) || after.writers.contains(&writer) || after.coverage.contains_key(&id)
+            if !retained(new)
+                || !after.distrusted.contains(&writer)
+                || after.coverage.contains_key(&id)
             {
                 self.revoked.remove(&id);
             }

@@ -22,13 +22,13 @@ impl History {
             self.connect(t).await;
         }
         let cut = self.connected.take().unwrap();
-        let mut progress = self.peers[i].node.watch_progress();
+        let mut progress = Moves::new([&self.peers[i].node]);
         while !cut.is_cancelled() {
-            progress.borrow_and_update();
+            progress.seen();
             self.check_transfer(i, r);
             tokio::select! {
                 _ = cut.cancelled() => break,
-                result = progress.changed() => result.unwrap(),
+                () = progress.changed() => {}
             }
         }
         for p in &self.peers[..2] {

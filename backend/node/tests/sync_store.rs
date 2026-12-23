@@ -149,7 +149,7 @@ fn prepare(
     }
     (
         writers,
-        FixedShares::new(store, chats, plan.key_book.as_ref()),
+        FixedShares::new(store, chats, &[1, 2], plan.key_book.as_ref()),
     )
 }
 

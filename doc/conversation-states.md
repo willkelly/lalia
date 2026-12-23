@@ -7,16 +7,18 @@ calls the network, persists or moves focus. Feed completion events back
 with their original profile, operation and identity. Ignore stale results;
 an unlisted transition has no effect. Never use a displayed name as a key.
 
-## Linux window close
+## Window close
+
+The same on Linux, macOS and Windows.
 
 | State | Event | Next state and effect |
 | --- | --- | --- |
 | Visible | Window close | Saving; coalesce exit requests, flush drafts and preferences. Keep the window visible. |
 | Saving | Save blocked | Visible; cancel exit and offer draft review. Preserve the existing explicit discard decision. |
-| Saving | Exit committed | Draining; detach input, stop local media and voice capture and hide the GTK window. Close peer input. Keep the host alive until the peer finishes. |
+| Saving | Exit committed | Draining; detach input, stop local media and voice capture and hide the window. Close peer input. Keep the host alive until the peer finishes. |
 | Draining | EOF at peer | Drop pending holder work and dials, close voice and routes, checkpoint bookmarks, drain final acknowledgments and close the transport gracefully. |
 | Draining | Peer exited | Finish application shutdown. Do not wait for the transport to drain before hiding the window. |
-| Draining | Same profile relaunched | Show “Closing previous session…” and wait on the profile's advisory drain lock before launching a peer. No polling. A visible active session still reports the ordinary busy error. |
+| Draining | Same profile relaunched | Say that the profile is open in another window and wait for its lock, then open. It touches `network.draining`, which ends the goodbye. No polling. The same for a visible active session. |
 | Draining | Logout or system shutdown | Capture and playback are already stopped. The window host listens for SIGTERM during the drain, suppressing its default termination. If the drain hangs the session manager can still send SIGKILL at the end of its grace period. Forced process exit releases process-owned locks; recover from durable records on next open. |
 | Visible | Switch to setup or rebind voice | Remain visible. Wait for saves and the old peer's actual exit before reusing the profile. Do not interpret this as consent to discard. |
 
@@ -24,11 +26,10 @@ Measure peer EOF to exit with an unreachable enabled holder separately
 from visible window close. Assert ordering and successful persistence,
 not a wall-clock budget. The transport can spend several seconds draining
 an unsuccessful handshake even after its dial future has been dropped.
-Acquire the drain lock before hiding, after local saves. Hold it through
-peer exit. Use a separate empty `network.draining` file, never a timer,
-PID or stale flag. Its existence means nothing without the lock. If it
-cannot be locked, keep the window visible through normal shutdown.
-The ordinary peer directory lock remains authoritative. Close the voice
+Hide only after the local saves. A new start asks through the empty file
+`network.draining`, never a timer, PID or stale flag. Its existence means
+nothing. If it cannot be made, a new start waits for the whole goodbye.
+The lock of the profile alone says when it is free. Close the voice
 link and stop local media before hiding; there is no camera capture.
 
 ## Network draft checkpoint

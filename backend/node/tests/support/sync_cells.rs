@@ -116,26 +116,30 @@ struct Change<'a> {
     clock: bool,
 }
 
-impl Change<'_> {
-    // A departure takes rights and sessions. It touches no entry, holds
-    // nothing back and leaves no "messages waiting" behind.
-    fn departure_spares_entries(&self) {
-        let (old, new) = (self.before, self.after);
-        match self.step {
-            Step::Dm(Operation::Left(_) | Operation::Leave(_)) => {}
-            Step::Dm(Operation::LoseSlot(id)) if old.rows[id].kind == Kind::Left => {}
-            _ => return,
-        }
-        let entries = |s: &Observed| s.rows.values().filter(|r| r.kind == Kind::Entry).count();
-        assert_eq!(entries(old), entries(new));
-        for (id, row) in old.rows.iter().filter(|(_, r)| r.kind == Kind::Entry) {
-            assert_eq!(row, &new.rows[id], "a departure changed an entry");
-        }
-        for (key, wait) in &new.waiting {
-            assert_eq!(old.waiting.get(key), Some(wait), "a departure left a wait");
+// A departure takes rights and sessions. It touches no post, seal or key,
+// holds nothing back and leaves no "messages waiting" behind.
+pub(super) fn spares_records(old: &Observed, new: &Observed) {
+    let records = |s: &Observed| {
+        let rows = s.rows.iter();
+        rows.filter(|(_, r)| !matches!(r.kind, Kind::Left | Kind::Attestation))
+            .count()
+    };
+    assert_eq!(records(old), records(new));
+    for (id, row) in &old.rows {
+        if !matches!(row.kind, Kind::Left | Kind::Attestation) {
+            assert_eq!(row, &new.rows[id], "a departure changed a record");
         }
     }
+    // The person of this device is still there: no work is due either.
+    if new.allowed.contains(&dm()) {
+        assert_eq!(old.jobs, new.jobs, "a departure made work");
+    }
+    for (key, wait) in &new.waiting {
+        assert_eq!(old.waiting.get(key), Some(wait), "a departure left a wait");
+    }
+}
 
+impl Change<'_> {
     fn membership(&self, t: &mut Trace) {
         let (old, new) = (self.before, self.after);
         let a = dm();
@@ -161,7 +165,17 @@ impl Change<'_> {
             }
             return;
         }
-        self.departure_spares_entries();
+        let undone = matches!(self.step, Step::Dm(Operation::LoseSlot(id)) if old.rows[id].kind == Kind::Left);
+        if undone
+            || matches!(
+                self.step,
+                Step::Dm(Operation::Left(_) | Operation::Leave(_))
+            )
+        {
+            spares_records(old, new);
+        } else if matches!(self.step, Step::Denied(..)) {
+            t.same("scope", "controls", "recordsRefused");
+        }
         let axis = |p: Option<MemberId>| if p.is_some() { "left" } else { "attest" };
         match self.step {
             Step::Dm(Operation::Introduce(c) | Operation::Left(c) | Operation::Leave(c)) => {
@@ -600,7 +614,8 @@ impl Change<'_> {
                     self.before.listed.contains(&d) != self.after.listed.contains(&d)
                 }
                 Due::Recount(a, d) | Due::Seals(a, d) => {
-                    self.before.writers.contains(&(a, d)) != self.after.writers.contains(&(a, d))
+                    self.before.distrusted.contains(&(a, d))
+                        != self.after.distrusted.contains(&(a, d))
                 }
                 _ => false,
             };
@@ -731,7 +746,9 @@ impl Change<'_> {
                     t.same("candidate", "admitted", "becomesBlind");
                 }
                 let writer = (old.audience, old.signer);
-                if self.before.writers.contains(&writer) && !self.after.writers.contains(&writer) {
+                if !self.before.distrusted.contains(&writer)
+                    && self.after.distrusted.contains(&writer)
+                {
                     t.same("candidate", "admitted", "revoked");
                     if old.delivered {
                         assert!(new.delivered);
@@ -826,19 +843,19 @@ impl Change<'_> {
                         (Status::Blind, Status::Admitted) => Some("becomesReaderWithKey"),
                         (Status::HeldSeal, Status::Admitted)
                             if self.after.coverage.contains_key(&id)
-                                && !self.after.writers.contains(&(new.audience, new.signer)) =>
+                                && self.after.distrusted.contains(&(new.audience, new.signer)) =>
                         {
                             Some("coveredWithKey")
                         }
                         (Status::HeldSeal, Status::Key)
                             if self.after.coverage.contains_key(&id)
-                                && !self.after.writers.contains(&(new.audience, new.signer)) =>
+                                && self.after.distrusted.contains(&(new.audience, new.signer)) =>
                         {
                             Some("coveredWithoutKey")
                         }
                         (Status::HeldSeal, Status::Blind)
                             if self.after.coverage.contains_key(&id)
-                                && !self.after.writers.contains(&(new.audience, new.signer)) =>
+                                && self.after.distrusted.contains(&(new.audience, new.signer)) =>
                         {
                             Some("coveredAtBlind")
                         }

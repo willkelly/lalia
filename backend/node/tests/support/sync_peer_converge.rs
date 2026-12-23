@@ -510,14 +510,14 @@ impl Device {
     }
 
     async fn apart(&self, other: &Self) {
-        let mut progress = self.node.watch_progress();
+        let mut progress = Moves::new([&self.node]);
         let peer = other.id;
         while self.node.inspect_sync(|keeper, _, _, _| {
             keeper
                 .snapshot(peer, 0)
                 .is_some_and(|s| !s.links.is_empty())
         }) {
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
     }
 

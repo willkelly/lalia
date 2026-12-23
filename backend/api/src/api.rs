@@ -531,14 +531,17 @@ pub struct AnswerDto {
     pub reason: String,
 }
 
-/// Persisted draft returned by `do_load_draft` (`C10`).
+/// A text that was not sent, or whose send has no answer yet.
 #[derive(Debug, Clone)]
 pub struct DraftDto {
     pub chat_id_hex: String,
+    /// The message that it answers or edits, or empty.
     pub item_hex: String,
+    /// Unique among the drafts of one item. If it is the ID of an action,
+    /// saving that action removes the draft.
     pub action_id: String,
     pub text: String,
-    pub base_nr: i64,
+    /// For an edit: a fingerprint of the text that the person changes.
     pub base_fp_hex: String,
 }
 
@@ -652,6 +655,33 @@ pub fn handshake_ping(message: String) -> String {
 /// Reopen a profile that has joined a network. Works offline.
 pub fn open_local_session(data_dir: String, local_only: bool) -> Result<SessionOpenDto, ApiError> {
     Profile::inspect(data_dir.into())?.reopen(local_only)
+}
+
+/// What a start of the app finds in a profile folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartStateDto {
+    Open,
+    /// The app offers to join a network.
+    NotJoined,
+    /// Another Lalia has it open: the app waits with [`wait_for_profile`].
+    InUse,
+}
+
+/// Only `Open` has a session.
+pub struct StartDto {
+    pub state: StartStateDto,
+    pub session: Option<SessionOpenDto>,
+}
+
+/// As `open_local_session`, for a start that goes on without an open profile.
+pub fn start_session(data_dir: String, local_only: bool) -> Result<StartDto, ApiError> {
+    let (state, session) = match open_local_session(data_dir, local_only) {
+        Ok(session) => (StartStateDto::Open, Some(session)),
+        Err(ApiError::ProfileNotJoined) => (StartStateDto::NotJoined, None),
+        Err(ApiError::ProfileInUse) => (StartStateDto::InUse, None),
+        Err(e) => return Err(e),
+    };
+    Ok(StartDto { state, session })
 }
 
 /// Found a network with this device as its only member.
@@ -919,6 +949,17 @@ fn refusal_kind<R>(refusal: &CommandRefusal<R>) -> RefusalKindDto {
     }
 }
 
+fn request_of<C>(chat: AudienceId, action_id: String, command: C) -> CommandRequest<C> {
+    CommandRequest {
+        chat,
+        action_id,
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command,
+    }
+}
+
 fn run<F: FeatureDef>(
     session_id: u64,
     chat_id_hex: &str,
@@ -931,14 +972,7 @@ where
 {
     let (rt, chat) = session_and_aud(session_id, "chat_id", chat_id_hex)?;
     let target = F::command_target(&command);
-    let request = CommandRequest {
-        chat,
-        action_id,
-        base_nr: None,
-        base_fingerprint: None,
-        explicit_event_id: None,
-        command,
-    };
+    let request = request_of(chat, action_id, command);
     let outcome = runtime()
         .block_on(rt.node.command::<F>(request))
         .map_err(|e| e.to_string())?;
@@ -984,16 +1018,28 @@ pub fn do_send_post(
         session_id,
         &chat_id_hex,
         client_msg_id,
-        ChatCommand::Post {
-            text,
-            reply_to,
-            posted_time_ms: posted_ms,
-            attachments: None,
-            link_preview: None,
-            mentioned_member_ids: None,
-            bridge_author: None,
-        },
+        post_command(text, reply_to, posted_ms),
     )
+}
+
+fn post_command(text: String, reply_to: Option<MessageRef>, posted_time_ms: i64) -> ChatCommand {
+    ChatCommand::Post {
+        text,
+        reply_to,
+        posted_time_ms,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        bridge_author: None,
+    }
+}
+
+fn edit_command(target: MessageRef, text: String) -> ChatCommand {
+    ChatCommand::Edit {
+        target,
+        text,
+        link_preview: None,
+    }
 }
 
 pub fn do_edit_post(
@@ -1007,11 +1053,7 @@ pub fn do_edit_post(
         session_id,
         &chat_id_hex,
         op_id,
-        ChatCommand::Edit {
-            target: parse_message(&target_ui_id_hex)?,
-            text,
-            link_preview: None,
-        },
+        edit_command(parse_message(&target_ui_id_hex)?, text),
     )
 }
 
@@ -1093,63 +1135,57 @@ pub fn do_set_flag(
     run::<PersonalFeature>(session_id, &personal_chat_id_hex, op_id, command)
 }
 
-pub fn do_save_draft(
+/// The unsent texts of one chat replace the ones before, in this order.
+/// They stay on this device.
+pub fn do_save_drafts(
     session_id: u64,
     chat_id_hex: String,
-    item_hex: String,
-    action_id: String,
-    text: String,
-    base_nr: i64,
-    base_fp_hex: String,
+    drafts: Vec<DraftDto>,
 ) -> Result<(), String> {
-    let (rt, aud) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
-    let item = if item_hex.is_empty() {
-        Vec::new()
-    } else {
-        hex::decode(&item_hex).map_err(|e| format!("invalid item_hex: {e}"))?
-    };
-    let base_fp = if base_fp_hex.is_empty() {
-        Vec::new()
-    } else {
-        hex::decode(&base_fp_hex).map_err(|e| format!("invalid base_fp_hex: {e}"))?
-    };
+    let (rt, chat) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    let drafts = drafts
+        .into_iter()
+        .map(|d| {
+            let item = (!d.item_hex.is_empty())
+                .then(|| parse_message(&d.item_hex))
+                .transpose()?;
+            let base_fp = hex::decode(&d.base_fp_hex).map_err(|e| format!("base_fp_hex: {e}"))?;
+            let command = match item {
+                Some(target) if !base_fp.is_empty() => edit_command(target, d.text.clone()),
+                reply_to => post_command(d.text.clone(), reply_to, 0),
+            };
+            let draft = DraftRecord {
+                feature: FeatureLabel::Chat,
+                chat,
+                item: ChatFeature::command_target(&command).item_bytes().to_vec(),
+                action_id: d.action_id.clone(),
+                text: d.text,
+                base_nr: 0,
+                base_fp,
+            };
+            Ok((draft, request_of(chat, d.action_id, command)))
+        })
+        .collect::<Result<_, String>>()?;
     runtime()
-        .block_on(rt.node.save_draft(DraftRecord {
-            feature: FeatureLabel::Chat,
-            chat: aud,
-            item,
-            action_id,
-            text,
-            base_nr,
-            base_fp,
-        }))
+        .block_on(rt.node.save_drafts::<ChatFeature>(chat, drafts))
         .map_err(|e| e.to_string())
 }
 
-pub fn do_load_draft(
-    session_id: u64,
-    chat_id_hex: String,
-    item_hex: String,
-    action_id: String,
-) -> Result<Option<DraftDto>, String> {
-    let (rt, aud) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
-    let item = if item_hex.is_empty() {
-        Vec::new()
-    } else {
-        hex::decode(&item_hex).map_err(|e| format!("invalid item_hex: {e}"))?
-    };
-    let opt = rt
+pub fn do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String> {
+    let drafts = get_session(session_id)?
         .node
-        .load_draft(FeatureLabel::Chat, aud, &item, &action_id)
+        .load_drafts(FeatureLabel::Chat)
         .map_err(|e| e.to_string())?;
-    Ok(opt.map(|d| DraftDto {
-        chat_id_hex,
-        item_hex: hex::encode(&d.item),
-        action_id: d.action_id,
-        text: d.text,
-        base_nr: d.base_nr,
-        base_fp_hex: hex::encode(&d.base_fp),
-    }))
+    Ok(drafts
+        .into_iter()
+        .map(|d| DraftDto {
+            chat_id_hex: hex::encode(d.chat.as_bytes()),
+            item_hex: hex::encode(d.item),
+            action_id: d.action_id,
+            text: d.text,
+            base_fp_hex: hex::encode(d.base_fp),
+        })
+        .collect())
 }
 
 /// Create locally. Other participants receive the chat by Introduce.
@@ -1386,22 +1422,19 @@ pub fn start_log(path: String) -> Result<(), String> {
     crate::log::start(&path).map_err(|e| e.to_string())
 }
 
-/// Wait until no other process holds a lock on the file at `path`. The app
-/// cannot wait for it by itself: a blocked thread of Dart keeps the whole
-/// process from ending, and a person must be able to close the window.
-pub fn wait_until_unlocked(path: String) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::{FlockOperation, fcntl_lock};
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        rustix::io::retry_on_intr(|| fcntl_lock(&file, FlockOperation::LockShared))
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        Ok(())
-    }
+/// Adds a line of the app to that file. After [`start_log`] every line goes
+/// this way: two open files would write over each other.
+#[frb(sync)]
+pub fn log_line(text: String) {
+    crate::log::line("app", &text);
+}
+
+/// Wait until no other Lalia has this profile open. Another one can be
+/// faster, so opening can still be refused. The app cannot wait by itself: a
+/// blocked thread of Dart keeps the whole process from ending, and a person
+/// must be able to close the window.
+pub fn wait_for_profile(data_dir: String) -> Result<(), ApiError> {
+    Profile::wait_until_free(data_dir.as_ref())
 }
 
 /// Save what was asked for and take no more. After this the process may end

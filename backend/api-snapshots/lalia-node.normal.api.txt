@@ -173,8 +173,9 @@ pub lalia_node::sync::Node::async fn create_dm(self: &Self, body: DmBody) -> Res
 pub lalia_node::sync::Node::async fn leave(self: &Self, audience: AudienceId, request: Leave) -> Result<Receipt>
 pub lalia_node::sync::Node::async fn open(setup: Setup) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn preflight_reader(self: &Self, signer: Option<SigningKey>, member: MemberId) -> Result<(), Refusal>
-pub lalia_node::sync::Node::async fn save_draft(self: &Self, draft: DraftRecord) -> Result<()>
+pub lalia_node::sync::Node::async fn save_drafts<F: FeatureDef>(self: &Self, chat: AudienceId, drafts: Vec<(DraftRecord, CommandRequest<<F>::Command>)>) -> Result<()>
 pub lalia_node::sync::Node::async fn shutdown(self: &Self) -> Result<()>
+pub lalia_node::sync::Node::async fn stop(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
 pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
 pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId]) -> Channels
@@ -184,7 +185,7 @@ pub lalia_node::sync::Node::fn device_registered(self: &Self)
 pub lalia_node::sync::Node::fn directory(self: &Self) -> Directory
 pub lalia_node::sync::Node::fn endpoint(self: &Self) -> &Endpoint
 pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Refusal>
-pub lalia_node::sync::Node::fn load_draft(self: &Self, feature: FeatureLabel, chat: AudienceId, item: &[u8], action: &str) -> Result<Option<DraftRecord>>
+pub lalia_node::sync::Node::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_node::sync::Node::fn now_ms(self: &Self) -> i64
 pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
 pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>

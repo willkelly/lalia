@@ -1,7 +1,6 @@
 //! The hub is an always-on helper which stores records but cannot read
 //! them. The two people are never online together: every post, key and new
 //! private chat crosses the helper, with cuts, loss and restarts between.
-use super::edges::changed;
 use super::*;
 use lalia_proto::sync::Network;
 use std::pin::Pin;
@@ -330,11 +329,9 @@ impl Run<'_> {
                 (agreed, PRIVATE.map(|r| trust.body(r.a()).is_some()))
             })
         };
-        let mut watches = [hub.node.watch_progress(), person.node.watch_progress()];
+        let mut progress = Moves::new([&hub.node, &person.node]);
         loop {
-            for watch in &mut watches {
-                watch.borrow_and_update();
-            }
+            progress.seen();
             if cut.as_ref().unwrap().is_cancelled() {
                 return false;
             }
@@ -344,7 +341,7 @@ impl Run<'_> {
             }
             tokio::select! {
                 _ = cut.as_ref().unwrap().cancelled() => {}
-                _ = changed(watches.iter_mut()) => {}
+                () = progress.changed() => {}
             }
         }
     }
@@ -425,9 +422,9 @@ impl Run<'_> {
         for (i, remote) in [(0, leaf), (leaf, 0)] {
             let remote = id(self.h.peers[remote].seed);
             let p = &self.h.peers[i];
-            let mut progress = p.node.watch_progress();
+            let mut progress = Moves::new([&p.node]);
             while !gone(p, remote) {
-                progress.changed().await.unwrap();
+                progress.changed().await;
             }
             // A closed node has nothing left in its queue.
             if closed != Some(i) {

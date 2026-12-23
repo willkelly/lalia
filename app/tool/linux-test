@@ -84,7 +84,7 @@ if [ "${1:-}" = --properties ]; then
         test/sidebar_test.dart test/channel_preferences_test.dart test/private_fonts_test.dart \
         test/licenses_test.dart test/gap_property_test.dart \
         test/links_test.dart test/markdown_view_test.dart test/notes_writer_test.dart \
-        test/frb_handshake_test.dart test/frb_core_test.dart
+        test/frb_handshake_test.dart test/frb_core_test.dart test/start_test.dart
     # Exercise text scaling in its own Flutter process.
     ui_tests --run-skipped test/scale_test.dart
     exit

@@ -57,9 +57,8 @@ class ComposerBar extends StatelessWidget {
                     child: const Text('Change that message'),
                   ),
                 TextButton(
-                  onPressed: () => store.dispatch(
-                    SendAsNew(chat, nowMs: store.wallClock()),
-                  ),
+                  onPressed: () =>
+                      store.dispatch(SendAsNew(chat, nowMs: store.wallClock())),
                   child: const Text('Send as a new message'),
                 ),
               ],

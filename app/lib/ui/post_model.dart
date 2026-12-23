@@ -63,6 +63,64 @@ class PostDialog extends Dialog {
   };
 }
 
+typedef EditKey = (String chat, String msg);
+
+/// The changed text of a message that is not saved. [base] is a fingerprint
+/// of what the message said when the person last saw it.
+typedef EditDraft = ({String text, String base, String? action});
+
+String _fingerprint(String text) =>
+    sha256.convert(utf8.encode(text)).toString();
+
+extension SavedEdits on UiState {
+  Map<EditKey, EditDraft> get unsavedEdits => {
+    ...edits,
+    if (dialog case final PostDialog d when d.changed)
+      (d.chat, d.msg): (
+        text: d.text,
+        base: _fingerprint(d.base),
+        action: d.action,
+      ),
+  };
+
+  /// Go on with an edit from before the restart when its message is on the
+  /// screen.
+  void resumeEdits() {
+    for (final MapEntry(:key, value: edit) in edits.entries.toList()) {
+      final (chat, msg) = key;
+      final row = core.rows
+          .where((r) => r.chat == chat && r.eventId == msg)
+          .firstOrNull;
+      if (row == null) continue;
+      if (row.gap == 'deleted') {
+        // There is nothing left to change, but the text is not lost.
+        final end = edit.text.length;
+        conv(chat).copies.add((
+          draft: (text: edit.text, quote: null, base: end, extent: end),
+          legacyQuote: false,
+          postId: null,
+          tail: const [],
+          rename: null,
+        ));
+        edits.remove(key);
+      } else if (row.text == edit.text) {
+        edits.remove(key);
+      } else if (dialog == null && canChange(row)) {
+        // Another text than the one that the person saw is shown first.
+        dialog = PostDialog(
+          chat,
+          msg,
+          delete: false,
+          text: edit.text,
+          base: _fingerprint(row.text) == edit.base ? row.text : '',
+          action: edit.action,
+        );
+        edits.remove(key);
+      }
+    }
+  }
+}
+
 sealed class PostEvent extends UiEvent {
   const PostEvent();
 }

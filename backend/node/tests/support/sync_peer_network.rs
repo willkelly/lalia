@@ -222,7 +222,7 @@ async fn run(h: &mut History, position: Option<usize>, heads: u64, first: usize,
         }
     }
     release.send(()).unwrap();
-    let mut progress = receiver.watch_progress();
+    let mut progress = Moves::new([&receiver]);
     while !receiver.inspect_sync(|k, _, lists, pairs| {
         k.agreed(incoming)
             && lists.offers(sender.device_id()).is_some_and(|(_, last, partial)| last && !partial)
@@ -232,7 +232,7 @@ async fn run(h: &mut History, position: Option<usize>, heads: u64, first: usize,
     }) {
         tokio::select! {
             _ = cut.cancelled() => panic!("lost Link before delivery"),
-            changed = progress.changed() => changed.unwrap(),
+            () = progress.changed() => {}
         }
     }
     receiver.set_sync_observer(None);
@@ -328,9 +328,9 @@ async fn request(star: &mut Star, r: Room, position: Option<usize>, changes: u8,
             (presence, lists.request(keeper, trust, handle))
         })
     };
-    let mut progress = hub.watch_progress();
+    let mut progress = Moves::new([&hub]);
     while due().1.is_none() {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
     let (mut presence, wanted) = due();
     assert!(matches!(&wanted, Some(Network::Request(a, _)) if *a == r.a()));
@@ -350,7 +350,7 @@ async fn request(star: &mut Star, r: Room, position: Option<usize>, changes: u8,
     assert!(!early.iter().any(|f| matches!(f, Network::Request(..))));
     release.send(()).unwrap();
     while hub.trust().unwrap().witness(r.a()).is_none() {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
     peer.set_sync_observer(None);
     let frames = std::mem::take(&mut *frames.lock().unwrap());

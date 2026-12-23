@@ -11,6 +11,7 @@ use std::task::Poll;
 pub(super) struct Process {
     pub(super) local: DeviceId,
     log: Arc<Mutex<Log>>,
+    pub(super) asks: Asks,
     pub(super) tail: Option<wire_push::Tail>,
     /// The last rows of a store that an older copy replaced later.
     pub(super) replaced: Option<Arc<Pages>>,
@@ -31,9 +32,12 @@ impl Process {
         let local = node.device_id();
         let log = Arc::new(Mutex::new(Log::default()));
         let capture = log.clone();
+        let asks = Asks::default();
+        let last = asks.clone();
         node.set_sync_observer(Some(Arc::new(move |fact| {
             // Only the serialized writer can access this buffer until
             // detachment. Never acquire a node or transport lock here.
+            last.record(&fact);
             let mut log = capture.try_lock().unwrap();
             log.walk.record(local, &fact);
             log.push.record(local, &fact);
@@ -45,6 +49,7 @@ impl Process {
         Self {
             local,
             log,
+            asks,
             tail: None,
             replaced: None,
         }

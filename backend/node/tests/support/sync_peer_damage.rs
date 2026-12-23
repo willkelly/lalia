@@ -208,15 +208,15 @@ impl History {
         let w = self.damaged.as_ref().unwrap();
         assert_eq!((self.peers[i].seed, r), (w.local, w.room));
         let p = &self.peers[i];
-        let mut progress = p.node.watch_progress();
+        let mut progress = Moves::new([&p.node]);
         loop {
-            progress.borrow_and_update();
+            progress.seen();
             let row = p.node.record(r.a(), w.wrap).unwrap().unwrap();
             if row.damage.is_none() {
                 break;
             }
             assert_eq!((row.sequence, row.origin), (None, None));
-            progress.changed().await.unwrap();
+            progress.changed().await;
         }
         let repaired = w.check(self, i);
         self.original(r, w.wrap, &repaired);

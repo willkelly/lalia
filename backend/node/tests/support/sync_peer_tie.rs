@@ -6,6 +6,18 @@ use features::Pick;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tie(Pick);
 
+/// One device writes an entry of a later version, wherever it may write.
+pub(super) fn draw_later(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
+        let at = tc.draw(
+            gs::integers::<usize>()
+                .min_value(proof::after_blocks(changes))
+                .max_value(changes.len()),
+        );
+        changes.insert(at, Change::Later(Pick(tc.draw(gs::integers()))));
+    }
+}
+
 pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
     let at = tc.draw(
         gs::integers::<usize>()
@@ -16,6 +28,18 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
 }
 
 impl History {
+    pub(super) async fn later(&mut self, mut pick: Pick, totals: &mut Totals) {
+        let i = pick.next(self.peers.len());
+        let p = &self.peers[i];
+        let able = ROOMS.into_iter().filter(|r| p.model.writes(*r, p.seed));
+        let Some(r) = pick.of(&able.collect::<Vec<_>>()) else {
+            return;
+        };
+        let event = self.next_event();
+        let sent = self.send(i, r, event, Ask::Later(pick), totals).await;
+        assert!(sent.is_some());
+    }
+
     pub(super) async fn tie(
         &mut self,
         Tie(mut pick): Tie,
@@ -56,7 +80,8 @@ impl History {
             for label in self.features.common(pair.map(|i| &self.peers[i]), home) {
                 let [i, other] = pair;
                 let q = &self.peers[other];
-                let ask = Ask::Shared(label, (id(q.seed), q.now));
+                let version = features::Version::of(q);
+                let ask = Ask::Shared(label, (id(q.seed), q.now), &version);
                 let event = self.next_event();
                 let (_, written, _) = self.send(i, r, event, ask, totals).await.unwrap();
                 items.push((r, written.fact.item.unwrap()));

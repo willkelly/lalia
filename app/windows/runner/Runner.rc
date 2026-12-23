@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "org.lalia" "\0"
-            VALUE "FileDescription", "lalia" "\0"
+            VALUE "FileDescription", "Lalia" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "lalia" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Will Kelly. AGPL-3.0-or-later." "\0"
             VALUE "OriginalFilename", "lalia.exe" "\0"
-            VALUE "ProductName", "lalia" "\0"
+            VALUE "ProductName", "Lalia" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -153,8 +153,7 @@ void main() {
     await until(mine, (s) => s.core.chats.any(isNew));
     final dm = mine.state.core.chats.firstWhere(isNew).id;
     await until(other, (s) => s.listed(dm));
-    // Bob has no screens here, so his window is opened by hand.
-    bob.send(Command('snapshot', {'chat': dm, 'limit': 20}), 903);
+    other.dispatch(SelectChat(dm));
     bob.send(Command.submit(chat: dm, id: 'd1', text: 'just us'), 902);
     await tester.pumpAndSettle();
     await tester.tap(byId(ident('chat', dm)));
@@ -189,6 +188,11 @@ void main() {
     expect(find.textContaining('hello again'), findsOneWidget);
     expect(find.text('hello back'), findsOneWidget);
     expect(find.text('Message deleted'), findsOneWidget);
+    await tester.tap(byId(ident('chat', dm)));
+    await until(mine, (s) => s.rowsOf(dm).any((r) => r.text == 'just us'));
+    await tester.tap(byId(ident('chat', _general)));
+    await until(mine, (s) => s.activeChat == _general);
+    await tester.pumpAndSettle();
     await type('still here');
     await until(mine, (s) => _post(s, 'still here') != null);
     await tester.pumpAndSettle();

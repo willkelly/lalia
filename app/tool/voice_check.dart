@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
-import 'package:lalia/core/open_io.dart';
+import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/voice_channel.dart';
 
@@ -35,7 +35,11 @@ Future<void> run() async {
       })}',
     );
   });
-  final core = await openCore(voice: runner);
+  final core = await ProcessCore.start(
+    Platform.environment['LALIA_PEER']!,
+    stateFile: Platform.environment['LALIA_PROFILE'],
+    voice: runner,
+  );
   var closing = false;
   core.snapshots.listen(
     (snapshot) {

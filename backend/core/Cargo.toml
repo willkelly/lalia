@@ -23,6 +23,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 hex = "0.4"
 lalia-test-fixtures = { path = "../test-fixtures" }
 lalia-core = { path = ".", features = ["test-support"] }

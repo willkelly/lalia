@@ -316,7 +316,7 @@ void main() {
     answer(2, error: 'disk full', storage: 'disk full');
     answer(3, storage: 'disk full');
     await tester.pump();
-    expect(textIn('status', 'Could not save: disk full'), findsOneWidget);
+    expect(textIn('status', 'Problem: disk full'), findsOneWidget);
     answer(4);
     await tester.pump();
     expect(find.textContaining('disk full'), findsNothing);

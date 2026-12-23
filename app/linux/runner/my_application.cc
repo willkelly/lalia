@@ -36,8 +36,17 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     cancel_voice(FL_VIEW(data));
     close_players(FL_VIEW(data));
 #endif
-    gtk_widget_hide(window);
-    fl_method_call_respond_success(call, nullptr, nullptr);
+    // This call can come while the view paints: after a change of size it
+    // waits there for a frame and answers channels. To take the surface
+    // away then crashes GTK, so the main loop hides the window.
+    g_object_set_data_full(G_OBJECT(call), "window", g_object_ref(window),
+                           g_object_unref);
+    g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
+      auto* call = FL_METHOD_CALL(data);
+      gtk_widget_hide(GTK_WIDGET(g_object_get_data(G_OBJECT(call), "window")));
+      fl_method_call_respond_success(call, nullptr, nullptr);
+      return G_SOURCE_REMOVE;
+    }, g_object_ref(call), g_object_unref);
     return;
   }
   if (g_str_equal(method, "show") && GTK_IS_WINDOW(window)) {
@@ -497,14 +506,23 @@ static void my_application_activate(GApplication* application) {
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "lalia");
+    gtk_header_bar_set_title(header_bar, "Lalia");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   } else {
-    gtk_window_set_title(window, "lalia");
+    gtk_window_set_title(window, "Lalia");
   }
 
-  gtk_window_set_default_size(window, 1280, 720);
+  // On a small screen the window is smaller, with some room for the frame that
+  // the window manager may add around it.
+  GdkDisplay* screens = gtk_widget_get_display(GTK_WIDGET(window));
+  GdkMonitor* monitor = gdk_display_get_primary_monitor(screens);
+  if (!monitor) monitor = gdk_display_get_monitor(screens, 0);
+  GdkRectangle area = {0, 0, 1280, 720};
+  if (monitor) gdk_monitor_get_workarea(monitor, &area);
+  constexpr int kFrame = 48;
+  gtk_window_set_default_size(window, MIN(1280, area.width - kFrame),
+                              MIN(720, area.height - kFrame));
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

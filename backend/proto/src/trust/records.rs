@@ -248,9 +248,10 @@ impl Trust {
         }
     }
 
-    /// Per-signer part of Held(Seal). A specific entry can still be already
-    /// admitted, or covered by an exact seal. In a DM the posts of a departed
-    /// person count like those of a present one: only revocation needs a seal.
+    /// Whether the signature alone no longer counts. Such an entry is
+    /// Held(Seal) unless it was admitted before or an exact seal covers it,
+    /// and such a wrap or seal is charged. In a DM only a revoked device
+    /// needs a seal, never one whose person left.
     pub fn needs_seal(&self, audience: AudienceId, signer: DeviceId) -> bool {
         match self.body(audience) {
             Some(body) => {
@@ -328,10 +329,10 @@ impl Trust {
         Ok(match record.body() {
             Control::Attestation | Control::Left(_) => None,
             Control::Wrap(_) | Control::Seal(_) => {
-                Some(if self.rights(signer, record.audience).writes {
-                    Charge::Exempt
-                } else {
+                Some(if self.needs_seal(record.audience, signer) {
                     Charge::Held
+                } else {
+                    Charge::Exempt
                 })
             }
         })

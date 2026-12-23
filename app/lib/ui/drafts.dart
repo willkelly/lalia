@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 
-import '../core/core.dart' show DiskIoFailure;
+import '../core/core.dart' show DiskIoFailure, DraftStore, SavedDraft;
 import '../core/links.dart';
 import '../core/notes.dart';
 import '../core/protocol.dart';
@@ -14,6 +14,7 @@ import 'notes_sync.dart';
 
 part 'draft_codec.dart';
 part 'network_drafts.dart';
+part 'node_drafts.dart';
 part 'peer_drafts.dart';
 
 typedef DraftProfile = HistoryIdentity;
@@ -30,9 +31,14 @@ abstract interface class DraftFile {
 // Only checkpoint fields cross the isolate boundary. In particular do not
 // copy the core snapshot, undo stack or widget state on each keystroke.
 class DraftCheckpoint {
-  const DraftCheckpoint({this.notes = const [], this.chats = const []});
+  const DraftCheckpoint({
+    this.notes = const [],
+    this.chats = const [],
+    this.edits = const {},
+  });
   final List<Map<String, Object?>> notes;
   final List<Map<String, Object?>> chats;
+  final Map<EditKey, EditDraft> edits;
 }
 
 class DraftBook {
@@ -41,11 +47,13 @@ class DraftBook {
     this._chats = const {},
     this._damaged = const {},
     this._protected = const {},
+    this._edits = const {},
   ]);
   final Set<_Target> _damaged;
   final Set<_Target> _protected;
   final Map<String, _Draft> _notes;
   final Map<String, _ChatDrafts> _chats;
+  final Map<EditKey, EditDraft> _edits;
 }
 
 /// One operation at a time. The synchronous implementation also runs
@@ -213,6 +221,7 @@ abstract class SessionDrafts {
     _damaged.addAll(book._damaged);
     _protected = book._protected;
     _saved.addAll(book._notes);
+    _edits = book._edits;
     _pending.addAll(_saved.keys);
   }
 
@@ -277,6 +286,7 @@ abstract class SessionDrafts {
   }
 
   List<_Fields> get _chatDrafts => const [];
+  Map<EditKey, EditDraft> _edits = const {};
 
   /// While a peer is outrunning the writer, the checkpoint can prove
   /// acceptance by token but not non-acceptance from an older frontier.
@@ -287,7 +297,11 @@ abstract class SessionDrafts {
     }
     final replacing = _damaged.where(_hasDraft).toList();
     final result = writer.replace(
-      DraftCheckpoint(notes: _entries(_saved, guard), chats: _chatDrafts),
+      DraftCheckpoint(
+        notes: _entries(_saved, guard),
+        chats: _chatDrafts,
+        edits: _edits,
+      ),
     );
     if (result is Future<void>) {
       return result.then((_) => _damaged.removeAll(replacing));

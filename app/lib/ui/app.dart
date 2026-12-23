@@ -233,7 +233,7 @@ class ShellState extends State<Shell> {
   Future<AppExitResponse> _requestExit() async {
     if (_switching && _closeError == null) return AppExitResponse.cancel;
     try {
-      return await store.requestExit(closeWindow: usesGtk ? _closeWindow : null)
+      return await store.requestExit(closeWindow: _closeWindow)
           ? AppExitResponse.exit
           : AppExitResponse.cancel;
     } on Exception catch (error) {

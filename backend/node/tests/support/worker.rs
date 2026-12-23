@@ -3,7 +3,11 @@
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
 use std::sync::Once;
+use std::time::Duration;
 use tokio::sync::watch;
+
+// Far more than any test needs. One that waits for nothing must still fail.
+const LIMIT: Duration = Duration::from_secs(1800);
 
 thread_local! {
     // The test that this thread works for.
@@ -48,6 +52,7 @@ pub fn run(test: impl Future<Output = ()>) {
             biased;
             _ = panics.changed() => panic!("worker panicked; see backtrace above"),
             () = test => {}
+            () = tokio::time::sleep(LIMIT) => panic!("no end after {LIMIT:?}"),
         }
     });
     drop(runtime);

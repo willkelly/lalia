@@ -52,14 +52,19 @@ impl Star {
     }
 
     pub(super) async fn connect(&mut self, leaf: usize) {
+        let open = CancellationToken::new();
+        open.cancel();
+        self.connect_held(leaf, open).await;
+    }
+
+    /// Audience streams wait until `open` is cancelled.
+    async fn connect_held(&mut self, leaf: usize, open: CancellationToken) {
         let (hub, other) = (&self.peers[0], &self.peers[leaf]);
         let (from, to) = if other.seed == 2 {
             (hub, other)
         } else {
             (other, hub)
         };
-        let open = CancellationToken::new();
-        open.cancel();
         let (traffic, link) = &mut self.links[leaf];
         let cut = from
             .route
@@ -132,11 +137,11 @@ impl Star {
     }
 
     async fn delivered(&self, i: usize) {
-        let mut progress = self.peers[i].node.watch_progress();
+        let mut progress = Moves::new([&self.peers[i].node]);
         while self.unconfirmed(i) != 0 {
-            progress.borrow_and_update();
+            progress.seen();
             if !self.peers[i].node.step_due(None).await.unwrap() && self.unconfirmed(i) != 0 {
-                progress.changed().await.unwrap();
+                progress.changed().await;
             }
         }
     }
@@ -177,7 +182,11 @@ async fn order(star: &mut Star, plan: Order, t: &mut Trace) {
             traffic.delay(id(1), a, reply, position)
         };
         let (done, ack) = (hold(Reply::Done), hold(Reply::PushAck));
-        star.connect(k + 1).await;
+        // A Want that came later would replace the walk.
+        let open = CancellationToken::new();
+        star.connect_held(k + 1, open.clone()).await;
+        star.peers[0].know_wants(&star.peers[k + 1]).await;
+        open.cancel();
         done.arrived.cancelled().await;
         let peer = id(star.peers[k + 1].seed);
         let start = hub.inspect_sync(|_, _, _, pairs| match pairs[&(peer, a)].state() {
@@ -207,11 +216,11 @@ async fn order(star: &mut Star, plan: Order, t: &mut Trace) {
         match op {
             Op::Done(k) => {
                 let (start, done, _) = &walks[k];
-                let mut progress = hub.watch_progress();
+                let mut progress = Moves::new([&hub]);
                 done.release.cancel();
                 let peer = start.binding.id.peer;
                 while star.peers[0].reader(peer, star.room) != Some(*start) {
-                    progress.changed().await.unwrap();
+                    progress.changed().await;
                 }
                 let (generation, active, next) = saved(star).unwrap();
                 match before {
@@ -367,10 +376,10 @@ async fn relist(star: &mut Star, plan: Relist, t: &mut Trace) {
     for _ in 0..plan.posts {
         posts.push(star.post(i).await);
     }
-    let mut progress = star.peers[i].node.watch_progress();
+    let mut progress = Moves::new([&star.peers[i].node]);
     star.connect(1).await;
     while star.proof(i).is_none() {
-        progress.changed().await.unwrap();
+        progress.changed().await;
     }
     star.disconnect(1).await;
     let job = star.proof(i).unwrap();

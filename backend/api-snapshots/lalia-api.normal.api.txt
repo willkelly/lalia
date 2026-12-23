@@ -46,7 +46,6 @@
   pub field lalia_api::api::DmRecoveryReportDto.unavailable: u64
   pub field lalia_api::api::DraftDto.action_id: String
   pub field lalia_api::api::DraftDto.base_fp_hex: String
-  pub field lalia_api::api::DraftDto.base_nr: i64
   pub field lalia_api::api::DraftDto.chat_id_hex: String
   pub field lalia_api::api::DraftDto.item_hex: String
   pub field lalia_api::api::DraftDto.text: String
@@ -103,6 +102,8 @@
   pub field lalia_api::api::SettingBodyDto.dimmed: Option<bool>
   pub field lalia_api::api::SettingBodyDto.muted: Option<bool>
   pub field lalia_api::api::SettingBodyDto.read: Option<String>
+  pub field lalia_api::api::StartDto.session: Option<SessionOpenDto>
+  pub field lalia_api::api::StartDto.state: StartStateDto
   pub field lalia_api::api::StatusDto.done: u64
   pub field lalia_api::api::StatusDto.state: StateDto
   pub field lalia_api::api::StatusDto.text: Option<String>
@@ -158,6 +159,9 @@
   variant lalia_api::api::RowStatusDto::Damaged
   variant lalia_api::api::RowStatusDto::Deleted
   variant lalia_api::api::RowStatusDto::Shown
+  variant lalia_api::api::StartStateDto::InUse
+  variant lalia_api::api::StartStateDto::NotJoined
+  variant lalia_api::api::StartStateDto::Open
   variant lalia_api::api::StateDto::Failed
   variant lalia_api::api::StateDto::NoAccess
   variant lalia_api::api::StateDto::Preparing
@@ -190,6 +194,7 @@ impl Clone for lalia_api::api::RowStatusDto
 impl Clone for lalia_api::api::SessionFrameDto
 impl Clone for lalia_api::api::SessionOpenDto
 impl Clone for lalia_api::api::SettingBodyDto
+impl Clone for lalia_api::api::StartStateDto
 impl Clone for lalia_api::api::StateDto
 impl Clone for lalia_api::api::StatusDto
 impl Clone for lalia_api::api::WindowDto
@@ -200,6 +205,7 @@ impl Copy for lalia_api::api::RecoveryStatusDto
 impl Copy for lalia_api::api::RecoveryStopDto
 impl Copy for lalia_api::api::RefusalKindDto
 impl Copy for lalia_api::api::RowStatusDto
+impl Copy for lalia_api::api::StartStateDto
 impl Copy for lalia_api::api::StateDto
 impl Debug for lalia_api::api::AnswerDto
 impl Debug for lalia_api::api::ApiError
@@ -229,6 +235,7 @@ impl Debug for lalia_api::api::RowStatusDto
 impl Debug for lalia_api::api::SessionFrameDto
 impl Debug for lalia_api::api::SessionOpenDto
 impl Debug for lalia_api::api::SettingBodyDto
+impl Debug for lalia_api::api::StartStateDto
 impl Debug for lalia_api::api::StateDto
 impl Debug for lalia_api::api::StatusDto
 impl Debug for lalia_api::api::WindowDto
@@ -255,6 +262,7 @@ impl Eq for lalia_api::api::RecoveryStopDto
 impl Eq for lalia_api::api::RefusalKindDto
 impl Eq for lalia_api::api::RowStatusDto
 impl Eq for lalia_api::api::SettingBodyDto
+impl Eq for lalia_api::api::StartStateDto
 impl Eq for lalia_api::api::StateDto
 impl Eq for lalia_api::api::StatusDto
 impl Eq for lalia_api::api::WindowRequestDto
@@ -292,6 +300,8 @@ impl IntoDart for lalia_api::api::RowStatusDto
 impl IntoDart for lalia_api::api::SessionFrameDto
 impl IntoDart for lalia_api::api::SessionOpenDto
 impl IntoDart for lalia_api::api::SettingBodyDto
+impl IntoDart for lalia_api::api::StartDto
+impl IntoDart for lalia_api::api::StartStateDto
 impl IntoDart for lalia_api::api::StateDto
 impl IntoDart for lalia_api::api::StatusDto
 impl IntoDart for lalia_api::api::WindowDto
@@ -323,6 +333,8 @@ impl IntoDartExceptPrimitive for lalia_api::api::RowStatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::SessionFrameDto
 impl IntoDartExceptPrimitive for lalia_api::api::SessionOpenDto
 impl IntoDartExceptPrimitive for lalia_api::api::SettingBodyDto
+impl IntoDartExceptPrimitive for lalia_api::api::StartDto
+impl IntoDartExceptPrimitive for lalia_api::api::StartStateDto
 impl IntoDartExceptPrimitive for lalia_api::api::StateDto
 impl IntoDartExceptPrimitive for lalia_api::api::StatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowDto
@@ -354,6 +366,8 @@ impl IntoIntoDart<RowStatusDto> for lalia_api::api::RowStatusDto
 impl IntoIntoDart<SessionFrameDto> for lalia_api::api::SessionFrameDto
 impl IntoIntoDart<SessionOpenDto> for lalia_api::api::SessionOpenDto
 impl IntoIntoDart<SettingBodyDto> for lalia_api::api::SettingBodyDto
+impl IntoIntoDart<StartDto> for lalia_api::api::StartDto
+impl IntoIntoDart<StartStateDto> for lalia_api::api::StartStateDto
 impl IntoIntoDart<StateDto> for lalia_api::api::StateDto
 impl IntoIntoDart<StatusDto> for lalia_api::api::StatusDto
 impl IntoIntoDart<WindowDto> for lalia_api::api::WindowDto
@@ -375,6 +389,7 @@ impl PartialEq for lalia_api::api::RecoveryStopDto
 impl PartialEq for lalia_api::api::RefusalKindDto
 impl PartialEq for lalia_api::api::RowStatusDto
 impl PartialEq for lalia_api::api::SettingBodyDto
+impl PartialEq for lalia_api::api::StartStateDto
 impl PartialEq for lalia_api::api::StateDto
 impl PartialEq for lalia_api::api::StatusDto
 impl PartialEq for lalia_api::api::WindowRequestDto
@@ -395,9 +410,11 @@ impl StructuralPartialEq for lalia_api::api::RecoveryStopDto
 impl StructuralPartialEq for lalia_api::api::RefusalKindDto
 impl StructuralPartialEq for lalia_api::api::RowStatusDto
 impl StructuralPartialEq for lalia_api::api::SettingBodyDto
+impl StructuralPartialEq for lalia_api::api::StartStateDto
 impl StructuralPartialEq for lalia_api::api::StateDto
 impl StructuralPartialEq for lalia_api::api::StatusDto
 impl StructuralPartialEq for lalia_api::api::WindowRequestDto
+pub fn lalia_api::api::log_line(text: String)
 pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Option<SessionFrameDto>
 pub enum lalia_api::api::ApiError
 pub enum lalia_api::api::ChatFlagDto
@@ -406,6 +423,7 @@ pub enum lalia_api::api::RecoveryStatusDto
 pub enum lalia_api::api::RecoveryStopDto
 pub enum lalia_api::api::RefusalKindDto
 pub enum lalia_api::api::RowStatusDto
+pub enum lalia_api::api::StartStateDto
 pub enum lalia_api::api::StateDto
 pub fn lalia_api::api::admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError>
 pub fn lalia_api::api::close_session(session_id: u64) -> Result<(), String>
@@ -416,11 +434,11 @@ pub fn lalia_api::api::do_edit_post(session_id: u64, chat_id_hex: String, op_id:
 pub fn lalia_api::api::do_enroll_fido2_reader(session_id: u64, rp_id: Option<String>, pin: String) -> Result<Fido2EnrolledDto, ApiError>
 pub fn lalia_api::api::do_enroll_fido2_reader_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<Fido2EnrolledDto, ApiError>
 pub fn lalia_api::api::do_leave_dm(session_id: u64, dm_id_hex: String) -> Result<DmLeftDto, ApiError>
-pub fn lalia_api::api::do_load_draft(session_id: u64, chat_id_hex: String, item_hex: String, action_id: String) -> Result<Option<DraftDto>, String>
+pub fn lalia_api::api::do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String>
 pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_recover_dms(session_id: u64, rp_id: Option<String>, pin: String) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_recover_dms_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<DmRecoveryReportDto, ApiError>
-pub fn lalia_api::api::do_save_draft(session_id: u64, chat_id_hex: String, item_hex: String, action_id: String, text: String, base_nr: i64, base_fp_hex: String) -> Result<(), String>
+pub fn lalia_api::api::do_save_drafts(session_id: u64, chat_id_hex: String, drafts: Vec<DraftDto>) -> Result<(), String>
 pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>, posted_ms: i64) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_flag(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, flag: ChatFlagDto, on: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, emoji: String, present: bool) -> Result<AnswerDto, ApiError>
@@ -434,6 +452,9 @@ pub fn lalia_api::api::open_local_session(data_dir: String, local_only: bool) ->
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
 pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>) -> Result<(), String>
 pub fn lalia_api::api::start_log(path: String) -> Result<(), String>
+pub fn lalia_api::api::start_session(data_dir: String, local_only: bool) -> Result<StartDto, ApiError>
+pub fn lalia_api::api::stop_session(session_id: u64) -> Result<(), String>
+pub fn lalia_api::api::wait_for_profile(data_dir: String) -> Result<(), ApiError>
 pub mod lalia_api
 pub mod lalia_api::api
 pub struct lalia_api::api::AnswerDto
@@ -457,6 +478,7 @@ pub struct lalia_api::api::RecoveredDmDto
 pub struct lalia_api::api::SessionFrameDto
 pub struct lalia_api::api::SessionOpenDto
 pub struct lalia_api::api::SettingBodyDto
+pub struct lalia_api::api::StartDto
 pub struct lalia_api::api::StatusDto
 pub struct lalia_api::api::WindowDto
 pub struct lalia_api::api::WindowRequestDto

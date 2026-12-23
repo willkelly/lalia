@@ -35,7 +35,8 @@ mod pages;
 mod payload;
 #[path = "sync_store_share.rs"]
 mod sharing;
-pub(super) use sharing::FixedShares;
+use sharing::own_home;
+pub(super) use sharing::{FixedShares, home, scopes};
 #[path = "sync_sources.rs"]
 mod sources;
 use model::{Control, ControlFact, Due, Model, Roles, Sealer};
@@ -73,7 +74,7 @@ fn roster_only_dms_neither_schedule_work_nor_close_links() {
     };
     let extra = base(1)
         .audience(direct, AudienceKind::Dm, &[1, 2])
-        .group_dm([47; 32], &[1, 2], &[1, 2])
+        .group_dm([47; 32], &[1, 2, 4], &[1, 2, 4])
         .sign();
     let mut legacy = RosterState::new(network(), seed_dev(250));
     step_mut(&mut legacy, RosterEvent::IncomingRoster(extra.clone()));
@@ -90,14 +91,14 @@ fn roster_only_dms_neither_schedule_work_nor_close_links() {
     let mut enumerated = Vec::new();
     let mut closed = Vec::new();
     let [a, b] = rooms();
-    let real = BTreeSet::from([a, b, personal]);
+    let real = BTreeSet::from([a, b, personal, home(2), home(4)]);
     let mut shares = None;
     for (version, env) in [(1, extra), (2, base(2).sign())] {
         let hash = *blake3::hash(env.payload.as_ref()).as_bytes();
         let result = store.commit_tx_plan(&trust(&store, env)).unwrap();
         if version == 1 {
             assert!(result.sync.work);
-            shares = Some(FixedShares::new(&store, &[a, b, personal], None));
+            shares = Some(FixedShares::new(&store, &[a, b], &[1, 2, 4], None));
         }
         for restored in [false, true] {
             if restored {
@@ -162,10 +163,12 @@ fn roster_builder(version: u64, roles: Roles, owner: u8) -> TestRosterBuilder {
         .member(1, Role::Founder, true)
         .device(1, 1, true)
         .member(2, Role::Member, true)
-        .device(2, owner, true)
+        .device(2, owner, !roles.revoked)
         .device(3, 1, true)
         .member(4, Role::Admin, true)
         .device(4, 4, roles.sealer == Sealer::Active)
+        // The model does not know it: it must not stop or get any key.
+        .broken_device(8, 4)
         .audience(
             a,
             AudienceKind::Channel,
@@ -227,6 +230,7 @@ enum Step {
     Rebuild(AudienceId),
     Batch(Session, Vec<Post>, i64),
     Controls(Session, Vec<Control>),
+    Denied(Session, Post),
     Withdraw(AudienceId),
     Damage(EntryHash),
     StaleDamage(EntryHash),
@@ -363,7 +367,7 @@ impl History {
         assert!(effects.sync.work);
         assert_eq!(
             seen.shares.keys().copied().collect::<BTreeSet<_>>(),
-            rooms().into()
+            rooms().into_iter().chain([1, 2, 4].map(home)).collect()
         );
         (
             Self {
@@ -575,11 +579,12 @@ impl History {
                 let roster = tc.draw(gs::booleans());
                 let mut roles = m.roles;
                 if roster {
-                    match tc.draw(gs::integers::<u8>().max_value(6)) {
+                    match tc.draw(gs::integers::<u8>().max_value(7)) {
                         0 => roles.closed = !roles.closed,
                         1 | 2 => roles.granted = !roles.granted,
                         3 => roles.blind = !roles.blind,
                         4 | 5 => roles.unlisted = !roles.unlisted,
+                        6 => roles.revoked = !roles.revoked,
                         _ => {
                             roles = Roles {
                                 closed: tc.draw(gs::booleans()),
@@ -941,6 +946,7 @@ impl History {
             Step::Command(_)
             | Step::Reopen
             | Step::Rebuild(_)
+            | Step::Denied(..)
             | Step::Stale
             | Step::StalePage(..) => unreachable!(),
         }
@@ -1075,6 +1081,20 @@ impl History {
                 self.retired.remove(key);
                 unchanged = true;
             }
+            Step::Denied(s, post) => {
+                self.attempted.insert(post.id(), s.audience);
+                let mut plan = post.receive(self.model.installed(post));
+                let Some(Action::Record { origin, .. }) = &mut plan.sync else {
+                    unreachable!()
+                };
+                *origin = Some(*s);
+                let result = store.commit_tx_plan(&plan);
+                assert!(
+                    matches!(&result, Err(CommitError::Storage(e)) if e.to_string().contains("record permission")),
+                    "{result:?}"
+                );
+                unchanged = true;
+            }
             Step::Stale => {
                 let old = self.staged.as_mut().unwrap();
                 stale = Some((old.head != self.seen.head, old.book != self.seen.book));
@@ -1154,7 +1174,8 @@ impl History {
                 let mut offered_wraps = vec![];
                 let mut plan =
                     self.plan(&store, &step, &mut next, &mut outcomes, &mut offered_wraps);
-                let lost_reader = [seed_dev(1), seed_dev(2), seed_dev(3)]
+                let lost_reader = model::DEVICES
+                    .map(seed_dev)
                     .into_iter()
                     .any(|d| self.model.writes(dm(), d) && !next.writes(dm(), d));
                 if lost_reader
@@ -1479,6 +1500,31 @@ impl History {
     }
 }
 
+impl History {
+    // Each page must remove an obligation, promote a pending proof or
+    // advance a cursor. Bound the drain by input size, not elapsed time.
+    fn drain(
+        &mut self,
+        tc: &TestCase,
+        mut store: CoreStore,
+        trace: &mut Trace,
+        wanted: impl Fn(&Due) -> bool,
+    ) -> CoreStore {
+        let rows = self.model.saved.len() + self.model.controls.len() + audiences().len() + 2;
+        let mut budget = rows * (self.seen.jobs.len() + 1);
+        loop {
+            let jobs: Vec<_> = self.seen.jobs.keys().copied().filter(&wanted).collect();
+            if jobs.is_empty() {
+                return store;
+            }
+            budget = budget.checked_sub(1).expect("work did not settle");
+            let page = Step::Page(jobs[pick(tc, &jobs)]);
+            let clock = tc.draw(gs::booleans());
+            store = self.turn(store, page, Finish::Commit, clock, trace);
+        }
+    }
+}
+
 fn schedule(tc: TestCase, trace: &mut Trace) {
     let dir = tempfile::tempdir().unwrap();
     let core = CoreConfig::persistent(dir.path().join("history.sqlite"), builtin_features());
@@ -1494,6 +1540,11 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
     let focus = group::focus(&tc);
     for index in 1..=2 * turns {
         let turn = 3 * index;
+        let sealed = matches!(focus, Some(group::Focus::Sealed));
+        if sealed && tc.draw(gs::integers::<u8>().max_value(11)) == 0 {
+            store = h.drain(&tc, store, trace, group::concerns);
+            group::other_arrival_order(&h, &tc, &store, trace);
+        }
         if tc.draw(gs::integers::<u8>().max_value(3)) == 0
             && let Some(extra) = h.race(&tc, turn - 2)
         {
@@ -1511,7 +1562,7 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
             let extra = contest.input(&h, &tc, turn - 1);
             store = h.turn(store, extra, Finish::Commit, tc.draw(gs::booleans()), trace);
         }
-        let step = if index % 2 == 0 {
+        let step = if index % 2 == 0 && !(sealed && tc.draw(gs::booleans())) {
             h.draw_sources(&tc, turn)
         } else if let Some(step) = focus.and_then(|f| f.draw(&h, &tc, turn)) {
             step
@@ -1523,6 +1574,7 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
         let finish = match &step {
             Step::Reopen
             | Step::Rebuild(_)
+            | Step::Denied(..)
             | Step::Dm(
                 Operation::Replay { .. }
                 | Operation::WrongBody
@@ -1547,30 +1599,27 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
                 _ => Finish::Commit,
             },
         };
+        // Once all of its work has run, a departure has still changed no
+        // record: finish what was due already, and what it made due.
+        if finish != Finish::Commit || !group::departure(&h, &step) || tc.draw(gs::booleans()) {
+            store = h.turn(store, step, finish, tc.draw(gs::booleans()), trace);
+            continue;
+        }
+        store = h.drain(&tc, store, trace, group::concerns);
+        group::other_arrival_order(&h, &tc, &store, trace);
+        let before = observe(&store, &h.model, &h.attempted, &h.all);
         store = h.turn(store, step, finish, tc.draw(gs::booleans()), trace);
+        store = h.drain(&tc, store, trace, group::concerns);
+        cells::spares_records(&before, &h.seen);
     }
-    // Each page must remove an obligation, promote a pending proof or
-    // advance a cursor. Bound the drain by input size, not elapsed time.
-    let mut budget = (h.model.saved.len() + h.model.controls.len() + audiences().len() + 2)
-        * (h.seen.jobs.len() + 1);
-    while !h.seen.jobs.is_empty() {
-        budget = budget.checked_sub(1).expect("work did not settle");
-        let jobs: Vec<_> = h.seen.jobs.keys().copied().collect();
-        store = h.turn(
-            store,
-            Step::Page(jobs[pick(&tc, &jobs)]),
-            Finish::Commit,
-            tc.draw(gs::booleans()),
-            trace,
-        );
-    }
+    let mut store = h.drain(&tc, store, trace, |_| true);
     for a in audiences() {
         if h.model.writes(a, seed_dev(1)) && h.model.winners.keys().any(|slot| slot.0 == a) {
             store = h.turn(store, Step::Rebuild(a), Finish::Commit, true, trace);
         }
     }
     let store = h.turn(store, Step::Reopen, Finish::Commit, true, trace);
-    group::other_arrival_order(&h, &store);
+    group::other_arrival_order(&h, &tc, &store, trace);
     if focus.is_some() && tc.draw(gs::booleans()) {
         group::change_owner(&mut h, store, trace);
     } else {

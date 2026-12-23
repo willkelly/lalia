@@ -137,6 +137,26 @@ impl TestRosterBuilder {
         self
     }
 
+    /// A device whose encryption key gives every sender the same secret.
+    /// No roster may list it.
+    pub fn broken_device(mut self, dev_seed: u8, member_seed: u8) -> Self {
+        let enc_key = X25519Public::from_bytes([0; 32]);
+        let member_id = seed_member(member_seed);
+        let proof = sign_device_enrollment(&seed_sk(dev_seed), self.network_id, member_id, enc_key)
+            .expect("sign device enrollment");
+        self.devices.push(DeviceRecord {
+            device_id: seed_dev(dev_seed),
+            kind: DeviceKind::MemberDevice {
+                member_id,
+                enc_key,
+                provenance: DeviceProvenance::ServiceReadmitted,
+                enrollment_proof: Some(proof),
+            },
+            active: true,
+        });
+        self
+    }
+
     pub fn approved_device(
         mut self,
         dev_seed: u8,

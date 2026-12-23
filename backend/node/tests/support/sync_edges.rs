@@ -576,7 +576,7 @@ fn charges(t: &mut Trace, before: &Observed, after: &Observed, step: &Step) {
                 match (
                     r.kind,
                     after.full.contains(a),
-                    after.writers.contains(&(*a, *d)),
+                    !after.distrusted.contains(&(*a, *d)),
                 ) {
                     (Kind::Wrap, false, false) => "writerLostWithoutAccessWrap",
                     (Kind::Seal, false, false) => "writerLostWithoutAccessSeal",

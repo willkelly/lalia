@@ -45,6 +45,11 @@ pub mod window;
 pub mod worker;
 mod writer;
 
+/// Stands in every library that holds the hooks for our tests, so that
+/// `tool/desktop-pack.py` refuses to pack it.
+#[cfg(feature = "test-support")]
+const TEST_SUPPORT: &str = "lalia built with the hooks for tests";
+
 pub use changes::StateObservation;
 pub use checkpoint::MaintenanceProblem;
 pub use clock::{Clock, SystemClock, unix_now_ms};

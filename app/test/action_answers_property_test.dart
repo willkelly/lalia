@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, integers, sampled;
+import 'package:lalia/core/core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/model.dart';
@@ -15,7 +16,8 @@ final _chat = generalChannel.id;
 /// A node that answers by action ID as T2 says: the same content again is
 /// the same answer, other content is refused with the message it became.
 class _Node {
-  final core = Staged();
+  Staged core = Staged();
+  final drafts = <String, List<SavedDraft>>{};
   final posts = <String, String>{};
   final _actions = <String, (String, String)>{};
   int rev = 0;
@@ -69,21 +71,79 @@ class _Node {
           : '${posts.length + 1}'.padLeft(96, '0');
       posts[item] = text;
       _actions[id] = (item, text);
+      // In the same transaction as the message.
+      for (final list in drafts.values) {
+        list.removeWhere((d) => d.action == id);
+      }
     }
     show(seq: seq, error: saves && answers ? null : 'No answer.');
   }
 }
 
+/// One start of the app on the profile of [node].
+class _Run extends Staged implements DraftStore {
+  _Run(this.node);
+  final _Node node;
+
+  /// A process that is gone writes nothing more.
+  bool dead = false;
+
+  @override
+  Future<List<SavedDraft>> loadDrafts() async => [
+    for (final list in node.drafts.values) ...list,
+  ];
+
+  @override
+  Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {
+    // A disk takes its time, and the process can end meanwhile.
+    for (var i = 0; i < 4; i++) {
+      await null;
+    }
+    if (dead) return;
+    node.drafts[chat] = [
+      for (final d in drafts)
+        if (node._actions[d.action]?.$2 != d.text) d,
+    ];
+  }
+}
+
 void main() {
-  property('a text that is changed after a lost answer is never posted beside '
-      'the old one unless the person says so', (TestCase tc) {
+  property('a text that is changed after a lost answer or a restart is never '
+      'lost, and never posted beside the old one unless the person says so', (
+    TestCase tc,
+  ) async {
     final node = _Node();
-    final store = Store(node.core, clientId: 'a');
-    addTearDown(store.dispose);
-    node.show();
-    store.dispatch(const ViewportChanged(fit: 1, lines: 40));
-    store.dispatch(SelectChat(_chat));
-    node.core.sent.clear();
+    late Store store;
+    var starts = 0;
+    Future<void> start() async {
+      node.core = _Run(node);
+      store = Store(node.core, clientId: 'start-${++starts}');
+      node.show();
+      await store.flushDrafts();
+      // Loading can have let a second answer through.
+      node.show();
+      store.dispatch(const ViewportChanged(fit: 1, lines: 40));
+      store.dispatch(SelectChat(_chat));
+      await store.flushDrafts();
+      node.core.sent.clear();
+    }
+
+    // What the person typed is saved without a close.
+    Future<void> restart() async {
+      await store.flushDrafts();
+      store.dispose();
+      await start();
+    }
+
+    // The app ends in the middle of what it does.
+    Future<void> crash() async {
+      (node.core as _Run).dead = true;
+      store.dispose();
+      await start();
+    }
+
+    await start();
+    addTearDown(() => store.dispose());
 
     var texts = 0;
     var expected = 0;
@@ -92,9 +152,31 @@ void main() {
       var wanted = 'text ${++texts}';
       void type() =>
           store.dispatch(DraftChanged(_chat, wanted, wanted.length, 0));
+      // After a new start the text is in its place, or it was sent.
+      bool wasSent() {
+        final typed =
+            store.state.dialog?.toJson()['text'] ??
+            store.state.conv(_chat).draft;
+        if (typed == '') {
+          expect(node.posts.values, contains(wanted), reason: 'it was sent');
+          return true;
+        }
+        expect(typed, wanted);
+        return false;
+      }
+
       type();
       expected++;
       for (var tries = 0; ; tries++) {
+        // From the sixth try on every answer arrives.
+        expect(tries, lessThan(20), reason: 'the app never comes to an end');
+        if (tc.draw(booleans())) {
+          await restart();
+          if (wasSent()) break;
+        }
+        // Typing is saved after a moment, so only the sending is cut short.
+        final crashes = tries <= 4 && tc.draw(booleans());
+        if (crashes) await store.flushDrafts();
         final conv = store.state.conv(_chat);
         if (store.state.dialog is PostDialog) {
           store.dispatch(const SavePost());
@@ -108,11 +190,24 @@ void main() {
             expect(conv.draft, isNotEmpty);
             continue;
           }
-          expected++;
+          expected = node.posts.length + 1;
           store.dispatch(SendAsNew(_chat, nowMs: tries));
         } else {
           store.dispatch(Submit(_chat, nowMs: tries));
         }
+        if (crashes) {
+          final steps = tc.draw(integers(min: 0, max: 8));
+          for (var i = 0; i < steps; i++) {
+            await null;
+          }
+          if (node.core.sent.isNotEmpty) {
+            node.handle(saves: tc.draw(booleans()), answers: false);
+          }
+          await crash();
+          if (wasSent()) break;
+          continue;
+        }
+        await store.flushDrafts();
         if (node.core.sent.isEmpty) {
           // Only an edit that first shows another text sends nothing.
           expect((store.state.dialog as PostDialog?)?.error, isNotNull);
@@ -123,13 +218,30 @@ void main() {
             : tc.draw(sampled([(true, true), (true, false), (false, false)]));
         node.handle(saves: saves, answers: answers);
         // An edit can go on by itself after "already saved".
-        while (node.core.sent.isNotEmpty) {
+        for (;;) {
+          await store.flushDrafts();
+          if (node.core.sent.isEmpty) break;
           node.handle(saves: true, answers: true);
         }
+        if (tc.draw(booleans())) await restart();
         final open = store.state.dialog as PostDialog?;
         final now = store.state.conv(_chat);
         if (open == null && now.draft.isEmpty && now.copies.isEmpty) break;
         expect(open?.text ?? now.draft, wanted, reason: 'the text is kept');
+        if (open == null && tc.draw(booleans())) {
+          // Clearing the field begins something new. The app must not ask
+          // about the old text, whatever became of it.
+          store.dispatch(const DraftChanged('#general', '', 0, 0));
+          wanted = 'text ${++texts}';
+          expected = node.posts.length + 1;
+          type();
+          store.dispatch(Submit(_chat, nowMs: tries));
+          await store.flushDrafts();
+          node.handle(saves: true, answers: true);
+          expect(store.state.conv(_chat).sentAs, isNull);
+          expect(store.state.conv(_chat).draft, isEmpty);
+          break;
+        }
         if (tc.draw(booleans())) {
           wanted = 'text ${++texts}';
           open == null ? type() : store.dispatch(PostTextChanged(wanted));

@@ -77,15 +77,10 @@ impl History {
             && ROOMS.into_iter().all(|r| {
                 let mut same = true;
                 for (i, j) in [(0, leaf), (leaf, 0)] {
-                    let (p, remote) = (&self.peers[i], id(self.peers[j].seed));
-                    same &= p.node.inspect_sync(|keeper, trust, _, pairs| {
-                        let needed = trust.session(remote, r.a());
-                        assert_eq!(needed, scope(&p.model, r, seeds));
-                        needed == SyncScope::None
-                            || pairs
-                                .get(&(remote, r.a()))
-                                .is_some_and(|pair| pair.in_sync(keeper, trust))
-                    });
+                    let (p, other) = (&self.peers[i], &self.peers[j]);
+                    let needed = p.node.trust().unwrap().session(id(other.seed), r.a());
+                    assert_eq!(needed, scope(&p.model, r, seeds));
+                    same &= needed == SyncScope::None || p.settled(other, r.a());
                 }
                 if !same {
                     return self.refusing(leaf, r);
@@ -100,18 +95,9 @@ impl History {
     // Devices in `idle` keep their saved jobs but still answer their Links.
     pub(super) async fn settle_edges(&mut self, leaves: &[usize], idle: &[usize]) {
         let active: Vec<_> = std::iter::once(0).chain(leaves.iter().copied()).collect();
-        let mut nodes: Vec<_> = active
-            .iter()
-            .map(|&i| self.peers[i].node.watch_progress())
-            .collect();
-        let mut wires: Vec<_> = leaves
-            .iter()
-            .map(|&j| self.wire_of(j).lock().unwrap().reads.subscribe())
-            .collect();
+        let mut progress = Moves::new(active.iter().map(|&i| &self.peers[i].node));
         loop {
-            for watch in nodes.iter_mut().chain(&mut wires) {
-                watch.borrow_and_update();
-            }
+            progress.seen();
             let mut advanced = false;
             for &i in &active {
                 if !idle.contains(&i) {
@@ -121,9 +107,7 @@ impl History {
             if advanced {
                 continue;
             }
-            if leaves.iter().all(|&j| self.edge_current(j))
-                && nodes.iter().all(|watch| !watch.has_changed().unwrap())
-            {
+            if leaves.iter().all(|&j| self.edge_current(j)) && !progress.moved() {
                 return;
             }
             for &i in &active {
@@ -131,27 +115,7 @@ impl History {
                     self.check_transfer(i, r);
                 }
             }
-            changed(nodes.iter_mut().chain(&mut wires)).await;
+            progress.changed().await;
         }
     }
-}
-
-// Resolve on the first change of any of these channels.
-pub(super) async fn changed(watches: impl Iterator<Item = &mut tokio::sync::watch::Receiver<()>>) {
-    let mut waits: Vec<_> = watches.map(|watch| Box::pin(watch.changed())).collect();
-    std::future::poll_fn(|cx| {
-        let ready = waits.iter_mut().any(|wait| match wait.as_mut().poll(cx) {
-            std::task::Poll::Ready(result) => {
-                result.unwrap();
-                true
-            }
-            std::task::Poll::Pending => false,
-        });
-        if ready {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await;
 }

@@ -1,7 +1,7 @@
 //! App snapshots and commands that need the writer's current authority.
 use super::*;
 use crate::link_io::Route;
-use lalia_contract::DraftRecord;
+use lalia_contract::{CommandRequest, DraftRecord};
 use lalia_proto::ids::MemberId;
 use lalia_proto::roster::audience_kind_of;
 use lalia_proto::sync_gate::FeatureLabel;
@@ -162,9 +162,16 @@ impl Node {
         }
     }
 
-    pub async fn save_draft(&self, draft: DraftRecord) -> Result<()> {
+    pub async fn save_drafts<F: FeatureDef>(
+        &self,
+        chat: AudienceId,
+        drafts: Vec<(DraftRecord, CommandRequest<F::Command>)>,
+    ) -> Result<()>
+    where
+        F::Command: Send + 'static,
+    {
         self.input(move |s| {
-            s.store.save_draft(&draft)?;
+            s.store.save_drafts::<F>(chat, &drafts)?;
             // The disk works, though this shows nothing new.
             s.work_ready();
             Ok(())
@@ -172,18 +179,8 @@ impl Node {
         .await
     }
 
-    pub fn load_draft(
-        &self,
-        feature: FeatureLabel,
-        chat: AudienceId,
-        item: &[u8],
-        action: &str,
-    ) -> Result<Option<DraftRecord>> {
-        self.state
-            .lock()
-            .unwrap()
-            .store
-            .load_draft(feature, chat, item, action)
+    pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {
+        self.state.lock().unwrap().store.load_drafts(feature)
     }
 }
 

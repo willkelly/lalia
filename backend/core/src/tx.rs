@@ -427,6 +427,20 @@ impl crate::CoreStore {
     }
 }
 
+/// What one action ID stands for once it is saved.
+pub(crate) fn request_fingerprint<F: FeatureDef>(
+    req: &CommandRequest<F::Command>,
+) -> Result<[u8; 32], F::Refuse> {
+    Ok(derive_request_fingerprint(
+        req.chat,
+        F::command_op(&req.command),
+        &F::command_target(&req.command),
+        req.base_nr,
+        req.base_fingerprint.as_ref(),
+        &F::command_fingerprint(&req.command)?,
+    ))
+}
+
 fn execute_command_tx_inner<F: FeatureDef, R>(
     store: &mut crate::CoreStore,
     req: &CommandRequest<F::Command>,
@@ -445,21 +459,13 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     let cmd_target = F::command_target(&req.command);
     let target_bytes = cmd_target.item_bytes();
     let needs_existing_item = cmd_target.needs_existing_item();
-    let content_fp = match F::command_fingerprint(&req.command) {
-        Ok(bytes) => bytes,
+    let fp = match request_fingerprint::<F>(req) {
+        Ok(fp) => fp,
         Err(reason) => return refuse(CommandRefusal::Feature(reason)),
     };
     let event_id = req
         .explicit_event_id
         .unwrap_or_else(|| derive_command_event_id(req.chat, operation, &req.action_id));
-    let fp = derive_request_fingerprint(
-        req.chat,
-        operation,
-        &cmd_target,
-        req.base_nr,
-        req.base_fingerprint.as_ref(),
-        &content_fp,
-    );
 
     let view_version = store.view_version();
     let local_author = store.local_author();

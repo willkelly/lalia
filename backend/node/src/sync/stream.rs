@@ -423,6 +423,10 @@ fn page(state: &mut State, start: Start, push: &mut Push) -> Result<Option<Messa
     let frame = frame?;
     // Cursor advancement on an all-skipped page is just as real as an Ack.
     // A commit after this check sets dirty again under the same lock.
-    state.live(start)?.dirty = push.cursor() < high;
+    let live = state.live(start)?;
+    let was = std::mem::replace(&mut live.dirty, push.cursor() < high);
+    if was && !live.dirty {
+        state.progress.send_replace(());
+    }
     Ok(frame)
 }

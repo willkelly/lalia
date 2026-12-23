@@ -1670,6 +1670,12 @@ class Snapshot {
   bool get nativeChannels =>
       networkId != null && _extensions['native_channels'] == true;
 
+  /// Whether the core reads only the messages of the chats it was asked for,
+  /// each once with [Command.openWindow]. Others send the rows of every chat.
+  bool get opensWindows => _extensions['chat_windows'] == true;
+  bool hasWindow(String chat) =>
+      _opt<Map>(_extensions, 'timeline_bounds')?.containsKey(chat) ?? false;
+
   bool get directMessages =>
       networkId != null && _extensions['direct_messages'] == true;
 
@@ -2871,6 +2877,10 @@ class Command {
   /// in every one after it.
   Command.subscribe({required int limit}) : this('snapshot', {'limit': limit});
 
+  /// Asks for the latest rows of [chat] in this answer and in every one
+  /// after it.
+  Command.openWindow(String chat) : this('snapshot', {'chat': chat});
+
   /// Asks once for up to [limit] rows of [chat] before the row [before],
   /// leaving the subscription as it is.
   Command.page({
@@ -3034,7 +3044,12 @@ class Command {
     required String msg,
     required String text,
     required String opid,
-  }) : this('edit_post', {'chat': chat, 'msg': msg, 'text': text, 'opid': opid});
+  }) : this('edit_post', {
+         'chat': chat,
+         'msg': msg,
+         'text': text,
+         'opid': opid,
+       });
 
   Command.withdrawPost({
     required String chat,

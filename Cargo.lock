@@ -1710,7 +1710,6 @@ dependencies = [
  "minicbor",
  "ring",
  "rusqlite",
- "rustix",
  "tempfile",
  "tokio",
  "tracing",
@@ -1731,6 +1730,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "ed25519-dalek",
  "hex",
  "lalia-contract",
  "lalia-core",

@@ -28,7 +28,7 @@ use lalia_node::{
     AcceptedInput, ChatCommand, ChatFeature, CommandOutcome, CommandRequest, builtin_features,
     derive_command_event_id,
 };
-use lalia_proto::chat::ChatPayload;
+use lalia_proto::chat::{ChatPayload, derive_personal_replica_id};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash};
 use lalia_proto::roster::{AudienceKind, Role};
 use lalia_proto::seal::entry_envelope_hash;
@@ -89,6 +89,17 @@ fn save(db: &mut CoreStore, audience: AudienceId, records: Vec<Incoming>) {
     assert!(result.assigned_nrs.is_empty());
 }
 
+fn home(member: u8) -> AudienceId {
+    derive_personal_replica_id(network(), seed_member(member))
+}
+
+fn shares(jobs: &[Job]) -> BTreeSet<AudienceId> {
+    jobs.iter()
+        .filter(|j| j.position.kind == JobKind::Share)
+        .map(|j| j.position.audience.unwrap())
+        .collect()
+}
+
 // Complete setup-only jobs by key, leaving the selected generations
 // untouched. Each of these tiny audiences fits in a single Share page.
 fn finish_setup(db: &mut CoreStore, keep: Option<AudienceId>) {
@@ -103,6 +114,7 @@ fn finish_setup(db: &mut CoreStore, keep: Option<AudienceId>) {
             let read = db.sync().unwrap();
             let action = if kind == JobKind::Share {
                 let page = read.share(&p).unwrap();
+                assert!(!p.audience.unwrap().is_personal_id() || page.missing.is_empty());
                 let wraps = page
                     .missing
                     .iter()
@@ -462,6 +474,9 @@ fn a_second_failed_commit_cannot_resume_the_first_item() {
     let mut db = store(&core);
     authority(&mut db, Event::Roster(roster(&[], 1)), &[]);
     authority(&mut db, introduce(group(), 2), &[a]);
+    let jobs = db.sync().unwrap().jobs(0).unwrap();
+    assert_eq!(shares(&jobs), BTreeSet::from([home(1), home(2), a]));
+    finish_setup(&mut db, Some(a));
     drop(db);
     let mut trace = Trace::default();
     worker::run(async {
@@ -647,6 +662,17 @@ async fn resume(cause: Cause, attest: bool, trace: &mut Trace) {
         counter.load(Ordering::SeqCst),
         usize::from(matches!(cause, Cause::Elsewhere | Cause::Authority))
     );
+    if cause == Cause::Authority {
+        // The new member's Personal chat has a job, and it owes nothing.
+        let jobs = node.jobs(0).unwrap();
+        let (new, old) = jobs.split_last().unwrap();
+        assert_eq!(old, due.jobs);
+        assert_eq!(shares(std::slice::from_ref(new)), BTreeSet::from([home(4)]));
+        assert!(new.position.signer.is_none() && new.position.cursor.is_empty());
+        assert!(node.step_due(Some(Class::Job)).await.unwrap());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        assert_eq!(included(&node, home(4)), (0, vec![]));
+    }
     assert_eq!(queues(&node), due);
     assert_eq!(included(&node, a), original);
     let counter = commits(&node, None);

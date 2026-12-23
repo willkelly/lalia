@@ -5,17 +5,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/network_connection.dart';
 import 'package:lalia/core/network_pairing.dart';
-import 'package:lalia/core/network_pairing_io.dart' show PeerPairing;
-import 'package:lalia/core/open_io.dart';
+import 'package:lalia/core/network_pairing_io.dart'
+    show PeerPairing, pairProfile;
+import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/setup.dart';
 
 import 'support/recovery_review.dart';
 
-Future<NetworkPairing> _start(String program, String path) async =>
-    (await openPairing(
-      environment: {'LALIA_PAIR_PROFILE': path, 'LALIA_PEER': program},
-    ))!;
+Future<NetworkPairing> _start(
+  String program,
+  String path, [
+  Map<String, String> environment = const {},
+]) async => PeerPairing(
+  program,
+  path,
+  await pairProfile(path, environment: environment),
+  environment: environment,
+);
 
 Future<Snapshot> _open(NetworkPairing pairing) async {
   final core = await pairing.openChat();
@@ -33,50 +40,6 @@ Future<Snapshot> _open(NetworkPairing pairing) async {
 }
 
 void main() {
-  test(
-    'history recovery only offers setup outside the original profile',
-    () async {
-      final root = await Directory.systemTemp.createTemp('lalia-recovery-');
-      addTearDown(() => root.delete(recursive: true));
-      final source = await Directory('${root.path}/original').create();
-      final backup = await Directory('${source.path}/backup').create();
-      final alias = await Link('${root.path}/alias').create(backup.path);
-      final fresh = await Directory('${root.path}/fresh').create();
-      final saved = await File(
-        '${source.path}/profile.db',
-      ).writeAsString('original');
-      for (final path in [source.path, backup.path, alias.path, root.path]) {
-        await expectLater(
-          recoveryFolder(source.path, path, held: false),
-          throwsA(isA<CoreFailure>()),
-        );
-      }
-      final unverified = await recoveryFolder(
-        source.path,
-        fresh.path,
-        held: false,
-      );
-      expect(unverified.initial, PairProfile.empty);
-      expect(
-        unverified,
-        isA<PeerPairing>().having((p) => p.recoverySource, 'source', isNull),
-      );
-      final pairing = await recoveryFolder(source.path, fresh.path, held: true);
-      expect(pairing.initial, PairProfile.signingIn);
-      expect(
-        pairing,
-        isA<PeerPairing>().having(
-          (p) => p.recoverySource,
-          'source',
-          await source.resolveSymbolicLinks(),
-        ),
-      );
-      expect(pairing.profile, await fresh.resolveSymbolicLinks());
-      expect(await fresh.list().isEmpty, isTrue);
-      expect(await saved.readAsString(), 'original');
-    },
-  );
-
   test('legacy relay settings default on but respect an explicit off', () {
     for (final mode in ['automatic', 'relay-only']) {
       ConnectionSettings read(bool? members) => ConnectionSettings.fromJson({
@@ -195,85 +158,6 @@ void main() {
   );
 
   test(
-    'explicit profiles and simulator launches bypass the default network',
-    () async {
-      for (final key in [
-        'LALIA_PROFILE',
-        'LALIA_PAIR_PROFILE',
-        'LALIA_CORE',
-        'LALIA_SIMULATE_SETUP',
-        'LALIA_STATE',
-        'LALIA_EMBEDDED_SIM',
-      ]) {
-        expect(await openDefaultNetwork(environment: {key: '1'}), isNull);
-      }
-      expect(
-        await openPairing(environment: {'LALIA_PROFILE': 'normal'}),
-        isNull,
-      );
-      for (final env in [
-        {'LALIA_PAIR_PROFILE': ''},
-        {'LALIA_PAIR_PROFILE': 'new', 'LALIA_PROFILE': 'other'},
-        {'LALIA_PAIR_PROFILE': 'new', 'LALIA_SIMULATE_SETUP': '2'},
-        {
-          'LALIA_PAIR_PROFILE': 'new',
-          'LALIA_PEER': Platform.resolvedExecutable,
-        },
-      ]) {
-        await expectLater(
-          openPairing(environment: env),
-          throwsA(isA<CoreFailure>()),
-        );
-      }
-    },
-  );
-
-  test(
-    'first launch respects XDG, leaves no files and rejects unknown profiles',
-    () async {
-      final temp = await Directory.systemTemp.createTemp('lalia-first-');
-      addTearDown(() => temp.delete(recursive: true));
-      final peer = await File('${temp.path}/peer').create();
-      Future<NetworkPairing?> launch(String data) => openDefaultNetwork(
-        environment: {
-          'LALIA_PEER': peer.path,
-          'XDG_DATA_HOME': data,
-          'HOME': temp.path,
-        },
-      );
-      final fresh = await launch('relative');
-      expect(fresh?.profile, '${temp.path}/.local/share/lalia/default');
-      expect(fresh?.initial, PairProfile.empty);
-      expect(await Directory('${temp.path}/.local').exists(), isFalse);
-      final data = '${temp.path}/My Data';
-      final path = '$data/lalia/default';
-      expect((await launch(data))?.profile, path);
-      expect(await Directory(data).exists(), isFalse);
-      await Directory(data).create();
-      final link = await Link('$data/lalia').create(temp.path);
-      await expectLater(launch(data), throwsA(isA<CoreFailure>()));
-      await link.delete();
-      await Directory(path).create(recursive: true);
-      await File('$path/identity').create();
-      await expectLater(launch(data), throwsA(isA<CoreFailure>()));
-      await File('$path/network.request').create();
-      expect((await launch(data))?.initial, PairProfile.requested);
-      await File('$path/network.request').delete();
-      await File('$path/network.json').create();
-      final marker = await File('$path/network.sign-in').create();
-      final interrupted = await launch(data);
-      expect(interrupted?.initial, PairProfile.signingIn);
-      await expectLater(interrupted!.openChat(), throwsA(isA<CoreFailure>()));
-      await marker.delete();
-      expect((await launch(data))?.initial, PairProfile.installed);
-      await File('$path/peer.json').create();
-      await expectLater(launch(data), throwsA(isA<CoreFailure>()));
-      expect(await File('$path/identity').exists(), isTrue);
-    },
-    skip: !Platform.isLinux,
-  );
-
-  test(
     'only installed profiles open chat; trial requests stay untouched and codes stay private',
     () async {
       final temp = await Directory.systemTemp.createTemp('pair test ');
@@ -319,9 +203,6 @@ esac
       expect(original.initial, PairProfile.installed);
       expect(device.initial, PairProfile.empty);
       expect(await fresh.exists(), isFalse);
-      final env = {'LALIA_PROFILE': fresh.path, 'LALIA_PEER': peer.path};
-      expect(await openCore(environment: env), isA<FailedCore>());
-      expect(await fresh.exists(), isFalse);
       expect((await _open(original)).seq, 1);
       final recovery = await original.recoveryCode();
       await original.checkRecovery(recovery);
@@ -346,15 +227,6 @@ esac
       final restarted = await _start(peer.path, fresh.path);
       expect(restarted.initial, PairProfile.pending);
       await expectLater(restarted.openChat(), throwsA(isA<CoreFailure>()));
-      final normal = await openCore(environment: env);
-      expect(
-        normal,
-        isA<FailedCore>().having(
-          (c) => c.reason,
-          'reason',
-          contains('new folder'),
-        ),
-      );
       expect(await pending.readAsString(), 'saved');
       expect(await fresh.list().map((entry) => entry.path).toList(), [
         pending.path,
@@ -548,13 +420,7 @@ esac
         reply.json,
       );
       Future<NetworkPairing> configured(Map<String, String> settings) async =>
-          (await openPairing(
-            environment: {
-              'LALIA_PAIR_PROFILE': helperDir.path,
-              'LALIA_PEER': peer.path,
-              ...settings,
-            },
-          ))!;
+          _start(peer.path, helperDir.path, settings);
       const origin = {'LALIA_RECOVERY_ORIGIN': 'origin'};
       const service = {'LALIA_RECOVERY_SERVICE': 'service'};
       expect(helper.canSendStop, isFalse);
@@ -704,9 +570,7 @@ esac
 
       final root = '${temp.path}/root';
       final fresh = '${temp.path}/lalia/default';
-      Future<NetworkPairing> restart() async => (await openDefaultNetwork(
-        environment: {'LALIA_PEER': peer!, 'XDG_DATA_HOME': temp.path},
-      ))!;
+      Future<NetworkPairing> restart() => _start(peer!, fresh);
       NetworkConnections settings(NetworkPairing pairing) => switch (pairing) {
         NetworkConnections connections => connections,
         _ => fail('Missing connection settings'),
@@ -844,9 +708,7 @@ esac
       expect(second.networkId, first.networkId);
       expect(second.localEndpoint, isNot(first.localEndpoint));
       expect(second.chats.map((c) => c.id), contains('#general'));
-      final normal = await openCore(
-        environment: {'LALIA_PEER': peer, 'LALIA_PROFILE': fresh},
-      );
+      final normal = await ProcessCore.start(peer, stateFile: fresh);
       try {
         expect(
           normal,
@@ -863,9 +725,7 @@ esac
           settings(busy).connection(),
           throwsA(isA<ProfileBusy>()),
         );
-        final otherWindow = await openCore(
-          environment: {'LALIA_PEER': peer, 'LALIA_PROFILE': fresh},
-        );
+        final otherWindow = await ProcessCore.start(peer, stateFile: fresh);
         try {
           await expectLater(
             otherWindow.snapshots.first,

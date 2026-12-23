@@ -550,7 +550,11 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       await tester.pumpAndSettle();
+      expect(find.text('Open beside'), findsOneWidget);
       expect(find.text('Mute notifications'), findsNothing);
+      await pressKey(tester, LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Open beside'), findsNothing);
       await tester.ensureVisible(byId('chat:#dev'));
       await tester.longPress(byId('chat:#dev'));
       await tester.pumpAndSettle();

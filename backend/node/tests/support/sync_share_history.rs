@@ -95,6 +95,10 @@ impl Seen {
         assert_eq!(book, m.book());
         let jobs = db.jobs(0).unwrap();
         assert!(jobs.len() < 1000);
+        assert!(jobs.iter().all(|j| {
+            j.position.kind != JobKind::Share
+                || SCOPES.iter().any(|r| j.position.audience == Some(r.a()))
+        }));
         let mut cursor = snapshot(store, None).unwrap();
         let snapshot = cursor.next_page(1000).unwrap().unwrap();
         assert!(cursor.next_page(1000).unwrap().is_none());
@@ -116,7 +120,7 @@ impl Seen {
             generation: db.generation().unwrap(),
             snapshot,
         };
-        for r in ROOMS {
+        for r in SCOPES {
             let a = r.a();
             let expected = m.readers(r);
             let owed = m.owed(r);
@@ -512,7 +516,7 @@ impl<'a> History<'a> {
     pub fn metadata(&mut self) {
         // Enumeration advances one audience at a time. A small inclusion
         // or recount always finishes, even with every saved id in one run.
-        let mut budget = self.seen.jobs.len() * (ROOMS.len() * 2 + 1);
+        let mut budget = self.seen.jobs.len() * (SCOPES.len() * 2 + 1);
         while let Some(job) = self.seen.jobs.iter().find(|j| {
             matches!(
                 j.position.kind,
@@ -539,20 +543,20 @@ impl<'a> History<'a> {
                 s.seq.is_some(),
                 s.damage.is_none() && self.m.head.listed(s.by)
             );
-            assert_eq!(s.charged, s.wrap.is_some() && !self.m.writes(r, s.by));
+            assert_eq!(s.charged, s.wrap.is_some() && self.m.distrusted(r, s.by));
         }
         for ((r, by), total) in charges {
             assert_eq!(db.charge(r.a(), id(by)).unwrap(), total);
         }
     }
     pub fn drain(&mut self) {
-        for r in ROOMS {
+        for r in SCOPES {
             while self.seen.shares.contains_key(&r) {
                 self.step(Share(r));
             }
         }
         assert!(self.seen.shares.is_empty());
-        for r in ROOMS {
+        for r in SCOPES {
             assert!(self.m.owed(r).is_empty());
         }
     }
@@ -732,7 +736,7 @@ impl<'a> History<'a> {
             if finish == Finish::Rollback {
                 store.set_fault(StoreFault::FailNextCommit("share history".into()));
             }
-            let tokens = ROOMS.map(|r| store.chat_token(r.a()));
+            let tokens = SCOPES.map(|r| store.chat_token(r.a()));
             let wakes = store.watch_state();
             if matches!(input, Share(_)) && finish != Finish::Stale {
                 store.start_live_measurement().unwrap();
@@ -770,8 +774,15 @@ impl<'a> History<'a> {
                 }
             }
             if finish != Finish::Apply || matches!(input, Click(..) | Share(_)) {
-                assert_eq!(tokens, ROOMS.map(|r| store.chat_token(r.a())));
-                assert!(!wakes.has_changed().unwrap());
+                assert_eq!(tokens, SCOPES.map(|r| store.chat_token(r.a())));
+                // The channel list shows who waits for a confirmation.
+                let saved = matches!(input, Click(r, d)
+                    if self.m.confirmation(r, d) == Confirmation::Saved);
+                assert_eq!(
+                    wakes.has_changed().unwrap(),
+                    finish == Finish::Apply && saved,
+                    "{finish:?} {input:?}"
+                );
             }
             match finish {
                 Finish::Rejected(event) => {
@@ -842,7 +853,7 @@ impl<'a> History<'a> {
         {
             assert_eq!(self.seen, seen, "{finish:?} {input:?}");
         }
-        for r in ROOMS {
+        for r in SCOPES {
             let old = self.seen.shares.get(&r);
             let new = seen.shares.get(&r);
             if finish == Finish::Apply && matches!(input,Share(a) if a==r) {
@@ -951,7 +962,7 @@ fn check_result(
         _ => 0,
     };
     assert_eq!(effects.outcomes, vec![Outcome::Stored; outcomes]);
-    let included = ROOMS
+    let included = SCOPES
         .into_iter()
         .filter(|r| m.high[r] < n.high[r])
         .map(Room::a)
@@ -1008,7 +1019,7 @@ fn check_result(
             );
         }
     }
-    let retirement = ROOMS
+    let retirement = SCOPES
         .into_iter()
         .any(|r| DEVICES.into_iter().any(|d| m.reads(r, d) && !n.reads(r, d)));
     assert_eq!(
@@ -1026,7 +1037,7 @@ fn check_result(
         assert_eq!(effects.work, page.end.is_some() || !page.missing.is_empty());
         assert!(result.visible_changed_chats.is_empty() && effects.ready.is_empty());
     }
-    if ROOMS.into_iter().any(|r| cause(input, r, m, n)) {
+    if SCOPES.into_iter().any(|r| cause(input, r, m, n)) {
         assert!(effects.work);
     }
 }

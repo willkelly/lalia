@@ -501,7 +501,12 @@ pub(super) fn old_reader(tc: &TestCase, t: &mut Trace) {
         assert_eq!(
             result.visible_changed_chats,
             if toggle {
-                rooms().into()
+                // This device gains or loses all that it reads.
+                rooms()
+                    .into_iter()
+                    .chain(own_home(&h.model))
+                    .chain(own_home(&next))
+                    .collect()
             } else {
                 BTreeSet::new()
             }

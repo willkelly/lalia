@@ -41,8 +41,7 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
     let shown = app.during(|| request(97, 60)).flatten();
     assert_eq!(shown.unwrap().show_number, 97);
     // A draft shows nothing, and a new program ends the call of the old one.
-    let none = String::new;
-    let draft = || do_save_draft(sid, chat.clone(), none(), none(), none(), 0, none()).unwrap();
+    let draft = || do_save_drafts(sid, chat.clone(), Vec::new()).unwrap();
     assert!(app.during(draft).is_none());
     let restart = || assert!(App::open(sid).next().is_some());
     assert!(matches!(app.during(restart), Some(None)));
@@ -70,6 +69,89 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
     request(98, 61);
     assert_eq!(observe::rows(&app.next().unwrap().windows[0]).len(), 61);
     close_session(sid).unwrap();
+}
+
+/// The app writes its unsent texts while the person types, also while a send
+/// has no answer yet. So a list can be older than the message in it.
+#[test]
+fn a_saved_draft_lives_until_its_own_message_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let mut session = create_profile(path.clone(), "one".into(), true).unwrap();
+    let chat = session.default_chat_id_hex.clone();
+    let parent = do_send_post(
+        session.session_id,
+        chat.clone(),
+        "p".into(),
+        "p".into(),
+        None,
+        1,
+    )
+    .unwrap()
+    .item
+    .unwrap();
+    let draft = |item: &str, action: &str, text: &str, base: &str| DraftDto {
+        chat_id_hex: chat.clone(),
+        item_hex: item.into(),
+        action_id: action.into(),
+        text: text.into(),
+        base_fp_hex: base.into(),
+    };
+    let list = vec![
+        draft("", "new", "a new message", ""),
+        draft(&parent, "answer", "an answer", ""),
+        draft(&parent, "change", "an edit", "0123"),
+        draft("", "", "still typing", ""),
+    ];
+    let mut left = vec!["new", "answer", "change", ""];
+    let save = |id, list: &[DraftDto]| do_save_drafts(id, chat.clone(), list.to_vec());
+    let actions = |id| -> Vec<String> {
+        let saved = do_load_drafts(id).unwrap();
+        saved.into_iter().map(|d| d.action_id).collect()
+    };
+    save(session.session_id, &list).unwrap();
+    for done in &list {
+        let id = session.session_id;
+        let (op, text) = (done.action_id.clone(), done.text.clone());
+        let on = done.item_hex.clone();
+        match &*op {
+            "" => {}
+            "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text).unwrap()),
+            _ => {
+                let on = Some(on).filter(|on| !on.is_empty());
+                do_send_post(id, chat.clone(), op.clone(), text, on, 2).unwrap();
+            }
+        }
+        left.retain(|action| action.is_empty() || *action != op);
+        assert_eq!(actions(id), left);
+        save(id, &list).unwrap();
+        assert_eq!(actions(id), left, "an old list, after {op:?}");
+        // The person can change the text before the answer comes.
+        let mut other = list.clone();
+        other.iter_mut().for_each(|d| d.text.push('!'));
+        save(id, &other).unwrap();
+        assert_eq!(actions(id), ["new", "answer", "change", ""]);
+        save(id, &list).unwrap();
+        close_session(id).unwrap();
+        session = open_local_session(path.clone(), true).unwrap();
+    }
+    let id = session.session_id;
+    let saved = do_load_drafts(id).unwrap();
+    assert_eq!(
+        (&*saved[0].text, &saved[0].chat_id_hex),
+        ("still typing", &chat)
+    );
+    // The same text as an answer to a message is another message.
+    let text = list[0].text.clone();
+    let other = do_send_post(id, chat.clone(), "new".into(), text, Some(parent), 2).unwrap();
+    assert!(matches!(other.refusal, Some(RefusalKindDto::Conflict)));
+    // Too much text is refused as a whole, and what was saved stays.
+    let long = "x".repeat(4 << 20);
+    save(id, &[draft("", "long", &long, "")]).unwrap_err();
+    assert_eq!(do_load_drafts(id).unwrap().len(), 1);
+    save(id, &[]).unwrap();
+    assert!(do_load_drafts(id).unwrap().is_empty());
+    close_session(id).unwrap();
 }
 
 /// Every feature: a row that cannot be decoded is damaged, not missing.

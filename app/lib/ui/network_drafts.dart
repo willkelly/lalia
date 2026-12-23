@@ -236,6 +236,7 @@ class NetworkDrafts extends SessionDrafts {
   NetworkDrafts(super.writer);
   final _chats = <String, _ChatDrafts>{};
   final _waiting = <String>{};
+  bool _editsRestored = false;
   Set<String> _ids = const {};
 
   @override
@@ -261,6 +262,14 @@ class NetworkDrafts extends SessionDrafts {
     String Function() token,
   ) {
     state = super.restore(state, effects, token);
+    if (!_editsRestored) {
+      _editsRestored = true;
+      if (_edits.isNotEmpty) {
+        state = state.copy()
+          ..edits.addAll(_edits)
+          ..resumeEdits();
+      }
+    }
     if (_waiting.isEmpty || state.coreStopped != null) return state;
     final next = state.copy()..recoveredPostIds = _ids;
     final listed = {for (final chat in state.core.chats) chat.id};
@@ -289,10 +298,14 @@ class NetworkDrafts extends SessionDrafts {
   void capture(UiState state) {
     if (state.core.identity != _opened) throw DraftFailure.identity;
     super.capture(state);
+    if (_editsRestored && !mapEquals(_edits, state.unsavedEdits)) {
+      _edits = state.unsavedEdits;
+      _generation++;
+    }
     for (final MapEntry(key: chat, value: c) in state.convs.entries) {
       if (_waiting.contains(chat)) continue;
       final copies = [
-        for (final copy in [c.draftToSave, ...c.copies])
+        for (final copy in [c.saved(state.core), ...c.copies])
           if (copy.rename == null) copy else copy.withRename(null),
         for (final sent in state.pending.values)
           if (sent.chat == chat) sent.copy,

@@ -2,6 +2,7 @@
 //! position and external crypto results. The saved row owns every accumulator.
 use super::*;
 use crate::schema::read_u64;
+use lalia_proto::ids::KeyId;
 use lalia_proto::sender_keys::{PersistedKeyBook, SymmetricKey};
 use lalia_proto::trust::{Control, Eligibility, EntryFacts, Hold, SyncScope, VerifiedEntry};
 use lalia_proto::wire::decode;
@@ -184,7 +185,9 @@ impl Read<'_> {
         let signer = p.signer()?;
         let local = self.state.config.local;
         if p.kind == JobKind::Seals
-            && (!self.trust().can_seal(local, a, signer) || !self.trust().needs_seal(a, signer))
+            && !(self.trust().rights(local, a).writes
+                && self.trust().can_seal(local, a, signer)
+                && self.trust().needs_seal(a, signer))
         {
             return Ok(page);
         }
@@ -297,13 +300,13 @@ impl Batch<'_, '_> {
                 break;
             };
             cursor = s.as_bytes().to_vec();
-            let writes = before.rights(s, a).writes != after.rights(s, a).writes;
+            let changed = before.needs_seal(a, s) != after.needs_seal(a, s);
             // On damaged startup the prior rights cannot be reconstructed.
-            if (writes || cause == Cause::StartupDamage) && self.tx.prepare("SELECT 1 FROM sync_records WHERE a=? AND kind IN (1,2) AND signer=? LIMIT 1")?
+            if (changed || cause == Cause::StartupDamage) && self.tx.prepare("SELECT 1 FROM sync_records WHERE a=? AND kind IN (1,2) AND signer=? LIMIT 1")?
                 .exists(params![a.as_bytes(),s.as_bytes()])? {
                 self.queue(JobKind::Recount,Some(a),Some(s))?;
             }
-            if roster || old != new || writes || a.is_group_dm_id() {
+            if roster || old != new {
                 if self
                     .tx
                     .prepare(
@@ -358,8 +361,8 @@ impl Batch<'_, '_> {
         loop {
             let waiting = self.read().waiting(a, cursor)?;
             for w in &waiting {
-                if !before.rights(w.signer, a).writes
-                    && after.rights(w.signer, a).writes
+                if before.needs_seal(a, w.signer)
+                    && !after.needs_seal(a, w.signer)
                     && cursor.is_none_or(|(s, _)| s != w.signer)
                 {
                     self.room(a, w.signer)?;
@@ -406,8 +409,9 @@ impl Batch<'_, '_> {
                 params![a.as_bytes(), s.as_bytes(), k.as_bytes()],
             )?;
             self.pending.share.insert(a);
-            if self.tx.prepare("SELECT 1 FROM sync_records WHERE a=? AND sender=? AND key_id=? AND status=3 LIMIT 1")?
-                .exists(params![a.as_bytes(),s.as_bytes(),k.as_bytes()])? {changed.insert((a,s));}
+            if self.awaits(a, s, k)? {
+                changed.insert((a, s));
+            }
         }
         for (a, s, k) in old.into_keys() {
             self.pending.share.insert(a);
@@ -415,11 +419,24 @@ impl Batch<'_, '_> {
                 "DELETE FROM sync_installed WHERE a=? AND sender=? AND key_id=?",
                 params![a.as_bytes(), s.as_bytes(), k.as_bytes()],
             )?;
+            // The wraps were read while this key was still here.
+            if self.awaits(a, s, k)? {
+                self.queue(JobKind::Wraps, Some(a), Some(s))?;
+            }
         }
         for (a, s) in changed {
             self.queue(JobKind::Recheck, Some(a), Some(s))?;
         }
         Ok(())
+    }
+
+    fn awaits(&self, a: AudienceId, sender: DeviceId, key: KeyId) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare(
+                "SELECT 1 FROM sync_records WHERE a=? AND sender=? AND key_id=? AND status=3 LIMIT 1",
+            )?
+            .exists(params![a.as_bytes(), sender.as_bytes(), key.as_bytes()])?)
     }
 
     pub(super) fn page(
@@ -596,7 +613,7 @@ impl Batch<'_, '_> {
         let a = p.audience()?;
         let s = p.signer()?;
         let listed = self.state.trust.roster().is_known_device(s);
-        let writes = self.state.trust.rights(s, a).writes;
+        let charged = self.state.trust.needs_seal(a, s);
         let rows = self
             .tx
             .prepare(
@@ -626,10 +643,10 @@ impl Batch<'_, '_> {
                 let charge = match kind {
                     Kind::Entry => old,
                     Kind::Wrap | Kind::Seal => {
-                        if writes {
-                            0
-                        } else {
+                        if charged {
                             size
+                        } else {
+                            0
                         }
                     }
                     Kind::Attestation | Kind::Left => 0,

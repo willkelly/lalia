@@ -104,7 +104,7 @@ def check_windows(app):
 
 def check_macos(app):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
-    for name in ("MacOS/lalia", "Frameworks/liblalia_api.dylib"):
+    for name in ("MacOS/Lalia", "Frameworks/liblalia_api.dylib"):
         if set(output("lipo", "-archs", app / "Contents" / name).split()) != {"arm64", "x86_64"}:
             refuse(f"{name} is not for both processors")
 
@@ -165,28 +165,57 @@ def notices(system):
             yield f"\n--- {text.name}\n{text.read_text('utf-8', 'replace').strip()}\n"
 
 
+def check_hooks(app):
+    """No library with the hooks for our tests: one of them ends the process."""
+    mark = re.search(r'TEST_SUPPORT: &str = "(.+)"', (ROOT / "backend/core/src/lib.rs").read_text())[1]
+    library, = [p for p in app.rglob("*lalia_api.*") if p.suffix in (".so", ".dll", ".dylib")]
+    if mark.encode() in library.read_bytes():
+        refuse(f"{library.name} was built with the feature test-support")
+
+
+def add_start(app):
+    """`lalia` looks what the system has, and then becomes `lalia-app`."""
+    (app / "lalia").rename(app / "lalia-app")
+    subprocess.run(["cc", "-static", "-Os", "-s", "-Wall", "-Werror", "-o", app / "lalia", ROOT / "tool/start/linux.c"],
+                   check=True)
+    shutil.copy(ROOT / "tool/start/linux.sh", app / "lib/start.sh")
+
+
+def archive_linux(app, archive):
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(app, "lalia", filter=lambda m: m.replace(uid=0, gid=0, uname="", gname="", deep=False))
+
+
+def write_sum(archive):
+    line = f"{digest(archive)}  {archive.name}\n"
+    archive.with_name(archive.name + ".sha256").write_text(line, newline="\n")
+    print(line, end="")
+
+
 def pack(system, out):
     build, check, suffix = {
         "linux": ("app/build/linux/x64/release/bundle", check_linux, ".tar.gz"),
         "windows": ("app/build/windows/x64/runner/Release", check_windows, ".zip"),
-        "macos": ("app/build/macos/Build/Products/Release/lalia.app", check_macos, ".zip"),
+        "macos": ("app/build/macos/Build/Products/Release/Lalia.app", check_macos, ".zip"),
     }[system]
     tools = out / "tools"
     tools.mkdir(parents=True)
     stage = out / "stage"
-    app = stage / ("lalia.app" if system == "macos" else "lalia")
+    app = stage / ("Lalia.app" if system == "macos" else "lalia")
     # macOS bundles are full of links. Copy them as links.
     shutil.copytree(ROOT / build, app, symlinks=True)
     check_fonts(app)
+    check_hooks(app)
     check(app)
+    if system == "linux":
+        add_start(app)
     beside = stage if system == "macos" else app
     shutil.copy(ROOT / f"tool/start/{system}.txt", beside / "READ ME.txt")
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
     (beside / "THIRD-PARTY.txt").write_text("".join(notices(system)), "utf-8")
     archive = out / f"lalia-{system}{suffix}"
     if system == "linux":
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.add(app, "lalia", filter=lambda m: m.replace(uid=0, gid=0, uname="", gname="", deep=False))
+        archive_linux(app, archive)
     elif system == "macos":
         subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", stage, archive], check=True)
         subprocess.run(["lipo", "-create", "-output", tools / "lalia-profile", *(
@@ -199,9 +228,7 @@ def pack(system, out):
         name = "lalia-profile" + (".exe" if system == "windows" else "")
         shutil.copy(TARGET / "release" / name, tools / name)
     shutil.rmtree(stage)
-    line = f"{digest(archive)}  {archive.name}\n"
-    archive.with_name(archive.name + ".sha256").write_text(line, newline="\n")
-    print(line, end="")
+    write_sum(archive)
 
 
 def unpack(folder, out):

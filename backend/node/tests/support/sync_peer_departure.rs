@@ -9,7 +9,9 @@ use lalia_proto::sync::Set;
 use order::Star;
 use restore::{Files, reopen};
 
-const SEEDS: [u8; 3] = [1, 2, 3];
+/// Persons 1, 2 and 3 are in the group. Device 4 also belongs to one of them.
+const SEEDS: [u8; 4] = [1, 2, 3, 4];
+const LEAVES: [usize; 3] = [1, 2, 3];
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -25,6 +27,8 @@ enum Op {
 #[derive(Debug)]
 struct Plan {
     leaver: usize,
+    /// The first device of the person who also owns device 4.
+    owner: usize,
     restored: usize,
     earlier: Vec<Op>,
     forgotten: Vec<Op>,
@@ -34,24 +38,27 @@ struct Plan {
 struct Group {
     star: Star,
     leaver: usize,
+    owner: usize,
     up: bool,
     events: u64,
     // Every post and its text, independent of any store.
     posts: BTreeMap<(DeviceId, EventId), String>,
-    /// Posts that each device has held, except the leaver.
+    /// Posts that each device has held, except those of the leaver.
     seen: BTreeMap<usize, BTreeSet<(DeviceId, EventId)>>,
     left: Option<EntryHash>,
 }
 
 impl Group {
-    async fn new(dir: &std::path::Path, leaver: usize) -> Self {
-        let star = Star::new(dir, Head::new(), &SEEDS, Room::Group).await;
+    async fn new(dir: &std::path::Path, leaver: usize, owner: usize) -> Self {
+        let kind = Approved(SEEDS[owner], SEEDS[owner]);
+        let star = Star::new(dir, Head::new().with(4, kind), &SEEDS, Room::Group).await;
         for p in &star.peers {
             p.node.create_dm(Room::Group.body()).await.unwrap();
         }
         Self {
             star,
             leaver,
+            owner,
             up: false,
             events: 0,
             posts: BTreeMap::new(),
@@ -62,6 +69,11 @@ impl Group {
 
     fn node(&self, i: usize) -> &Arc<Node> {
         &self.star.peers[i].node
+    }
+
+    /// The devices of the person who leaves, who may have a second one.
+    fn leaves(&self, i: usize) -> bool {
+        i == self.leaver || (i == 3 && self.owner == self.leaver)
     }
 
     fn writes(&self, i: usize) -> bool {
@@ -102,7 +114,8 @@ impl Group {
     }
 
     fn look(&mut self) {
-        for i in (0..SEEDS.len()).filter(|&i| i != self.leaver) {
+        let staying: Vec<_> = (0..SEEDS.len()).filter(|&i| !self.leaves(i)).collect();
+        for i in staying {
             let held: BTreeSet<_> = self
                 .entries(i)
                 .map(|row| (row.signer, row.event.unwrap()))
@@ -130,10 +143,16 @@ impl Group {
             command: chat_command::post_body(text.clone(), None, node.now_ms()),
         };
         let answer = node.command::<ChatFeature>(request).await.unwrap();
-        let CommandOutcome::Done { replayed, .. } = answer else {
-            panic!("{answer:?}")
-        };
-        assert!(!replayed);
+        match answer {
+            CommandOutcome::Done { replayed, .. } => assert!(!replayed),
+            // The other device of this person has left, and this one has
+            // just heard of it over the Link.
+            CommandOutcome::Refused(CommandRefusal::NoAccess) => {
+                assert!(self.leaves(i) && self.up && !self.writes(i));
+                return;
+            }
+            CommandOutcome::Refused(why) => panic!("{why}"),
+        }
         self.posts.insert((id(SEEDS[i]), event), text);
     }
 
@@ -158,16 +177,16 @@ impl Group {
     }
 
     async fn together(&mut self) {
-        for leaf in 1..SEEDS.len() {
+        for leaf in LEAVES {
             self.star.connect(leaf).await;
         }
         self.up = true;
-        self.settle(&[1, 2]).await;
+        self.settle(&LEAVES).await;
     }
 
     async fn apart(&mut self) {
-        self.settle(&[1, 2]).await;
-        for leaf in 1..SEEDS.len() {
+        self.settle(&LEAVES).await;
+        for leaf in LEAVES {
             self.star.disconnect(leaf).await;
         }
         self.up = false;
@@ -177,12 +196,10 @@ impl Group {
     fn equal(&self, leaf: usize) -> bool {
         let a = Room::Group.a();
         let scopes = [(0, leaf), (leaf, 0)].map(|(i, j)| {
-            self.node(i).inspect_sync(|keeper, trust, _, pairs| {
-                let peer = id(SEEDS[j]);
-                let pair = pairs.get(&(peer, a));
-                let synced = pair.is_some_and(|p| p.in_sync(keeper, trust));
-                synced.then(|| trust.session(peer, a))
-            })
+            let [p, other] = [i, j].map(|i| &self.star.peers[i]);
+            let trust = p.node.trust().unwrap();
+            p.settled(other, a)
+                .then(|| trust.session(id(other.seed), a))
         });
         let set = match scopes {
             [Some(x), Some(y)] if x == y => match x {
@@ -195,20 +212,27 @@ impl Group {
         self.ids(0, set) == self.ids(leaf, set)
     }
 
-    async fn settle(&mut self, leaves: &[usize]) {
-        let mut watches: Vec<_> = self
-            .star
-            .peers
-            .iter()
-            .map(|p| p.node.watch_progress())
-            .collect();
-        // A stream that has nothing more to send only shows it by reading on.
-        let wires = self.star.links[1..].iter();
-        watches.extend(wires.map(|(traffic, _)| traffic.lock().unwrap().reads.subscribe()));
-        loop {
-            for watch in &mut watches {
-                watch.borrow_and_update();
+    /// Entries that one end of a Link has and the other does not.
+    fn missing(&self, leaves: &[usize]) -> String {
+        let mut out = String::new();
+        for &leaf in leaves {
+            for (i, j) in [(0, leaf), (leaf, 0)] {
+                let [has, held] = [i, j].map(|i| self.ids(i, Some(Set::Entries)));
+                for &hash in has.difference(&held) {
+                    let row = self.node(i).record(Room::Group.a(), hash);
+                    let row = row.unwrap().unwrap();
+                    let post = self.posts.get(&(row.signer, row.event.unwrap()));
+                    out += &format!("device {} lacks {post:?}\n", SEEDS[j]);
+                }
             }
+        }
+        out
+    }
+
+    async fn settle(&mut self, leaves: &[usize]) {
+        let mut progress = Moves::new(self.star.peers.iter().map(|p| &p.node));
+        loop {
+            progress.seen();
             let mut ran = false;
             for p in &self.star.peers {
                 ran |= p.node.step_due(None).await.unwrap();
@@ -230,7 +254,7 @@ impl Group {
             {
                 break;
             }
-            edges::changed(watches.iter_mut()).await;
+            progress.changed_or(|| self.missing(leaves)).await;
         }
         self.look();
     }
@@ -267,7 +291,7 @@ impl Group {
                 trust.membership_winner(Room::Group.a(), leaver, Some(person)),
                 left
             );
-            assert_eq!(self.writes(i), i != self.leaver || left.is_none());
+            assert_eq!(self.writes(i), !self.leaves(i) || left.is_none());
             assert!(self.node(i).jobs(0).unwrap().is_empty());
         }
         // The leaver's last sessions carry no more posts, not even one that
@@ -279,7 +303,7 @@ impl Group {
             .filter(|(post, _)| left.is_none() || self.seen.values().any(|s| s.contains(post)))
             .map(|(&(d, e), text)| ([d.as_bytes().as_slice(), e.as_bytes()].concat(), text))
             .collect();
-        for i in (0..SEEDS.len()).filter(|&i| i != self.leaver || left.is_none()) {
+        for i in (0..SEEDS.len()).filter(|&i| !self.leaves(i) || left.is_none()) {
             for row in self.entries(i) {
                 assert_eq!(
                     row.status,
@@ -318,7 +342,7 @@ impl Group {
 }
 
 async fn history(dir: &std::path::Path, plan: Plan, t: &mut Trace) {
-    let mut group = Group::new(dir, plan.leaver).await;
+    let mut group = Group::new(dir, plan.leaver, plan.owner).await;
     group.together().await;
     for op in plan.earlier {
         group.run(op, t).await;
@@ -355,16 +379,17 @@ async fn history(dir: &std::path::Path, plan: Plan, t: &mut Trace) {
 fn draw(tc: &hegel::TestCase) -> Plan {
     let coin = || usize::from(tc.draw(gs::booleans()));
     let leaver = 1 + coin();
+    let owner = [0, leaver][coin()];
     // The leaver is the device whose old copy matters most.
     let restored = match tc.draw(gs::integers::<usize>().max_value(5)) {
-        i @ 0..=2 => i,
+        i @ 0..=3 => i,
         _ => leaver,
     };
     let ops = |max: usize, link: bool| {
         let n = tc.draw(gs::integers::<usize>().max_value(max));
         (0..n)
             .map(|_| match tc.draw(gs::integers::<u8>().max_value(7)) {
-                0..=2 => Op::Post(tc.draw(gs::integers::<usize>().max_value(2))),
+                0..=2 => Op::Post(tc.draw(gs::integers::<usize>().max_value(3))),
                 3 | 4 => Op::Post(restored),
                 5 => Op::HubOnly,
                 _ if link => Op::Link,
@@ -374,6 +399,7 @@ fn draw(tc: &hegel::TestCase) -> Plan {
     };
     let mut plan = Plan {
         leaver,
+        owner,
         restored,
         earlier: ops(4, true),
         forgotten: ops(6, true),

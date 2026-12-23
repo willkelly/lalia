@@ -98,6 +98,7 @@ impl Focus {
                 granted,
                 blind,
                 unlisted: false,
+                revoked: m.roles.revoked && self.author == 1,
                 ..m.roles
             },
         };

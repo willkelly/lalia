@@ -38,18 +38,33 @@ pub enum Room {
     Personal,
     Channel,
     Bridged,
+    /// The Personal chat of another member. This device never reads it.
+    Home(u8),
 }
+/// The rooms that the histories draw.
 pub const ROOMS: [Room; 5] = [Direct, Group, Personal, Channel, Bridged];
+/// The rooms of the store: every member of the roster has a Personal chat.
+pub const SCOPES: [Room; 8] = [
+    Direct,
+    Group,
+    Personal,
+    Channel,
+    Bridged,
+    Home(2),
+    Home(3),
+    Home(4),
+];
 impl Room {
     pub fn dm(self) -> bool {
         matches!(self, Direct | Group)
     }
     pub fn private(self) -> bool {
-        self.dm() || self == Personal
+        self.dm() || matches!(self, Personal | Home(_))
     }
     fn participant(self, p: u8) -> bool {
         match self {
             Personal => p == 1,
+            Home(owner) => p == owner,
             Group => p <= 3,
             _ => p <= 2,
         }
@@ -69,7 +84,7 @@ impl Room {
     }
     pub fn a(self) -> AudienceId {
         static IDS: LazyLock<BTreeMap<Room, AudienceId>> = LazyLock::new(|| {
-            ROOMS
+            SCOPES
                 .into_iter()
                 .map(|r| {
                     (
@@ -77,6 +92,7 @@ impl Room {
                         match r {
                             Direct | Group => r.body().id(),
                             Personal => derive_personal_replica_id(network(), seed_member(1)),
+                            Home(p) => derive_personal_replica_id(network(), seed_member(p)),
                             Channel => seed_aud(1),
                             Bridged => seed_aud(2),
                         },
@@ -394,7 +410,7 @@ impl Model {
             keys: BTreeMap::new(),
             written: false,
             saved: BTreeMap::new(),
-            high: ROOMS.map(|r| (r, 0)).into(),
+            high: SCOPES.map(|r| (r, 0)).into(),
         }
     }
     pub fn established(&self, r: Room) -> bool {
@@ -431,6 +447,18 @@ impl Model {
     pub fn writes(&self, r: Room, d: u8) -> bool {
         self.reads(r, d) && d != FIDO
     }
+    // Its wraps are charged. In a DM that takes a revoked device, not just
+    // a departure.
+    pub fn distrusted(&self, r: Room, by: u8) -> bool {
+        if !r.dm() {
+            return !self.writes(r, by);
+        }
+        let participant = |d| self.head.kind(d).member().is_some_and(|p| r.participant(p));
+        !self.established(r)
+            || self.dormant.contains(&r)
+            || !self.head.active(by)
+            || !participant(by)
+    }
     pub fn role(&self, r: Room, by: u8, key: Key, to: u8) -> bool {
         if !self.available(r) {
             return false;
@@ -439,8 +467,14 @@ impl Model {
         let recipient = self.head.kind(to).owner().is_some_and(|p| r.participant(p));
         match r {
             Group | Direct => member(by) && member(key.0) && recipient,
-            Personal => {
-                member(by) && self.head.kind(key.0).owner().is_none_or(|p| p == 1) && recipient
+            Personal | Home(_) => {
+                member(by)
+                    && self
+                        .head
+                        .kind(key.0)
+                        .owner()
+                        .is_none_or(|p| r.participant(p))
+                    && recipient
             }
             Channel | Bridged => {
                 self.head.kind(by) == Bridge
@@ -563,7 +597,7 @@ impl Model {
             }
             received = old.received;
         }
-        let charged = wrap.is_some() && !self.writes(r, by);
+        let charged = wrap.is_some() && self.distrusted(r, by);
         let high = self.high.get_mut(&r).unwrap();
         *high += 1;
         self.saved.insert(
@@ -674,7 +708,9 @@ impl Model {
                         continue;
                     }
                     match p.kind {
-                        JobKind::Recount => s.charged = s.wrap.is_some() && !before.writes(r, s.by),
+                        JobKind::Recount => {
+                            s.charged = s.wrap.is_some() && before.distrusted(r, s.by)
+                        }
                         JobKind::Inclusion => {
                             if !self.head.listed(s.by) || s.damage.is_some() {
                                 s.seq = None;
@@ -692,7 +728,7 @@ impl Model {
             Reopen => {}
         }
         if matches!(input, Roster(_) | Join(..) | Depart(_) | LoseBody(_)) {
-            for r in ROOMS {
+            for r in SCOPES {
                 if DEVICES
                     .into_iter()
                     .any(|d| before.reads(r, d) && !self.reads(r, d))

@@ -5,11 +5,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart' show CoreFailure;
+import 'package:lalia/core/drain.dart' show cutGoodbye, drainProfile;
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
 
 import 'support/hegel.dart';
 import 'support/profiles.dart';
@@ -25,7 +27,9 @@ String _findApiLibrary() {
     final f = File(p);
     if (f.existsSync()) return f.absolute.path;
   }
-  throw StateError('liblalia_api.so not found; run `cargo build -p lalia-api`.');
+  throw StateError(
+    'liblalia_api.so not found; run `cargo build -p lalia-api`.',
+  );
 }
 
 ItemRowDto _row({
@@ -361,10 +365,7 @@ void main() {
         );
       }
 
-      (state, _) = stepFrbAdapter(
-        state,
-        ShowRequested(showNum),
-      );
+      (state, _) = stepFrbAdapter(state, ShowRequested(showNum));
       (state, _) = stepFrbAdapter(
         state,
         SessionFrameReceived(buildFrame(showNum, stateRev)),
@@ -474,18 +475,21 @@ void main() {
                 pdTotalCoverage['resize_or_toggle']! + 1;
             staleFrames.add(buildFrame(showNum, stateRev));
             showNum += BigInt.one;
-            if (c == chatB && visibleLimits.containsKey(chatB) && tc.draw(booleans())) {
+            if (c == chatB &&
+                visibleLimits.containsKey(chatB) &&
+                tc.draw(booleans())) {
               visibleLimits.remove(chatB);
             } else {
               visibleLimits[c] = tc.draw(integers(min: 1, max: 8));
             }
-            (state, _) = stepFrbAdapter(
-              state,
-              ShowRequested(showNum),
-            );
+            (state, _) = stepFrbAdapter(state, ShowRequested(showNum));
             if (staleFrames.isNotEmpty && tc.draw(booleans())) {
-              pdTotalCoverage['stale_show'] = pdTotalCoverage['stale_show']! + 1;
-              final stale = staleFrames[tc.draw(integers(min: 0, max: staleFrames.length - 1))];
+              pdTotalCoverage['stale_show'] =
+                  pdTotalCoverage['stale_show']! + 1;
+              final stale =
+                  staleFrames[tc.draw(
+                    integers(min: 0, max: staleFrames.length - 1),
+                  )];
               final prevRev = state.rev;
               final (afterStale, staleSnap) = stepFrbAdapter(
                 state,
@@ -501,8 +505,12 @@ void main() {
             );
           case 5: // Redeliver stale frame after settled -> MUST drop!
             if (staleFrames.isNotEmpty) {
-              pdTotalCoverage['stale_show'] = pdTotalCoverage['stale_show']! + 1;
-              final stale = staleFrames[tc.draw(integers(min: 0, max: staleFrames.length - 1))];
+              pdTotalCoverage['stale_show'] =
+                  pdTotalCoverage['stale_show']! + 1;
+              final stale =
+                  staleFrames[tc.draw(
+                    integers(min: 0, max: staleFrames.length - 1),
+                  )];
               final prevRev = state.rev;
               final prevRows = state.lastSnapshot.rows;
               final (afterStale, staleSnap) = stepFrbAdapter(
@@ -532,10 +540,7 @@ void main() {
             } else {
               visibleLimits[badChat] = 20;
             }
-            (state, _) = stepFrbAdapter(
-              state,
-              ShowRequested(showNum),
-            );
+            (state, _) = stepFrbAdapter(state, ShowRequested(showNum));
             (state, _) = stepFrbAdapter(
               state,
               SessionFrameReceived(buildFrame(showNum, stateRev)),
@@ -544,7 +549,10 @@ void main() {
 
         // Rule 5: Compare FULL CONTENT of EVERY visible chat & verify hidden chats are gone!
         final expectedFrame = buildFrame(showNum, stateRev);
-        expect(state.windows.keys.map((a) => a.chatIdHex).toSet(), equals(visibleLimits.keys.toSet()));
+        expect(
+          state.windows.keys.map((a) => a.chatIdHex).toSet(),
+          equals(visibleLimits.keys.toSet()),
+        );
         expect(state.lastStateRev, equals(stateRev));
         expect(state.lastDeliveredShowNumber, equals(showNum));
 
@@ -620,7 +628,8 @@ void main() {
         'set_dm_block',
         tc.draw(text(minSize: 1, maxSize: 24)),
       ];
-      final op = candidateOps[tc.draw(integers(min: 0, max: candidateOps.length - 1))];
+      final op =
+          candidateOps[tc.draw(integers(min: 0, max: candidateOps.length - 1))];
       tc.assume(!isSupportedFrbOp(op));
 
       var state = FrbAdapterState.initial(
@@ -655,7 +664,10 @@ void main() {
       final beforeChats = state.lastSnapshot.chats;
       final beforeRows = state.lastSnapshot.rows;
 
-      final (afterErr, snap) = stepFrbAdapter(state, UnsupportedCommand(42, op));
+      final (afterErr, snap) = stepFrbAdapter(
+        state,
+        UnsupportedCommand(42, op),
+      );
       expect(snap, isNotNull);
       expect(snap!.seq, equals(42));
       expect(snap.error, equals('not available yet: $op'));
@@ -679,7 +691,12 @@ void main() {
         // Unwired op fails loudly.
         final unwiredFail = aliceCore.snapshots.firstWhere((s) => s.seq == 99);
         aliceCore.send(
-          Command.edit(chat: generalChannel.id, id: 'n1', base: 0, text: 'draft'),
+          Command.edit(
+            chat: generalChannel.id,
+            id: 'n1',
+            base: 0,
+            text: 'draft',
+          ),
           99,
         );
         final failSnap = await unwiredFail;
@@ -727,7 +744,10 @@ void main() {
 
         final bobSnap = await bobSeesPost;
         expect(bobSnap.online, isTrue);
-        expect(bobSnap.routes.values.any((rt) => rt.status == 'online'), isTrue);
+        expect(
+          bobSnap.routes.values.any((rt) => rt.status == 'online'),
+          isTrue,
+        );
         final row = bobSnap.rows.firstWhere(
           (r) => r.text == 'hello from frozen UI seam',
         );
@@ -736,7 +756,10 @@ void main() {
         expect(row.eventId, equals(aliceRow.eventId));
         // Other people's messages show no delivery state.
         expect(row.peer, isFalse);
-        final bobUi = step(UiState(clientId: 'bob'), CoreSnapshot(bobSnap)).state;
+        final bobUi = step(
+          UiState(clientId: 'bob'),
+          CoreSnapshot(bobSnap),
+        ).state;
         expect(bobUi.memberName(row.author), contains('alice'));
         expect(bobUi.memberName(row.author), isNot(equals('Unknown')));
 
@@ -765,7 +788,9 @@ void main() {
           (s) => s.rows.any(
             (r) =>
                 r.eventId == row.eventId &&
-                (r.reactions['🔥']?.members.contains(bobCore!.opened.deviceIdHex) ??
+                (r.reactions['🔥']?.members.contains(
+                      bobCore!.opened.deviceIdHex,
+                    ) ??
                     false),
           ),
         );
@@ -840,10 +865,7 @@ void main() {
         );
         expect((await aliceDmAck).error, isNull);
         final dmSnap = await bobSeesDm;
-        expect(
-          dmSnap.chats.any((c) => c.id == dm1.dmIdHex && c.isDm),
-          isTrue,
-        );
+        expect(dmSnap.chats.any((c) => c.id == dm1.dmIdHex && c.isDm), isTrue);
       } finally {
         await bobCore?.close();
         await aliceCore?.close();
@@ -914,7 +936,9 @@ void main() {
 
           final ackSnap = await ackFuture;
           founderUi = step(founderUi, CoreSnapshot(ackSnap)).state;
-          if (!founderUi.core.routes.values.any((rt) => rt.status == 'online')) {
+          if (!founderUi.core.routes.values.any(
+            (rt) => rt.status == 'online',
+          )) {
             final latest = founderCore.adapterState.lastSnapshot;
             if (latest.rev > founderUi.core.rev &&
                 latest.routes.values.any((rt) => rt.status == 'online')) {
@@ -961,37 +985,154 @@ void main() {
     );
   }
 
-  test('a new start waits until the old process has closed', () async {
+  test('a new start waits until the profile is free', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_wait_');
     addTearDown(() => tmp.delete(recursive: true));
     final profile = '${tmp.path}/alice';
-    await (await foundCore(profile, memberName: 'alice')).close();
-    // The lock is per process, so another one has to hold it.
-    final old = await Process.start('python3', [
-      '-c',
-      '''
-import fcntl, sys
-with open(sys.argv[1], 'a') as mark:
-    fcntl.lockf(mark, fcntl.LOCK_EX)
-    print('closing', flush=True)
-    sys.stdin.read()
-''',
-      '$profile/network.draining',
-    ]);
-    addTearDown(old.stdin.close);
-    await old.stdout.first;
-    final waiting = Completer<void>();
-    var open = false;
-    final opening = openCore(
-      environment: {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'},
-      onDraining: waiting.complete,
-    ).whenComplete(() => open = true);
-    await waiting.future;
-    expect(open, isFalse);
-    await old.stdin.close();
-    final core = await opening;
-    expect(core, isA<FrbCore>());
+    var core = await foundCore(profile, memberName: 'alice');
+    final mark = File('$profile/network.draining');
+    // The second time there is a mark of the closing before.
+    for (final marked in [false, true]) {
+      if (marked) await mark.setLastModified(DateTime(1970));
+      final waiting = Completer<void>();
+      var open = false;
+      final opening = openCore(
+        environment: {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'},
+        onDraining: waiting.complete,
+      ).whenComplete(() => open = true);
+      await waiting.future;
+      expect(mark.existsSync(), marked);
+      if (marked) expect(mark.lastModifiedSync().year, isNot(1970));
+      expect(open, isFalse);
+      await closeWindow(core, () async {});
+      core = await opening as FrbCore;
+    }
     await core.close();
+  }, skip: !Platform.isLinux);
+
+  test(
+    'unsent texts are there after a restart that nobody asked for',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_drafts_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final profile = '${tmp.path}/alice';
+      var core = await foundCore(profile, memberName: 'alice');
+      Future<Store> start() async {
+        final store = Store(core, clientId: 'a');
+        await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+        await store.flushDrafts();
+        store.dispatch(const ViewportChanged(fit: 1, lines: 40));
+        store.dispatch(const SelectChat('#general'));
+        return store;
+      }
+
+      Future<Store> restart(Store store) async {
+        await store.flushDrafts();
+        // Only the session ends. The screens do not save anything more.
+        store.dispose();
+        await core.close();
+        core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
+        return start();
+      }
+
+      var store = await start();
+      final posted = core.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+      store.dispatch(const DraftChanged('#general', 'the first', 0, 0));
+      store.dispatch(const Submit('#general', nowMs: 1));
+      final first = (await posted).rows.single.eventId!;
+      store = await restart(store);
+      // It was sent, so it is no draft, and the next text has its own ID.
+      expect(store.state.conv('#general').draft, '');
+      store.dispatch(Reply('#general', first));
+      store.dispatch(const DraftChanged('#general', '/an answer', 0, 0));
+      store.dispatch(OpenPost('#general', first, delete: false));
+      store.dispatch(const PostTextChanged('the first, changed'));
+      for (var i = 0; i < 2; i++) {
+        store = await restart(store);
+        final conv = store.state.conv('#general');
+        expect((conv.draft, conv.quote), ('/an answer', first));
+        expect(conv.composer.postId, isNull, reason: 'it was never sent');
+        final edit = store.state.dialog! as PostDialog;
+        expect(
+          (edit.msg, edit.text, edit.base),
+          (first, 'the first, changed', 'the first'),
+        );
+      }
+      final changed = core.snapshots.firstWhere(
+        (s) => s.rows.any((r) => r.text == 'the first, changed'),
+      );
+      store.dispatch(const SavePost());
+      await changed;
+      store.dispatch(const DraftChanged('#general', '', 0, 0));
+      store.dispatch(const CancelQuote('#general'));
+      store = await restart(store);
+      expect(store.state.dialog, isNull);
+      expect(await core.loadDrafts(), isEmpty);
+      store.dispose();
+      await core.close();
+    },
+  );
+
+  for (final signal in [true, false]) {
+    final who = signal ? 'SIGTERM' : 'a new start';
+    Future<void> ask(String profile) async => signal
+        ? expect(Process.killPid(pid), isTrue)
+        : await cutGoodbye(profile);
+
+    test('$who ends a goodbye', () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_asked_');
+      addTearDown(() => tmp.delete(recursive: true));
+      await drainProfile(
+        tmp.path,
+        save: () async {},
+        hide: () async {},
+        close: (asked) async {
+          await ask(tmp.path);
+          await asked;
+        },
+      );
+    }, skip: !Platform.isLinux);
+
+    test('$who while saving loses nothing', () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_saving_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final profile = '${tmp.path}/alice';
+      var core = await foundCore(profile, memberName: 'alice');
+      await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+      for (var i = 1; i <= 5; i++) {
+        core.send(
+          Command.submit(chat: '#general', id: '$i', text: 'text $i'),
+          i,
+        );
+      }
+      final closing = closeWindow(core, () async {});
+      await ask(profile);
+      await closing;
+      await core.close();
+      core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
+      await core.snapshots.firstWhere((s) => s.rows.length == 5);
+      await core.close();
+    }, skip: !Platform.isLinux);
+  }
+
+  test('a window that comes back can be closed again', () async {
+    // The node could not stop, or something could not be saved.
+    final tmp = await Directory.systemTemp.createTemp('lalia_back_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final done = <String>[];
+    Future<void> close(Future<void> Function() save) => drainProfile(
+      tmp.path,
+      save: save,
+      hide: () async => done.add('hide'),
+      close: (_) async => done.add('close'),
+    );
+    await expectLater(
+      close(() async => throw const CoreFailure('not saved')),
+      throwsA(isA<CoreFailure>()),
+    );
+    expect(done, isEmpty);
+    await close(() async => done.add('save'));
+    expect(done, ['save', 'hide', 'close']);
   }, skip: !Platform.isLinux);
 
   test('closing keeps what was just sent, or says that it could not', () async {
@@ -1009,9 +1150,10 @@ with open(sys.argv[1], 'a') as mark:
       await closeWindow(core, () async {});
       core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
       final kept = await core.snapshots.firstWhere((s) => s.rows.length == 5);
-      expect({for (final r in kept.rows) r.text}, {
-        for (var i = 1; i <= 5; i++) 'text $i',
-      });
+      expect(
+        {for (final r in kept.rows) r.text},
+        {for (var i = 1; i <= 5; i++) 'text $i'},
+      );
       // The node knows what became of an action: the same text again is the
       // same message, another text is refused with that message.
       Future<Snapshot> again(String text, int seq) {
@@ -1033,34 +1175,19 @@ with open(sys.argv[1], 'a') as mark:
         opid: 'edit-6',
       );
       // Sent at the last moment, so its answer is still on its way.
+      core.send(unknown, 6);
       await expectLater(
-        closeWindow(core, () async => core.send(unknown, 6)),
+        closeWindow(core, () async => fail('hidden before it was saved')),
         throwsA(
-          isA<CoreFailure>().having((e) => e.reason, 'reason', contains('text 6')),
+          isA<CoreFailure>().having(
+            (e) => e.reason,
+            'reason',
+            contains('text 6'),
+          ),
         ),
       );
     } finally {
       await core.close();
-      await tmp.delete(recursive: true);
-    }
-  });
-
-  test('the start error says that a profile is not joined or in use', () async {
-    final tmp = await Directory.systemTemp.createTemp('lalia_start_');
-    final profile = '${tmp.path}/alice';
-    final environment = {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'};
-    Future<void> refused(String reason) async => expectLater(
-      (await openCore(environment: environment)).snapshots,
-      emitsError('Could not start Lalia: $reason'),
-    );
-    FrbCore? core;
-    try {
-      await refused('this profile has not joined a network yet');
-      expect(await Directory(profile).list().length, 1);
-      core = await foundCore(profile, memberName: 'alice');
-      await refused('this profile is already open in another Lalia');
-    } finally {
-      await core?.close();
       await tmp.delete(recursive: true);
     }
   });
@@ -1098,13 +1225,16 @@ with open(sys.argv[1], 'a') as mark:
           expect(isMessageId(uiIds[i]!), isTrue);
         }
 
-        // Closing takes a while, so the window goes first.
-        final old = core;
+        // The goodbye takes a while, so the window goes first.
         var hidden = false;
-        await closeWindow(old, () async {
-          hidden = old.adapterState.phase == FrbAdapterPhase.live;
+        await closeWindow(core, () async {
+          final (state, _) = await FrbCore.start(
+            dataDir: '${tmp.path}/alice',
+            localOnly: true,
+          );
+          hidden = state == StartStateDto.inUse;
         });
-        expect(hidden, Platform.isLinux);
+        expect(hidden, isTrue);
         // Reopen with fresh FrbCore(limit: 2) -> only [msg-4, msg-5] start in RAM!
         core = await FrbCore.openLocal(
           dataDir: '${tmp.path}/alice',
@@ -1114,10 +1244,9 @@ with open(sys.argv[1], 'a') as mark:
         final initialSnap = await core.snapshots.firstWhere(
           (s) => s.rows.any((r) => r.text == 'msg-5'),
         );
-        expect(
-          [for (final r in initialSnap.rows) r.text],
-          equals(['msg-4', 'msg-5']),
-        );
+        expect([
+          for (final r in initialSnap.rows) r.text,
+        ], equals(['msg-4', 'msg-5']));
         expect(
           initialSnap.rows.firstWhere((r) => r.id == 'p-5').replyEvent,
           equals(uiIds[4]),
@@ -1159,10 +1288,9 @@ with open(sys.argv[1], 'a') as mark:
         final resizeSnap = await resizeAck;
         expect(resizeSnap.error, isNull);
         expect(core.windowLimitFor('#general'), equals(4));
-        expect(
-          [for (final r in resizeSnap.rows) r.text],
-          equals(['msg-2', 'msg-3', 'msg-4', 'msg-5']),
-        );
+        expect([
+          for (final r in resizeSnap.rows) r.text,
+        ], equals(['msg-2', 'msg-3', 'msg-4', 'msg-5']));
 
         // Grow window via `Command.page` to 6 -> loads msg-1 (already edited out-of-window!)
         final w1 = core.adapterState.chatWindow('#general')!;
@@ -1208,13 +1336,7 @@ with open(sys.argv[1], 'a') as mark:
         expect(withdrawSnap.error, isNull);
         expect(
           [for (final r in withdrawSnap.rows) r.text],
-          equals([
-            'msg-1-edited-out-of-window',
-            '',
-            'msg-3',
-            'msg-4',
-            'msg-5',
-          ]),
+          equals(['msg-1-edited-out-of-window', '', 'msg-3', 'msg-4', 'msg-5']),
         );
 
         // V3 / R8:
@@ -1255,9 +1377,7 @@ with open(sys.argv[1], 'a') as mark:
         var ui = UiState(clientId: 'alice-ui');
         ui = step(ui, CoreSnapshot(core.adapterState.lastSnapshot)).state;
         ui = step(ui, const SelectChat('#general')).state;
-        final post2Row = ui.core.rows.firstWhere(
-          (r) => r.id == p1RawEventHex,
-        );
+        final post2Row = ui.core.rows.firstWhere((r) => r.id == p1RawEventHex);
         final post2MsgId = ui.messageId(post2Row)!;
         expect(isMessageId(post2MsgId), isTrue);
         expect(ui.replyTarget('#general', post2MsgId), isNotNull);
@@ -1297,7 +1417,9 @@ with open(sys.argv[1], 'a') as mark:
         final replySnap = await replyAck;
         expect(replySnap.error, isNull);
         expect(
-          replySnap.rows.firstWhere((r) => r.id == 'reply-via-ui-id').replyEvent,
+          replySnap.rows
+              .firstWhere((r) => r.id == 'reply-via-ui-id')
+              .replyEvent,
           equals(post2MsgId),
         );
 

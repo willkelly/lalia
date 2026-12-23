@@ -64,7 +64,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -89816166;
+  int get rustContentHash => 758667158;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -121,12 +121,7 @@ abstract class RustLibApi extends BaseApi {
     required String dmIdHex,
   });
 
-  Future<DraftDto?> crateApiDoLoadDraft({
-    required BigInt sessionId,
-    required String chatIdHex,
-    required String itemHex,
-    required String actionId,
-  });
+  Future<List<DraftDto>> crateApiDoLoadDrafts({required BigInt sessionId});
 
   Future<AnswerDto> crateApiDoMarkRead({
     required BigInt sessionId,
@@ -142,14 +137,10 @@ abstract class RustLibApi extends BaseApi {
     required String pin,
   });
 
-  Future<void> crateApiDoSaveDraft({
+  Future<void> crateApiDoSaveDrafts({
     required BigInt sessionId,
     required String chatIdHex,
-    required String itemHex,
-    required String actionId,
-    required String text,
-    required PlatformInt64 baseNr,
-    required String baseFpHex,
+    required List<DraftDto> drafts,
   });
 
   Future<AnswerDto> crateApiDoSendPost({
@@ -190,6 +181,8 @@ abstract class RustLibApi extends BaseApi {
 
   String crateApiHandshakePing({required String message});
 
+  void crateApiLogLine({required String text});
+
   Future<SessionFrameDto?> crateApiNextFrame({
     required BigInt sessionId,
     required BigInt lastNumber,
@@ -221,9 +214,14 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiStartLog({required String path});
 
+  Future<StartDto> crateApiStartSession({
+    required String dataDir,
+    required bool localOnly,
+  });
+
   Future<void> crateApiStopSession({required BigInt sessionId});
 
-  Future<void> crateApiWaitUntilUnlocked({required String path});
+  Future<void> crateApiWaitForProfile({required String dataDir});
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -548,20 +546,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<DraftDto?> crateApiDoLoadDraft({
-    required BigInt sessionId,
-    required String chatIdHex,
-    required String itemHex,
-    required String actionId,
-  }) {
+  Future<List<DraftDto>> crateApiDoLoadDrafts({required BigInt sessionId}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(sessionId, serializer);
-          sse_encode_String(chatIdHex, serializer);
-          sse_encode_String(itemHex, serializer);
-          sse_encode_String(actionId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -570,20 +560,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_draft_dto,
+          decodeSuccessData: sse_decode_list_draft_dto,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiDoLoadDraftConstMeta,
-        argValues: [sessionId, chatIdHex, itemHex, actionId],
+        constMeta: kCrateApiDoLoadDraftsConstMeta,
+        argValues: [sessionId],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiDoLoadDraftConstMeta => const TaskConstMeta(
-    debugName: "do_load_draft",
-    argNames: ["sessionId", "chatIdHex", "itemHex", "actionId"],
-  );
+  TaskConstMeta get kCrateApiDoLoadDraftsConstMeta =>
+      const TaskConstMeta(debugName: "do_load_drafts", argNames: ["sessionId"]);
 
   @override
   Future<AnswerDto> crateApiDoMarkRead({
@@ -676,14 +664,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<void> crateApiDoSaveDraft({
+  Future<void> crateApiDoSaveDrafts({
     required BigInt sessionId,
     required String chatIdHex,
-    required String itemHex,
-    required String actionId,
-    required String text,
-    required PlatformInt64 baseNr,
-    required String baseFpHex,
+    required List<DraftDto> drafts,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -691,11 +675,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(sessionId, serializer);
           sse_encode_String(chatIdHex, serializer);
-          sse_encode_String(itemHex, serializer);
-          sse_encode_String(actionId, serializer);
-          sse_encode_String(text, serializer);
-          sse_encode_i_64(baseNr, serializer);
-          sse_encode_String(baseFpHex, serializer);
+          sse_encode_list_draft_dto(drafts, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -707,32 +687,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiDoSaveDraftConstMeta,
-        argValues: [
-          sessionId,
-          chatIdHex,
-          itemHex,
-          actionId,
-          text,
-          baseNr,
-          baseFpHex,
-        ],
+        constMeta: kCrateApiDoSaveDraftsConstMeta,
+        argValues: [sessionId, chatIdHex, drafts],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiDoSaveDraftConstMeta => const TaskConstMeta(
-    debugName: "do_save_draft",
-    argNames: [
-      "sessionId",
-      "chatIdHex",
-      "itemHex",
-      "actionId",
-      "text",
-      "baseNr",
-      "baseFpHex",
-    ],
+  TaskConstMeta get kCrateApiDoSaveDraftsConstMeta => const TaskConstMeta(
+    debugName: "do_save_drafts",
+    argNames: ["sessionId", "chatIdHex", "drafts"],
   );
 
   @override
@@ -984,6 +948,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "handshake_ping", argNames: ["message"]);
 
   @override
+  void crateApiLogLine({required String text}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(text, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiLogLineConstMeta,
+        argValues: [text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiLogLineConstMeta =>
+      const TaskConstMeta(debugName: "log_line", argNames: ["text"]);
+
+  @override
   Future<SessionFrameDto?> crateApiNextFrame({
     required BigInt sessionId,
     required BigInt lastNumber,
@@ -997,7 +984,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -1033,7 +1020,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1068,7 +1055,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1107,7 +1094,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1144,7 +1131,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1171,7 +1158,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(path, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1188,6 +1175,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "start_log", argNames: ["path"]);
 
   @override
+  Future<StartDto> crateApiStartSession({
+    required String dataDir,
+    required bool localOnly,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(dataDir, serializer);
+          sse_encode_bool(localOnly, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 27,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_start_dto,
+          decodeErrorData:
+              sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
+        ),
+        constMeta: kCrateApiStartSessionConstMeta,
+        argValues: [dataDir, localOnly],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStartSessionConstMeta => const TaskConstMeta(
+    debugName: "start_session",
+    argNames: ["dataDir", "localOnly"],
+  );
+
+  @override
   Future<void> crateApiStopSession({required BigInt sessionId}) {
     return handler.executeNormal(
       NormalTask(
@@ -1197,7 +1219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1216,32 +1238,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "stop_session", argNames: ["sessionId"]);
 
   @override
-  Future<void> crateApiWaitUntilUnlocked({required String path}) {
+  Future<void> crateApiWaitForProfile({required String dataDir}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(path, serializer);
+          sse_encode_String(dataDir, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 29,
             port: port_,
           );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData:
+              sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
         ),
-        constMeta: kCrateApiWaitUntilUnlockedConstMeta,
-        argValues: [path],
+        constMeta: kCrateApiWaitForProfileConstMeta,
+        argValues: [dataDir],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiWaitUntilUnlockedConstMeta =>
-      const TaskConstMeta(debugName: "wait_until_unlocked", argNames: ["path"]);
+  TaskConstMeta get kCrateApiWaitForProfileConstMeta =>
+      const TaskConstMeta(debugName: "wait_for_profile", argNames: ["dataDir"]);
 
   @protected
   String
@@ -1316,12 +1339,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DraftDto dco_decode_box_autoadd_draft_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_draft_dto(raw);
-  }
-
-  @protected
   Join dco_decode_box_autoadd_join(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_join(raw);
@@ -1349,6 +1366,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SessionFrameDto dco_decode_box_autoadd_session_frame_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_session_frame_dto(raw);
+  }
+
+  @protected
+  SessionOpenDto dco_decode_box_autoadd_session_open_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_session_open_dto(raw);
   }
 
   @protected
@@ -1476,15 +1499,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DraftDto dco_decode_draft_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return DraftDto(
       chatIdHex: dco_decode_String(arr[0]),
       itemHex: dco_decode_String(arr[1]),
       actionId: dco_decode_String(arr[2]),
       text: dco_decode_String(arr[3]),
-      baseNr: dco_decode_i_64(arr[4]),
-      baseFpHex: dco_decode_String(arr[5]),
+      baseFpHex: dco_decode_String(arr[4]),
     );
   }
 
@@ -1588,6 +1610,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<DraftDto> dco_decode_list_draft_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_draft_dto).toList();
+  }
+
+  @protected
   List<ItemRowDto> dco_decode_list_item_row_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_item_row_dto).toList();
@@ -1668,12 +1696,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DraftDto? dco_decode_opt_box_autoadd_draft_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_box_autoadd_draft_dto(raw);
-  }
-
-  @protected
   RecoveryStopDto? dco_decode_opt_box_autoadd_recovery_stop_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_recovery_stop_dto(raw);
@@ -1689,6 +1711,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SessionFrameDto? dco_decode_opt_box_autoadd_session_frame_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_session_frame_dto(raw);
+  }
+
+  @protected
+  SessionOpenDto? dco_decode_opt_box_autoadd_session_open_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_session_open_dto(raw);
   }
 
   @protected
@@ -1823,6 +1851,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       dimmed: dco_decode_opt_box_autoadd_bool(arr[2]),
       read: dco_decode_opt_String(arr[3]),
     );
+  }
+
+  @protected
+  StartDto dco_decode_start_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return StartDto(
+      state: dco_decode_start_state_dto(arr[0]),
+      session: dco_decode_opt_box_autoadd_session_open_dto(arr[1]),
+    );
+  }
+
+  @protected
+  StartStateDto dco_decode_start_state_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return StartStateDto.values[raw as int];
   }
 
   @protected
@@ -1976,12 +2022,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DraftDto sse_decode_box_autoadd_draft_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_draft_dto(deserializer));
-  }
-
-  @protected
   Join sse_decode_box_autoadd_join(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_join(deserializer));
@@ -2017,6 +2057,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_session_frame_dto(deserializer));
+  }
+
+  @protected
+  SessionOpenDto sse_decode_box_autoadd_session_open_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_session_open_dto(deserializer));
   }
 
   @protected
@@ -2170,14 +2218,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_itemHex = sse_decode_String(deserializer);
     var var_actionId = sse_decode_String(deserializer);
     var var_text = sse_decode_String(deserializer);
-    var var_baseNr = sse_decode_i_64(deserializer);
     var var_baseFpHex = sse_decode_String(deserializer);
     return DraftDto(
       chatIdHex: var_chatIdHex,
       itemHex: var_itemHex,
       actionId: var_actionId,
       text: var_text,
-      baseNr: var_baseNr,
       baseFpHex: var_baseFpHex,
     );
   }
@@ -2313,6 +2359,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ChannelViewDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_channel_view_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<DraftDto> sse_decode_list_draft_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <DraftDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_draft_dto(deserializer));
     }
     return ans_;
   }
@@ -2469,17 +2527,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  DraftDto? sse_decode_opt_box_autoadd_draft_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_draft_dto(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   RecoveryStopDto? sse_decode_opt_box_autoadd_recovery_stop_dto(
     SseDeserializer deserializer,
   ) {
@@ -2513,6 +2560,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_session_frame_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SessionOpenDto? sse_decode_opt_box_autoadd_session_open_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_session_open_dto(deserializer));
     } else {
       return null;
     }
@@ -2691,6 +2751,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  StartDto sse_decode_start_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_state = sse_decode_start_state_dto(deserializer);
+    var var_session = sse_decode_opt_box_autoadd_session_open_dto(deserializer);
+    return StartDto(state: var_state, session: var_session);
+  }
+
+  @protected
+  StartStateDto sse_decode_start_state_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return StartStateDto.values[inner];
+  }
+
+  @protected
   StateDto sse_decode_state_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -2836,15 +2911,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_draft_dto(
-    DraftDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_draft_dto(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_autoadd_join(Join self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_join(self, serializer);
@@ -2884,6 +2950,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_session_frame_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_session_open_dto(
+    SessionOpenDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_session_open_dto(self, serializer);
   }
 
   @protected
@@ -2996,7 +3071,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.itemHex, serializer);
     sse_encode_String(self.actionId, serializer);
     sse_encode_String(self.text, serializer);
-    sse_encode_i_64(self.baseNr, serializer);
     sse_encode_String(self.baseFpHex, serializer);
   }
 
@@ -3094,6 +3168,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_channel_view_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_draft_dto(
+    List<DraftDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_draft_dto(item, serializer);
     }
   }
 
@@ -3237,19 +3323,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_draft_dto(
-    DraftDto? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_draft_dto(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_recovery_stop_dto(
     RecoveryStopDto? self,
     SseSerializer serializer,
@@ -3285,6 +3358,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_session_frame_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_session_open_dto(
+    SessionOpenDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_session_open_dto(self, serializer);
     }
   }
 
@@ -3436,6 +3522,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_bool(self.muted, serializer);
     sse_encode_opt_box_autoadd_bool(self.dimmed, serializer);
     sse_encode_opt_String(self.read, serializer);
+  }
+
+  @protected
+  void sse_encode_start_dto(StartDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_start_state_dto(self.state, serializer);
+    sse_encode_opt_box_autoadd_session_open_dto(self.session, serializer);
+  }
+
+  @protected
+  void sse_encode_start_state_dto(
+    StartStateDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

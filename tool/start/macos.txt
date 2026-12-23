@@ -1,6 +1,6 @@
 Lalia for macOS (Apple and Intel processors)
 
-1. Open the downloaded zip file and move lalia.app to Applications.
+1. Open the downloaded zip file and move Lalia.app to Applications.
 2. Open it once. macOS refuses, because Lalia carries no paid signature and
    Apple has not looked at it. Close that message. Do not choose "Move to
    Trash".

@@ -40,6 +40,6 @@ void main() {
       expect(asked.last, 'show');
       expect(find.text('Not saved: hello'), findsOneWidget);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    variant: TargetPlatformVariant.desktop(),
   );
 }

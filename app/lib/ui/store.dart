@@ -21,9 +21,7 @@ import 'launch.dart';
 import 'model.dart';
 import 'notes_sync.dart' show NotesSync, InFlight;
 import 'path.dart';
-import 'path_web.dart'
-    if (dart.library.io) 'path_io.dart'
-    show downloadPath;
+import 'path_web.dart' if (dart.library.io) 'path_io.dart' show downloadPath;
 import 'player.dart';
 import 'watch.dart';
 

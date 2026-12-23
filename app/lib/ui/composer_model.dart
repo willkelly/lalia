@@ -88,6 +88,18 @@ class Conv {
   /// The person then chooses what the new text is.
   String? sentAs;
 
+  /// The draft with the ID that its next send must use.
+  DraftCopy saved(Snapshot core) {
+    final (:draft, :legacyQuote, :postId, :tail, :rename) = draftToSave;
+    return (
+      draft: draft,
+      legacyQuote: legacyQuote,
+      postId: postId ?? (core.answersActions ? _earlier : null),
+      tail: tail,
+      rename: rename,
+    );
+  }
+
   void _endRecall() {
     if (_recall case final saved?) {
       final earlier = _earlier;
@@ -138,7 +150,9 @@ class Conv {
     if (!unchanged) {
       commandError = null;
       _earlier ??= composer.postId;
-      if (next.text.isEmpty && sentAs != null) {
+      // Whoever clears the field begins something new. If the old text
+      // was sent, it stands in the log.
+      if (next.text.isEmpty) {
         _earlier = null;
         sentAs = null;
       }
@@ -379,14 +393,7 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       }
       c._endRecall();
       if (c.hasDraft || c.composer.tail.isNotEmpty) {
-        final (:draft, :legacyQuote, :postId, :tail, :rename) = c.composer;
-        c.copies.add((
-          draft: draft,
-          legacyQuote: legacyQuote,
-          postId: postId ?? (s.core.answersActions ? c._earlier : null),
-          tail: tail,
-          rename: rename,
-        ));
+        c.copies.add(c.saved(s.core));
       }
       c.composer = c.copies.removeAt(0);
       _focus(s, chat);

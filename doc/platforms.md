@@ -29,8 +29,7 @@ skipped driver tests don't count. Keep the Rust Hegel suites, including
    feed each Hegel trace to the child, the embedding and the Dart model.
    Require identical Rust JSON Lines for deterministic inputs, including
    malformed commands, errors, full and windowed snapshots. Keep the
-   existing model comparisons and note splice checks. See the
-   [opt-in simulator check](#opt-in-simulator-check).
+   existing model comparisons and note splice checks.
 2. **Make the peer replayable, then extract it.**
 
    **2a. Replay the baseline.** Give the existing child repeatable test
@@ -74,37 +73,6 @@ test cold restart separately. `panic=abort` cannot pass the stopped-state gate.
 on Linux and the existing model and driver suites pass with both drivers.
 Then run the Linux app with the embedded core for the remaining gates.
 Keep the process drivers for comparison.
-
-### Opt-in simulator check
-
-On 64-bit Linux with Dart API DL 2, run this from the repository root
-in the Rust development shell with Flutter and Dart on `PATH`:
-
-```sh
-app/tool/embedded-test
-```
-
-The gate builds `lalia-core` and the separate `lalia-sim` crate against
-the installed Dart SDK headers, runs the Rust adapter and worker tests,
-then requires both drivers in the Flutter comparisons. It sets absolute
-driver paths itself. Set `DART_SDK` to override SDK discovery.
-
-For a local debug simulator run set `LALIA_EMBEDDED_SIM` to the absolute
-path to `target/debug/liblalia_sim.so`. The simulator accepts `LALIA_STATE`
-or `LALIA_SIMULATE_SETUP=1` or `2`. Real profiles use the peer process.
-Release builds ignore this variable. The library is not bundled.
-
-Send a single record without LF. The UI stages bursts while it waits for
-credit from the 32-record native queue. The staging budget is 8 MiB of
-encoded bytes plus a charge of 64 bytes per record, with room for any
-one record on its own. Exceeding the budget or bad framing stops the
-session visibly. Rust posts up to four copied replies to the Dart port
-before waiting for reader credit. Pausing the reader withholds these
-acknowledgements but allows input credits and the worker's exit status
-through. A normal close drains
-accepted commands; cancellation discards pending replies. A supervisor
-joins the worker before posting the terminal status. This simulator check
-does not exercise peer replay, network tasks or mobile lifecycle events.
 
 ## 2. Pair a real device with Linux
 

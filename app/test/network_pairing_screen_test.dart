@@ -11,8 +11,6 @@ import 'package:lalia/core/network_pairing.dart';
 import 'package:lalia/core/protocol.dart'
     show ReplacementAlert, ReplacementPhase;
 import 'package:lalia/core/reference_core.dart';
-import 'package:lalia/main.dart' show launchDefaultNetwork;
-import 'package:lalia/ui/app.dart' show LaliaApp;
 import 'package:lalia/ui/network_pairing_screen.dart';
 import 'package:lalia/ui/theme.dart';
 
@@ -505,37 +503,6 @@ void main() {
     expect(find.textContaining('already open in another window'), findsNothing);
     expect(peer.calls, ['open', 'open']);
     expect(opened, same(peer.chat));
-  });
-
-  testWidgets('plain launch keeps the demo separate from installed chat', (
-    t,
-  ) async {
-    final empty = _Peer(PairProfile.empty);
-    final demo = ReferenceCore();
-    await launchDefaultNetwork(empty, demo: () async => demo);
-    await t.pumpAndSettle();
-    await press(t, 'Try the offline demo');
-    final app = t.widget<LaliaApp>(find.byType(LaliaApp));
-    expect(app.store.core, same(demo));
-    expect(app.store.preview, isNull);
-    expect(app.onOpenSetup, isNull);
-    expect(empty.calls, isEmpty);
-    expect(find.textContaining('Offline demo · No network'), findsOneWidget);
-    await t.pumpWidget(const SizedBox.shrink());
-    await app.store.close();
-    await empty.chat.close();
-
-    final installed = _Peer(PairProfile.installed);
-    await launchDefaultNetwork(
-      installed,
-      demo: () async => fail('unexpected demo'),
-    );
-    await t.pumpAndSettle();
-    final chat = t.widget<LaliaApp>(find.byType(LaliaApp));
-    expect(chat.store.core, same(installed.chat));
-    expect(find.textContaining('Offline demo'), findsNothing);
-    await t.pumpWidget(const SizedBox.shrink());
-    await chat.store.close();
   });
 
   testWidgets(

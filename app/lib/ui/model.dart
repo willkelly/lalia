@@ -10,6 +10,8 @@ library;
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+
 import '../core/links.dart';
 import '../core/protocol.dart';
 import '../core/setup.dart' show deviceManagementPage, validAccountName;
@@ -526,6 +528,9 @@ class UiState {
   // A restarted window may use the same prefix. Never allocate an old
   // submission ID for fresh typing, even after the copy has been edited.
   Set<String> recoveredPostIds = const {};
+
+  /// Changed texts from before a restart whose message is not here yet.
+  final Map<EditKey, EditDraft> edits = {};
   int nextSeq = 1;
 
   /// The latest snapshot from the core.
@@ -696,6 +701,9 @@ class UiState {
   final revealDiscord = <String, String>{};
   final _subscribing = <int>{};
 
+  /// The chats whose rows the core was asked for. They stay open.
+  final _opened = <String>{};
+
   bool isDiscord(String id) =>
       core.networkId != null && id.startsWith('#discord-');
 
@@ -812,6 +820,7 @@ class UiState {
     final n = UiState(clientId: clientId)
       ..nextId = nextId
       ..recoveredPostIds = recoveredPostIds
+      ..edits.addAll(edits)
       ..nextSeq = nextSeq
       ..core = core
       .._nameView = _nameView
@@ -875,6 +884,7 @@ class UiState {
     n.downloadError = downloadError;
     n.revealDiscord.addAll(revealDiscord);
     n._subscribing.addAll(_subscribing);
+    n._opened.addAll(_opened);
     n._savingCommands.addAll(_savingCommands);
     n.calendarRequests.addAll(calendarRequests);
     n.calendarDrafts.addAll(calendarDrafts);
@@ -2987,6 +2997,13 @@ Step step(
       _send(s, effects, Command.discordChannels(after));
     }
   }
+  if (s.coreStopped == null && s.core.opensWindows) {
+    for (final Item(chat: id) in s.visibleItems) {
+      if (!s.listed(id) || s.core.hasWindow(id) || !s._opened.add(id)) continue;
+      s._subscribing.add(s.nextSeq);
+      _send(s, effects, Command.openWindow(id));
+    }
+  }
   _settleLibrary(state, s, effects);
   _settleFolders(state, s);
   _advanceFolderBatch(state, s, effects);
@@ -3042,6 +3059,7 @@ Step step(
       (_, r) => r.action.chat == form.chat && !r.retain,
     );
   }
+  s.resumeEdits();
   // A dialog owns the keyboard, even if opened by a click mid-jump.
   // Its first Cancel or Escape must close it.
   if (s.dialog != null) s.jump = null;

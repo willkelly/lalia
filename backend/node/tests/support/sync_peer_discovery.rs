@@ -68,7 +68,9 @@ impl Log {
     fn start(p: &Peer) -> Arc<Mutex<Self>> {
         let log = Arc::new(Mutex::new(Self::default()));
         let capture = log.clone();
+        let asks = p.wiring.asks.clone();
         p.node.set_sync_observer(Some(Arc::new(move |o| {
+            asks.record(&o);
             capture.try_lock().unwrap().record(o)
         })));
         log
@@ -401,7 +403,7 @@ async fn listed(h: &History, leaf: usize, rooms: &[Room]) {
     for (i, j) in [(0, leaf), (leaf, 0)] {
         let p = &h.peers[i];
         let peer = id(h.peers[j].seed);
-        let mut progress = p.node.watch_progress();
+        let mut progress = Moves::new([&p.node]);
         while !p.node.inspect_sync(|_, trust, lists, _| {
             lists.offers(peer) == Some((&ids, true, false))
                 && lists.pending_request(peer).is_none()
@@ -409,7 +411,7 @@ async fn listed(h: &History, leaf: usize, rooms: &[Room]) {
         }) {
             tokio::select! {
                 _ = cut.as_ref().unwrap().cancelled() => panic!("lost link during introduction"),
-                change = progress.changed() => change.unwrap(),
+                () = progress.changed() => {}
             }
         }
     }
@@ -448,12 +450,20 @@ fn stored(h: &History, entry: credit::Entry) -> bool {
 // Only the blind hub answers a member here, and its answer is no receipt.
 fn after_blind(h: &History, entries: &mut Vec<credit::Entry>, t: &mut Trace) {
     for entry in std::mem::take(entries) {
-        assert!(stored(h, entry));
-        let blind = &h.peers[0].node;
-        let row = blind.record(entry.room.a(), entry.hash).unwrap().unwrap();
+        let blind = &h.peers[0];
+        let row = blind.node.record(entry.room.a(), entry.hash);
+        let row = row.unwrap().unwrap();
         assert_eq!(row.status, Status::Blind);
         assert_eq!(h.tick(entry, false), Some(false));
-        t.observed("N", "window", "pending", "blind", "pending");
+        if stored(h, entry) {
+            t.observed("N", "window", "pending", "blind", "pending");
+        } else {
+            // A Want can replace the session before its Ack is read. The next
+            // walk finds the post on both sides and nobody answers again.
+            let writer = id(h.peers[entry.writer].seed);
+            let now = blind.reader(writer, entry.room).unwrap();
+            assert_ne!(row.origin, Some(now.binding.id));
+        }
     }
 }
 
@@ -479,29 +489,25 @@ fn current(h: &History, i: usize, rooms: &[Room], active: &[usize]) -> bool {
     let p = &h.peers[i];
     let n = &p.node;
     assert!(n.stalled_work().is_empty());
-    let synced = n.inspect_sync(|keeper, trust, _, pairs| {
-        active.iter().filter(|&&j| (i == 0) != (j == 0)).all(|&j| {
-            let peer = id(h.peers[j].seed);
-            ROOMS
-                .into_iter()
-                .filter(|r| !r.dm() || rooms.contains(r))
-                .all(|r| {
-                    let member = if i == 0 { h.peers[j].seed } else { p.seed };
-                    let shared = p.model.reads(r, member);
-                    assert_eq!(
-                        trust.session(peer, r.a()),
-                        if shared {
-                            SyncScope::Full
-                        } else {
-                            SyncScope::None
-                        }
-                    );
-                    !shared
-                        || pairs
-                            .get(&(peer, r.a()))
-                            .is_some_and(|pair| pair.in_sync(keeper, trust))
-                })
-        })
+    let trust = n.trust().unwrap();
+    let synced = active.iter().filter(|&&j| (i == 0) != (j == 0)).all(|&j| {
+        let other = &h.peers[j];
+        ROOMS
+            .into_iter()
+            .filter(|r| !r.dm() || rooms.contains(r))
+            .all(|r| {
+                let member = if i == 0 { other.seed } else { p.seed };
+                let shared = p.model.reads(r, member);
+                assert_eq!(
+                    trust.session(id(other.seed), r.a()),
+                    if shared {
+                        SyncScope::Full
+                    } else {
+                        SyncScope::None
+                    }
+                );
+                !shared || p.settled(other, r.a())
+            })
     });
     synced
         && h.originals
@@ -511,17 +517,9 @@ fn current(h: &History, i: usize, rooms: &[Room], active: &[usize]) -> bool {
 }
 
 async fn settle(h: &mut History, rooms: &[Room], active: &[usize]) {
-    let mut x = h.peers[0].node.watch_progress();
-    let mut y = h.peers[1].node.watch_progress();
-    let mut z = h.peers[2].node.watch_progress();
-    let mut primary = h.traffic.lock().unwrap().reads.subscribe();
-    let mut secondary = h.secondary_traffic.lock().unwrap().reads.subscribe();
+    let mut progress = Moves::new(h.peers.iter().map(|p| &p.node));
     loop {
-        x.borrow_and_update();
-        y.borrow_and_update();
-        z.borrow_and_update();
-        primary.borrow_and_update();
-        secondary.borrow_and_update();
+        progress.seen();
         let mut advanced = false;
         for &i in active {
             advanced |= h.step(i).await;
@@ -532,11 +530,7 @@ async fn settle(h: &mut History, rooms: &[Room], active: &[usize]) {
         for cut in [&h.connected, &h.secondary].into_iter().flatten() {
             assert!(!cut.is_cancelled());
         }
-        if active.iter().all(|&i| current(h, i, rooms, active))
-            && !x.has_changed().unwrap()
-            && !y.has_changed().unwrap()
-            && !z.has_changed().unwrap()
-        {
+        if active.iter().all(|&i| current(h, i, rooms, active)) && !progress.moved() {
             break;
         }
         for &i in active {
@@ -544,13 +538,7 @@ async fn settle(h: &mut History, rooms: &[Room], active: &[usize]) {
                 h.check_transfer(i, r);
             }
         }
-        tokio::select! {
-            change = x.changed() => change.unwrap(),
-            change = y.changed() => change.unwrap(),
-            change = z.changed() => change.unwrap(),
-            change = primary.changed() => change.unwrap(),
-            change = secondary.changed() => change.unwrap(),
-        }
+        progress.changed().await;
     }
     for &i in active {
         check_peer(h, &h.peers[i], rooms);

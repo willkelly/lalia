@@ -596,7 +596,7 @@ async def launch(overrides, check, *args, arguments=(), mounts=(), stderr=None):
     connection.sync()
 
     async def run():
-        window = await focus(connection, "lalia")
+        window = await focus(connection, "Lalia")
         await check(*args)
         return window
 

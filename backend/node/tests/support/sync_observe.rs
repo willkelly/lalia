@@ -22,6 +22,7 @@ pub(super) struct Observed {
     pub ready: BTreeSet<AudienceId>,
     pub listed: BTreeSet<DeviceId>,
     pub writers: BTreeSet<(AudienceId, DeviceId)>,
+    pub distrusted: BTreeSet<(AudienceId, DeviceId)>,
     pub full: BTreeSet<AudienceId>,
     pub full_pairs: BTreeSet<(AudienceId, DeviceId)>,
     pub sealers: BTreeSet<(AudienceId, DeviceId)>,
@@ -663,7 +664,7 @@ fn inspect(
             );
         }
         if let Some(c) = m.controls.get(&id) {
-            if !c.fact.membership() && (r.charge == 0) != m.writes(a, d) {
+            if !c.fact.membership() && (r.charge > 0) != m.distrusted(a, d) {
                 assert!(
                     ahead(Due::Recount(a, d), id.as_bytes()),
                     "charge discrepancy behind cursor: {id:?}"
@@ -710,10 +711,10 @@ fn inspect(
         }
     }
     let mut waiting = BTreeMap::new();
-    let mut high = BTreeMap::new();
     let mut allowed = BTreeSet::new();
     let mut ready = BTreeSet::new();
     let mut writers = BTreeSet::new();
+    let mut distrusted = BTreeSet::new();
     let mut listed = BTreeSet::new();
     let mut full = BTreeSet::new();
     let mut full_pairs = BTreeSet::new();
@@ -744,12 +745,15 @@ fn inspect(
             if pair {
                 full_pairs.insert((a, d));
             }
-            if !a.is_group_dm_id() {
-                let effective = db.trust().can_seal(d, a, seed_dev(2));
-                assert_eq!(effective, m.sealer(d));
-                if effective {
-                    sealers.insert((a, d));
-                }
+            let effective = db.trust().can_seal(d, a, seed_dev(2));
+            assert_eq!(effective, m.sealer(a, d));
+            if effective {
+                sealers.insert((a, d));
+            }
+            let needs = db.trust().needs_seal(a, d);
+            assert_eq!(needs, m.distrusted(a, d));
+            if needs {
+                distrusted.insert((a, d));
             }
             if rights.writes {
                 writers.insert((a, d));
@@ -774,7 +778,6 @@ fn inspect(
             assert_eq!(w.restart.is_some(), m.waiting[&k]);
             assert!(waiting.insert(k, w).is_none());
         }
-        high.insert(a, db.high_water(a).unwrap());
         let mut pending = 0;
         let mut included = vec![];
         let mut ranks = vec![];
@@ -829,7 +832,9 @@ fn inspect(
         check_range(store, a, Set::Entries, &ranks, None, None, K);
     }
     assert_eq!(waiting.len(), m.waiting.len());
+    let high = scopes().map(|a| (a, db.high_water(a).unwrap())).collect();
     assert_eq!(high, m.high);
+    allowed.extend(own_home(m));
     assert_eq!(store.access_grants().unwrap(), allowed);
     // A test verifier may still hold the original keys after a withdrawal.
     // Check those projected bytes independently of the installed key book.
@@ -854,6 +859,7 @@ fn inspect(
         ready,
         listed,
         writers,
+        distrusted,
         full,
         full_pairs,
         sealers,

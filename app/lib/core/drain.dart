@@ -5,41 +5,31 @@ import 'dart:io';
 // the interval when the old window is hidden but its peer still owns it.
 File _marker(String profile) => File('$profile/network.draining');
 
-/// Wait until the process that closes [profile] has ended.
-///
-/// A thread of Dart that waits for the lock keeps this process from
-/// ending, so its window could not be closed: [wait] waits elsewhere.
-Future<void> waitForDrain(
-  String profile,
-  void Function()? waiting, {
-  Future<void> Function(String path)? wait,
-}) async {
-  if (!Platform.isLinux) return;
-  final marker = _marker(profile);
-  final kind = await FileSystemEntity.type(marker.path, followLinks: false);
-  if (kind == FileSystemEntityType.notFound) return;
-  if (kind != FileSystemEntityType.file) {
-    throw const FileSystemException('Invalid profile drain lock');
-  }
-  final file = await marker.open();
+/// If another process says goodbye with [profile], it ends now.
+Future<void> cutGoodbye(String profile) async {
   try {
-    try {
-      await file.lock(FileLock.shared);
-    } on FileSystemException catch (error) {
-      // Linux F_SETLK reports a conflicting lock as EAGAIN or EACCES.
-      if (!const {11, 13}.contains(error.osError?.errorCode)) rethrow;
-      waiting?.call();
-      if (wait != null) return await wait(marker.path);
-      await file.lock(FileLock.blockingShared);
-    }
-  } finally {
-    await file.close();
+    await _marker(profile).setLastModified(DateTime.now());
+  } on PathNotFoundException {
+    // Nobody has closed this profile yet.
   }
 }
 
-Future<RandomAccessFile?> _begin(String profile) async {
+typedef _Mark = ({
+  RandomAccessFile file,
+  Completer<void> asked,
+  StreamSubscription<void> watch,
+});
+
+// A mark lasts as long as its process, also when the window came back
+// because something could not be saved.
+final _marks = <String, _Mark>{};
+
+Future<_Mark?> _begin(String profile) async {
+  if (_marks[profile] case final mark?) return mark;
   final marker = _marker(profile);
   RandomAccessFile? file;
+  StreamSubscription<void>? watch;
+  final asked = Completer<void>();
   try {
     final kind = await FileSystemEntity.type(marker.path, followLinks: false);
     if (kind == FileSystemEntityType.notFound) {
@@ -48,36 +38,47 @@ Future<RandomAccessFile?> _begin(String profile) async {
       return null;
     }
     file = await marker.open(mode: FileMode.append);
+    // Before the lock, so that no new start can ask unheard. The folder,
+    // because Windows cannot watch a single file.
+    watch = marker.parent.watch(events: FileSystemEvent.modify).listen((event) {
+      if (event.path.endsWith('network.draining') && !asked.isCompleted) {
+        asked.complete();
+      }
+    });
     await file.lock(FileLock.exclusive);
-    return file;
+    return _marks[profile] = (file: file, asked: asked, watch: watch);
   } on FileSystemException {
+    await watch?.cancel();
     await file?.close();
     return null;
   }
 }
 
-/// Hide the window, then [close] while a new start of [profile] waits.
-/// [close] learns of a SIGTERM: a session manager can ask for the end
-/// while the window is already closing, but only what has been saved
-/// may be cut short.
+/// [save] everything, hide the window, then [close] while a new start of
+/// [profile] waits. If [save] fails, the window stays. [close] learns when it
+/// is asked to end at once, by a SIGTERM or by that new start.
 Future<void> drainProfile(
   String profile, {
+  required Future<void> Function() save,
   required Future<void> Function() hide,
-  required Future<void> Function(Future<void> terminated) close,
+  required Future<void> Function(Future<void> asked) close,
 }) async {
   final terminated = Completer<void>();
-  final termination = ProcessSignal.sigterm.watch().listen((_) {
-    if (!terminated.isCompleted) terminated.complete();
-  });
-  final lock = await _begin(profile);
+  // Windows has no such signal.
+  final termination = Platform.isWindows
+      ? null
+      : ProcessSignal.sigterm.watch().listen((_) {
+          if (!terminated.isCompleted) terminated.complete();
+        });
   try {
+    final mark = await _begin(profile);
+    await save();
     try {
-      if (lock != null) await hide();
+      await hide();
     } finally {
-      await close(terminated.future);
+      await close(Future.any([terminated.future, ?mark?.asked.future]));
     }
   } finally {
-    await lock?.close();
-    await termination.cancel();
+    await termination?.cancel();
   }
 }

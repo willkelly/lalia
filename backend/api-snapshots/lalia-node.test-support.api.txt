@@ -208,9 +208,10 @@ pub lalia_node::sync::Node::async fn open(setup: Setup) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn preflight_reader(self: &Self, signer: Option<SigningKey>, member: MemberId) -> Result<(), Refusal>
 pub lalia_node::sync::Node::async fn rebuild(self: &Self, a: AudienceId) -> Result<()>
-pub lalia_node::sync::Node::async fn save_draft(self: &Self, draft: DraftRecord) -> Result<()>
+pub lalia_node::sync::Node::async fn save_drafts<F: FeatureDef>(self: &Self, chat: AudienceId, drafts: Vec<(DraftRecord, CommandRequest<<F>::Command>)>) -> Result<()>
 pub lalia_node::sync::Node::async fn shutdown(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn step_due(self: &Self, class: Option<crate::sync::Class>) -> Result<bool>
+pub lalia_node::sync::Node::async fn stop(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::fn accept_link(self: &Arc<Self>, socket: Arc<dyn crate::link_io::Socket>)
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
 pub lalia_node::sync::Node::fn add_address(self: &Self, addr: iroh::EndpointAddr) -> Result<()>
@@ -229,7 +230,7 @@ pub lalia_node::sync::Node::fn inclusion_page(self: &Self, a: AudienceId, after:
 pub lalia_node::sync::Node::fn inspect_sync<T>(self: &Self, inspect: impl FnOnce(&Keeper, &Trust, &Lists, &BTreeMap<(DeviceId, AudienceId), Pair>) -> T) -> T
 pub lalia_node::sync::Node::fn jobs(self: &Self, after_generation: i64) -> Result<Vec<lalia_core::sync::Job>>
 pub lalia_node::sync::Node::fn live_streams(self: &Self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)>
-pub lalia_node::sync::Node::fn load_draft(self: &Self, feature: FeatureLabel, chat: AudienceId, item: &[u8], action: &str) -> Result<Option<DraftRecord>>
+pub lalia_node::sync::Node::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_node::sync::Node::fn now_ms(self: &Self) -> i64
 pub lalia_node::sync::Node::fn observe_snapshot(self: &Self) -> Result<SnapshotCursor>
 pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Readers>

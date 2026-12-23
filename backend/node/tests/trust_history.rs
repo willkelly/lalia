@@ -359,8 +359,22 @@ impl Model {
             (Room::Channel | Room::Personal, Kind::Member(q)) => {
                 p == q && self.rights(room, by).reads
             }
-            (Room::Direct | Room::Group, Kind::Member(1 | 2)) => self.rights(room, by).writes,
+            // The seal of a departed person still counts.
+            (Room::Direct | Room::Group, Kind::Member(1 | 2)) => {
+                self.known(room) && !self.distrusted(room, by)
+            }
             _ => false,
+        }
+    }
+
+    // A signature that needs a seal to count: in a DM only a revoked device,
+    // or somebody who was never a participant.
+    fn distrusted(&self, room: Room, by: u8) -> bool {
+        if room.dm() {
+            let participant = matches!(self.directory.kind(by), Kind::Member(1 | 2));
+            !(self.saved(room) && participant && self.directory.active(by))
+        } else {
+            !self.rights(room, by).writes
         }
     }
 
@@ -377,9 +391,7 @@ impl Model {
             return Eligibility::UnknownSigner;
         }
         let eligible = match kind {
-            // An original participant, present or departed.
-            Kind::Member(1 | 2) if room.dm() => self.directory.active(signer) || facts.covered,
-            Kind::Member(_) => self.rights(room, signer).writes || facts.covered,
+            Kind::Member(_) => !self.distrusted(room, signer) || facts.covered,
             Kind::Bridge if room == Room::Channel => {
                 self.directory.bridged && self.directory.active(signer) || facts.covered
             }
@@ -1108,10 +1120,10 @@ impl History {
         assert_eq!(checked.id(), entry_envelope_hash(signed));
         assert_eq!(checked.signer(), device(by));
         assert_eq!(self.state.effective(&checked), effective);
-        let charge = if self.model.rights(room, by).writes {
-            Charge::Exempt
-        } else {
+        let charge = if self.model.distrusted(room, by) {
             Charge::Held
+        } else {
+            Charge::Exempt
         };
         assert_eq!(self.state.charge(&checked), Ok(Some(charge)));
     }
