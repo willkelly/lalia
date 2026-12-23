@@ -89,7 +89,6 @@ jobs:
           LALIA_MEDIA: "OFF"
         run: |
           flutter pub get --enforce-lockfile
-          flutter test --no-pub test/profiles_test.dart
           # No --no-pub here: Flutter would then skip the plugins.
           flutter build ${{ matrix.system }} --release --no-tree-shake-icons \
             --dart-define=LALIA_BUILD="${GITHUB_SHA::12}"
@@ -108,6 +107,10 @@ jobs:
           path: out/tools
           if-no-files-found: error
           retention-days: 7
+      - name: Test where the profiles are
+        # Last, so that the app is built and checked also when this fails.
+        working-directory: app
+        run: flutter test --no-pub test/profiles_test.dart
 
   check:
     name: Two copies on ${{ matrix.runner }}
