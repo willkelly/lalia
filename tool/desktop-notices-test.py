@@ -24,8 +24,7 @@ class Licenses(unittest.TestCase):
             tree = notices.output("cargo", "tree", "--locked", "--edges=normal", "--prefix=none", "--format={p}",
                                   f"--target={processor}-apple-darwin", "--no-default-features",
                                   "--features=bundled-sqlite", "--manifest-path", notices.ROOT / "backend/api/Cargo.toml")
-            # Our own crates have a folder behind the version.
-            used = {" ".join(line.split()[:2]) for line in tree.splitlines() if "(/" not in line}
+            used = {" ".join(line.split()[:2]) for line in tree.splitlines() if not line.startswith("lalia-")}
             self.assertEqual(used - found, set(), processor)
 
 
