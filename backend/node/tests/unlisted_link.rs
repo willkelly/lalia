@@ -154,6 +154,11 @@ async fn attempt(
         // A listed peer that falls silent after Hello is not a candidate.
         loss = Loss::Cut(n);
     }
+    if matches!(loss, Loss::Stall(_)) {
+        // The deadline we wait for below must be this connection's. The one
+        // before it may be lost, and `c` may not have noticed yet.
+        c.until(|c| c.next_due().is_none()).await;
+    }
     let dial = j.dial(c.id).await;
     let (handle, up) = dial.go(c, loss).await.expect("nothing else ends a dial");
     let (one, two) = (j.id, c.id);

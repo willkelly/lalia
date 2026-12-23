@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -152,6 +154,237 @@ void main() {
     apply(const ChannelNameChanged('studio'));
     final fresh = apply(const CreateChannel())!;
     expect(fresh.command.args['id'], isNot(original.command.args['id']));
+  });
+
+  property('the dialogs follow the roster through refusals and lost answers', (
+    tc,
+  ) {
+    // The table of the writer in doc/design/membership.md.
+    final roster = <String, ({String name, bool archived})>{};
+    final reported = <String>{};
+    String made(String action) => nativeChannelId(
+      utf8
+          .encode(action)
+          .fold(7, (h, b) => (h * 31 + b) & 0xffffffff)
+          .toRadixString(16)
+          .padLeft(64, '0'),
+    );
+    ({String? error, String? created, String? spent}) core(Command c) {
+      const ok = (error: null, created: null, spent: null);
+      final args = c.args;
+      if (c.op == 'create_channel') {
+        final id = made(args['id']! as String);
+        final name = args['name']! as String;
+        final now = roster.putIfAbsent(id, () => (name: name, archived: false));
+        return now.name == name
+            ? (error: null, created: id, spent: null)
+            : (error: 'made ${now.name} before', created: null, spent: id);
+      }
+      final id = args['chat']! as String;
+      final now = roster[id]!;
+      if (c.op == 'archive_channel') {
+        roster[id] = (name: now.name, archived: args['archived']! as bool);
+        return ok;
+      }
+      final to = args['to']! as String;
+      if (now.name == to) return ok;
+      if (now.name != args['from']) {
+        return (error: 'now called ${now.name}', created: null, spent: null);
+      }
+      roster[id] = (name: to, archived: now.archived);
+      return ok;
+    }
+
+    var s = UiState(clientId: 'test');
+    var rev = 0;
+    final windows = {'#general'};
+    CoreSnapshot view({
+      int? seq,
+      String? error,
+      String? created,
+      String? spent,
+    }) => CoreSnapshot(
+      Snapshot(
+        rev: ++rev,
+        seq: seq,
+        error: error,
+        online: true,
+        networkId: 'a' * 64,
+        localEndpoint: 'b' * 64,
+        extensions: {
+          'native_channels': true,
+          'manages_channels': true,
+          'chat_windows': true,
+          'timeline_bounds': {for (final id in windows) id: const {}},
+          'created_channel': ?created,
+          'already_sent': ?spent,
+        },
+        chats: [
+          generalChannel,
+          for (final MapEntry(:key, :value) in roster.entries)
+            Chat(
+              id: key,
+              name: value.name,
+              kind: 'channel',
+              encrypted: true,
+              archived: value.archived,
+            ),
+        ],
+        rows: const [],
+      ),
+    );
+    final waiting = <SendCommand>[];
+    void apply(UiEvent event) {
+      final result = step(s, event);
+      s = result.state;
+      for (final sent in result.effects.whereType<SendCommand>()) {
+        if (sent.command.op != 'snapshot') continue;
+        final id = sent.command.args['chat']! as String;
+        expect(windows.add(id), isTrue, reason: 'asked for once');
+      }
+      // The core sends the messages of no other chat.
+      expect(windows, containsAll(s.visibleItems.map((item) => item.chat)));
+      waiting.addAll(
+        result.effects.whereType<SendCommand>().where(
+          (e) => e.command.op.endsWith('_channel'),
+        ),
+      );
+    }
+
+    final names = sampled(['tea', 'soup', 'books']);
+    apply(view());
+    apply(const SelectChat('#general'));
+    var lost = 0;
+    void answer({required bool lose}) {
+      final sent = waiting.removeAt(0);
+      final create = sent.command.op == 'create_channel';
+      final before = roster.length;
+      final asked = s.dialog;
+      final result = core(sent.command);
+      if (lose) {
+        // The core has done it, but could not say so.
+        lost += roster.length - before;
+        apply(view(seq: sent.seq, error: 'disk error'));
+      } else {
+        apply(
+          view(
+            seq: sent.seq,
+            error: result.error,
+            created: result.created,
+            spent: result.spent,
+          ),
+        );
+        if (create) reported.add(result.created ?? result.spent!);
+      }
+      final error = lose ? 'disk error' : result.error;
+      if (error == null) return;
+      // In the dialog that asked, or above the chat if that is closed.
+      final shown = switch (asked) {
+        NewChannelDialog() when create => s.creation.error,
+        ChannelDialog(sent: final seq) when seq == sent.seq =>
+          (s.dialog! as ChannelDialog).error,
+        _ => s.lastError,
+      };
+      expect(shown, contains(error), reason: 'every refusal is shown');
+      if ((asked, s.dialog) case (
+        final ChannelDialog old,
+        final ChannelDialog now,
+      ) when old.name != now.name) {
+        expect(now.name, s.chat(now.chat)!.name);
+        expect(now.error, contains(now.name), reason: 'the new name is said');
+      }
+    }
+
+    void open(ChannelChange change) {
+      if (roster.isEmpty) return;
+      final id = tc.draw(sampled(roster.keys.toList()));
+      apply(OpenChannel(id, change));
+    }
+
+    for (var i = tc.draw(integers(min: 1, max: 40)); i > 0; i--) {
+      switch (tc.draw(integers(min: 0, max: 10))) {
+        case 0:
+          apply(const OpenNewChannel());
+        case 1 || 2:
+          final name = tc.draw(names);
+          apply(ChannelNameChanged(name));
+          apply(ChannelRenamed(name));
+        case 3 || 4:
+          apply(const CreateChannel());
+          apply(const SaveChannel());
+        case 5:
+          if (waiting.isNotEmpty) answer(lose: tc.draw(booleans()));
+        case 6:
+          apply(const Escape());
+        case 7:
+          open(tc.draw(sampled(ChannelChange.values)));
+        case 8:
+          // Somebody else is faster.
+          if (roster.isNotEmpty) {
+            final id = tc.draw(sampled(roster.keys.toList()));
+            roster[id] = (name: tc.draw(names), archived: tc.draw(booleans()));
+          }
+        case 9:
+          final id = tc.draw(sampled(['#general', ...roster.keys]));
+          apply(SelectChat(id, beside: tc.draw(booleans())));
+        default:
+          apply(view());
+      }
+      // A closed dialog can leave one command of each kind on its way.
+      expect(
+        waiting.where((e) => e.command.op == 'create_channel').length,
+        lessThan(2),
+      );
+      final shown = {for (final c in s.core.chats) c.id: c};
+      for (final c in shown.values.where((c) => c.archived)) {
+        expect(s.primary.map((p) => p.id), isNot(contains(c.id)));
+        expect(s.canSendText(c.id), isFalse);
+      }
+      for (final c in shown.values.where((c) => !c.archived)) {
+        expect(s.canSendText(c.id), isTrue);
+      }
+      expect(
+        {for (final c in s.sidebarOrder) c.id},
+        shown.keys.toSet(),
+        reason: 'every channel is in the list',
+      );
+    }
+    while (waiting.isNotEmpty) {
+      answer(lose: false);
+    }
+    // At most the last try is still open. Every other channel was reported,
+    // so a lost answer never leaves a second one without a word.
+    expect(roster.keys.toSet().difference(reported).length, lessThan(2));
+    if (lost == 0) expect(roster.keys.toSet(), reported);
+  });
+
+  test('only a device that may manage channels gets the buttons', () {
+    UiState state(Map<String, Object?> extensions) => step(
+      UiState(clientId: 'test'),
+      CoreSnapshot(
+        Snapshot(
+          rev: 1,
+          online: true,
+          networkId: 'a' * 64,
+          localEndpoint: 'b' * 64,
+          extensions: {'native_channels': true, ...extensions},
+          chats: [generalChannel, _chat],
+          rows: const [],
+        ),
+      ),
+    ).state;
+    final member = state({'manages_channels': false});
+    expect(member.canCreateChannel, isFalse);
+    expect(member.canChangeChannel(_id), isFalse);
+    expect(member.canSendText(_id), isTrue);
+    final founder = state({'manages_channels': true});
+    expect(founder.canCreateChannel, isTrue);
+    expect(founder.canChangeChannel(_id), isTrue);
+    expect(founder.canChangeChannel('#general'), isFalse);
+    // The older core only makes channels.
+    final older = state({});
+    expect(older.canCreateChannel, isTrue);
+    expect(older.canChangeChannel(_id), isFalse);
   });
 
   test('a General echo cannot acknowledge or redirect a native submission', () {
@@ -513,14 +746,14 @@ void main() {
       tester.testTextInput.enterText('local only');
       store.dispatch(_view(2));
       await tester.pumpAndSettle();
-      expect(store.state.name(_id), 'Unavailable channel');
+      expect(store.state.name(_id), 'Unavailable conversation');
       expect(store.state.activeChat, _id);
       expect(
-        find.text('Channel unavailable. Your draft stays here.'),
+        find.text('Conversation unavailable. Your draft stays here.'),
         findsOneWidget,
       );
       expect(
-        find.byTooltip('Channel unavailable. Draft only.'),
+        find.byTooltip('Conversation unavailable. Draft only.'),
         findsOneWidget,
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);

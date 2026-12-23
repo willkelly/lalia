@@ -40,17 +40,20 @@ Future<FrbCore> joinCore(
     localOnly: true,
     limit: limit,
   );
-  _connect(founder.opened.sessionId, core.opened.sessionId);
+  connect(founder.opened.sessionId, core.opened.sessionId);
   return core;
 }
 
-/// Waits until a chat that somebody else started has arrived.
-Future<void> listed(FrbCore core, String chat) async {
-  bool shows(Snapshot s) => s.chats.any((c) => c.id == chat);
-  if (!shows(core.adapterState.lastSnapshot)) {
-    await core.snapshots.firstWhere(shows);
+/// Waits until what [core] shows is [right], if it is not so already.
+Future<void> sees(FrbCore core, bool Function(Snapshot) right) async {
+  if (!right(core.adapterState.lastSnapshot)) {
+    await core.snapshots.firstWhere(right);
   }
 }
+
+/// Waits until a chat that somebody else started has arrived.
+Future<void> listed(FrbCore core, String chat) =>
+    sees(core, (s) => s.chats.any((c) => c.id == chat));
 
 /// Prepares a device in [dir] and lists it in the founder's roster.
 Future<(JoinRequest, Join)> admitNew(
@@ -72,7 +75,7 @@ Future<(JoinRequest, Join)> admitNew(
 
 /// Needs a library built with `--features test-support`. Without relays the
 /// two cannot find each other.
-void _connect(BigInt a, BigInt b) {
+void connect(BigInt a, BigInt b) {
   final library = DynamicLibrary.open(
     Platform.environment['LALIA_API_LIB'] ?? '../target/debug/liblalia_api.so',
   );

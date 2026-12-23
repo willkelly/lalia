@@ -74,7 +74,7 @@ class _PickerState extends State<_Picker> {
 
   void _search() {
     final source = widget.store.klipy;
-    if (!source.configured || !widget.store.externalMedia) return;
+    if (!widget.store.externalMedia) return;
     _client?.close();
     final client = _client = source.client();
     _results = source.search(client, _input.text.trim());
@@ -131,7 +131,7 @@ class _PickerState extends State<_Picker> {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = widget.store.klipy.configured && widget.store.externalMedia;
+    final enabled = widget.store.externalMedia;
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -156,13 +156,11 @@ class _PickerState extends State<_Picker> {
           Expanded(
             child: enabled
                 ? FutureBuilder(future: _results, builder: _grid)
-                : Center(
+                : const Center(
                     child: Text(
-                      widget.store.externalMedia
-                          ? 'GIF search isn’t set up on this device.'
-                          : 'Enable external previews & GIFs in Settings.',
+                      'Enable external previews & GIFs in Settings.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Lalia.soft),
+                      style: TextStyle(color: Lalia.soft),
                     ),
                   ),
           ),

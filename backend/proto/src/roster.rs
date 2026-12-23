@@ -660,6 +660,10 @@ pub enum RosterActor {
 }
 
 /// D-3: Typed actor-authorized roster mutation request validated by `propose_request`.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "made one at a time for a change of the roster"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedRosterRequest {
     AddMember {
@@ -777,7 +781,7 @@ fn verify_device_enrollment_proof(
 }
 
 /// Bootstrap a valid initial (v1) roster with a founder member, their enrolled device, and
-/// optional initial channels. All subsequent transitions MUST go through `propose_request`.
+/// optional initial channels. All subsequent transitions MUST go through `propose_requests`.
 pub fn create_initial_roster(
     network_id: NetworkId,
     founder_member: MemberId,
@@ -830,7 +834,7 @@ pub fn create_initial_roster(
 }
 
 /// Signer-side structural validation of a proposed `next` roster against `current`.
-/// Private: callers must use `create_initial_roster` (v1) or `propose_request` (v2+).
+/// Private: callers must use `create_initial_roster` (v1) or `propose_requests` (v2+).
 fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Result<(), RosterError> {
     if next.version == 0 {
         return Err(RosterError::ZeroVersion);
@@ -1081,21 +1085,45 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
     Ok(())
 }
 
-/// Actor-authorized typed roster proposal (`auth.wilk.dev` signer entrypoint).
-/// Single public signer entrypoint for all v2+ roster transitions.
+/// Actor-authorized typed roster proposal: one request, one version.
 pub fn propose_request(
     current: &RosterBody,
     actor: RosterActor,
-    req: TypedRosterRequest,
+    request: TypedRosterRequest,
 ) -> Result<RosterBody, RosterError> {
-    let next_ver = current
+    propose_requests(current, [(actor, request)])
+}
+
+/// Single signer entrypoint for all v2+ roster transitions. All requests of
+/// one input make one version. The rights of each actor and the proof of each
+/// new device are checked against the roster as the requests before left it.
+/// The rest is checked once, on the finished roster: no device ever sees a
+/// state in between, because only the finished one is signed.
+pub(crate) fn propose_requests(
+    current: &RosterBody,
+    requests: impl IntoIterator<Item = (RosterActor, TypedRosterRequest)>,
+) -> Result<RosterBody, RosterError> {
+    let mut next = current.clone();
+    next.version = current
         .version
         .checked_add(1)
         .filter(|&v| v < u64::MAX)
         .ok_or(RosterError::VersionOverflow)?;
+    for (actor, request) in requests {
+        apply_request(&mut next, actor, request)?;
+    }
+    validate_transition(Some(current), &next)?;
+    Ok(next)
+}
+
+fn apply_request(
+    next: &mut RosterBody,
+    actor: RosterActor,
+    req: TypedRosterRequest,
+) -> Result<(), RosterError> {
     let (actor_id, actor_role, is_recovery) = match actor {
         RosterActor::Member(mid) => {
-            let m = current
+            let m = next
                 .members
                 .iter()
                 .find(|m| m.member_id == mid && m.active)
@@ -1103,7 +1131,7 @@ pub fn propose_request(
             (mid, m.role, false)
         }
         RosterActor::FounderLoginRecovery { member_id } => {
-            let m = current
+            let m = next
                 .members
                 .iter()
                 .find(|m| m.member_id == member_id && m.active && m.role == Role::Founder)
@@ -1120,8 +1148,6 @@ pub fn propose_request(
             Ok(())
         }
     };
-    let mut next = current.clone();
-    next.version = next_ver;
 
     match req {
         TypedRosterRequest::AddMember {
@@ -1195,7 +1221,7 @@ pub fn propose_request(
                 } => {
                     // Only the member themselves may add their own device (never an admin for
                     // another member). Recovery actor is limited to the founder's own devices.
-                    let owner = current
+                    let owner = next
                         .members
                         .iter()
                         .find(|m| m.member_id == *member_id && m.active)
@@ -1207,7 +1233,7 @@ pub fn propose_request(
                         .or_else(|| stored_proof.clone())
                         .ok_or(RosterError::InvalidEnrollmentProof(device.device_id))?;
                     if !verify_device_enrollment_proof(
-                        current.network_id,
+                        next.network_id,
                         device.device_id,
                         *member_id,
                         *enc_key,
@@ -1227,7 +1253,7 @@ pub fn propose_request(
                     // DeviceId must match the deterministic reader KDF, and it must be approved by
                     // an existing active sibling device.
                     require_non_recovery(actor_id == *member_id)?;
-                    if !current
+                    if !next
                         .members
                         .iter()
                         .any(|m| m.member_id == *member_id && m.active)
@@ -1235,7 +1261,7 @@ pub fn propose_request(
                         return Err(RosterError::UnknownMember(*member_id));
                     }
                     let expected_id = crate::dm::derive_fido2_reader_device_id(
-                        current.network_id,
+                        next.network_id,
                         *member_id,
                         *enc_key,
                     );
@@ -1261,16 +1287,14 @@ pub fn propose_request(
             match &dev.kind {
                 DeviceKind::MemberDevice { member_id, .. }
                 | DeviceKind::Fido2Reader { member_id, .. } => {
-                    let owner = current
+                    let owner = next
                         .members
                         .iter()
                         .find(|m| m.member_id == *member_id)
                         .ok_or(RosterError::UnknownMember(*member_id))?;
                     let allowed = if actor_id == *member_id {
                         !is_recovery || owner.role == Role::Founder
-                    } else if is_recovery {
-                        false
-                    } else if owner.role == Role::Founder {
+                    } else if is_recovery || owner.role == Role::Founder {
                         false
                     } else if owner.role == Role::Admin {
                         is_founder
@@ -1359,9 +1383,7 @@ pub fn propose_request(
             aud.members = uniq;
         }
     }
-
-    validate_transition(Some(current), &next)?;
-    Ok(next)
+    Ok(())
 }
 
 /// Pure function of the newest validly signed `RosterBody` (`D1`).

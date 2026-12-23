@@ -607,7 +607,7 @@ fn v4_r11_damaged_parent_never_pushes_reply_down_and_repair_refolds() {
         assert!(
             win.rows
                 .iter()
-                .any(|r| matches!(r, WindowRow::Damaged { .. }))
+                .any(|r| matches!(r, WindowRow::NotShown { .. }))
         );
         store = wipe_views(store, &p, aud);
         saved::rebuild(&mut store, aud).unwrap();
@@ -1720,7 +1720,7 @@ fn t3_damage_place_ignores_the_receipt_and_survives_rebuild() {
             .rows
             .iter()
             .map(|r| match r {
-                WindowRow::Damaged { nr, place, .. } => (*nr, *place),
+                WindowRow::NotShown { nr, place, .. } => (*nr, *place),
                 other => panic!("{phase}: expected Damaged row, got {other:?}"),
             })
             .collect();
@@ -2280,7 +2280,7 @@ fn window_row_value_seek_equal_place_uses_index_and_paginates_exact() {
         for row in page.rows {
             match row {
                 WindowRow::Item { item_key, .. } => seen.push(item_key),
-                WindowRow::Damaged { .. } => panic!("unexpected damaged row"),
+                WindowRow::NotShown { .. } => panic!("unexpected damaged row"),
             }
         }
         if !page.has_more {
@@ -2379,7 +2379,7 @@ fn pin1_stalled_chat_reads_live_progress_and_emits_wake_on_done_rows_advance() {
 }
 
 /// `#367` Pin #2 (`core-tables.md` PINNED 19:00): R9 read-time verification failure NEVER converts
-/// saved items into `WindowRow::Damaged`; it returns `WindowReadError::StoreIntegrity` and records
+/// saved items into `WindowRow::NotShown`; it returns `WindowReadError::StoreIntegrity` and records
 /// the damaged row in global `store_damage_rows()`.
 #[test]
 fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage() {
@@ -2406,6 +2406,7 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
             Some(WindowVerifyCtx {
                 network_id: NetworkId::from_bytes([7; 32]),
                 keys,
+                show_damaged: false,
             }),
         )
     };
@@ -2458,4 +2459,34 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
     drop(conn);
     let store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
     refused(&store, Some(&keys), "missing or invalid signed envelope");
+}
+
+/// Settings that the app cannot read stay when it saves others.
+#[test]
+fn unreadable_app_settings_are_kept() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.db");
+    let mut store = open_disk_store(&path, 8);
+    assert_eq!(store.load_app_settings().unwrap(), None);
+    for (settings, keep_old) in [
+        (&b"first"[..], false),
+        (b"\xff", false),
+        (b"\xfe", true),
+        (b"last", true),
+    ] {
+        store.save_app_settings(settings, keep_old).unwrap();
+    }
+    drop(store);
+    let store = open_disk_store(&path, 8);
+    assert_eq!(store.load_app_settings().unwrap().unwrap(), b"last");
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let kept: Vec<Vec<u8>> = db
+        .prepare("SELECT v FROM meta WHERE k GLOB 'app_settings_unread_*' ORDER BY k")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [b"\xff", b"\xfe"]);
 }

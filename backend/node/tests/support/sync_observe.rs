@@ -268,10 +268,11 @@ fn windows(
                 }
                 let saved = &m.saved[&id];
                 if let Some(place) = saved.post.notice() {
-                    let row = WindowRow::Damaged {
+                    let row = WindowRow::NotShown {
                         nr,
                         entry: Some((d, e)),
                         place,
+                        why: lalia_node::NotShown::Damaged,
                         reason: "damaged payload".into(),
                     };
                     assert!(
@@ -310,6 +311,7 @@ fn windows(
                     Some(WindowVerifyCtx {
                         network_id: network(),
                         keys: Some(&keys),
+                        show_damaged: false,
                     }),
                 )
                 .unwrap()

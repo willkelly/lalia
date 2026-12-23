@@ -11,6 +11,7 @@ use lalia_node::link_io::{
     AudienceStream, IoFuture, RecvHalf, SendHalf, Socket, Streams, Transport,
 };
 use lalia_proto::link::{Frame, Handle, State};
+use lalia_proto::note::Kind;
 use lalia_proto::sync::pair::Reason;
 use lalia_proto::sync::{Ack, Message, Open};
 use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
@@ -18,7 +19,9 @@ use std::future::pending;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker, ready};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf, duplex};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
+};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -589,6 +592,9 @@ struct Wire {
     network: Mutex<Option<Streams>>,
     outgoing: mpsc::UnboundedSender<AudienceStream>,
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<AudienceStream>>,
+    // One-way streams, beside sync.
+    notes: mpsc::UnboundedSender<Reader<DuplexStream>>,
+    noted: tokio::sync::Mutex<mpsc::UnboundedReceiver<Reader<DuplexStream>>>,
     cut: CancellationToken,
 }
 impl Socket for Wire {
@@ -638,6 +644,30 @@ impl Socket for Wire {
                 tokio::select! {
                     _ = self.cut.cancelled() => anyhow::bail!("lost Link"),
                     result = accepted.recv() => result.ok_or_else(||anyhow::anyhow!("closed Link")),
+                }
+            }
+        })
+    }
+    fn open_one_way(&self, kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>> {
+        Box::pin(async move {
+            let (mut send, input) = duplex(4096);
+            send.write_all(&[kind.code()]).await?;
+            let lost = Box::pin(self.cut.clone().cancelled_owned());
+            let sent = self.notes.send(Reader { input, lost });
+            sent.map_err(|_| anyhow::anyhow!("closed Link"))?;
+            let send: Box<dyn AsyncWrite + Unpin + Send> = Box::new(send);
+            Ok(send)
+        })
+    }
+    fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
+        Box::pin(async move {
+            let mut accepted = self.noted.lock().await;
+            tokio::select! {
+                _ = self.cut.cancelled() => anyhow::bail!("lost Link"),
+                stream = accepted.recv() => {
+                    let stream = stream.ok_or_else(|| anyhow::anyhow!("closed Link"))?;
+                    let stream: Box<dyn AsyncRead + Unpin + Send> = Box::new(stream);
+                    Ok(stream)
                 }
             }
         })
@@ -762,28 +792,37 @@ impl Route {
         let (a, b) = duplex(65536);
         let (ab, at_b) = mpsc::unbounded_channel();
         let (ba, at_a) = mpsc::unbounded_channel();
-        let wire =
-            |local, peer, stream: tokio::io::DuplexStream, outgoing, incoming| -> Arc<dyn Socket> {
-                let (input, output) = tokio::io::split(stream);
-                let output = super::network_writer::wrap(local, &traffic, Box::new(output));
-                let read = Reader {
-                    input: super::helper::Tap::new(input, traffic.clone(), cut.clone()),
-                    lost: Box::pin(cut.clone().cancelled_owned()),
-                };
-                Arc::new(Wire {
-                    local,
+        let (notes_ab, notes_at_b) = mpsc::unbounded_channel();
+        let (notes_ba, notes_at_a) = mpsc::unbounded_channel();
+        let wire = |local,
                     peer,
-                    traffic: traffic.clone(),
-                    release: release.clone(),
-                    network: Mutex::new(Some((output, Box::new(read)))),
+                    stream: DuplexStream,
                     outgoing,
-                    incoming: tokio::sync::Mutex::new(incoming),
-                    cut: cut.clone(),
-                })
+                    incoming,
+                    (notes, noted)|
+         -> Arc<dyn Socket> {
+            let (input, output) = tokio::io::split(stream);
+            let output = super::network_writer::wrap(local, &traffic, Box::new(output));
+            let read = Reader {
+                input: super::helper::Tap::new(input, traffic.clone(), cut.clone()),
+                lost: Box::pin(cut.clone().cancelled_owned()),
             };
+            Arc::new(Wire {
+                local,
+                peer,
+                traffic: traffic.clone(),
+                release: release.clone(),
+                network: Mutex::new(Some((output, Box::new(read)))),
+                outgoing,
+                incoming: tokio::sync::Mutex::new(incoming),
+                notes,
+                noted: tokio::sync::Mutex::new(noted),
+                cut: cut.clone(),
+            })
+        };
         (
-            wire(from, to, a, ab, at_a),
-            wire(to, from, b, ba, at_b),
+            wire(from, to, a, ab, at_a, (notes_ab, notes_at_a)),
+            wire(to, from, b, ba, at_b, (notes_ba, notes_at_b)),
             cut,
         )
     }

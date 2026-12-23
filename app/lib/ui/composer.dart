@@ -667,7 +667,8 @@ class Composer extends StatelessWidget {
       _ when canSend && s.hasCommand(chat) => 'Run command',
       _ when s.isDiscord(chat) => 'Discord · Incoming only',
       _ when s.isNative(chat) && !s.listed(chat) =>
-        'Channel unavailable. Draft only.',
+        'Conversation unavailable. Draft only.',
+      _ when s.archived(chat) => 'This channel is archived. Draft only.',
       _ when s.isDirect(chat) && s.core.dmBlocked(chat.substring(1)) =>
         s.blockedHint(chat),
       _ when s.isDirect(chat) && !s.canMessage(chat.substring(1)) =>
@@ -703,6 +704,7 @@ class Composer extends StatelessWidget {
         width >= (single ? 320 : 400) * iconScale(context);
     final showGif =
         !incoming &&
+        store.klipy.configured &&
         chat != safeChannel.id &&
         !s.core.textOnly &&
         width >= (single ? 320 : 360) * iconScale(context);
@@ -908,6 +910,8 @@ class Composer extends StatelessWidget {
                                 ? 'Lalia has stopped; your draft is kept'
                                 : incoming
                                 ? 'Incoming only · /help for commands'
+                                : s.archived(chat)
+                                ? 'This channel is archived'
                                 : !s.canSendText(chat)
                                 ? 'Draft only'
                                 : 'Message $name',

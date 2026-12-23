@@ -126,6 +126,7 @@
   pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
   pub field lalia_core::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
   pub field lalia_core::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
+  pub field lalia_core::WindowVerifyCtx.show_damaged: bool
   pub field lalia_core::WorkerObservation.active_job: Option<(lalia_proto::ids::AudienceId, u32, u64)>
   pub field lalia_core::WorkerObservation.chats: std::collections::BTreeMap<lalia_proto::ids::AudienceId, ChatWorkerInfo>
   pub field lalia_core::WorkerObservation.idle: bool
@@ -411,6 +412,7 @@
   pub field lalia_core::tx::TxPlan.sync: Option<crate::sync::Action>
   pub field lalia_core::window::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
   pub field lalia_core::window::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
+  pub field lalia_core::window::WindowVerifyCtx.show_damaged: bool
   pub field lalia_core::worker::StalledRun.due_ms: i64
   pub field lalia_core::worker::StalledRun.error: String
   pub field lalia_core::worker::StalledRun.run: u64
@@ -970,6 +972,7 @@ pub lalia_core::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Resu
 pub lalia_core::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
 pub lalia_core::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
 pub lalia_core::CoreStore::fn load_accepted_envelope(self: &Self, aud: AudienceId, author: DeviceId, event_id: EventId) -> Result<Option<Vec<u8>>>
+pub lalia_core::CoreStore::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::CoreStore::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_core::CoreStore::fn load_item_place(self: &Self, chat: AudienceId, feature: FeatureLabel, item_key: &[u8]) -> Result<Option<i64>>
 pub lalia_core::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
@@ -983,10 +986,12 @@ pub lalia_core::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config
 pub lalia_core::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
 pub lalia_core::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>
 pub lalia_core::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
 pub lalia_core::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
 pub lalia_core::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
 pub lalia_core::CoreStore::fn set_fault(self: &mut Self, fault: StoreFault)
 pub lalia_core::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
@@ -1007,7 +1012,6 @@ pub lalia_core::FeatureRegistry::fn new() -> Self
 pub lalia_core::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
 pub lalia_core::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
 pub lalia_core::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
-pub lalia_core::FeatureRegistry::fn verify_read_content(self: &Self, label: FeatureLabel, create_plaintext: &[u8], row: &ItemRowView) -> bool
 pub lalia_core::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
 pub lalia_core::ManualClock::fn advance_ms(self: &Self, delta_ms: i64) -> i64
 pub lalia_core::ManualClock::fn new(initial_ms: i64) -> Self
@@ -1062,7 +1066,6 @@ pub lalia_core::registry::FeatureRegistry::fn new() -> Self
 pub lalia_core::registry::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
 pub lalia_core::registry::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
 pub lalia_core::registry::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
-pub lalia_core::registry::FeatureRegistry::fn verify_read_content(self: &Self, label: FeatureLabel, create_plaintext: &[u8], row: &ItemRowView) -> bool
 pub lalia_core::registry::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
 pub lalia_core::schema::CoreConfig::fn memory(features: Vec<FeatureOps>) -> Self
 pub lalia_core::schema::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
@@ -1081,6 +1084,7 @@ pub lalia_core::store::CoreStore::fn is_readable(self: &Self, chat: AudienceId) 
 pub lalia_core::store::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
 pub lalia_core::store::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
 pub lalia_core::store::CoreStore::fn load_accepted_envelope(self: &Self, aud: AudienceId, author: DeviceId, event_id: EventId) -> Result<Option<Vec<u8>>>
+pub lalia_core::store::CoreStore::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::store::CoreStore::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_core::store::CoreStore::fn load_item_place(self: &Self, chat: AudienceId, feature: FeatureLabel, item_key: &[u8]) -> Result<Option<i64>>
 pub lalia_core::store::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
@@ -1094,10 +1098,12 @@ pub lalia_core::store::CoreStore::fn open(config: CoreConfig, sync: crate::sync:
 pub lalia_core::store::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
 pub lalia_core::store::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::store::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::store::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::store::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>
 pub lalia_core::store::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
 pub lalia_core::store::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
 pub lalia_core::store::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
 pub lalia_core::store::CoreStore::fn set_fault(self: &mut Self, fault: StoreFault)
 pub lalia_core::store::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)

@@ -225,6 +225,12 @@ impl Changes {
         }
     }
 
+    pub(crate) fn forget_reports(&mut self, wakes: &mut Wakes, chat: AudienceId) {
+        let damage = wakes.integrity.get_mut().unwrap_or_else(|e| e.into_inner());
+        let of_chat = damage.keys().filter(|key| key.0 == chat.as_bytes());
+        self.repaired.extend(of_chat.cloned());
+    }
+
     // Each notice has an immutable, unique nr. An insertion and deletion
     // of the same notice in one batch cancel out.
     pub(crate) fn notice_changed(&mut self, chat: AudienceId, nr: i64) {

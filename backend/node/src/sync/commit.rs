@@ -271,21 +271,6 @@ impl State {
                 .map(|member| crate::derive_personal_replica_id(self.network, member))
                 .filter(|&a| trust.rights(self.local, a).reads);
         }
-        if let Some(Action::Damage(Damaged {
-            target: lalia_core::sync::Target::Body,
-            audience,
-            ..
-        })) = &plan.sync
-        {
-            plan.listed = Some(
-                self.store
-                    .listed_chats()
-                    .iter()
-                    .copied()
-                    .filter(|a| a != audience)
-                    .collect(),
-            );
-        }
         let result = self.store.commit_tx_plan(&plan)?;
         self.after_commit(&result, None);
         Ok(result)

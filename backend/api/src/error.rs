@@ -1,6 +1,7 @@
 //! Typed refusals and conversions at the application boundary.
 use lalia_node::fido2::ProviderError;
 use lalia_node::roster::{RosterError, RosterIgnoreReason};
+use lalia_node::sync::profile::ChannelRefusal;
 use lalia_node::{
     AudienceId, DeviceId, DmError, DmRecoveryError, EnrollmentError, RecordTooLarge, WireError,
 };
@@ -27,6 +28,7 @@ pub enum ApiError {
     Rejected(RosterError),
     Ignored(RosterIgnoreReason),
     AudienceRejected(AudienceId, RosterError),
+    Channel(ChannelRefusal),
     Dm(DmError),
     Enrollment(EnrollmentError),
     Provider(ProviderError),
@@ -95,6 +97,20 @@ impl std::fmt::Display for ApiError {
             Self::Ignored(reason) => write!(f, "ignored: {reason:?}"),
             Self::AudienceRejected(aud, reason) => {
                 write!(f, "candidate audience {aud:?} rejected: {reason:?}")
+            }
+            Self::Channel(ChannelRefusal::Name) => {
+                f.write_str("Use one line of 1 to 128 bytes for the name.")
+            }
+            Self::Channel(ChannelRefusal::NotFound) => {
+                f.write_str("This channel cannot be changed.")
+            }
+            Self::Channel(ChannelRefusal::Made(name)) => write!(
+                f,
+                "An earlier try already made the channel “{name}”. \
+                 Create again to make this one too."
+            ),
+            Self::Channel(ChannelRefusal::Renamed(name)) => {
+                write!(f, "Somebody has renamed this channel to “{name}”.")
             }
             Self::Dm(reason) => reason.fmt(f),
             Self::Enrollment(reason) => {

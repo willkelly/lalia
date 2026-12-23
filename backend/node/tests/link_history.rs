@@ -99,7 +99,8 @@ impl Retry {
 }
 
 // An attempt which overlaps a change of contact can only join the
-// current start. A cancelled attempt still owns its transport resources.
+// current start, if there is one. A cancelled attempt still owns its
+// transport resources.
 #[derive(Default)]
 struct Pending {
     outgoing: bool,
@@ -447,7 +448,7 @@ impl Trace {
                 Err(Failure::HandshakeTimeout)
             } else if net != network() {
                 Err(Failure::Protocol)
-            } else if self.attempts[&h].crossed && !same {
+            } else if self.attempts[&h].crossed && !same && self.contacts.contains_key(&id) {
                 Err(Failure::StaleStart)
             } else {
                 Ok(())
@@ -683,6 +684,7 @@ fn link_history(tc: TestCase) {
     let concurrent = t.incoming(a).unwrap();
     t.up(concurrent);
     t.hello(stale, old, both.head, j);
+    assert_eq!(t.retry[&a].last, Some(Failure::StaleStart));
     t.hello(concurrent, new, other, j);
     t.report(first, old, 99, all.clone());
     t.end(first, j, Failure::Transport);
@@ -707,8 +709,10 @@ fn link_history(tc: TestCase) {
     t.hello(live, old, both.head, j);
     t.end(live, j, Failure::Transport);
     t.ready();
+    // The peer may already be linked over this dial.
     t.hello(crossed, old, both.head, j);
-    assert_eq!(t.retry[&a].last, Some(Failure::StaleStart));
+    assert!(t.contacts[&a].heads.contains_key(&crossed));
+    t.end(crossed, j, Failure::Transport);
     tc.event("restart, late success, last close with dial outstanding");
 
     // Lose rights on a live link without removing the device from the
@@ -886,4 +890,225 @@ fn link_history(tc: TestCase) {
     assert!(t.attempts.is_empty() && t.contacts.is_empty() && t.closing.is_empty());
     assert!(t.retiring.is_empty());
     tc.event("stop and drain with late callbacks");
+}
+
+/// What travels between the two devices on one connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leg {
+    Dialled,
+    /// The dialler's Hello is under way.
+    Asked,
+    /// The answer is under way, and its sender is linked.
+    Answered,
+    Up,
+}
+
+struct Wire {
+    dialler: usize,
+    /// None: this side has ended. The accepting side starts with its socket.
+    ends: [Option<Handle>; 2],
+    leg: Leg,
+    /// The accepting process has answered this start.
+    from: [u8; 16],
+    /// One process ended without a word, so the other end stays up.
+    silent: bool,
+}
+
+/// Two devices, seen from outside. Time moves only when the test says so. A
+/// dial that has to wait for its next turn does not come before that.
+struct Pair {
+    now: u64,
+    /// The answer of a process that has ended still arrives.
+    late: bool,
+    ids: [DeviceId; 2],
+    keepers: [Keeper; 2],
+    starts: [[u8; 16]; 2],
+    wires: Vec<Wire>,
+}
+
+impl Pair {
+    fn new(authority: &Authority) -> Self {
+        let ids = [seed_dev(1), seed_dev(2)];
+        let starts = [[1; 16], [2; 16]];
+        let keepers = [0, 1].map(|i| Self::keeper(authority, ids[i], starts[i]));
+        let mut pair = Self {
+            now: 0,
+            late: false,
+            ids,
+            keepers,
+            starts,
+            wires: Vec::new(),
+        };
+        pair.dial();
+        pair
+    }
+
+    fn keeper(authority: &Authority, id: DeviceId, start: [u8; 16]) -> Keeper {
+        let mut keeper = Keeper::new(id, network(), start);
+        let two = [seed_dev(1), seed_dev(2)];
+        keeper.configure(&authority.roster, |id| two.contains(&id));
+        keeper
+    }
+
+    fn dial(&mut self) {
+        for i in 0..2 {
+            for h in self.keepers[i].take_ready(self.now) {
+                let mut ends = [None; 2];
+                ends[i] = Some(h);
+                self.wires.push(Wire {
+                    dialler: i,
+                    ends,
+                    leg: Leg::Dialled,
+                    from: self.starts[1 - i],
+                    silent: false,
+                });
+            }
+        }
+    }
+
+    fn linked(&self, i: usize, h: Handle) -> bool {
+        let peer = self.keepers[i].snapshot(self.ids[1 - i], self.now).unwrap();
+        peer.links.contains_key(&h)
+    }
+
+    /// One side ends and closes its socket. The other hears of it later.
+    fn end(&mut self, w: usize, side: usize, why: Failure) {
+        if let Some(h) = self.wires[w].ends[side].take() {
+            self.keepers[side].ended(h, self.now, 0, why);
+        }
+    }
+
+    fn hello(&mut self, w: usize, side: usize, start: [u8; 16], head: Head) {
+        let h = self.wires[w].ends[side].unwrap();
+        let hello = Frame::Hello {
+            network: network(),
+            start,
+            version: head.0,
+            body_hash: head.1,
+        };
+        match self.keepers[side].connected(h, &hello, self.now) {
+            Ok(close) => {
+                for old in close {
+                    let w = self
+                        .wires
+                        .iter()
+                        .position(|w| w.ends[side] == Some(old))
+                        .unwrap();
+                    self.end(w, side, Failure::Cancelled);
+                }
+            }
+            Err(why) => self.end(w, side, why),
+        }
+    }
+
+    fn busy(&self) -> Vec<usize> {
+        let done = |w: &Wire| w.leg == Leg::Up && w.ends[0].is_some() == w.ends[1].is_some();
+        let gone = |w: &Wire| w.ends == [None; 2] || (w.silent && w.leg == Leg::Up);
+        (0..self.wires.len())
+            .filter(|&w| !done(&self.wires[w]) && !gone(&self.wires[w]))
+            .collect()
+    }
+
+    fn step(&mut self, w: usize, head: Head) {
+        let Wire {
+            dialler,
+            ends,
+            leg,
+            from,
+            ..
+        } = self.wires[w];
+        let other = 1 - dialler;
+        match leg {
+            Leg::Dialled => {
+                self.wires[w].leg = Leg::Asked;
+                self.wires[w].from = self.starts[other];
+                let peer = self.ids[dialler];
+                self.wires[w].ends[other] = self.keepers[other].incoming(peer);
+                for side in [dialler, other] {
+                    if let Some(h) = self.wires[w].ends[side]
+                        && let Err(why) = self.keepers[side].quic_up(h, self.now)
+                    {
+                        self.end(w, side, why);
+                    }
+                }
+            }
+            Leg::Asked if ends[0].is_some() && ends[1].is_some() => {
+                self.wires[w].leg = Leg::Answered;
+                self.hello(w, other, self.starts[dialler], head);
+            }
+            // The answer arrives even if its sender has closed since.
+            Leg::Answered
+                if ends[dialler].is_some() && (self.late || self.starts[other] == from) =>
+            {
+                self.wires[w].leg = Leg::Up;
+                self.hello(w, dialler, from, head);
+            }
+            Leg::Asked | Leg::Answered | Leg::Up => {
+                let left = if ends[0].is_some() { 0 } else { 1 };
+                self.end(w, left, Failure::Transport);
+            }
+        }
+        self.dial();
+    }
+}
+
+/// Both devices dial at once. One Link ends at any point, or one device
+/// restarts. What is under way must still link them, without a next dial.
+/// Only a process that has ended may cost one, by a late answer or by its
+/// silence. Its own successor then replaces it, before any loss is noticed.
+#[hegel::test(test_cases = 2000, show_statistics = true)]
+fn one_lost_link_leaves_the_other_dial(tc: TestCase) {
+    let authority = authority(1, false, true, false);
+    let mut t = Pair::new(&authority);
+    let restart = tc.draw(gs::booleans());
+    t.late = restart && tc.draw(gs::booleans());
+    let silent = restart && tc.draw(gs::booleans());
+    let mut lost = false;
+    loop {
+        let up: Vec<_> = (0..t.wires.len())
+            .filter(|&w| (0..2).any(|i| t.wires[w].ends[i].is_some_and(|h| t.linked(i, h))))
+            .collect();
+        if !lost && !up.is_empty() && tc.draw(gs::booleans()) {
+            lost = true;
+            if restart {
+                let i = tc.draw(gs::integers::<usize>().max_value(1));
+                t.starts[i] = [3; 16];
+                t.keepers[i] = Pair::keeper(&authority, t.ids[i], t.starts[i]);
+                t.wires.retain(|w| w.leg != Leg::Dialled || w.dialler != i);
+                for w in &mut t.wires {
+                    w.ends[i] = None;
+                    w.silent = silent;
+                }
+                t.dial();
+                tc.event("restart");
+            } else {
+                let w = up[tc.draw(gs::integers::<usize>().max_value(up.len() - 1))];
+                let first = tc.draw(gs::integers::<usize>().max_value(1));
+                let leg = t.wires.iter().map(|w| w.leg).min_by_key(|&leg| leg as u8);
+                t.end(w, first, Failure::Transport);
+                t.dial();
+                tc.event(format!("one Link ends, the other dial is {:?}", leg.unwrap()).as_str());
+            }
+        }
+        let busy = t.busy();
+        if !busy.is_empty() {
+            let w = busy[tc.draw(gs::integers::<usize>().max_value(busy.len() - 1))];
+            t.step(w, authority.head);
+            continue;
+        }
+        // Nothing is under way. The living processes are linked, or their
+        // next dial has its time.
+        if (0..2).all(|i| t.keepers[i].state(t.ids[1 - i], t.now) == State::Linked) {
+            break;
+        }
+        assert!(t.late || silent, "both wait for a next dial");
+        t.now = t.keepers.iter().filter_map(Keeper::next_due).min().unwrap();
+        assert!(t.now <= 2000, "a second wait");
+        t.dial();
+        tc.event("an ended process cost one wait");
+    }
+    for i in 0..2 {
+        let peer = t.keepers[i].snapshot(t.ids[1 - i], t.now).unwrap();
+        assert_eq!(peer.start, Some(t.starts[1 - i]));
+    }
 }

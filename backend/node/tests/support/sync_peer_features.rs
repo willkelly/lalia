@@ -60,14 +60,21 @@ pub struct Written {
     pub clocks: Vec<&'static str>,
 }
 
-const CLOCKS: [&str; 3] = [
+const CLOCKS: [&str; 4] = [
+    "reply to a newer message",
     "reply beyond the limit",
     "another person at the end",
     "own clock back from the end",
 ];
 
-/// What a device whose clock is right does next to entries far ahead.
-fn far_clocks(entries: &[sql::Entry], new: &sql::Entry, now: i64) -> Vec<&'static str> {
+/// What a device whose clock is right does next to entries ahead of it.
+/// An import never looks at the places of others, so its parent counts for
+/// nothing.
+fn far_clocks(
+    entries: &[sql::Entry],
+    (new, native): (&sql::Entry, bool),
+    now: i64,
+) -> Vec<&'static str> {
     let end = |e: &sql::Entry| e.stamp.is_some_and(|stamp| stamp >= model::CEILING);
     let same =
         |e: &sql::Entry| (e.chat, e.feature) == (new.chat, new.feature) && e.item == new.item;
@@ -76,14 +83,16 @@ fn far_clocks(entries: &[sql::Entry], new: &sql::Entry, now: i64) -> Vec<&'stati
             .iter()
             .filter(|e| e.nr < new.nr && !e.mark && same(e))
     };
-    let parent = chat::parent(new);
-    let found = [
+    let parent = chat::parent(new).filter(|_| native);
+    let answers = |ahead: std::ops::Range<i64>| {
         (entries.iter())
             .filter(|e| e.chat == new.chat && Some(e.id) == parent)
-            .any(|e| {
-                e.stamp
-                    .is_some_and(|stamp| stamp >= now.saturating_add(model::DAY))
-            }),
+            .any(|e| e.stamp.is_some_and(|stamp| ahead.contains(&stamp)))
+    };
+    let limit = now.saturating_add(model::DAY);
+    let found = [
+        answers(now.saturating_add(1)..limit),
+        answers(limit..i64::MAX),
         !end(new) && others().any(|e| end(e) && e.author != new.author),
         others().any(|e| end(e) && e.id.device == new.id.device && e.stamp < new.stamp),
     ];
@@ -573,6 +582,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         };
         let req = F::named(req, by);
         let command = F::command(&request.command);
+        let native = F::requested_time_ms(&request.command).is_none();
         // A read position also waits for the chat that it is in.
         let mut audiences = std::iter::once(a).chain(F::read_mark(&req).map(|(chat, _)| chat));
         let unread = audiences.find(|&chat| !before.ready(chat));
@@ -637,7 +647,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     self.made.borrow_mut().insert(id, command);
                 }
                 let written = Written {
-                    clocks: far_clocks(&after.saved.entries, entry, by.now),
+                    clocks: far_clocks(&after.saved.entries, (entry, native), by.now),
                     stamp,
                     feature: self.name,
                     command,
@@ -1581,6 +1591,10 @@ impl Kit {
         });
         let (_, _, last) = primaries(entries).remove(item)?;
         (last == id.1).then(|| item.clone())
+    }
+
+    pub fn payload(&self, id: Id) -> Vec<u8> {
+        self.facts[&id].value.clone()
     }
 
     pub fn is_post(&self, id: Id) -> bool {

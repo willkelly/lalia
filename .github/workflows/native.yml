@@ -70,6 +70,9 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
           rustc -vV
+      - name: Look for the licenses of the Rust crates
+        # For all three systems, and before the long build.
+        run: python3 tool/desktop-notices-test.py
       - name: Build the Rust library
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
@@ -130,7 +133,9 @@ jobs:
           path: got
       - name: Say so if there is nothing to check
         if: hashFiles('got/**') == ''
-        run: echo "::warning::NOT CHECKED. The build for ${{ matrix.system }} failed."
+        run: |
+          echo "::error::NOT CHECKED. The build for ${{ matrix.system }} failed."
+          exit 1
       - name: Unpack as a friend would
         if: hashFiles('got/**') != ''
         run: python3 tool/desktop-pack.py --unpack got/lalia-${{ matrix.system }} unpacked

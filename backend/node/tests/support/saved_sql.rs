@@ -273,7 +273,7 @@ pub fn window_rows<'a>(
         let row = displayed.next().expect("window omitted a saved row");
         if let Some((nr, place)) = item.damage() {
             assert!(
-                matches!(row, WindowRow::Damaged { nr: n, place: p, ref reason, .. }
+                matches!(row, WindowRow::NotShown { nr: n, place: p, ref reason, .. }
                 if number(n) == nr && p == place && !reason.is_empty()),
                 "T3 {chat:?} {feature:?}: expected saved damage nr {nr} at {place}"
             );

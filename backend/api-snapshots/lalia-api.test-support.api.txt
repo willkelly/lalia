@@ -13,10 +13,12 @@
   pub field lalia_api::api::ChannelViewDto.kind: String
   pub field lalia_api::api::ChannelViewDto.muted: bool
   pub field lalia_api::api::ChannelViewDto.name: String
+  pub field lalia_api::api::ChannelViewDto.person_hex: Option<String>
   pub field lalia_api::api::ChannelViewDto.status: StatusDto
   pub field lalia_api::api::ChannelViewDto.unconfirmed: u64
   pub field lalia_api::api::ChannelViewDto.unconfirmed_at_leave: Option<u64>
   pub field lalia_api::api::ChannelViewDto.unread_count: Option<u32>
+  pub field lalia_api::api::ChannelsViewDto.can_manage_channels: bool
   pub field lalia_api::api::ChannelsViewDto.channels: Vec<ChannelViewDto>
   pub field lalia_api::api::ChannelsViewDto.default_chat_id_hex: String
   pub field lalia_api::api::ChannelsViewDto.last_error: Option<String>
@@ -119,6 +121,7 @@
   pub field lalia_api::api::WindowRequestDto.item: Option<String>
   pub field lalia_api::api::WindowRequestDto.limit: u32
   variant lalia_api::api::ApiError::AudienceRejected(lalia_node::AudienceId, lalia_node::roster::RosterError)
+  variant lalia_api::api::ApiError::Channel(lalia_node::sync::profile::ChannelRefusal)
   variant lalia_api::api::ApiError::Dm(lalia_node::DmError)
   variant lalia_api::api::ApiError::Enrollment(lalia_node::EnrollmentError)
   variant lalia_api::api::ApiError::Fido2Disabled
@@ -429,18 +432,23 @@ pub fn lalia_api::api::cached_windows(id: u64) -> Result<usize, String>
 pub fn lalia_api::api::close_session(session_id: u64) -> Result<(), String>
 pub fn lalia_api::api::connect_sessions(a: u64, b: u64) -> Result<(), String>
 pub fn lalia_api::api::create_profile(data_dir: String, member_name: String, local_only: bool) -> Result<SessionOpenDto, ApiError>
+pub fn lalia_api::api::do_archive_channel(session_id: u64, chat_id_hex: String, archived: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_confirm_reader(session_id: u64, audience_id_hex: String, target_device_hex: String) -> Result<(), ApiError>
+pub fn lalia_api::api::do_create_channel(session_id: u64, action_id: String, name: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_create_dm(session_id: u64, member_ids_hex: Vec<String>) -> Result<DmCreatedDto, ApiError>
 pub fn lalia_api::api::do_edit_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, text: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_enroll_fido2_reader(session_id: u64, rp_id: Option<String>, pin: String) -> Result<Fido2EnrolledDto, ApiError>
 pub fn lalia_api::api::do_enroll_fido2_reader_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<Fido2EnrolledDto, ApiError>
 pub fn lalia_api::api::do_leave_dm(session_id: u64, dm_id_hex: String) -> Result<DmLeftDto, ApiError>
+pub fn lalia_api::api::do_load_app_settings(session_id: u64) -> Result<Option<Vec<u8>>, String>
 pub fn lalia_api::api::do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String>
 pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_recover_dms(session_id: u64, rp_id: Option<String>, pin: String) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_recover_dms_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<DmRecoveryReportDto, ApiError>
+pub fn lalia_api::api::do_rename_channel(session_id: u64, chat_id_hex: String, from: String, to: String) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_save_app_settings(session_id: u64, settings: Vec<u8>, keep_old: bool) -> Result<(), String>
 pub fn lalia_api::api::do_save_drafts(session_id: u64, chat_id_hex: String, drafts: Vec<DraftDto>) -> Result<(), String>
-pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>, _posted_ms: i64) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_flag(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, flag: ChatFlagDto, on: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, emoji: String, present: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>

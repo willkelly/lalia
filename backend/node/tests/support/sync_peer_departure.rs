@@ -330,7 +330,7 @@ impl Group {
                             },
                         ..
                     } => (item_key.clone(), text),
-                    row @ (WindowRow::Item { .. } | WindowRow::Damaged { .. }) => {
+                    row @ (WindowRow::Item { .. } | WindowRow::NotShown { .. }) => {
                         panic!("unexpected row {row:?}")
                     }
                 })

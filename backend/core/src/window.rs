@@ -4,14 +4,16 @@ use crate::db::Connection;
 use anyhow::{Result, ensure};
 use lalia_contract::{
     AimOutcome, ChatStatus, CommandRequest, DamageItemData, DraftRecord, FeatureDef, ItemRowView,
-    ItemStatus, StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
+    ItemStatus, NotShown, StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
 };
+use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
 use lalia_proto::sender_keys::SenderKeyState;
 use lalia_proto::sync_gate::{FeatureLabel, verify_stored_envelope_once};
 use lalia_proto::wire::{Signatures, SignedEnvelope, decode};
 use rusqlite::{OptionalExtension, params};
 
+use crate::classify::OwnedEntryRow;
 use crate::registry::FeatureRegistry;
 use crate::schema::MAX_WINDOW_PAGE_SIZE;
 
@@ -22,15 +24,18 @@ const MAX_DRAFT_BYTES: usize = 4 << 20;
 pub struct WindowVerifyCtx<'a> {
     pub network_id: NetworkId,
     pub keys: Option<&'a SenderKeyState>,
+    /// A rebuild did not help: show each failing item as damaged instead of
+    /// refusing the page. An item without its key is left out until it is back.
+    pub show_damaged: bool,
 }
 
 /// ONE shared generic bounded window query for ANY `FeatureDef` (`S1`/`C6`/`C11`).
 /// With `item` it reads only that item, else a page before `before`.
 ///
 /// Caps pages strictly at `MAX_WINDOW_PAGE_SIZE = 50`, returns interleaved `WindowRow::Item`
-/// and independent `WindowRow::Damaged` rows ordered ascending (`oldest -> newest`), populates
-/// `client_id` from `sent`, and runs R9 envelope signature + decrypt + `verify_read_content`
-/// whenever `verify_ctx` is `Some`.
+/// and independent `WindowRow::NotShown` rows ordered ascending (`oldest -> newest`), populates
+/// `client_id` from `sent`, and runs the R9 check (signature, decryption, and the same fold that
+/// wrote the view) whenever `verify_ctx` is `Some`.
 #[allow(
     clippy::too_many_arguments,
     reason = "single bounded window query with optional R9"
@@ -44,6 +49,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     before: Option<&WindowCursor>,
     limit: usize,
     signatures: &Signatures,
+    local_author: Option<AuthorId>,
     verify_ctx: Option<WindowVerifyCtx<'_>>,
 ) -> std::result::Result<WindowPage, WindowReadError> {
     let map_db = |e: rusqlite::Error| WindowReadError::Store(e.to_string());
@@ -89,10 +95,11 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     damage_nr: Some(dmg_nr),
                     item_key: Vec::new(),
                 },
-                WindowRow::Damaged {
+                WindowRow::NotShown {
                     nr: dmg_nr,
                     entry: None,
                     place,
+                    why: NotShown::Damaged,
                     reason,
                 },
             ))
@@ -171,18 +178,14 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     let mut entry_stmt = conn
         .prepare("SELECT device,event FROM entries WHERE chat=?1 AND nr=?2")
         .map_err(map_db)?;
-    let mut env_stmt = conn
-        .prepare("SELECT a.envelope_cbor,a.entry_hash,e.payload,a.delivered FROM accepted_entries a
-            JOIN entries e ON e.chat=a.audience_id AND e.device=a.author_device AND e.event=a.event_id AND e.mark=0
-            WHERE a.audience_id=?1 AND a.author_device=?2 AND a.event_id=?3")
-        .map_err(map_db)?;
+    let mut reader = crate::effective::Statements::new(conn);
 
     let mut out_rows = Vec::with_capacity(raw.len());
     let mut integrity_damage: Vec<StoreDamageRow> = Vec::new();
 
     for (_, mut row) in raw {
         match row {
-            WindowRow::Damaged {
+            WindowRow::NotShown {
                 nr, ref mut entry, ..
             } => {
                 *entry = entry_stmt
@@ -196,10 +199,11 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 out_rows.push(row);
             }
             WindowRow::Item {
+                ref item_key,
                 ref view,
                 entry: primary_id,
                 ref mut client_id,
-                ref mut delivered,
+                place,
                 ..
             } => {
                 if let Some((dev, ev)) = primary_id {
@@ -212,99 +216,51 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         .map_err(map_db)?;
                 }
 
-                // PINNED 19:00: ONLY saved T3 damage becomes `WindowRow::Damaged`. Read-time R9
-                // verification failure (altered local store) records global `StoreDamageRow` and
-                // fails the read with `WindowReadError::StoreIntegrity` (never rendering unverified
-                // plaintext and never fabricating per-row `Damaged`).
+                // An item that fails never shows its text (core-tables.md, T1).
                 if let Some(ref ctx) = verify_ctx {
-                    let push_bad = |out: &mut Vec<StoreDamageRow>,
-                                    pid: Option<(DeviceId, EventId)>,
-                                    reason: &str| {
-                        out.push(StoreDamageRow {
-                            chat_raw: chat.as_bytes().to_vec(),
-                            nr: view.changed,
-                            device_raw: pid.map(|(d, _)| d.as_bytes().to_vec()).unwrap_or_default(),
-                            event_raw: pid.map(|(_, e)| e.as_bytes().to_vec()).unwrap_or_default(),
-                            reason: reason.to_owned(),
-                        });
-                    };
-                    if view.status == ItemStatus::Damaged {
-                        push_bad(&mut integrity_damage, primary_id, "damaged item");
-                        continue;
-                    }
-                    let Some((dev, ev)) = primary_id else {
-                        push_bad(&mut integrity_damage, None, "missing primary entry");
-                        continue;
-                    };
-                    let stored = env_stmt
-                        .query_row(
-                            params![aud_b, dev.as_bytes().as_slice(), ev.as_bytes().as_slice()],
-                            |r| {
-                                Ok((
-                                    r.get::<_, Vec<u8>>(0)?,
-                                    r.get::<_, Vec<u8>>(1)?,
-                                    r.get::<_, Vec<u8>>(2)?,
-                                    r.get::<_, bool>(3)?,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(map_db)?;
-                    let Some((body, payload)) =
-                        stored.as_ref().and_then(|(cbor, hash, payload, flag)| {
-                            let env = decode::<SignedEnvelope>(cbor).ok()?;
-                            if !hash.is_empty()
-                                && hash.as_slice()
-                                    != lalia_proto::seal::entry_envelope_hash(&env).as_bytes()
-                            {
-                                return None;
+                    let failed = check_item(
+                        &mut reader,
+                        registry,
+                        signatures,
+                        ctx,
+                        chat,
+                        F::LABEL,
+                        item_key,
+                        place,
+                        view,
+                        primary_id,
+                        local_author,
+                    )
+                    .map_err(|e| WindowReadError::Store(e.to_string()))?;
+                    match failed {
+                        Ok(flag) => {
+                            if let WindowRow::Item { delivered, .. } = &mut row {
+                                *delivered = flag;
                             }
-                            let body = verify_stored_envelope_once(
-                                signatures,
-                                &env,
-                                ctx.network_id,
-                                chat,
-                                dev,
-                                ev,
-                            )
-                            .ok()?;
-                            *delivered = *flag;
-                            Some((body, payload))
-                        })
-                    else {
-                        push_bad(
-                            &mut integrity_damage,
-                            Some((dev, ev)),
-                            "missing or invalid signed envelope",
-                        );
-                        continue;
-                    };
-
-                    let Some(keys) = ctx.keys.filter(|k| k.has_key(chat, dev, body.key_id)) else {
-                        push_bad(&mut integrity_damage, primary_id, "missing sender key");
-                        continue;
-                    };
-                    let ok = keys
-                        .decrypt_payload(
-                            ctx.network_id,
-                            chat,
-                            dev,
-                            body.key_id,
-                            body.event_id,
-                            body.nonce,
-                            &body.ciphertext,
-                        )
-                        .ok()
-                        .is_some_and(|pt| {
-                            pt == *payload && registry.verify_read_content(F::LABEL, &pt, view)
-                        });
-                    if !ok {
-                        push_bad(
-                            &mut integrity_damage,
-                            Some((dev, ev)),
-                            "envelope content mismatch",
-                        );
-                        continue;
+                        }
+                        Err((entry, fault)) => {
+                            let bytes = |(d, e): (DeviceId, EventId)| {
+                                (d.as_bytes().to_vec(), e.as_bytes().to_vec())
+                            };
+                            let (device_raw, event_raw) = entry.map(bytes).unwrap_or_default();
+                            integrity_damage.push(StoreDamageRow {
+                                chat_raw: chat.as_bytes().to_vec(),
+                                nr: view.changed,
+                                device_raw,
+                                event_raw,
+                                reason: fault.reason().to_owned(),
+                            });
+                            if matches!(fault, Fault::NoKey) {
+                                continue;
+                            }
+                            row = WindowRow::NotShown {
+                                nr: view.changed,
+                                entry: primary_id,
+                                place,
+                                why: NotShown::Damaged,
+                                reason: fault.reason().to_owned(),
+                            };
+                        }
                     }
                 }
                 out_rows.push(row);
@@ -312,7 +268,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
         }
     }
 
-    if !integrity_damage.is_empty() {
+    if !integrity_damage.is_empty() && !verify_ctx.is_some_and(|ctx| ctx.show_damaged) {
         return Err(WindowReadError::StoreIntegrity(integrity_damage));
     }
 
@@ -322,6 +278,123 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
         has_more,
         older_cursor,
     })
+}
+
+type Failure = (Option<(DeviceId, EventId)>, Fault);
+
+#[derive(Clone, Copy)]
+enum Fault {
+    /// The key can still come back, so the item only waits.
+    NoKey,
+    Differs(&'static str),
+}
+
+impl Fault {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::NoKey => "missing sender key",
+            Self::Differs(reason) => reason,
+        }
+    }
+}
+
+/// Compare an item with its signed entries: every entry that shaped it must be
+/// the signed one, and their fold must give exactly the saved view. Returns
+/// whether the primary was delivered, or the entry to look at and the reason.
+#[allow(clippy::too_many_arguments, reason = "one read's context")]
+fn check_item(
+    reader: &mut crate::effective::Statements<'_>,
+    registry: &FeatureRegistry,
+    signatures: &Signatures,
+    ctx: &WindowVerifyCtx<'_>,
+    chat: AudienceId,
+    label: FeatureLabel,
+    item_key: &[u8],
+    place: i64,
+    view: &ItemRowView,
+    primary: Option<(DeviceId, EventId)>,
+    local_author: Option<AuthorId>,
+) -> Result<std::result::Result<bool, Failure>> {
+    let differs = Ok(Err((
+        primary,
+        Fault::Differs("view differs from its entries"),
+    )));
+    let history = match reader.load(registry, chat, label, item_key, None) {
+        Ok(history) => history,
+        // The ranks belong to the view too. Only a failing file is an error.
+        Err(e) => match e.downcast_ref() {
+            Some(rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            _ => return differs,
+        },
+    };
+    let mut delivered = false;
+    for row in history.rows.iter().filter(|row| !row.mark) {
+        let id = (row.device, row.event_id);
+        match check_entry(reader, signatures, ctx, chat, row)? {
+            Ok(flag) if Some(id) == primary => delivered = flag,
+            Ok(_) => {}
+            Err(reason) => return Ok(Err((Some(id), reason))),
+        }
+    }
+    match history.project(registry, label, item_key, local_author) {
+        Some(p)
+            if p.view == *view
+                && p.view.stamp == place
+                && Some((p.primary.device, p.primary.event)) == primary =>
+        {
+            Ok(Ok(delivered))
+        }
+        _ => differs,
+    }
+}
+
+fn check_entry(
+    reader: &mut crate::effective::Statements<'_>,
+    signatures: &Signatures,
+    ctx: &WindowVerifyCtx<'_>,
+    chat: AudienceId,
+    row: &OwnedEntryRow,
+) -> Result<std::result::Result<bool, Fault>> {
+    let (dev, ev) = (row.device, row.event_id);
+    let stored = reader
+        .prepare(
+            "SELECT envelope_cbor,entry_hash,delivered FROM accepted_entries
+             WHERE audience_id=?1 AND author_device=?2 AND event_id=?3",
+        )?
+        .query_row(
+            params![chat.as_bytes(), dev.as_bytes(), ev.as_bytes()],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let signed = stored.and_then(|(cbor, hash, delivered)| {
+        let env = decode::<SignedEnvelope>(&cbor).ok()?;
+        if !hash.is_empty() && hash != lalia_proto::seal::entry_envelope_hash(&env).as_bytes() {
+            return None;
+        }
+        verify_stored_envelope_once(signatures, &env, ctx.network_id, chat, dev, ev)
+            .ok()
+            .map(|body| (body, delivered))
+    });
+    let Some((body, delivered)) = signed else {
+        return Ok(Err(Fault::Differs("missing or invalid signed envelope")));
+    };
+    let Some(keys) = ctx.keys.filter(|k| k.has_key(chat, dev, body.key_id)) else {
+        return Ok(Err(Fault::NoKey));
+    };
+    let opened = keys.decrypt_payload(
+        ctx.network_id,
+        chat,
+        dev,
+        body.key_id,
+        body.event_id,
+        body.nonce,
+        &body.ciphertext,
+    );
+    if opened.is_ok_and(|plain| plain == row.payload) {
+        Ok(Ok(delivered))
+    } else {
+        Ok(Err(Fault::Differs("envelope content mismatch")))
+    }
 }
 
 impl crate::CoreStore {
@@ -462,5 +535,28 @@ impl crate::CoreStore {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The app's own choices on this device, such as its font. Only the app
+    /// knows what is in them. If it cannot read the ones before, they stay in
+    /// a row of their own with `keep_old`.
+    pub fn save_app_settings(&mut self, settings: &[u8], keep_old: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if keep_old {
+            tx.execute(
+                "INSERT INTO meta(k, v)
+                 SELECT 'app_settings_unread_' ||
+                        (SELECT COUNT(*) FROM meta WHERE k GLOB 'app_settings_unread_*'), v
+                 FROM meta WHERE k='app_settings'",
+                [],
+            )?;
+        }
+        crate::meta::save(&tx, "app_settings", settings)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_app_settings(&self) -> Result<Option<Vec<u8>>> {
+        crate::meta::read(&self.conn, "app_settings")
     }
 }

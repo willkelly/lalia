@@ -10,8 +10,6 @@ import 'package:lalia/core/frb_core.dart';
 import 'support/hegel.dart';
 import 'support/timeline_fixture.dart';
 
-const epoch = 1700000000000;
-
 // Append-only per chat, one writer per chat, increasing timestamps. Thus a
 // fresh query after the run contains every earlier prefix in order. A frame
 // may include commits newer than its announced floor, but must include ALL
@@ -117,7 +115,6 @@ Future<void> exercise(
       chatIdHex: chat,
       clientMsgId: client,
       text: client,
-      postedMs: epoch + index,
     );
     commits[chat]!.add((
       rev: answer.stateRev,
@@ -233,7 +230,6 @@ void main() {
         chatIdHex: session.defaultChatIdHex,
         clientMsgId: 'before-watch',
         text: 'before',
-        postedMs: epoch,
       );
       await showWindows(
         sessionId: sid,

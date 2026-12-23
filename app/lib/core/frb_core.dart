@@ -23,6 +23,9 @@ const Set<String> supportedFrbOps = {
   'enroll_fido2',
   'recover_dms',
   'reshare_dm',
+  'create_channel',
+  'rename_channel',
+  'archive_channel',
 };
 
 bool isSupportedFrbOp(String op) => supportedFrbOps.contains(op);
@@ -68,8 +71,8 @@ const _features = {
   'native_channels': true,
   'chat_windows': true,
   'chat_flags': true,
+  'private_chats': true,
   'changes_posts': true,
-  'reacts_everywhere': true,
   'answers_actions': true,
   'account_setup': false,
 };
@@ -135,19 +138,26 @@ class FrbAdapterState {
   final Map<String, Object?> extensions;
   final Map<WindowAddress, ChatWindowState> windows;
 
-  /// Map a frozen-UI chat ID (`#general` or hex) to the backend's 32-byte hex AudienceId.
-  String toBackendChatId(String uiChatId) =>
-      uiChatId == generalChannel.id ? defaultChatIdHex : uiChatId;
+  /// Map a frozen-UI chat ID to the backend's 32-byte hex AudienceId.
+  String toBackendChatId(String uiChatId) => uiChatId == generalChannel.id
+      ? defaultChatIdHex
+      : nativeChannelKey(uiChatId) ?? uiChatId;
 
-  /// Map a backend 32-byte hex AudienceId to the frozen-UI chat ID (`#general` for default).
+  /// Map a backend 32-byte hex AudienceId to the frozen-UI chat ID.
   String toUiChatId(String backendChatIdHex) =>
-      backendChatIdHex == defaultChatIdHex
-      ? generalChannel.id
-      : backendChatIdHex;
+      _uiChatId(backendChatIdHex, defaultChatIdHex);
 
   ChatWindowState? chatWindow(String chatIdOrUiChat) =>
       windows[_messagesOf(toBackendChatId(chatIdOrUiChat))];
 }
+
+/// The first byte of an AudienceId is its kind, and 0 is a channel. Private
+/// chats keep the plain ID.
+String _uiChatId(String hex, String defaultHex) => hex == defaultHex
+    ? generalChannel.id
+    : hex.startsWith('00')
+    ? nativeChannelId(hex)
+    : hex;
 
 sealed class FrbAdapterEvent {
   const FrbAdapterEvent();
@@ -175,8 +185,16 @@ final class SessionFrameReceived extends FrbAdapterEvent {
 typedef WindowRows = Map<WindowAddress, List<ItemRowDto>>;
 
 final class CommandAnswered extends FrbAdapterEvent {
-  const CommandAnswered(this.seq, {this.dmRecovery, this.leave});
+  const CommandAnswered(
+    this.seq, {
+    this.dmRecovery,
+    this.leave,
+    this.createdChannel,
+  });
   final int seq;
+
+  /// Its AudienceId.
+  final String? createdChannel;
   final DmRecoveryReportDto? dmRecovery;
   final (String, DmLeftDto)? leave;
 }
@@ -281,7 +299,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     author: head.mine ? localMember : head.authorDeviceHex,
     text: body.text,
     replyEvent: body.replyTo,
-    ts: head.place.toInt(),
+    // The author's own clock. The order comes from `place` alone.
+    ts: body.postedMs.toInt(),
     edited: body.edited,
     gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
     status: switch (head.delivered) {
@@ -363,7 +382,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       final defaultHex = dto.defaultChatIdHex.isEmpty
           ? state.defaultChatIdHex
           : dto.defaultChatIdHex;
-      String mapChat(String hex) => hex == defaultHex ? generalChannel.id : hex;
+      String mapChat(String hex) => _uiChatId(hex, defaultHex);
 
       final chats = <Chat>[
         for (final c in dto.channels)
@@ -371,9 +390,11 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             id: mapChat(c.idHex),
             name: c.name,
             kind: c.kind,
+            person: c.personHex,
             encrypted: true,
             muted: c.muted,
             dimmed: c.dimmed,
+            archived: c.archived,
           ),
       ];
       final pendingReshares = [
@@ -415,6 +436,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       });
       final baseExtensions = Map<String, Object?>.unmodifiable({
         ..._features,
+        'manages_channels': dto.canManageChannels,
         'messages_waiting': [
           for (final w in dto.waiting)
             {
@@ -477,7 +499,12 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
 
   (
     FrbAdapterPhase.live,
-    CommandAnswered(:final seq, :final dmRecovery, :final leave),
+    CommandAnswered(
+      :final seq,
+      :final dmRecovery,
+      :final leave,
+      :final createdChannel,
+    ),
   ) =>
     () {
       final nextRev = state.rev + 1;
@@ -505,6 +532,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
         routes: base.routes,
         extensions: {
           ...baseExt,
+          if (createdChannel != null)
+            'created_channel': state.toUiChatId(createdChannel),
           if (leave case (final chat, final receipt))
             'dm_left': {
               'chat': chat,
@@ -608,15 +637,17 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
   return (nextState, snap);
 }
 
-String _refused(RefusalKindDto kind, String reason) => switch (kind) {
-  RefusalKindDto.later => 'Not saved yet. Try again in a moment.',
-  RefusalKindDto.noAccess => 'You do not have access to this chat.',
-  RefusalKindDto.notFound => 'This message is not on this device.',
-  RefusalKindDto.conflict => 'This was already saved with other content.',
-  RefusalKindDto.tooLarge => 'This is too large to send.',
-  RefusalKindDto.feature => reason,
-  RefusalKindDto.other => 'This could not be saved.',
-};
+/// Said when a change of a channel ended without an answer.
+const unconfirmed = 'Lalia could not tell whether this worked. Try again.';
+
+/// The node words every refusal for the person.
+CommandFailed refusedCommand(int seq, AnswerDto answer) => CommandFailed(
+  seq,
+  answer.reason,
+  alreadySent: answer.refusal == RefusalKindDto.conflict
+      ? answer.item ?? ''
+      : null,
+);
 
 Future<void>? _rustInitFuture;
 
@@ -821,17 +852,13 @@ class FrbCore implements DraftStore {
 
   /// A replay can return revision zero before the first window arrives.
   /// Wait for the declared windows, even if a window reports a read error.
-  Future<void> _finishSaved(int seq, AnswerDto answer) async {
-    if (answer.refusal case final refusal?) {
-      _apply(
-        CommandFailed(
-          seq,
-          _refused(refusal, answer.reason),
-          alreadySent: refusal == RefusalKindDto.conflict
-              ? answer.item ?? ''
-              : null,
-        ),
-      );
+  Future<void> _finishSaved(
+    int seq,
+    AnswerDto answer, {
+    bool createsChannel = false,
+  }) async {
+    if (answer.refusal != null) {
+      _apply(refusedCommand(seq, answer));
       return;
     }
     final showNumber = _state.showNumber;
@@ -840,7 +867,9 @@ class FrbCore implements DraftStore {
           s.lastStateRev >= answer.stateRev &&
           s.lastDeliveredShowNumber >= showNumber,
     );
-    _apply(CommandAnswered(seq));
+    _apply(
+      CommandAnswered(seq, createdChannel: createsChannel ? answer.item : null),
+    );
   }
 
   /// V2 addition: Wait until there is a frame with `show_number >= showNum`
@@ -935,9 +964,6 @@ class FrbCore implements DraftStore {
           final clientId = command.args['id']! as String;
           final text = command.args['text']! as String;
           final replyId = command.args['reply'] as String?;
-          final ts =
-              (command.args['ts'] as int?) ??
-              DateTime.now().millisecondsSinceEpoch;
           final answer = await _saving(
             doSendPost(
               sessionId: opened.sessionId,
@@ -945,7 +971,6 @@ class FrbCore implements DraftStore {
               clientMsgId: clientId,
               text: text,
               replyToUiIdHex: replyId,
-              postedMs: ts,
             ),
             text: text,
           );
@@ -1017,6 +1042,38 @@ class FrbCore implements DraftStore {
             on_: command.args['on']! as bool,
           );
           await _finishSaved(seq, await _saving(set()));
+        case 'create_channel':
+          final answer = await _changingChannel(
+            doCreateChannel(
+              sessionId: opened.sessionId,
+              actionId: command.args['id']! as String,
+              name: command.args['name']! as String,
+            ),
+          );
+          await _finishSaved(seq, answer, createsChannel: true);
+        case 'rename_channel':
+          final answer = await _changingChannel(
+            doRenameChannel(
+              sessionId: opened.sessionId,
+              chatIdHex: _state.toBackendChatId(
+                command.args['chat']! as String,
+              ),
+              from: command.args['from']! as String,
+              to: command.args['to']! as String,
+            ),
+          );
+          await _finishSaved(seq, answer);
+        case 'archive_channel':
+          final answer = await _changingChannel(
+            doArchiveChannel(
+              sessionId: opened.sessionId,
+              chatIdHex: _state.toBackendChatId(
+                command.args['chat']! as String,
+              ),
+              archived: command.args['archived']! as bool,
+            ),
+          );
+          await _finishSaved(seq, answer);
         case 'create_dm':
           final members = [
             for (final m in (command.args['members']! as List<Object?>))
@@ -1080,6 +1137,18 @@ class FrbCore implements DraftStore {
   }
 
   @override
+  Future<List<int>?> loadSettings() =>
+      doLoadAppSettings(sessionId: opened.sessionId);
+
+  @override
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) =>
+      doSaveAppSettings(
+        sessionId: opened.sessionId,
+        settings: settings,
+        keepOld: keepOld,
+      );
+
+  @override
   Future<List<SavedDraft>> loadDrafts() async => [
     for (final d in await doLoadDrafts(sessionId: opened.sessionId))
       (
@@ -1116,6 +1185,17 @@ class FrbCore implements DraftStore {
 
   /// Remember that [answer] is awaited, and [text] if nobody else learns
   /// that it was not saved.
+  /// The node words each refusal. If it gives no answer, its error is not for
+  /// a person, and the change may have been saved.
+  Future<AnswerDto> _changingChannel(Future<AnswerDto> answer) async {
+    try {
+      return await _saving(answer);
+    } on Object catch (e) {
+      stderr.writeln('Lalia: $e');
+      throw const CoreFailure(unconfirmed);
+    }
+  }
+
   Future<AnswerDto> _saving(Future<AnswerDto> answer, {String? text}) async {
     final done = Completer<bool>();
     _saves.add(done.future);

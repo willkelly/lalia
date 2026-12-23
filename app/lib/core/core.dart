@@ -80,6 +80,11 @@ abstract interface class DraftStore implements Core {
   /// refused; the snapshots say which.
   Future<bool> settled();
 
+  /// The app's own choices on this device, as it wrote them. With [keepOld]
+  /// the ones before stay in a place of their own.
+  Future<List<int>?> loadSettings();
+  Future<void> saveSettings(List<int> settings, {required bool keepOld});
+
   /// [drafts] replace the ones of [chat].
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts);
 }

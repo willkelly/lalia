@@ -320,13 +320,23 @@ pub enum WindowRow {
         /// Only a verified primary read can confirm delivery of a local entry.
         delivered: bool,
     },
-    Damaged {
+    /// An entry or an item that cannot be shown. It never counts as unread.
+    NotShown {
+        /// Can repeat in a page. Only `entry` identifies the row.
         nr: i64,
         /// Absent only if the store was altered.
         entry: Option<(DeviceId, EventId)>,
         place: i64,
+        why: NotShown,
+        /// For the log and the details. Nothing may depend on this text.
         reason: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotShown {
+    /// This device has wrong bytes.
+    Damaged,
 }
 
 /// Bounded page returned by the ONE shared `window<F>` route (`limit <= 50`).
@@ -338,10 +348,10 @@ pub struct WindowPage {
     pub older_cursor: Option<WindowCursor>,
 }
 
-/// Typed read error returned by `window<F>` (`core-tables.md` PINNED 19:00):
-/// read-time R9 verification failures (altered local store) are NEVER converted into
-/// per-row `WindowRow::Damaged` rows; they are recorded in global `store_damage_rows()`
-/// and returned loudly here so unverified plaintext is never rendered.
+/// Typed read error returned by `window<F>`. `StoreIntegrity`: some items do not
+/// match their signed entries, so the page is refused and none of it is shown.
+/// The node then has the entries sent again or rebuilds the view. An item that a
+/// rebuild cannot cure is a `WindowRow::NotShown` (`core-tables.md` T1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowReadError {
     StoreIntegrity(Vec<StoreDamageRow>),
@@ -640,11 +650,6 @@ pub trait FeatureDef: 'static {
         default_view_fingerprint(view)
     }
 
-    /// R9 content verification against the decrypted primary entry.
-    fn verify_read_content(_primary_plaintext: &[u8], _row: &ItemRowView) -> bool {
-        true
-    }
-
     fn command_op(cmd: &Self::Command) -> &'static str;
     fn command_target(cmd: &Self::Command) -> CommandTarget;
     /// The original time of an imported item. Native commands have none.
@@ -710,7 +715,6 @@ pub struct FeatureOps {
     pub select: for<'a> fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>,
     pub start_fold: StartFoldFn,
     pub view_fingerprint: fn(&ItemRowView) -> [u8; 32],
-    pub verify_read_content: fn(&[u8], &ItemRowView) -> bool,
 }
 
 impl ItemAim {
@@ -800,7 +804,6 @@ impl FeatureOps {
             select: select_page::<F>,
             start_fold: start_fold::<F>,
             view_fingerprint: F::view_fingerprint,
-            verify_read_content: F::verify_read_content,
         }
     }
 }

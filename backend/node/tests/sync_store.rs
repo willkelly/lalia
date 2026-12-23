@@ -362,6 +362,7 @@ fn check_windows(store: &CoreStore, chat: AudienceId, count: usize) {
                 Some(WindowVerifyCtx {
                     network_id: network(),
                     keys: Some(&keys),
+                    show_damaged: false,
                 }),
             )
             .unwrap();

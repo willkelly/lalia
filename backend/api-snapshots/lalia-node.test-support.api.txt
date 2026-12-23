@@ -7,9 +7,11 @@
   lalia_node::link_io::RecvHalf::fn stop(self: &mut Self, reason: Reason)
   lalia_node::link_io::SendHalf::fn poll_write(self: &mut Self, cx: &mut Context<'_>, bytes: &[u8]) -> std::task::Poll<std::result::Result<usize, Option<lalia_proto::sync::pair::Reason>>>
   lalia_node::link_io::SendHalf::fn reset(self: &mut Self, reason: Reason)
+  lalia_node::link_io::Socket::fn accept_one_way(self: &Self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>>
   lalia_node::link_io::Socket::fn audience_stream(self: &Self, _outgoing: bool) -> IoFuture<'_, AudienceStream>
   lalia_node::link_io::Socket::fn close(self: &Self)
   lalia_node::link_io::Socket::fn network_stream(self: &Self, outgoing: bool) -> IoFuture<'_, Streams>
+  lalia_node::link_io::Socket::fn open_one_way(self: &Self, _kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>>
   lalia_node::link_io::Socket::fn relay(self: &Self) -> Option<RelayUrl>
   lalia_node::link_io::Socket::fn remote(self: &Self) -> DeviceId
   lalia_node::link_io::Socket::fn route(self: &Self) -> Route
@@ -38,6 +40,7 @@
   pub field lalia_node::sync::app::Channel.audience_id: lalia_proto::ids::AudienceId
   pub field lalia_node::sync::app::Channel.kind: &'static str
   pub field lalia_node::sync::app::Channel.name: String
+  pub field lalia_node::sync::app::Channel.person: Option<lalia_proto::ids::MemberId>
   pub field lalia_node::sync::app::Channel.status: lalia_contract::ChatStatus
   pub field lalia_node::sync::app::Channel.summary: lalia_core::Summary
   pub field lalia_node::sync::app::Channel.unconfirmed: u64
@@ -118,12 +121,12 @@
   variant lalia_node::sync::WorkItem::Job(i64)
   variant lalia_node::sync::WorkItem::Rebuild(lalia_proto::ids::AudienceId)
   variant lalia_node::sync::WorkItem::SeekAfter(i64)
-  variant lalia_node::sync::profile::Admin::Admit { member: lalia_proto::ids::MemberId, name: Option<String>, device: lalia_proto::ids::DeviceId, key: lalia_proto::ids::X25519Public, proof: lalia_proto::roster::DeviceEnrollmentProof }
   variant lalia_node::sync::profile::Admin::Reader(lalia_proto::ids::MemberId, lalia_proto::ids::X25519Public)
-  variant lalia_node::sync::profile::Admin::Request(lalia_proto::roster::TypedRosterRequest)
+  variant lalia_node::sync::profile::Admin::Wish(Wish)
   variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<std::net::SocketAddrV4> }
   variant lalia_node::sync::profile::Reach::Relays(Relays)
   variant lalia_node::sync::profile::Refusal::Audience(lalia_proto::ids::AudienceId, lalia_proto::roster::RosterError)
+  variant lalia_node::sync::profile::Refusal::Channel(ChannelRefusal)
   variant lalia_node::sync::profile::Refusal::Failed(anyhow::Error)
   variant lalia_node::sync::profile::Refusal::Ignored(lalia_proto::roster::RosterIgnoreReason)
   variant lalia_node::sync::profile::Refusal::MissingRoster
@@ -160,6 +163,7 @@ impl Eq for lalia_node::sync::app::TimelineToken
 impl Error for lalia_node::fido2::ProviderError
 impl Fido2Provider for lalia_node::fido2::LibFido2Provider
 impl From<Error> for lalia_node::sync::profile::Refusal
+impl From<Refusal> for lalia_node::sync::profile::Refusal
 impl From<RosterError> for lalia_node::sync::profile::Refusal
 impl From<WireError> for lalia_node::sync::profile::Refusal
 impl Ord for lalia_node::link_io::Route
@@ -205,6 +209,7 @@ pub lalia_node::sync::Node::async fn open(setup: Setup) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn preflight_reader(self: &Self, signer: Option<SigningKey>, member: MemberId) -> Result<(), Refusal>
 pub lalia_node::sync::Node::async fn rebuild(self: &Self, a: AudienceId) -> Result<()>
+pub lalia_node::sync::Node::async fn save_app_settings(self: &Self, settings: Vec<u8>, keep_old: bool) -> Result<()>
 pub lalia_node::sync::Node::async fn save_drafts<F: FeatureDef>(self: &Self, chat: AudienceId, drafts: Vec<(DraftRecord, CommandRequest<<F>::Command>)>) -> Result<()>
 pub lalia_node::sync::Node::async fn shutdown(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn step_due(self: &Self, class: Option<crate::sync::Class>) -> Result<bool>
@@ -226,6 +231,7 @@ pub lalia_node::sync::Node::fn inclusion_page(self: &Self, a: AudienceId, after:
 pub lalia_node::sync::Node::fn inspect_sync<T>(self: &Self, inspect: impl FnOnce(&Keeper, &Trust, &Lists, &BTreeMap<(DeviceId, AudienceId), Pair>) -> T) -> T
 pub lalia_node::sync::Node::fn jobs(self: &Self, after_generation: i64) -> Result<Vec<lalia_core::sync::Job>>
 pub lalia_node::sync::Node::fn live_streams(self: &Self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)>
+pub lalia_node::sync::Node::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_node::sync::Node::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_node::sync::Node::fn now_ms(self: &Self) -> i64
 pub lalia_node::sync::Node::fn observe_snapshot(self: &Self) -> Result<SnapshotCursor>
@@ -251,6 +257,7 @@ pub lalia_node::sync::RecoveryRun::async fn recover(self: Self, assertions: Vec<
 pub lalia_node::sync::app::Directory::fn default_channel(self: &Self, preferred: Option<AudienceId>) -> Option<AudienceId>
 pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: DeviceId) -> String
 pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_
+pub lalia_node::sync::app::Directory::fn is_admin(self: &Self) -> bool
 pub lalia_node::sync::app::Directory::fn member_name(self: &Self, member: MemberId) -> Option<&str>
 pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer, reach: Reach, offer: Option<SignedEnvelope>) -> Result<Arc<Node>>
 pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
@@ -344,6 +351,7 @@ pub use lalia_node::MemberId (= lalia_proto::ids::MemberId)
 pub use lalia_node::MemberRecord (= lalia_proto::roster::MemberRecord)
 pub use lalia_node::MessageRef (= lalia_proto::chat::MessageRef)
 pub use lalia_node::NetworkId (= lalia_proto::ids::NetworkId)
+pub use lalia_node::NotShown (= lalia_contract::NotShown)
 pub use lalia_node::PersonalCommand (= lalia_features::PersonalCommand)
 pub use lalia_node::PersonalFeature (= lalia_features::PersonalFeature)
 pub use lalia_node::PersonalPayload (= lalia_proto::personal::PersonalPayload)
@@ -412,6 +420,10 @@ pub use lalia_node::sync::RecoveredDm (= recovery::RecoveredDm)
 pub use lalia_node::sync::Recovery (= lalia_proto::sync::discovery::Recovery)
 pub use lalia_node::sync::RecoveryRun (= recovery::RecoveryRun)
 pub use lalia_node::sync::WorkItem (= work::WorkItem)
+pub use lalia_node::sync::profile::ChannelChange (= lalia_proto::signer::ChannelChange)
+pub use lalia_node::sync::profile::ChannelRefusal (= lalia_proto::signer::ChannelRefusal)
+pub use lalia_node::sync::profile::Newcomer (= lalia_proto::signer::Newcomer)
 pub use lalia_node::sync::profile::StoreInUse (= lalia_core::StoreInUse)
+pub use lalia_node::sync::profile::Wish (= lalia_proto::signer::Wish)
 pub use lalia_node::sync::profile::Writer (= lalia_core::Writer)
 pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)

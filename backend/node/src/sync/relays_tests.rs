@@ -526,6 +526,7 @@ const CANCELLED: &str = "cancelled";
 const LINK_UP: &str = "direct Link up";
 const LINK_OPERATOR: &str = "Link up through an operator";
 const LINK_PUBLIC: &str = "Link up through a public relay";
+const LINKS: [&str; 3] = [LINK_UP, LINK_OPERATOR, LINK_PUBLIC];
 const TO_PUBLIC: &str = "home to public";
 const TO_OPERATOR: &str = "home to operator";
 const LEFT: &str = "left and returned";
@@ -536,8 +537,8 @@ const ANSWERED: &str = "home to public, then an answer to the old dial";
 #[derive(Clone, Copy, Debug)]
 enum Op {
     Fail(u8, &'static str),
-    Up(u8),
-    Inbound(u8),
+    Up(u8, &'static str),
+    Inbound(u8, &'static str),
     Lose(u8),
     Home,
     Member(u8),
@@ -623,8 +624,6 @@ struct Network<'a> {
 
     dials: BTreeMap<u8, Dial>,
     seen: BTreeSet<Handle>,
-    /// Dials older than a lost Link. The keeper rejects their Hello.
-    stale: BTreeSet<Handle>,
     links: BTreeMap<u8, Vec<Far>>,
 
     // The model: the second table, and which of its rows the next dial shows.
@@ -664,7 +663,6 @@ impl<'a> Network<'a> {
             room: PEERS.into(),
             dials: BTreeMap::new(),
             seen: BTreeSet::new(),
-            stale: BTreeSet::new(),
             links: BTreeMap::new(),
             public_home: false,
             both: BTreeSet::new(),
@@ -769,12 +767,12 @@ impl<'a> Network<'a> {
             ops.push(Op::Member(p));
             // Any reset ends this state, so stay with it while it lasts.
             let weight = if self.state(p) == BOTH { 4 } else { 1 };
-            if let Some(dial) = self.dials.get(&p) {
+            if self.dials.contains_key(&p) {
                 for kind in [TIMEOUT, NO_PATH, REFUSED, HANDSHAKE] {
                     ops.extend(vec![Op::Fail(p, kind); weight]);
                 }
-                if !self.stale.contains(&dial.handle) {
-                    ops.extend(vec![Op::Up(p); 2 * weight]);
+                for kind in LINKS {
+                    ops.extend(vec![Op::Up(p, kind); weight]);
                 }
             }
             if matches!(self.contact(p), State::Waiting { .. }) {
@@ -785,11 +783,54 @@ impl<'a> Network<'a> {
                 if self.links.contains_key(&p) {
                     ops.push(Op::Lose(p));
                 } else {
-                    ops.push(Op::Inbound(p));
+                    ops.extend(LINKS.map(|kind| Op::Inbound(p, kind)));
                 }
             }
         }
         ops
+    }
+
+    /// The next step towards a dial that is under way in this state.
+    fn toward(&self, peer: u8, state: &str) -> Option<Op> {
+        if !self.active.contains(&peer) {
+            Some(Op::Member(peer))
+        } else if self.public_home != (state == HOME_PUBLIC) {
+            Some(Op::Home)
+        } else if self.links.contains_key(&peer) {
+            Some(Op::Lose(peer))
+        } else if !self.dials.contains_key(&peer) {
+            Some(Op::Wait)
+        } else if self.state(peer) == state {
+            None
+        } else if state == BOTH {
+            Some(Op::Fail(peer, TIMEOUT))
+        } else {
+            // There and back again.
+            Some(Op::Home)
+        }
+    }
+
+    /// A row counts at the dial after its event. By chance alone a history
+    /// seldom gets that far with a Link, or in a state that any reset ends.
+    async fn reach(&mut self, tc: &TestCase, (state, event): Row, rows: &mut Rows) {
+        let peer = PEERS[0];
+        if event == CANCELLED && !self.room.contains(&peer) {
+            self.step(tc, Op::Room(peer), rows).await;
+        }
+        while let Some(op) = self.toward(peer, state) {
+            self.step(tc, op, rows).await;
+        }
+        if LINKS.contains(&event) {
+            self.step(tc, Op::Up(peer, event), rows).await;
+            self.step(tc, Op::Lose(peer), rows).await;
+        } else if event == CANCELLED {
+            self.step(tc, Op::Room(peer), rows).await;
+        } else {
+            self.step(tc, Op::Fail(peer, event), rows).await;
+        }
+        while !self.dials.contains_key(&peer) {
+            self.step(tc, Op::Wait, rows).await;
+        }
     }
 
     async fn publish(&mut self) {
@@ -856,15 +897,15 @@ impl<'a> Network<'a> {
     async fn step(&mut self, tc: &TestCase, op: Op, rows: &mut Rows) {
         match op {
             Op::Fail(peer, kind) => self.fail(tc, peer, kind, rows).await,
-            Op::Up(peer) | Op::Inbound(peer) => {
+            Op::Up(peer, event) | Op::Inbound(peer, event) => {
                 let relays = relays();
-                let (event, relay) = tc.draw(gs::sampled_from(vec![
-                    (LINK_UP, None),
-                    (LINK_OPERATOR, Some(relays.operators[1].clone())),
-                    (LINK_PUBLIC, Some(relays.public[1].clone())),
-                ]));
+                let relay = match event {
+                    LINK_OPERATOR => Some(relays.operators[1].clone()),
+                    LINK_PUBLIC => Some(relays.public[1].clone()),
+                    _ => None,
+                };
                 let (socket, far) = peers::healthy_through(device(peer), relay).await;
-                if matches!(op, Op::Up(_)) {
+                if matches!(op, Op::Up(..)) {
                     let dial = self.dials.remove(&peer).unwrap();
                     assert!(dial.reply.send(Ok(socket)).is_ok());
                     self.until(|n| n.hello_due(dial.handle).is_none()).await;
@@ -882,7 +923,6 @@ impl<'a> Network<'a> {
             }
             Op::Lose(peer) => {
                 self.links.remove(&peer);
-                self.stale.extend(self.dials.get(&peer).map(|d| d.handle));
                 self.until(|n| n.contact(peer) != State::Linked).await;
             }
             Op::Home => {
@@ -992,7 +1032,6 @@ impl<'a> Network<'a> {
                 self.dials.clear();
                 self.links.clear();
                 self.seen.clear();
-                self.stale.clear();
                 (self.node, self.calls) = open(&self.store, &self.time).await;
             }
         }
@@ -1023,6 +1062,12 @@ fn dials_follow_the_table() {
     ] {
         required.extend([OPERATORS, BOTH, HOME_PUBLIC].map(|state| (state, event)));
     }
+    let mut rare = [TIMEOUT, NO_PATH, REFUSED, HANDSHAKE, CANCELLED]
+        .map(|event| (BOTH, event))
+        .to_vec();
+    for state in [OPERATORS, BOTH, HOME_PUBLIC] {
+        rare.extend(LINKS.map(|event| (state, event)));
+    }
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let lab = runtime.block_on(Lab::new());
     histories(200, &required, |tc, rows| {
@@ -1038,6 +1083,8 @@ fn dials_follow_the_table() {
                 tc.note(&format!("{op:?}"));
                 net.step(tc, op, rows).await;
             }
+            net.reach(tc, tc.draw(gs::sampled_from(rare.clone())), rows)
+                .await;
             net.shutdown().await;
         });
     });

@@ -457,7 +457,10 @@ impl Keeper {
         if *network != self.network {
             return Err(Failure::Protocol);
         }
-        if attempt.contact != peer.contact && peer.start != Some(*start) {
+        // An older attempt must not replace the start we are linked to. With
+        // no Link it is as good as a new one, and refusing it would also end
+        // the peer's own dial, because the peer has already accepted ours.
+        if attempt.contact != peer.contact && peer.start.is_some_and(|now| now != *start) {
             return Err(Failure::StaleStart);
         }
         Ok((*start, *version, *body_hash))

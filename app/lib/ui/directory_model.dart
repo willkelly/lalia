@@ -116,7 +116,30 @@ class MessageMember extends DirectoryEvent {
   final String account;
 }
 
-void _directoryEvent(UiState s, DirectoryEvent event) {
+/// Opens the private chat with [account], and makes it first where there is
+/// none yet.
+void _openPerson(
+  UiState s,
+  List<Effect> effects,
+  String account, {
+  required bool beside,
+}) {
+  if (!s.core.startsPrivateChats) {
+    _select(s, '@$account', beside: beside);
+  } else if (s.privateChat(account) case final chat?) {
+    _select(s, chat.id, beside: beside);
+  } else if (s.canMessage(account) && s._startingChat?.account != account) {
+    s._startingChat = (
+      seq: s.nextSeq,
+      account: account,
+      beside: beside,
+      from: s.activeChat,
+    );
+    _send(s, effects, Command.startPrivateChat(account));
+  }
+}
+
+void _directoryEvent(UiState s, DirectoryEvent event, List<Effect> effects) {
   switch (event) {
     case OpenMembers(:final friends, :final query, :final error):
       if (s.dialog == null &&
@@ -151,7 +174,7 @@ void _directoryEvent(UiState s, DirectoryEvent event) {
           return;
         }
         s.dialog = null;
-        _select(s, '@$account', beside: false);
+        _openPerson(s, effects, account, beside: false);
       }
   }
 }

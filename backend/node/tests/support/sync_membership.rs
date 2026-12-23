@@ -133,7 +133,8 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
         envelope: left.clone(),
     };
     let generation = store.sync().unwrap().generation().unwrap();
-    let plan = membership(&store, join.clone());
+    let mut plan = membership(&store, join.clone());
+    plan.listed = Some(vec![a]);
     assert!(store.sync().unwrap().trust().body(a).is_none());
     let result = store.commit_tx_plan(&plan).unwrap();
     assert_eq!(result.sync.outcomes, [Outcome::Stored]);
@@ -216,6 +217,8 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
     drop(store);
     corrupt(&core, fault);
     let mut store = open(core.clone());
+    // Without its body a chat cannot be shown, so the list drops it.
+    assert_eq!(store.listed_chats().contains(&a), loss != Loss::Body);
     shares.fresh(&store, a, generation);
     let after = state(&store);
     let lost_write = loss != Loss::Left;

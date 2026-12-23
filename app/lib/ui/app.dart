@@ -25,6 +25,7 @@ import '../core/protocol.dart'
         VoiceLink,
         generalChannel,
         safeChannel;
+import 'calendar_time.dart' show restOfDay;
 import 'desktop_files.dart';
 import 'dialogs.dart';
 import 'file_browser.dart';
@@ -320,6 +321,7 @@ class ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    _midnight?.cancel();
     _lifecycle.dispose();
     _friendsFocus.dispose();
     _searchFocus.dispose();
@@ -558,7 +560,19 @@ class ShellState extends State<Shell> {
   }
 
   /// Brings the controllers and keyboard focus in line with the state.
+  /// The lines between the days say "Today". Set again at everything that
+  /// happens, so a sleep or a change of the clock does not spoil it.
+  Timer? _midnight;
+  void _awaitMidnight() {
+    _midnight?.cancel();
+    _midnight = Timer(
+      restOfDay(store.wallClock(), store.calendarOffset),
+      store.dayChanged,
+    );
+  }
+
   void _onState() {
+    _awaitMidnight();
     // No button has the keyboard when a dialog or the drawer comes to
     // cover it.  One that loses it while covered goes on telling the
     // semantics tree that it cannot take focus after it is uncovered,
@@ -800,7 +814,16 @@ class ShellState extends State<Shell> {
             child: Center(
               child: switch (_closeError) {
                 final message? => Text(message),
-                null => const CircularProgressIndicator(),
+                // A disk can take long. There is no time after which a text
+                // may be lost, so the window says what it waits for.
+                null => const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: Lalia.gap,
+                  children: [
+                    CircularProgressIndicator(),
+                    Text('Saving before closing…'),
+                  ],
+                ),
               },
             ),
           ),

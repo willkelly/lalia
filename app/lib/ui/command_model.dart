@@ -18,17 +18,18 @@ List<RecalledCommand> _restoreCommands(List<RecalledCommand> history) {
   return List.unmodifiable(entries.reversed);
 }
 
-String _commandHelp(String? topic) {
-  const descriptions = {
+String _commandHelp(String? topic, {required bool nick}) {
+  final descriptions = {
     'reply': 'Reply to the selected message.',
     'msg':
         'Send a direct message. Quote names with spaces: '
         '/msg "Sam Lee" hello',
     'join': 'Open a listed channel.',
     'query': 'Open a direct chat by name or account ID.',
-    'nick':
-        'Change your public name across this network from the device '
-        'holding your account root. Previous names remain in signed history.',
+    'nick': !nick
+        ? 'Not in this version yet.'
+        : 'Change your public name across this network from the device '
+              'holding your account root. Previous names remain in signed history.',
     'help': 'Show all commands or help for one command.',
     'me': 'Post an action as plain text, like * waves.',
   };
@@ -191,6 +192,8 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
             s.core.networkReadOnly ??
             (s.core.networkId == null
                 ? 'Changing your name requires a network.'
+                : !s.core.accountSetup
+                ? 'Changing your name is not in this version yet.'
                 : !s.canSendText(chat)
                 ? 'Change your name from a writable conversation.'
                 : 'Use the device holding your account root to change your name.');
@@ -206,7 +209,13 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
       return;
     case HelpCommand(command: final topic):
       remember();
-      s.dialog = StatusDialog(_commandHelp(topic), commandHelp: true);
+      s.dialog = StatusDialog(
+        _commandHelp(
+          topic,
+          nick: s.core.accountSetup || s.core.networkId == null,
+        ),
+        commandHelp: true,
+      );
       c.edit((text: '', quote: c.quote, base: 0, extent: 0));
       return;
     case JoinCommand(channel: final name) || QueryCommand(target: final name):

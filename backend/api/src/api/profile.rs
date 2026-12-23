@@ -2,7 +2,9 @@
 //! successful join binds a prepared device. No signed roster is cached here.
 use super::*;
 use lalia_node::roster::{MAX_NAME_BYTES, RosterError};
-use lalia_node::sync::profile::{Admin, Member, Reach, Refusal, Relays, StoreInUse, Writer};
+use lalia_node::sync::profile::{
+    Admin, ChannelChange, ChannelRefusal, Member, Reach, Refusal, Relays, StoreInUse, Writer,
+};
 use lalia_node::{
     AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, SigningKey, X25519Secret,
     blake3_hash, create_initial_roster, decode_cbor as decode, derive_channel_id,
@@ -23,6 +25,7 @@ impl From<Refusal> for ApiError {
             Refusal::Rejected(error) => error.into(),
             Refusal::Ignored(reason) => Self::Ignored(reason),
             Refusal::Audience(id, reason) => Self::AudienceRejected(id, reason),
+            Refusal::Channel(reason) => Self::Channel(reason),
             Refusal::Failed(error) => Self::Other(error.to_string()),
         }
     }
@@ -504,6 +507,46 @@ impl SessionRuntime {
             .node
             .administer(self.dev_roster_signer.clone(), request)
             .await?)
+    }
+
+    pub(super) fn can_manage_channels(&self, directory: &Directory) -> bool {
+        self.dev_roster_signer.is_some() && directory.is_admin()
+    }
+
+    /// Every device derives another ID from the same action.
+    pub(super) fn channel_id(&self, action_id: &str) -> AudienceId {
+        let mut seed = self.node.device_id().as_bytes().to_vec();
+        seed.extend(action_id.as_bytes());
+        derive_channel_id(self.network_id, blake3_hash(&seed))
+    }
+
+    /// `channel` is the one that the answer names if the change is saved.
+    pub(super) fn change_channel(
+        &self,
+        channel: AudienceId,
+        change: ChannelChange,
+    ) -> Result<AnswerDto, ApiError> {
+        let made = matches!(change, ChannelChange::Create { .. });
+        let result = if !made && Some(channel) == self.preferred_channel {
+            Err(ApiError::Channel(ChannelRefusal::NotFound))
+        } else {
+            runtime().block_on(self.administer(Admin::Wish(Wish::Channel(change))))
+        };
+        let (item, refusal, reason) = match result {
+            Ok(_) => (true, None, String::new()),
+            // It says nothing about whether the change was saved.
+            Err(error @ ApiError::Other(_)) => return Err(error),
+            Err(error) => {
+                let (kind, sentence) = refusal::channel(&error);
+                (kind == RefusalKindDto::Conflict, Some(kind), sentence)
+            }
+        };
+        Ok(AnswerDto {
+            state_rev: *self.node.watch_state().borrow(),
+            item: item.then(|| hex::encode(channel.as_bytes())),
+            refusal,
+            reason,
+        })
     }
 
     pub(super) async fn preflight_reader(&self) -> Result<(), ApiError> {

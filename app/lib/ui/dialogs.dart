@@ -154,6 +154,15 @@ class DialogLayer extends StatelessWidget {
         420.0,
         _CreationForm(store: store, note: false),
       ),
+      ChannelDialog d => (
+        switch (d.change) {
+          ChannelChange.rename => 'Rename channel',
+          ChannelChange.archive => 'Archive channel',
+          ChannelChange.restore => 'Restore channel',
+        },
+        420.0,
+        _ChannelForm(store: store, dialog: d),
+      ),
       PostDialog d => (
         d.delete ? 'Delete message' : 'Edit message',
         480.0,
@@ -502,9 +511,7 @@ class _CreationForm extends StatelessWidget {
           else if (!note && !pending && state.channelNameTaken)
             Semantics(
               liveRegion: true,
-              child: const Text(
-                'A channel already has this name. Lalia uses short codes to tell them apart.',
-              ),
+              child: const Text('A channel already has this name.'),
             ),
           FilledButton(
             onPressed: !pending && allowed ? create : null,
@@ -514,6 +521,66 @@ class _CreationForm extends StatelessWidget {
                   : note
                   ? 'Create in General'
                   : 'Create',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChannelForm extends StatelessWidget {
+  const _ChannelForm({required this.store, required this.dialog});
+  final Store store;
+  final ChannelDialog dialog;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = dialog;
+    final pending = d.sent != null;
+    final rename = d.change == ChannelChange.rename;
+    void save() => store.dispatch(const SaveChannel());
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14,
+        children: [
+          if (rename)
+            Semantics(
+              identifier: 'rename-channel',
+              child: TextFormField(
+                initialValue: d.text,
+                autofocus: true,
+                readOnly: pending,
+                decoration: InputDecoration(
+                  labelText: 'New name for “${d.name}”',
+                ),
+                onChanged: (name) => store.dispatch(ChannelRenamed(name)),
+                onEditingComplete: save,
+              ),
+            )
+          else
+            Text(
+              d.change == ChannelChange.archive
+                  ? '${d.name} moves to the end of the list for everyone. '
+                        'Its messages stay. You can restore it.'
+                  : 'Everyone can write in ${d.name} again.',
+            ),
+          if (d.error case final error?)
+            Semantics(liveRegion: true, child: Text(error)),
+          FilledButton(
+            autofocus: !rename,
+            onPressed: pending || !store.state.canChangeChannel(d.chat)
+                ? null
+                : save,
+            child: Text(
+              pending
+                  ? 'Saving…'
+                  : switch (d.change) {
+                      ChannelChange.rename => 'Rename',
+                      ChannelChange.archive => 'Archive',
+                      ChannelChange.restore => 'Restore',
+                    },
             ),
           ),
         ],

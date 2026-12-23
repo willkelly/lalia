@@ -10,10 +10,12 @@ use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::{MemberId, X25519Public};
 use lalia_proto::link::Handle;
 use lalia_proto::roster::{
-    self, DeviceEnrollmentProof, DeviceKind, DeviceProvenance, DeviceRecord, RosterActor,
-    RosterBody, RosterEffect, RosterError, RosterEvent, RosterIgnoreReason, TypedRosterRequest,
+    self, DeviceKind, DeviceRecord, RosterBody, RosterEffect, RosterError, RosterEvent,
+    RosterIgnoreReason, TypedRosterRequest,
 };
-use lalia_proto::wire::{self, WireError};
+use lalia_proto::signer;
+pub use lalia_proto::signer::{ChannelChange, ChannelRefusal, Newcomer, Wish};
+use lalia_proto::wire::WireError;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub struct Relays {
@@ -54,6 +56,14 @@ pub fn endpoint_builder(relays: Option<&Relays>) -> Builder {
     // connection first.
     let transport = QuicTransportConfig::builder()
         .max_idle_timeout(Some(VarInt::from_u32(15_000).into()))
+        // Streams that nobody has accepted fill up too, also before the Hello.
+        // Without these limits one connection can hold over 100 MB. One stream may
+        // have 1.25 MB under way, enough for 100 Mbit/s over 100 ms. The whole
+        // connection gets room for six such streams: sync, notes, a picture
+        // stream and its next groups, 0.6 MB each at 5 Mbit/s. The connection
+        // that carries files has the same limits for itself.
+        .max_concurrent_uni_streams(VarInt::from_u32(16))
+        .receive_window(VarInt::from_u32(8 << 20))
         .build();
     let builder = Endpoint::builder(presets::Minimal).transport_config(transport);
     let Some(relays) = relays else { return builder };
@@ -172,16 +182,8 @@ impl Member {
 }
 
 pub enum Admin {
-    /// Dev admission also includes all current channels.
-    Admit {
-        member: MemberId,
-        name: Option<String>,
-        device: DeviceId,
-        key: X25519Public,
-        proof: DeviceEnrollmentProof,
-    },
     Reader(MemberId, X25519Public),
-    Request(TypedRosterRequest),
+    Wish(Wish),
 }
 
 #[derive(Debug)]
@@ -192,7 +194,18 @@ pub enum Refusal {
     Rejected(RosterError),
     Ignored(RosterIgnoreReason),
     Audience(AudienceId, RosterError),
+    Channel(ChannelRefusal),
     Failed(anyhow::Error),
+}
+
+impl From<signer::Refusal> for Refusal {
+    fn from(refusal: signer::Refusal) -> Self {
+        match refusal {
+            signer::Refusal::Channel(reason) => Self::Channel(reason),
+            signer::Refusal::Rejected(error) => Self::Rejected(error),
+            signer::Refusal::Wire(error) => Self::Wire(error),
+        }
+    }
 }
 
 impl From<WireError> for Refusal {
@@ -275,17 +288,20 @@ impl State {
                 None,
                 self.clock.now_ms(),
             )?;
-            let Change::Roster { effects, .. } = change else {
+            // `prepare` refused everything that may be refused. From here on
+            // the answer says only whether the roster was saved.
+            let saved = matches!(&change, Change::Roster { effects, .. }
+                if effects.iter().any(|e| matches!(e, RosterEffect::Applied { .. })));
+            if !saved {
                 return Err(Refusal::MissingRoster);
-            };
-            applied(effects)?;
+            }
         }
         Ok(envelope.as_bytes().to_vec())
     }
 
     fn prepare(
         &self,
-        signer: &SigningKey,
+        signing: &SigningKey,
         request: Admin,
     ) -> Result<(SignedEnvelope, bool), Refusal> {
         let read = self.store.sync()?;
@@ -293,164 +309,48 @@ impl State {
         let actor = roster
             .active_principal(self.local)
             .map_err(|_| RosterError::UnauthorizedActor)?;
-        if signer.verifying_key().to_bytes() != *roster.service_signer().as_bytes() {
+        if signing.verifying_key().to_bytes() != *roster.service_signer().as_bytes() {
             return Err(RosterError::WrongSigner.into());
         }
         let (saved, body) = self.saved_roster()?;
-        let requests = self.requests(&body, actor, request)?;
-        let mut candidate = body.clone();
-        for (member, request) in requests {
-            match roster::propose_request(&candidate, RosterActor::Member(member), request) {
-                Ok(next) => candidate = next,
-                Err(RosterError::NoOpChange) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if candidate == body {
+        let wish = match request {
+            Admin::Wish(wish) => wish,
+            Admin::Reader(member, key) => self.reader(actor, member, key)?,
+        };
+        let Some(next) = signer::propose(&saved, &body, actor, wish)? else {
             return Ok((saved, false));
-        }
-        // A newer writer may have added fields. Forward the original freely,
-        // but never sign a mutation that would silently discard those fields.
-        if wire::encode(&body)? != saved.payload.as_slice()
-            || wire::encode(&*saved)? != saved.as_bytes()
-        {
-            return Err(RosterError::UnknownVariant.into());
-        }
-        let env = roster::sign_roster(signer, &candidate)?;
+        };
+        let env = roster::sign_roster(signing, &next)?;
         let (_, effects) = roster::step(roster.clone(), RosterEvent::IncomingRoster(env.clone()));
         applied(effects)?;
         Ok((env, true))
     }
 
-    fn requests(
+    /// The approval needs the key of this device, so it is made here.
+    fn reader(
         &self,
-        body: &RosterBody,
         actor: MemberId,
-        request: Admin,
-    ) -> Result<Vec<(MemberId, TypedRosterRequest)>, Refusal> {
-        use TypedRosterRequest::*;
-        let mut requests = Vec::new();
-        let (owner, mut request) = match request {
-            Admin::Admit {
-                member,
-                name,
-                device,
-                key,
-                proof,
-            } => {
-                if !body
-                    .members
-                    .iter()
-                    .any(|m| m.member_id == member && m.active)
-                {
-                    requests.push((
-                        actor,
-                        AddMember {
-                            member_id: member,
-                            display_name: name,
-                        },
-                    ));
-                }
-                for channel in &body.audiences {
-                    if channel.audience_id.is_channel_id() && !channel.members.contains(&member) {
-                        let mut members = channel.members.clone();
-                        members.push(member);
-                        requests.push((
-                            actor,
-                            SetChannelMembers {
-                                audience_id: channel.audience_id,
-                                members,
-                            },
-                        ));
-                    }
-                }
-                (
-                    member,
-                    AddDevice {
-                        device: DeviceRecord {
-                            device_id: device,
-                            active: true,
-                            kind: DeviceKind::MemberDevice {
-                                member_id: member,
-                                enc_key: key,
-                                provenance: DeviceProvenance::ServiceReadmitted,
-                                enrollment_proof: Some(proof),
-                            },
-                        },
-                        enrollment_proof: None,
-                    },
-                )
-            }
-            Admin::Reader(member, key) => {
-                if actor != member {
-                    return Err(RosterError::UnauthorizedActor.into());
-                }
-                let id = derive_fido2_reader_device_id(self.network, actor, key);
-                let provenance =
-                    roster::sign_principal_approval(&self.signing, self.network, actor, id, key)?;
-                (
-                    actor,
-                    AddDevice {
-                        device: DeviceRecord {
-                            device_id: id,
-                            active: true,
-                            kind: DeviceKind::Fido2Reader {
-                                member_id: actor,
-                                enc_key: key,
-                                provenance,
-                            },
-                        },
-                        enrollment_proof: None,
-                    },
-                )
-            }
-            Admin::Request(request) => (actor, request),
-        };
-        // AddDevice accepts the proof separately or in the record. Compare
-        // the representation that propose_request would actually store.
-        if let AddDevice {
-            device,
-            enrollment_proof,
-        } = &mut request
-            && let DeviceKind::MemberDevice {
-                enrollment_proof: stored,
-                ..
-            } = &mut device.kind
-            && let Some(proof) = enrollment_proof.take()
-        {
-            *stored = Some(proof);
+        member: MemberId,
+        key: X25519Public,
+    ) -> Result<Wish, Refusal> {
+        if actor != member {
+            return Err(RosterError::UnauthorizedActor.into());
         }
-        match &request {
-            AddDevice { device, .. } if body.devices.contains(device) => {}
-            AddMember {
-                member_id,
-                display_name,
-            } if body.members.iter().any(|m| {
-                m.active && m.member_id == *member_id && &m.display_name == display_name
-            }) => {}
-            CreateChannel {
-                audience_id,
-                initial_name,
-                members,
-                bridged,
-                ..
-            } if body.audiences.iter().any(|a| {
-                a.audience_id == *audience_id
-                    && &a.initial_name == initial_name
-                    && a.is_bridged() == *bridged
-                    && !a.is_archived()
-                    && a.members.iter().collect::<BTreeSet<_>>() == members.iter().collect()
-            }) => {}
-            AddDevice { .. }
-            | AddMember { .. }
-            | CreateChannel { .. }
-            | RemoveMember { .. }
-            | SetRole { .. }
-            | RevokeDevice { .. }
-            | UpdateChannel { .. }
-            | SetChannelMembers { .. } => requests.push((owner, request)),
-        }
-        Ok(requests)
+        let id = derive_fido2_reader_device_id(self.network, actor, key);
+        let provenance =
+            roster::sign_principal_approval(&self.signing, self.network, actor, id, key)?;
+        Ok(Wish::Request(TypedRosterRequest::AddDevice {
+            device: DeviceRecord {
+                device_id: id,
+                active: true,
+                kind: DeviceKind::Fido2Reader {
+                    member_id: actor,
+                    enc_key: key,
+                    provenance,
+                },
+            },
+            enrollment_proof: None,
+        }))
     }
 }
 

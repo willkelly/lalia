@@ -62,6 +62,20 @@ impl Directory {
             .find(|&a| a.is_channel_id() && self.trust.rights(self.local, a).reads)
     }
 
+    /// Whether the person of this device may change channels and members.
+    pub fn is_admin(&self) -> bool {
+        let roster = self.trust.roster();
+        roster
+            .active_principal(self.local)
+            .is_ok_and(|member| roster.is_admin(member))
+    }
+
+    fn person(&self, a: AudienceId) -> Option<MemberId> {
+        let body = self.trust.body(a).filter(|_| a.is_direct_dm_id())?;
+        let me = self.trust.roster().device_owner(self.local);
+        body.persons().iter().copied().find(|&m| Some(m) != me)
+    }
+
     fn chat_name(&self, a: AudienceId) -> String {
         let roster = self.trust.roster();
         if let Some(body) = self.trust.body(a) {
@@ -90,6 +104,8 @@ pub struct Channel {
     pub audience_id: AudienceId,
     pub name: String,
     pub kind: &'static str,
+    /// The other person of a chat of two.
+    pub person: Option<MemberId>,
     pub archived: bool,
     pub status: ChatStatus,
     pub summary: lalia_core::Summary,
@@ -178,6 +194,15 @@ impl Node {
     pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {
         self.state.lock().unwrap().store.load_drafts(feature)
     }
+
+    pub async fn save_app_settings(&self, settings: Vec<u8>, keep_old: bool) -> Result<()> {
+        self.input(move |s| s.store.save_app_settings(&settings, keep_old))
+            .await
+    }
+
+    pub fn load_app_settings(&self) -> Result<Option<Vec<u8>>> {
+        self.state.lock().unwrap().store.load_app_settings()
+    }
 }
 
 impl State {
@@ -221,6 +246,7 @@ impl State {
                     .chat_screen()
                     .context("invalid listed chat")?,
                 name: directory.chat_name(a),
+                person: directory.person(a),
                 archived: a.is_channel_id() && read.trust().roster().audience_archived(a),
                 status,
                 summary,

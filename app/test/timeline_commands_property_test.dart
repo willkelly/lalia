@@ -341,13 +341,13 @@ class Session {
       // of the messages are deleted.
       expect(
         dayAbove(rows, i, utcOffset) != null,
-        i == 0 || _day(msg.place) != _day(wanted[i - 1].place),
+        i == 0 || _day(msg.posted!) != _day(wanted[i - 1].posted!),
         reason: 'day line above row $i after command $seq',
       );
     }
   }
 
-  Future<Message> post({Message? parent, String? alias, int? clock}) async {
+  Future<Message> post({Message? parent, String? alias}) async {
     final n = model.length + 1;
     final m = Message(alias ?? 'client-$n', 'post $n', parent);
     m.before = clockNow();
@@ -357,7 +357,7 @@ class Session {
         id: m.id,
         text: m.text,
         reply: parent?.gesture,
-        ts: clock ?? epoch + seq,
+        ts: epoch + seq,
       ),
       target: m,
     );
@@ -820,20 +820,6 @@ void main() {
   );
 
   property(
-    'the time that the app gives moves no reply from above its parent',
-    (TestCase tc) => run((s) async {
-      final root = await s.post();
-      final skew = tc.draw(integers(min: 0, max: 86400000));
-      final reply = await s.post(parent: root, clock: epoch - skew);
-      await s.post(
-        parent: reply,
-        clock: epoch + tc.draw(integers(min: 0, max: 3)),
-      );
-    }),
-    testCases: 8,
-  );
-
-  property(
     'replaying a submission preserves its original identity and stamp',
     (TestCase tc) => run((s) async {
       final offset = tc.draw(integers(min: 1, max: 86400000));
@@ -870,8 +856,7 @@ void main() {
         await s.post();
         final missing = switch (kind) {
           'unknown device' => '${'f' * 64}${first.event}',
-          'unknown event' =>
-            '${s.core.opened.deviceIdHex}${'f' * 32}',
+          'unknown event' => '${s.core.opened.deviceIdHex}${'f' * 32}',
           _ => 'missing',
         };
         await rejectReferences(s, missing);
@@ -903,12 +888,12 @@ void main() {
       'a bad window cannot interrupt a good window: $bad',
       (TestCase tc) => run((s) async {
         await s.post();
-        final unknown = '00' * 32;
+        final unknown = nativeChannelId('00' * 32);
         final unreadable = 'x' * tc.draw(integers(min: 1, max: 65));
         final broken = [bad, unknown, unreadable];
         for (final id in broken) {
           final limit = tc.draw(integers(min: 1, max: 4));
-          final valid = RegExp(r'^[0-9a-f]{64}$').hasMatch(id);
+          final valid = id == unknown || RegExp(r'^[0-9a-f]{64}$').hasMatch(id);
           await s.send(
             Command('snapshot', {'chat': id, 'limit': limit}),
             // Until visibility policy lands, an unknown, well-formed

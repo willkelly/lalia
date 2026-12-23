@@ -710,7 +710,7 @@ impl History {
                     delivered,
                     ..
                 } if item_key == item.2 => Some(delivered),
-                WindowRow::Item { .. } | WindowRow::Damaged { .. } => None,
+                WindowRow::Item { .. } | WindowRow::NotShown { .. } => None,
             });
             // In a Slot a later entry can have taken over since.
             row.filter(|_| stands().as_ref() == Some(&item))

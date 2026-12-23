@@ -73,6 +73,23 @@ def crates(system):
     return [package for _, package in sorted(found.items()) if package["source"]]
 
 
+def texts_of(package):
+    """The license files of a crate, from the crate itself or added by us."""
+    texts = [p for p in sorted(Path(package["manifest_path"]).parent.iterdir()) if p.is_file()
+             and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", p.name)]
+    return [*texts, *EXTRA.glob(f"cargo/{package['name']}-{package['version']}.txt")]
+
+
+def apache(package):
+    """Its text is the same for everybody. MIT and others ask for a line that only the package can name."""
+    return "Apache-2.0" in re.split(r" OR |/", package["license"] or "")
+
+
+def unlicensed(packages):
+    return [f"{EXTRA.relative_to(ROOT).as_posix()}/cargo/{p['name']}-{p['version']}.txt"
+            for p in packages if not texts_of(p) and not apache(p)]
+
+
 def section(title, *lines):
     return f"\n{'=' * 70}\n{title}\n" + "".join(f"{line}\n" for line in lines)
 
@@ -92,18 +109,16 @@ def third_party(system, app):
     yield ("\nThe standard library of Rust is inside Lalia too, see RUST-LIBRARY.html.\n"
            "The fonts and their licenses are in the app as well.\n")
     general = False
-    for package in crates(system):
+    packages = crates(system)
+    if missing := unlicensed(packages):
+        refuse("crates without their license. Add\n  " + "\n  ".join(missing))
+    for package in packages:
         name, version, terms = package["name"], package["version"], package["license"]
         yield section(f"{name} {version}", f"License: {terms or package['license_file']}",
                       f"Source: {package['repository'] or 'https://crates.io/crates/' + name}")
-        texts = [p for p in sorted(Path(package["manifest_path"]).parent.iterdir()) if p.is_file()
-                 and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", p.name)]
-        texts += EXTRA.glob(f"cargo/{name}-{version}.txt")
+        texts = texts_of(package)
         yield from map(text_of, texts)
         if not texts:
-            # MIT and others ask for a line that only the package itself can name.
-            if "Apache-2.0" not in re.split(r" OR |/", terms or ""):
-                refuse(f"{name} {version} comes without its license. Add tool/notice-supplements/cargo/{name}-{version}.txt")
             general = True
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. The Apache License is at the end.\n"
     if system == "linux":

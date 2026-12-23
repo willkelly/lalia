@@ -1,0 +1,20 @@
+channel Conflict: An earlier try already made the channel “tea”. Create again to make this one too.
+channel Feature: Lalia could not tell whether this worked. Try again.
+channel Feature: Only the person who made this network can change its channels, and only on the device where they made it.
+channel Feature: Somebody has renamed this channel to “tea”.
+channel Feature: The channels could not be changed. Nothing was saved.
+channel Feature: This channel cannot be changed.
+channel Feature: This network has no room for another channel.
+channel Feature: This network was changed by a newer Lalia. Update Lalia first.
+channel Feature: Use one line of 1 to 128 bytes for the name.
+message Conflict: This was already saved with other content.
+message Feature: A deleted message cannot be changed.
+message Feature: Only the author can change a message.
+message Feature: This message could not be saved.
+message Feature: This message is damaged or not on this device.
+message Feature: This setting could not be saved.
+message Later: Not saved yet. Try again in a moment.
+message NoAccess: You do not have access to this chat.
+message NotFound: This message is not on this device.
+message Other: This could not be saved.
+message TooLarge: This is too large to send.

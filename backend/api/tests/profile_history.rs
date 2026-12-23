@@ -8,12 +8,12 @@ use std::process::Command;
 
 use hegel::{TestCase, generators as gs};
 use lalia_api::api::*;
-use lalia_node::roster::RosterError;
-use lalia_node::sync::profile::{Member, Reach, Writer};
+use lalia_node::roster::{Role, RosterError};
+use lalia_node::sync::profile::{ChannelRefusal, Member, Reach, Writer};
 use lalia_node::{
-    AudienceId, DeviceId, MemberId, NetworkId, RosterActor, RosterBody, SignedEnvelope, SigningKey,
-    TypedRosterRequest, X25519Secret, decode_cbor, encode_cbor, propose_roster_request,
-    sign_roster,
+    AudienceId, AudienceRecord, DeviceId, MemberId, NetworkId, RosterActor, RosterBody,
+    SignedEnvelope, SigningKey, TypedRosterRequest, X25519Secret, decode_cbor, encode_cbor,
+    propose_roster_request, sign_roster,
 };
 use minicbor::{Decode, Encode, bytes::ByteVec};
 
@@ -60,10 +60,35 @@ enum Trouble {
 }
 
 /// One roster version and whom it lists: devices, and readers of General.
+/// Every listed device reads every other channel.
 struct Version {
     bytes: Vec<u8>,
     devices: BTreeSet<usize>,
     readers: BTreeSet<usize>,
+    channels: BTreeMap<String, Channel>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Channel {
+    name: String,
+    archived: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Change<'a> {
+    Create {
+        action: &'a str,
+        name: &'a str,
+    },
+    Rename {
+        id: &'a str,
+        from: &'a str,
+        to: &'a str,
+    },
+    Archive {
+        id: &'a str,
+        on: bool,
+    },
 }
 
 struct Network {
@@ -115,6 +140,7 @@ enum Input<'a> {
     Prepare(&'a str, Offer),
     Join(Offer),
     Admit(usize, usize),
+    Channel(Change<'a>),
 }
 
 impl Input<'_> {
@@ -125,6 +151,9 @@ impl Input<'_> {
             Self::Prepare(..) => "prepare",
             Self::Join(_) => "join",
             Self::Admit(..) => "admit",
+            Self::Channel(Change::Create { .. }) => "create channel",
+            Self::Channel(Change::Rename { .. }) => "rename channel",
+            Self::Channel(Change::Archive { .. }) => "archive channel",
         }
     }
 }
@@ -133,14 +162,34 @@ enum Output {
     Session(SessionOpenDto),
     Request(JoinRequest),
     Join(Join),
+    /// The channel that was asked for, and the roster after it.
+    Channel(String, Join),
     /// The process that opened it has already closed it.
     Closed,
+}
+
+/// What an admin does with the others.
+#[derive(Clone, Copy, Debug)]
+enum People {
+    /// Everyone else leaves General.
+    TakeAccess,
+    /// Has the right to change channels, but not the key.
+    SecondAdmin,
+    /// Somebody who is no member any more when the next channel is made.
+    ComeAndGo,
+}
+
+fn body(roster: &[u8]) -> RosterBody {
+    let envelope = SignedEnvelope::from_bytes(roster).unwrap();
+    decode_cbor(&envelope.payload).unwrap()
 }
 
 struct World {
     _root: tempfile::TempDir,
     profiles: Vec<Profile>,
     networks: Vec<Network>,
+    /// Which channel an action made.
+    made: BTreeMap<(usize, String), String>,
 }
 
 fn text(value: &impl Encode<()>) -> String {
@@ -236,6 +285,7 @@ impl World {
             _root: root,
             profiles,
             networks: Vec::new(),
+            made: BTreeMap::new(),
         }
     }
 
@@ -255,6 +305,59 @@ impl World {
                 Form::Cut => version.bytes[..version.bytes.len() / 2].to_vec(),
             },
         }
+    }
+
+    /// The table "In the roster" of `membership.md`. An accepted change gives
+    /// the channel as it is then, and its ID unless this makes it.
+    fn change(&self, p: usize, change: Change) -> Result<(Option<String>, Channel), ApiError> {
+        let refused = |reason| Err(ApiError::Channel(reason));
+        let network = &self.networks[self.network(p)];
+        let channels = &network.versions.last().unwrap().channels;
+        if let Change::Rename { id, .. } | Change::Archive { id, .. } = change
+            && id == network.general
+        {
+            return refused(ChannelRefusal::NotFound);
+        }
+        if !matches!(self.profiles[p].saved, Saved::Founder(_)) {
+            return Err(ApiError::NoRosterSigner);
+        }
+        if let Change::Create { name, .. } | Change::Rename { to: name, .. } = change
+            && (name.trim().is_empty() || name.len() > 128 || name.contains(['\n', '\t', '\u{7f}']))
+        {
+            return refused(ChannelRefusal::Name);
+        }
+        let id = match change {
+            Change::Create { action, name } => match self.made.get(&(p, action.to_owned())) {
+                Some(id) => id.as_str(),
+                None => {
+                    let name = name.to_owned();
+                    return Ok((
+                        None,
+                        Channel {
+                            name,
+                            archived: false,
+                        },
+                    ));
+                }
+            },
+            Change::Rename { id, .. } | Change::Archive { id, .. } => id,
+        };
+        let Some(now) = channels.get(id) else {
+            return refused(ChannelRefusal::NotFound);
+        };
+        let mut next = now.clone();
+        match change {
+            Change::Create { name, .. } if now.name != name => {
+                return refused(ChannelRefusal::Made(now.name.clone()));
+            }
+            Change::Create { .. } => {}
+            Change::Rename { from, to, .. } if now.name != from && now.name != to => {
+                return refused(ChannelRefusal::Renamed(now.name.clone()));
+            }
+            Change::Rename { to, .. } => next.name = to.to_owned(),
+            Change::Archive { on, .. } => next.archived = on,
+        }
+        Ok((Some(id.to_owned()), next))
     }
 
     /// The tables. `None` means that the input is accepted.
@@ -314,6 +417,7 @@ impl World {
                 let listed = &self.networks[offer.network].versions[offer.version].devices;
                 (me.roster.is_none() && !listed.contains(&p)).then_some(ApiError::ProfileNotJoined)
             }),
+            Input::Channel(change) => closed.or_else(|| self.change(p, change).err()),
             Input::Admit(who, network) => closed.or_else(|| match me.saved {
                 Saved::Founder(n) if n == network => None,
                 Saved::Founder(_) => {
@@ -348,6 +452,41 @@ impl World {
                 close_session(session.session_id).unwrap();
                 Output::Join(result?)
             }
+            Input::Channel(change) => {
+                let id = open_local_session(dir, true)?.session_id;
+                let before = export_join(id).unwrap().roster_cbor;
+                let answer = match change {
+                    Change::Create { action, name } => {
+                        do_create_channel(id, action.into(), name.into())
+                    }
+                    Change::Rename { id: chat, from, to } => {
+                        do_rename_channel(id, chat.into(), from.into(), to.into())
+                    }
+                    Change::Archive { id: chat, on } => do_archive_channel(id, chat.into(), on),
+                }
+                .unwrap();
+                let join = export_join(id).unwrap();
+                close_session(id).unwrap();
+                if answer.refusal.is_some() {
+                    assert_eq!(join.roster_cbor, before, "refused, but signed");
+                    let expected = self.change(p, change).unwrap_err();
+                    let used = matches!(expected, ApiError::Channel(ChannelRefusal::Made(_)));
+                    assert_eq!(answer.item.is_some(), used, "is the action used up?");
+                    let kind = if used {
+                        RefusalKindDto::Conflict
+                    } else {
+                        RefusalKindDto::Feature
+                    };
+                    assert_eq!(answer.refusal, Some(kind));
+                    if expected == ApiError::NoRosterSigner {
+                        assert!(answer.reason.starts_with("Only the person"));
+                    } else {
+                        assert_eq!(answer.reason, expected.to_string());
+                    }
+                    return Err(expected);
+                }
+                Output::Channel(answer.item.unwrap(), join)
+            }
         })
     }
 
@@ -359,8 +498,8 @@ impl World {
         };
         match input {
             Input::Create(name) => args("create", &[name]),
-            // The app is the only opener, and it cannot run here.
-            Input::Open => unreachable!("no command for opening"),
+            // Only the app does these, and it cannot run here.
+            Input::Open | Input::Channel(_) => unreachable!("no command for this"),
             Input::Prepare(name, offer) => args("prepare", &[name, &text(&self.join(offer))]),
             Input::Join(offer) => args("join", &[&text(&self.join(offer))]),
             Input::Admit(who, network) => {
@@ -384,7 +523,7 @@ impl World {
         Ok(match input {
             Input::Create(_) | Input::Admit(..) => Output::Join(value(&output.stdout)),
             Input::Prepare(..) => Output::Request(value(&output.stdout)),
-            Input::Open | Input::Join(_) => {
+            Input::Open | Input::Channel(_) | Input::Join(_) => {
                 assert!(output.stdout.is_empty());
                 Output::Closed
             }
@@ -409,11 +548,11 @@ impl World {
             result.as_ref().err().cloned(),
             expected.as_ref().map(ToString::to_string)
         );
-        // An admission that is refused has opened the profile first.
-        let opened = matches!(input, Input::Admit(..))
+        // These open the profile before they are refused.
+        let opened = matches!(input, Input::Admit(..) | Input::Channel(_))
             && matches!(
                 expected,
-                Some(ApiError::NoRosterSigner | ApiError::Rejected(_))
+                Some(ApiError::NoRosterSigner | ApiError::Rejected(_) | ApiError::Channel(_))
             );
         if refused && !opened {
             let after = files(&dir);
@@ -481,13 +620,19 @@ impl World {
                 let me = &mut self.profiles[p];
                 me.roster = Some(self.networks[n].versions.len() - 1);
             }
+            Input::Channel(change) => {
+                let Output::Channel(id, join) = &output else {
+                    panic!("no channel")
+                };
+                self.changed(p, change, id, join);
+            }
         }
         match output {
             Output::Session(session) => {
                 self.profiles[p].session = Some(session);
                 self.check_open(p);
             }
-            Output::Join(join) => self.check_join(p, &join),
+            Output::Join(join) | Output::Channel(_, join) => self.check_join(p, &join),
             Output::Request(_) | Output::Closed => {}
         }
     }
@@ -496,7 +641,7 @@ impl World {
         let join = match output {
             Output::Session(session) => export_join(session.session_id).unwrap(),
             Output::Join(join) => join.clone(),
-            Output::Request(_) | Output::Closed => panic!("no network"),
+            Output::Request(_) | Output::Channel(..) | Output::Closed => panic!("no network"),
         };
         self.profiles[p].saved = Saved::Founder(self.networks.len());
         self.networks.push(Network {
@@ -507,8 +652,48 @@ impl World {
                 bytes: join.roster_cbor,
                 devices: [p].into(),
                 readers: [p].into(),
+                channels: BTreeMap::new(),
             }],
         });
+    }
+
+    fn changed(&mut self, p: usize, change: Change, id: &String, join: &Join) {
+        let (known, now) = self.change(p, change).unwrap();
+        if let Some(known) = known {
+            assert_eq!(known, *id);
+        }
+        if let Change::Create { action, .. } = change {
+            self.made.insert((p, action.to_owned()), id.clone());
+        }
+        let n = self.network(p);
+        let versions = &mut self.networks[n].versions;
+        let last = versions.last().unwrap();
+        if last.channels.get(id) == Some(&now) {
+            assert_eq!(join.roster_cbor, last.bytes, "changed twice");
+        } else {
+            assert_ne!(join.roster_cbor, last.bytes);
+            if !last.channels.contains_key(id) {
+                let body = body(&join.roster_cbor);
+                let active = body.members.iter().filter(|m| m.active);
+                let mut active: Vec<_> = active.map(|m| m.member_id).collect();
+                let is_new = |a: &&AudienceRecord| hex::encode(a.audience_id.as_bytes()) == *id;
+                let made = body.audiences.iter().find(is_new).unwrap();
+                let mut members = made.members.clone();
+                active.sort();
+                members.sort();
+                assert_eq!(members, active, "a new channel is for every member");
+            }
+            let mut channels = last.channels.clone();
+            channels.insert(id.clone(), now);
+            let next = Version {
+                bytes: join.roster_cbor.clone(),
+                devices: last.devices.clone(),
+                readers: last.readers.clone(),
+                channels,
+            };
+            versions.push(next);
+        }
+        self.profiles[p].roster = Some(versions.len() - 1);
     }
 
     fn admitted(&mut self, who: usize, n: usize, join: &Join) {
@@ -523,6 +708,7 @@ impl World {
             bytes: join.roster_cbor.clone(),
             devices: last.devices.clone(),
             readers: last.readers.clone(),
+            channels: last.channels.clone(),
         };
         next.devices.insert(who);
         next.readers.insert(who);
@@ -551,7 +737,7 @@ impl World {
         if version.readers.contains(&p) {
             &network.general
         } else {
-            ""
+            version.channels.keys().next().map_or("", String::as_str)
         }
     }
 
@@ -618,9 +804,9 @@ impl World {
         }
     }
 
-    /// The admin takes everyone else out of General. There is no command for
-    /// this yet, so sign it here and offer it to the founder's own profile.
-    fn take_access(&mut self, p: usize) -> bool {
+    /// There is no command for this yet, so sign it here and offer it to the
+    /// founder's own profile. False if there is nothing to do.
+    fn people(&mut self, p: usize, change: People) -> bool {
         let me = &self.profiles[p];
         let (Saved::Founder(n), Some(_), None, None) =
             (me.saved, me.roster, &me.session, &me.trouble)
@@ -629,27 +815,61 @@ impl World {
         };
         let network = &self.networks[n];
         let last = network.versions.last().unwrap();
-        if last.readers.len() == 1 {
-            return false;
-        }
-        let envelope = SignedEnvelope::from_bytes(&last.bytes).unwrap();
-        let body: RosterBody = decode_cbor(&envelope.payload).unwrap();
-        let general: [u8; 32] = hex::decode(&network.general).unwrap().try_into().unwrap();
-        let founder: MemberId = body.members[0].member_id;
-        let next = propose_roster_request(
-            &body,
-            RosterActor::Member(founder),
-            TypedRosterRequest::SetChannelMembers {
-                audience_id: AudienceId::from_bytes(general),
-                members: vec![founder],
-            },
-        )
-        .unwrap();
+        let body = body(&last.bytes);
+        let founder = body.members[0].member_id;
+        let bytes = |hex: &str| -> [u8; 32] { hex::decode(hex).unwrap().try_into().unwrap() };
+        let mut readers = last.readers.clone();
+        let requests = match change {
+            People::TakeAccess => {
+                if readers.len() == 1 {
+                    return false;
+                }
+                readers = [p].into();
+                vec![TypedRosterRequest::SetChannelMembers {
+                    audience_id: AudienceId::from_bytes(bytes(&network.general)),
+                    members: vec![founder],
+                }]
+            }
+            People::SecondAdmin => {
+                let Some(&who) = last.devices.iter().find(|&&who| who != p) else {
+                    return false;
+                };
+                let id = bytes(&self.profiles[who].requests[&n].member_id_hex);
+                let member_id = MemberId::from_bytes(id);
+                let role = Role::Admin;
+                if body
+                    .members
+                    .iter()
+                    .any(|m| (m.member_id, m.role) == (member_id, role))
+                {
+                    return false;
+                }
+                vec![TypedRosterRequest::SetRole { member_id, role }]
+            }
+            People::ComeAndGo => {
+                let member_id = MemberId::from_bytes([0xee; 32]);
+                if body.members.iter().any(|m| m.member_id == member_id) {
+                    return false;
+                }
+                let display_name = Some("gone".into());
+                vec![
+                    TypedRosterRequest::AddMember {
+                        member_id,
+                        display_name,
+                    },
+                    TypedRosterRequest::RemoveMember { member_id },
+                ]
+            }
+        };
+        let next = requests.into_iter().fold(body, |body, request| {
+            propose_roster_request(&body, RosterActor::Member(founder), request).unwrap()
+        });
         let signer = SigningKey::from_bytes(&keys(&me.dir).signer.unwrap());
         let next = Version {
             bytes: sign_roster(&signer, &next).unwrap().as_bytes().to_vec(),
             devices: last.devices.clone(),
-            readers: [p].into(),
+            readers,
+            channels: last.channels.clone(),
         };
         self.networks[n].versions.push(next);
         let offer = self.newest(n);
@@ -762,29 +982,61 @@ impl World {
             let join = admit_member_device(b, request).unwrap();
             self.admitted(joiner, n, &join);
         }
-        // The founder reads General already. The joiner may have to wait.
+        let newest = self.networks[n].versions.last().unwrap();
+        let channels = &newest.channels;
+        // The founder reads General already. The joiner may have to wait. What
+        // it shows can look right before that, from a roster older than one
+        // that took General away and is still on its way.
         let [mut at_a, mut at_b] = [a, b].map(|id| {
             let mut frames = App::open(id);
-            while frames.next().unwrap().channels.default_chat_id_hex != general {}
-            frames
+            loop {
+                let view = frames.next().unwrap().channels;
+                assert_eq!(view.can_manage_channels, id == b);
+                let reads = view.default_chat_id_hex == general;
+                let mut listed: BTreeMap<_, _> = view
+                    .channels
+                    .into_iter()
+                    .filter(|c| c.kind == "channel")
+                    .map(|c| {
+                        let (name, archived) = (c.name, c.archived);
+                        (c.id_hex, Channel { name, archived })
+                    })
+                    .collect();
+                listed.remove(&general);
+                let current = export_join(id).unwrap().roster_cbor == newest.bytes;
+                if current && reads && listed == *channels {
+                    break frames;
+                }
+            }
         });
-        for (from, to, frames) in [(a, b, &mut at_b), (b, a, &mut at_a)] {
-            let window = WindowRequestDto {
-                chat_id_hex: general.clone(),
+        let chats: Vec<_> = std::iter::once(&general).chain(channels.keys()).collect();
+        let windows: Vec<_> = chats
+            .iter()
+            .map(|&chat| WindowRequestDto {
+                chat_id_hex: chat.clone(),
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
-            };
-            show_windows(to, 1, vec![window]).unwrap();
-            let said = format!("from {from}");
-            do_send_post(from, general.clone(), said.clone(), said.clone(), None, 1).unwrap();
-            loop {
-                let frame = frames.next().unwrap();
-                let mut rows = frame.windows.iter().flat_map(rows);
-                if let Some(row) = rows.find(|r| r.body.chat.as_ref().unwrap().text == said) {
-                    // Only the message of another member counts as unread.
-                    assert_eq!(row.unread > 0, !row.mine, "{row:?}");
-                    break;
+            })
+            .collect();
+        for id in [a, b] {
+            show_windows(id, 1, windows.clone()).unwrap();
+        }
+        // Also in an archived one: whoever writes there may not know it yet.
+        for chat in chats {
+            for (from, frames) in [(a, &mut at_b), (b, &mut at_a)] {
+                let said = format!("from {from} in {chat}");
+                let answer =
+                    do_send_post(from, chat.clone(), said.clone(), said.clone(), None).unwrap();
+                assert_eq!(answer.refusal, None, "{}", answer.reason);
+                loop {
+                    let frame = frames.next().unwrap();
+                    let mut rows = frame.windows.iter().flat_map(rows);
+                    if let Some(row) = rows.find(|r| r.body.chat.as_ref().unwrap().text == said) {
+                        // Only the message of another member counts as unread.
+                        assert_eq!(row.unread > 0, !row.mine, "{row:?}");
+                        break;
+                    }
                 }
             }
         }
@@ -833,11 +1085,73 @@ fn every_history_can_still_join(tc: TestCase) {
         // Half of the time do what the owner would do next for this device.
         // Random inputs alone seldom get as far as a join.
         let next = tc.draw(gs::booleans()).then(|| w.next(p)).flatten();
-        let input = match (pick(&tc, 12), offer) {
+        // The founder mostly, as only that device may change channels.
+        let changer = match w.networks.len() {
+            0 => p,
+            n if pick(&tc, 4) > 0 => w.founder(pick(&tc, n)),
+            _ => p,
+        };
+        let good = [("one", 1), ("two", 1), ("é", 64)];
+        let bad = [
+            ("é", 65),
+            (" ", 1),
+            ("a\nb", 1),
+            ("a\tb", 1),
+            ("a\u{7f}", 1),
+        ];
+        let mut names = good.map(|(name, times)| name.repeat(times)).to_vec();
+        let mut ids = vec!["00".repeat(32)];
+        let mut present = None;
+        if let Saved::Founder(n) | Saved::Joined(n) = w.profiles[changer].saved {
+            let network = &w.networks[n];
+            ids.push(network.general.clone());
+            // Mostly one that is there, by the name that the person sees.
+            let channels = &network.versions.last().unwrap().channels;
+            if !channels.is_empty() && pick(&tc, 6) > 0 {
+                let (id, channel) = channels.iter().nth(pick(&tc, channels.len())).unwrap();
+                present = Some((id.clone(), channel.clone()));
+            }
+            names.extend(channels.values().map(|c| c.name.clone()));
+        }
+        let other = &ids[pick(&tc, ids.len())];
+        let id = present.as_ref().map_or(other, |(id, _)| id);
+        let [mut from, mut to] = [(); 2].map(|()| &names[pick(&tc, names.len())]);
+        // Otherwise the person may not have seen the newest name.
+        if let Some((_, channel)) = &present
+            && tc.draw(gs::booleans())
+        {
+            from = &channel.name;
+        }
+        let (unit, times) = bad[pick(&tc, bad.len())];
+        let bad = unit.repeat(times);
+        if pick(&tc, 6) == 0 {
+            to = &bad;
+        }
+        let change = match (pick(&tc, 6), &present) {
+            (0, _) | (1..=3, None) => Change::Create {
+                action: ["a1", "a2", "a3"][pick(&tc, 3)],
+                name: to,
+            },
+            (1..=3, Some(_)) | (4, None) => Change::Rename { id, from, to },
+            _ => Change::Archive {
+                id,
+                // Mostly a change, seldom what it is already.
+                on: match &present {
+                    Some((_, channel)) if pick(&tc, 4) > 0 => !channel.archived,
+                    _ => tc.draw(gs::booleans()),
+                },
+            },
+        };
+        let input = match (pick(&tc, 18), offer) {
             _ if let Some((at, input)) = next => {
                 p = at;
                 w.close(p);
                 input
+            }
+            (12.., Some(_)) if w.profiles[changer].roster.is_some() => {
+                p = changer;
+                w.close(p);
+                Input::Channel(change)
             }
             (0, _) => Input::Create(&name),
             (1, _) => Input::Open,
@@ -864,14 +1178,16 @@ fn every_history_can_still_join(tc: TestCase) {
             (11, Some(offer)) => {
                 let founder = w.founder(offer.network);
                 w.close(founder);
-                if w.take_access(founder) {
-                    tc.event("access taken");
+                let change =
+                    [People::TakeAccess, People::SecondAdmin, People::ComeAndGo][pick(&tc, 3)];
+                if w.people(founder, change) {
+                    tc.event(format!("{change:?}"));
                 }
                 continue;
             }
             _ => continue,
         };
-        let process = process && !matches!(input, Input::Open);
+        let process = process && !matches!(input, Input::Open | Input::Channel(_));
         let before = w.profiles[p].saved;
         let label = input.verb();
         let refusal = w.refusal(p, input);
@@ -899,6 +1215,8 @@ fn every_history_can_still_join(tc: TestCase) {
 /// The variant without its data, which differs in every run.
 fn kind(reason: &ApiError) -> String {
     let text = if let ApiError::Rejected(why) = reason {
+        format!("{why:?}")
+    } else if let ApiError::Channel(why) = reason {
         format!("{why:?}")
     } else {
         format!("{reason:?}")

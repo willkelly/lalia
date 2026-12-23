@@ -239,6 +239,18 @@ impl CoreStore {
         Ok(out)
     }
 
+    /// Start a fresh rebuild run for `aud` at `version` (`T1`). What was
+    /// reported about its rows is forgotten: a read reports it again.
+    pub fn rebuild_view(&mut self, aud: AudienceId, version: u32) -> Result<ChatRunState> {
+        let tx = self.conn.transaction()?;
+        let st = crate::rebuild::start_chat_rebuild_tx(&tx, aud, version)?;
+        let mut changes = crate::changes::Changes::default();
+        changes.lifecycle.insert(aud);
+        changes.forget_reports(&mut self.wakes, aud);
+        changes.commit(tx, &mut self.wakes, &mut self.fault.plan)?;
+        Ok(st)
+    }
+
     /// Process ONE arrival-order rebuild chunk of at most `self.chunk_size` entries (`T1`).
     pub(crate) fn rebuild_chat_chunk(
         &mut self,
@@ -308,6 +320,7 @@ impl CoreStore {
             before,
             limit,
             self.sync.signatures(),
+            self.local_author,
             verify_ctx,
         ) {
             Ok(page) => Ok(page),

@@ -13,6 +13,7 @@ void main() {
     final chat = generalChannel.id, msg = 'e' * 96;
     var rev = 0;
     var now = 'first';
+    String? gap;
     void show({int? seq, String? error}) => core.out.add(
       Snapshot(
         rev: ++rev,
@@ -28,6 +29,7 @@ void main() {
             author: localMember,
             text: now,
             status: 'sent',
+            gap: gap,
           ),
         ],
         defaultChat: chat,
@@ -109,5 +111,15 @@ void main() {
     store.dispatch(const SavePost());
     expect(store.state.dialog, isNull);
     expect(core.sent.last.$2, mine.$4);
+
+    // The deletion worked, but its answer was lost.
+    store.dispatch(OpenPost(chat, msg, delete: true));
+    show(seq: save().$4, error: 'No answer.');
+    gap = 'deleted';
+    show();
+    final sent = core.sent.length;
+    store.dispatch(const SavePost());
+    expect(store.state.dialog, isNull);
+    expect(core.sent.length, sent);
   });
 }

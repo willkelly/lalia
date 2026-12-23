@@ -351,10 +351,11 @@ fn upgrade(mut h: History, store: CoreStore, a: AudienceId, t: &mut Trace) {
         assert_eq!((item.stamp, item.place, item.unread), (stamp, stamp, 0));
         notices.insert(
             (stamp, e.nr),
-            WindowRow::Damaged {
+            WindowRow::NotShown {
                 nr: e.nr,
                 entry: Some((p.input.device, p.input.event_id)),
                 place: stamp,
+                why: lalia_node::NotShown::Damaged,
                 reason: "damaged payload".into(),
             },
         );

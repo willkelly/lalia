@@ -23,7 +23,7 @@ fn position(row: &WindowRow) -> (i64, Option<i64>, &[u8]) {
         WindowRow::Item {
             place, item_key, ..
         } => (*place, None, item_key),
-        WindowRow::Damaged { place, nr, .. } => (*place, Some(*nr), &[]),
+        WindowRow::NotShown { place, nr, .. } => (*place, Some(*nr), &[]),
     }
 }
 

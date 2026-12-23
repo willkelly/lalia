@@ -157,7 +157,7 @@ class NetworkDraftStorage implements DraftWriter {
       final extra = <Object?>[];
       for (final field in tail) {
         if (field case [_replyEvent, final String id]) {
-          if (chat == generalChannel.id && id == quote && isMessageId(id)) {
+          if (id == quote && isMessageId(id)) {
             legacyQuote = false;
           }
         } else if (field case [_post, final String id, final String digest]) {

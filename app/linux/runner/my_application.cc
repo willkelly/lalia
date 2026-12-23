@@ -322,6 +322,11 @@ static gboolean advance(gpointer data) {
       fence(view, keys, "focus-out");
       return G_SOURCE_REMOVE;
     }
+    if (event->type == GDK_DELETE) {
+      gdk_event_free(event);
+      gtk_window_close(GTK_WINDOW(gtk_widget_get_toplevel(view)));
+      continue;
+    }
     // Resume at FlView's default handler. Reposting through GDK would
     // re-enter our own signal handler and overtake or duplicate events.
     const bool pressed = event->type == GDK_KEY_PRESS;
@@ -397,6 +402,16 @@ static gboolean focus_out(GtkWidget* view, GdkEventFocus* event, KeyQueue* keys)
                     gdk_event_copy(reinterpret_cast<GdkEvent*>(event)));
   if (!keys->waiting) advance(view);
   return FALSE;
+}
+
+// What was typed before the close belongs to the text that is saved. The
+// close waits behind those keys and is then asked for once more.
+static gboolean ordered_close(GtkWidget* window, GdkEvent* event, GtkWidget* view) {
+  auto* keys = static_cast<KeyQueue*>(
+      g_object_get_data(G_OBJECT(view), "lalia-key-queue"));
+  if (!keys || !keys->waiting) return FALSE;
+  g_queue_push_tail(&keys->events, gdk_event_copy(event));
+  return TRUE;
 }
 
 // Called when first Flutter frame received.
@@ -535,6 +550,10 @@ static void my_application_activate(GApplication* application) {
   gdk_rgba_parse(&background_color, "#000000");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
+  // Before the view is realized: then it adds its own handler, which must
+  // come second.
+  g_signal_connect_object(window, "delete-event", G_CALLBACK(ordered_close),
+                          view, GConnectFlags(0));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
   // Show the window when Flutter renders.

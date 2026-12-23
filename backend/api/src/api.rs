@@ -5,6 +5,7 @@
 #[cfg(feature = "test-support")]
 mod observe;
 mod profile;
+mod refusal;
 #[cfg(feature = "test-support")]
 pub use observe::{
     App, administer_session, cached_windows, connect_sessions, read_window, rows, session_node,
@@ -22,13 +23,14 @@ use lalia_node::DmError;
 use lalia_node::fido2::{Fido2Provider, ProviderError};
 use lalia_node::link_io::Route;
 use lalia_node::sync::app::{Channels, Directory, TimelineToken};
-use lalia_node::sync::{Confirmation, Node, Recovery, profile::Admin};
+use lalia_node::sync::profile::{Admin, ChannelChange, Newcomer, Wish};
+use lalia_node::sync::{Confirmation, Node, Recovery};
 use lalia_node::{
     AudienceId, ChatCommand, ChatFeature, ChatStatus, CommandOutcome, CommandRefusal,
     CommandRequest, DEFAULT_FIDO2_RP_ID, DeviceEnrollmentProof, DeviceId, DmRecoveryError,
     DraftRecord, FeatureDef, FeatureLabel, ItemRef, MAX_WINDOW_PAGE_SIZE, MemberId, MessageRef,
     NetworkId, PersonalCommand, PersonalFeature, ReactionState, RosterEffect, RosterEvent,
-    RosterState, SignedEnvelope, SigningKey, StageError, X25519Public, chat_item_key,
+    RosterState, SignedEnvelope, SigningKey, X25519Public, chat_item_key,
     check_fido2_enroll_eligibility, decode_chat_item_key, derive_fido2_reader_device_id,
     derive_fido2_reader_secret, derive_fido2_salt, derive_personal_replica_id, roster_step,
 };
@@ -196,6 +198,7 @@ impl SessionRuntime {
                 id_hex: hex::encode(c.audience_id.as_bytes()),
                 name: c.name,
                 kind: c.kind.to_owned(),
+                person_hex: c.person.map(|m| hex::encode(m.as_bytes())),
                 archived: c.archived,
                 unread_count: match c.summary.unread {
                     UnreadCount::Known(n) => Some(u32::try_from(n).unwrap_or(u32::MAX)),
@@ -258,6 +261,7 @@ impl SessionRuntime {
                 derive_personal_replica_id(self.network_id, self.member_id).as_bytes(),
             ),
             channels,
+            can_manage_channels: self.can_manage_channels(directory),
             pending_readers,
             waiting,
             network_names,
@@ -346,6 +350,8 @@ pub struct ChannelViewDto {
     pub id_hex: String,
     pub name: String,
     pub kind: String,
+    /// The other person of a chat of two.
+    pub person_hex: Option<String>,
     pub archived: bool,
     pub unread_count: Option<u32>,
     pub status: StatusDto,
@@ -527,7 +533,7 @@ pub struct AnswerDto {
     /// The key of the item that the command acted on.
     pub item: Option<String>,
     pub refusal: Option<RefusalKindDto>,
-    /// The detail of a refusal. Show it only for `Feature`.
+    /// The sentence that tells a person about the refusal, or empty.
     pub reason: String,
 }
 
@@ -628,6 +634,8 @@ pub struct ChannelsViewDto {
     /// Holds the member's settings.
     pub personal_chat_id_hex: String,
     pub channels: Vec<ChannelViewDto>,
+    /// Make, rename and archive them, on this device.
+    pub can_manage_channels: bool,
     pub pending_readers: Vec<AudienceDeviceDto>,
     pub waiting: Vec<AudienceDeviceDto>,
     pub network_names: Vec<NetworkNameDto>,
@@ -709,7 +717,7 @@ pub fn prepare_join(
 pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError> {
     let rt = get_session(session_id)?;
     let proof = parse_hex::<64>("enrollment_proof", &request.enrollment_proof_hex)?;
-    let admit = Admin::Admit {
+    let admit = Wish::Admit(Newcomer {
         member: MemberId::from_bytes(parse_hex32("member_id", &request.member_id_hex)?),
         name: (!request.member_name.trim().is_empty()).then_some(request.member_name),
         device: DeviceId::from_bytes(parse_hex32("device_id", &request.device_id_hex)?),
@@ -717,8 +725,9 @@ pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join
         proof: DeviceEnrollmentProof {
             signature: proof.into(),
         },
-    };
-    Ok(rt.join_offer(runtime().block_on(rt.administer(admit))?))
+    });
+    let admit = rt.administer(Admin::Wish(admit));
+    Ok(rt.join_offer(runtime().block_on(admit)?))
 }
 
 /// Export the exact committed signed envelope, including additive fields.
@@ -927,27 +936,6 @@ pub fn show_windows(
     Ok(())
 }
 
-fn refusal_kind<R>(refusal: &CommandRefusal<R>) -> RefusalKindDto {
-    use CommandRefusal as C;
-    use RefusalKindDto as Kind;
-    match refusal {
-        C::NotOpenYet { .. } | C::StoreError(_) | C::Staging(StageError::EntropyUnavailable) => {
-            Kind::Later
-        }
-        C::NoAccess => Kind::NoAccess,
-        C::NotFound => Kind::NotFound,
-        C::Conflict(_) => Kind::Conflict,
-        C::RecordTooLarge(_) => Kind::TooLarge,
-        C::Feature(_) => Kind::Feature,
-        // No command of the app sends a base yet.
-        C::FromFuture { .. }
-        | C::BaseGone { .. }
-        | C::FingerprintMismatch
-        | C::StampOverflow
-        | C::Staging(_) => Kind::Other,
-    }
-}
-
 fn request_of<C>(chat: AudienceId, action_id: String, command: C) -> CommandRequest<C> {
     CommandRequest {
         chat,
@@ -984,7 +972,7 @@ where
             String::new(),
         ),
         CommandOutcome::Refused(refusal) => {
-            let (kind, reason) = (refusal_kind(&refusal), refusal.to_string());
+            let (kind, reason) = refusal::command(&refusal);
             let item = if let CommandRefusal::Conflict(item) = refusal {
                 item
             } else {
@@ -1007,8 +995,6 @@ pub fn do_send_post(
     client_msg_id: String,
     text: String,
     reply_to_ui_id_hex: Option<String>,
-    // Kept for the generated bridge. The node supplies the signed clock.
-    _posted_ms: i64,
 ) -> Result<AnswerDto, ApiError> {
     let reply_to = reply_to_ui_id_hex
         .as_deref()
@@ -1186,6 +1172,59 @@ pub fn do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String> {
             base_fp_hex: hex::encode(d.base_fp),
         })
         .collect())
+}
+
+/// The answer names the new channel, also when asked again. If the same
+/// action made a channel of another name before, a refusal names that one.
+pub fn do_create_channel(
+    session_id: u64,
+    action_id: String,
+    name: String,
+) -> Result<AnswerDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let id = rt.channel_id(&action_id);
+    rt.change_channel(id, ChannelChange::Create { id, name })
+}
+
+/// `from` is the name that the person saw. A newer one is not overwritten.
+pub fn do_rename_channel(
+    session_id: u64,
+    chat_id_hex: String,
+    from: String,
+    to: String,
+) -> Result<AnswerDto, ApiError> {
+    let (rt, id) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    rt.change_channel(id, ChannelChange::Rename { id, from, to })
+}
+
+/// The channel and its messages stay. Only the app stops writing there.
+pub fn do_archive_channel(
+    session_id: u64,
+    chat_id_hex: String,
+    archived: bool,
+) -> Result<AnswerDto, ApiError> {
+    let (rt, id) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    rt.change_channel(id, ChannelChange::Archive { id, archived })
+}
+
+/// The app's own choices on this device. Only the app reads what is in them.
+/// With `keep_old` the ones before stay in a place of their own.
+pub fn do_save_app_settings(
+    session_id: u64,
+    settings: Vec<u8>,
+    keep_old: bool,
+) -> Result<(), String> {
+    let rt = get_session(session_id)?;
+    runtime()
+        .block_on(rt.node.save_app_settings(settings, keep_old))
+        .map_err(|e| e.to_string())
+}
+
+pub fn do_load_app_settings(session_id: u64) -> Result<Option<Vec<u8>>, String> {
+    get_session(session_id)?
+        .node
+        .load_app_settings()
+        .map_err(|e| e.to_string())
 }
 
 /// Create locally. Other participants receive the chat by Introduce.

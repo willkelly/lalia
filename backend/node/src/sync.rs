@@ -6,6 +6,7 @@ mod facts;
 mod network;
 #[cfg(any(test, feature = "test-support"))]
 mod observe;
+mod one_way;
 #[cfg(any(test, feature = "test-support"))]
 pub use observe::Observation;
 #[cfg(not(any(test, feature = "test-support")))]
@@ -357,28 +358,25 @@ impl Node {
         let failed = std::mem::replace(&mut s.work.window_failed, true);
         let storage = |e: anyhow::Error| WindowReadError::Store(e.to_string());
         let keys = s.keys().map_err(storage)?;
-        let ctx = WindowVerifyCtx {
-            network_id: s.network,
-            keys: keys.as_deref(),
-        };
-        let result =
+        let read = |s: &State, show_damaged| {
+            let ctx = WindowVerifyCtx {
+                network_id: s.network,
+                keys: keys.as_deref(),
+                show_damaged,
+            };
             s.store
-                .window_with_worker::<F>(chat, &s.worker, item, before, limit, Some(ctx));
-        if let Err(WindowReadError::StoreIntegrity(rows)) = &result {
-            for row in rows {
-                if let (Ok(d), Ok(e)) = (
-                    row.device_raw.as_slice().try_into(),
-                    row.event_raw.as_slice().try_into(),
-                ) {
-                    s.restage(|s| {
-                        s.check_winner(chat, DeviceId::from_bytes(d), EventId::from_bytes(e))
-                    })
-                    .map_err(storage)?;
-                }
-            }
+                .window_with_worker::<F>(chat, &s.worker, item, before, limit, Some(ctx))
+        };
+        let mut result = read(&s, false);
+        let mut whole = true;
+        if let Err(WindowReadError::StoreIntegrity(rows)) = &result
+            && s.view_damaged(chat, rows).map_err(storage)?
+        {
+            result = read(&s, true);
+            whole = false;
         }
         let page = result?;
-        s.work.window_failed = failed;
+        s.work.window_failed = failed || !whole;
         Ok(app::Window {
             page,
             directory: s.directory(),

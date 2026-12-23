@@ -125,6 +125,7 @@ ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
       networkIdHex: '07' * 32,
       defaultChatIdHex: defHex,
       personalChatIdHex: '09' * 32,
+      canManageChannels: true,
       channels: [
         ChannelViewDto(
           idHex: defHex,
@@ -379,7 +380,7 @@ void main() {
         final list = modelRows[c]!;
         final action = tc.draw(integers(min: 0, max: 7));
         switch (action) {
-          case 0: // Post (optionally replying & reusing eventIdHex across devices; postedMs != clampedMs for V9)
+          case 0: // Post (optionally replying & reusing eventIdHex across devices; postedMs != place for V9)
             pdTotalCoverage['post'] = pdTotalCoverage['post']! + 1;
             final dev = devs[tc.draw(integers(min: 0, max: 1))];
             final evHex =
@@ -595,7 +596,7 @@ void main() {
                   r.id,
                   r.body.chat!.replyTo,
                   r.body.chat!.text,
-                  r.place.toInt(),
+                  r.body.chat!.postedMs.toInt(),
                   [for (final rx in r.body.chat!.reactions) rx.emoji].join(','),
                 ),
             ]),
@@ -1045,6 +1046,40 @@ void main() {
     await core.close();
   }, skip: !Platform.isLinux);
 
+  test('a private chat with a person who is away waits for them', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_away_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
+    var bob = await joinCore(alice, '${tmp.path}/bob', memberName: 'bob');
+    final device = bob.opened.deviceIdHex, person = bob.opened.memberIdHex;
+    bool here(Snapshot s) =>
+        s.networkMembers?[device] == person &&
+        s.routes[device]?.status == 'online';
+    await sees(alice, here);
+    await bob.close();
+    await sees(alice, (s) => !here(s));
+
+    final answer = alice.snapshots.firstWhere((s) => s.seq == 1);
+    alice.send(Command.startPrivateChat(person), 1);
+    final made = await answer;
+    expect(made.error, isNull);
+    final chat = made.chats.singleWhere((c) => c.person == person).id;
+    final sent = alice.snapshots.firstWhere((s) => s.seq == 2);
+    alice.send(Command.submit(chat: chat, id: 'x', text: 'when you wake'), 2);
+    expect((await sent).error, isNull);
+
+    bob = await FrbCore.openLocal(dataDir: '${tmp.path}/bob', localOnly: true);
+    connect(alice.opened.sessionId, bob.opened.sessionId);
+    await listed(bob, chat);
+    final heard = bob.snapshots.firstWhere(
+      (s) => s.rows.any((r) => r.chat == chat && r.text == 'when you wake'),
+    );
+    bob.send(Command.openWindow(chat), 3);
+    await heard;
+    await bob.close();
+    await alice.close();
+  });
+
   test(
     'unsent texts are there after a restart that nobody asked for',
     () async {
@@ -1100,9 +1135,25 @@ void main() {
       await changed;
       store.dispatch(const DraftChanged('#general', '', 0, 0));
       store.dispatch(const CancelQuote('#general'));
+      store.dispatch(
+        SetChatFont(store.state.channelScope, variableWidth: true),
+      );
       store = await restart(store);
       expect(store.state.dialog, isNull);
       expect(await core.loadDrafts(), isEmpty);
+      // It can come after the drafts.
+      await store.flushChannelPreferences();
+      expect(store.state.channelPrefs.variableWidth, isTrue);
+      await core.saveSettings([0xff], keepOld: false);
+      store = await restart(store);
+      await store.flushChannelPreferences();
+      expect(store.channelError, contains('cannot be read'));
+      store.dispatch(SetExternalMedia(store.state.channelScope, false));
+      await store.flushChannelPreferences();
+      store = await restart(store);
+      await store.flushChannelPreferences();
+      expect(store.channelError, isNull);
+      expect(store.state.channelPrefs.externalMedia, isFalse);
       store.dispose();
       await core.close();
     },
@@ -1621,7 +1672,7 @@ void main() {
     },
   );
 
-  test('V9: Row.ts displays clampedMs rather than raw postedMs', () {
+  test('V9: Row.ts shows the time of writing, not the place', () {
     const defHex =
         '0101010101010101010101010101010101010101010101010101010101010101';
     final devHex = 'aa' * 32;
@@ -1645,7 +1696,7 @@ void main() {
                 device: devHex,
                 event: evHex,
                 author: 'alice',
-                text: 'clamped time check',
+                text: 'shown time check',
                 posted: 1,
                 place: 0,
                 mine: true,
@@ -1656,7 +1707,7 @@ void main() {
       ),
     );
     expect(snap, isNotNull);
-    expect(snap!.rows.single.ts, equals(0));
+    expect(snap!.rows.single.ts, equals(1));
   });
 
   test(

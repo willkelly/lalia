@@ -257,6 +257,10 @@ fn open_verified_wrap(
 
 /// Encrypt a payload under a sender key.
 /// Caller MUST pass a unique 96-bit `nonce` (fresh CSPRNG or monotonic per-key counter) in production.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each field that the ciphertext is bound to"
+)]
 pub fn encrypt_with_key(
     key: &SymmetricKey,
     network_id: NetworkId,
@@ -287,6 +291,10 @@ pub fn encrypt_with_key(
     Ok(buf)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each field that the ciphertext is bound to"
+)]
 pub fn decrypt_with_key(
     key: &SymmetricKey,
     network_id: NetworkId,
@@ -613,6 +621,10 @@ impl SenderKeyState {
         Ok((key_id, ct))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each field that the ciphertext is bound to"
+    )]
     pub fn decrypt_payload(
         &self,
         network_id: NetworkId,

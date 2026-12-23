@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refusal_kind`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
+// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
@@ -112,14 +112,12 @@ Future<AnswerDto> doSendPost({
   required String clientMsgId,
   required String text,
   String? replyToUiIdHex,
-  required PlatformInt64 postedMs,
 }) => RustLib.instance.api.crateApiDoSendPost(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
   clientMsgId: clientMsgId,
   text: text,
   replyToUiIdHex: replyToUiIdHex,
-  postedMs: postedMs,
 );
 
 Future<AnswerDto> doEditPost({
@@ -210,6 +208,57 @@ Future<void> doSaveDrafts({
 Future<List<DraftDto>> doLoadDrafts({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiDoLoadDrafts(sessionId: sessionId);
 
+/// The answer names the new channel, also when asked again. If the same
+/// action made a channel of another name before, a refusal names that one.
+Future<AnswerDto> doCreateChannel({
+  required BigInt sessionId,
+  required String actionId,
+  required String name,
+}) => RustLib.instance.api.crateApiDoCreateChannel(
+  sessionId: sessionId,
+  actionId: actionId,
+  name: name,
+);
+
+/// `from` is the name that the person saw. A newer one is not overwritten.
+Future<AnswerDto> doRenameChannel({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String from,
+  required String to,
+}) => RustLib.instance.api.crateApiDoRenameChannel(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  from: from,
+  to: to,
+);
+
+/// The channel and its messages stay. Only the app stops writing there.
+Future<AnswerDto> doArchiveChannel({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required bool archived,
+}) => RustLib.instance.api.crateApiDoArchiveChannel(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  archived: archived,
+);
+
+/// The app's own choices on this device. Only the app reads what is in them.
+/// With `keep_old` the ones before stay in a place of their own.
+Future<void> doSaveAppSettings({
+  required BigInt sessionId,
+  required List<int> settings,
+  required bool keepOld,
+}) => RustLib.instance.api.crateApiDoSaveAppSettings(
+  sessionId: sessionId,
+  settings: settings,
+  keepOld: keepOld,
+);
+
+Future<Uint8List?> doLoadAppSettings({required BigInt sessionId}) =>
+    RustLib.instance.api.crateApiDoLoadAppSettings(sessionId: sessionId);
+
 /// Create locally. Other participants receive the chat by Introduce.
 Future<DmCreatedDto> doCreateDm({
   required BigInt sessionId,
@@ -296,7 +345,7 @@ class AnswerDto {
   final String? item;
   final RefusalKindDto? refusal;
 
-  /// The detail of a refusal. Show it only for `Feature`.
+  /// The sentence that tells a person about the refusal, or empty.
   final String reason;
 
   const AnswerDto({
@@ -372,6 +421,9 @@ class ChannelViewDto {
   final String idHex;
   final String name;
   final String kind;
+
+  /// The other person of a chat of two.
+  final String? personHex;
   final bool archived;
   final int? unreadCount;
   final StatusDto status;
@@ -384,6 +436,7 @@ class ChannelViewDto {
     required this.idHex,
     required this.name,
     required this.kind,
+    this.personHex,
     required this.archived,
     this.unreadCount,
     required this.status,
@@ -398,6 +451,7 @@ class ChannelViewDto {
       idHex.hashCode ^
       name.hashCode ^
       kind.hashCode ^
+      personHex.hashCode ^
       archived.hashCode ^
       unreadCount.hashCode ^
       status.hashCode ^
@@ -414,6 +468,7 @@ class ChannelViewDto {
           idHex == other.idHex &&
           name == other.name &&
           kind == other.kind &&
+          personHex == other.personHex &&
           archived == other.archived &&
           unreadCount == other.unreadCount &&
           status == other.status &&
@@ -432,6 +487,9 @@ class ChannelsViewDto {
   /// Holds the member's settings.
   final String personalChatIdHex;
   final List<ChannelViewDto> channels;
+
+  /// Make, rename and archive them, on this device.
+  final bool canManageChannels;
   final List<AudienceDeviceDto> pendingReaders;
   final List<AudienceDeviceDto> waiting;
   final List<NetworkNameDto> networkNames;
@@ -445,6 +503,7 @@ class ChannelsViewDto {
     required this.defaultChatIdHex,
     required this.personalChatIdHex,
     required this.channels,
+    required this.canManageChannels,
     required this.pendingReaders,
     required this.waiting,
     required this.networkNames,
@@ -460,6 +519,7 @@ class ChannelsViewDto {
       defaultChatIdHex.hashCode ^
       personalChatIdHex.hashCode ^
       channels.hashCode ^
+      canManageChannels.hashCode ^
       pendingReaders.hashCode ^
       waiting.hashCode ^
       networkNames.hashCode ^
@@ -477,6 +537,7 @@ class ChannelsViewDto {
           defaultChatIdHex == other.defaultChatIdHex &&
           personalChatIdHex == other.personalChatIdHex &&
           channels == other.channels &&
+          canManageChannels == other.canManageChannels &&
           pendingReaders == other.pendingReaders &&
           waiting == other.waiting &&
           networkNames == other.networkNames &&

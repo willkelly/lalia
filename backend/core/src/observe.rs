@@ -14,9 +14,8 @@ use rusqlite::{
     wal::CheckpointMode,
 };
 
-use crate::changes::Changes;
 pub use crate::checkpoint::CHECKPOINT_PAGES;
-use crate::rebuild::{ChatRunState, damage_from_row, start_chat_rebuild_tx};
+use crate::rebuild::{ChatRunState, damage_from_row};
 pub use crate::sqlite::{
     AutoVacuum, Encoding, JournalMode, LockingMode, SecureDelete, SqliteSettings, Synchronous,
     TempStore,
@@ -98,19 +97,14 @@ impl CoreStore {
             .optional()?)
     }
 
-    /// Start a fresh rebuild run for `aud` at `version` (`T1`).
+    /// `rebuild_view`, measured.
     pub fn start_chat_rebuild_version(
         &mut self,
         aud: AudienceId,
         version: u32,
     ) -> Result<ChatRunState> {
         let _scope = self.meter.start(aud);
-        let tx = self.conn.transaction()?;
-        let st = start_chat_rebuild_tx(&tx, aud, version)?;
-        let mut changes = Changes::default();
-        changes.lifecycle.insert(aud);
-        changes.commit(tx, &mut self.wakes, &mut Default::default())?;
-        Ok(st)
+        self.rebuild_view(aud, version)
     }
 
     pub fn load_accepted_envelope(

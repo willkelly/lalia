@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart'
@@ -23,6 +24,12 @@ final _chat = generalChannel.id;
 class _Node {
   Staged core = Staged();
   final drafts = <String, List<SavedDraft>>{};
+  List<int>? settings;
+
+  /// The settings that the app could not read.
+  final aside = <List<int>>[];
+  List<Chat> chats = const [generalChannel];
+  List<Doc>? docs;
   final posts = <String, String>{};
   final _actions = <String, (String, String)>{};
   int rev = 0;
@@ -33,7 +40,8 @@ class _Node {
       seq: seq,
       error: error,
       online: false,
-      chats: const [generalChannel],
+      chats: chats,
+      docs: docs,
       rows: [
         for (final (i, MapEntry(:key, :value)) in posts.entries.indexed)
           Row(
@@ -110,6 +118,19 @@ class _Run extends Staged implements DraftStore {
       for (final d in drafts)
         if (node._actions[d.action]?.$2 != d.text) d,
     ];
+  }
+
+  @override
+  Future<List<int>?> loadSettings() async => node.settings;
+
+  @override
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) async {
+    for (var i = 0; i < 4; i++) {
+      await null;
+    }
+    if (dead) return;
+    if (keepOld) node.aside.add(node.settings!);
+    node.settings = settings;
   }
 
   /// Whether the disk takes what is sent while the window closes.
@@ -282,6 +303,150 @@ void main() {
     }
   });
 
+  property('font, outside media, hidden notes and the last chat come back '
+      'after every restart, and what cannot be read is kept', (tc) async {
+    final other = '#native-${'3' * 64}';
+    final node = _Node()
+      ..chats = [
+        generalChannel,
+        Chat(id: other, name: 'other', kind: 'channel'),
+      ]
+      ..docs = [
+        Doc(
+          chat: _chat,
+          id: 'notes',
+          title: 'Notes',
+          text: '',
+          revision: 0,
+          saved: true,
+          pending: false,
+          shared: 0,
+          retained: 0,
+          editable: true,
+          editors: const [],
+          from: 0,
+        ),
+      ];
+    late Store store;
+    var starts = 0;
+    Future<void> start() async {
+      node.core = _Run(node);
+      store = Store(node.core, clientId: 'start-${++starts}');
+      node.show();
+      await store.flushDrafts();
+      node.show();
+      await store.flushChannelPreferences();
+    }
+
+    await start();
+    addTearDown(() => store.dispose());
+    var font = true, media = true, hidden = false;
+    String? chat;
+    final damaged = <List<int>>[];
+    int? wreckedAt;
+    bool wrecked() =>
+        damaged.isNotEmpty && identical(node.settings, damaged.last);
+    // What a later version has saved. It can have the hidden notes in a form
+    // of its own.
+    var later = <String, Object?>{};
+    // Nothing asks this process before it ends.
+    Future<void> end() async {
+      await store.flushChannelPreferences();
+      (node.core as _Run).dead = true;
+      store.dispose();
+    }
+
+    for (var i = tc.draw(integers(min: 1, max: 12)); i > 0; i--) {
+      final scope = store.state.channelScope;
+      final before = starts;
+      switch (tc.draw(integers(min: 0, max: 7))) {
+        case 0:
+          font = tc.draw(booleans());
+          store.dispatch(SetChatFont(scope, variableWidth: font));
+        case 1:
+          media = tc.draw(booleans());
+          store.dispatch(SetExternalMedia(scope, media));
+        case 2:
+          hidden = !hidden;
+          store.dispatch(ToggleChannelOption(scope, 'notes', NoteOption.hide));
+        case 3:
+          final next = tc.draw(sampled([_chat, other]));
+          store.dispatch(SelectChat(chat = next));
+        case 4:
+          await store.close();
+          await start();
+        case 5:
+          await end();
+          await start();
+        case 6:
+          await end();
+          final text = tc.draw(
+            sampled([
+              utf8.encode('damaged'),
+              utf8.encode('["not", "ours"]'),
+              [0xff, 0xfe],
+            ]),
+          );
+          // This test itself has taken the text before away.
+          if (wrecked()) damaged.removeLast();
+          damaged.add(node.settings = [...text]);
+          await start();
+          (font, media, hidden, chat) = (true, true, false, null);
+          later = {};
+        case _:
+          if (wrecked()) continue;
+          await end();
+          final saved = switch (node.settings) {
+            final text? =>
+              jsonDecode(utf8.decode(text)) as Map<String, Object?>,
+            null => <String, Object?>{},
+          };
+          later = {
+            ...later,
+            'extra': {'later': i},
+            if (tc.draw(booleans())) 'hiddenNotes': {'later': i},
+          };
+          saved
+            ..remove('muted')
+            ..remove('dimmed')
+            ..addAll(later);
+          font = saved['variableWidth'] == true;
+          node.settings = utf8.encode(jsonEncode(saved));
+          await start();
+      }
+      // It is said again until something is saved.
+      if (starts > before && wrecked()) wreckedAt = starts;
+      if (starts > before && later.containsKey('hiddenNotes')) hidden = false;
+      expect(
+        store.channelError,
+        starts == wreckedAt ? contains('cannot be read') : isNull,
+      );
+      final kept = store.state.channelPrefs;
+      expect((kept.variableWidth, kept.externalMedia), (font, media));
+      expect(kept.hiddenNotes, hidden ? {'notes'} : isEmpty);
+      if (starts > 1 && chat != null && store.state.activeChat == null) {
+        expect(kept.lastChat, chat);
+        expect(store.initialNetworkChat, chat);
+      }
+      expect([...node.aside, node.settings], containsAll(damaged));
+      if (later.isNotEmpty) {
+        final saved = jsonDecode(utf8.decode(node.settings!)) as Map;
+        for (final MapEntry(:key, :value) in later.entries) {
+          expect(saved[key], value);
+        }
+      }
+    }
+    if (wrecked()) {
+      // One change is enough to save again.
+      store.dispatch(
+        SetChatFont(store.state.channelScope, variableWidth: false),
+      );
+      await store.flushChannelPreferences();
+      expect(wrecked(), isFalse);
+      expect(node.aside, damaged);
+    }
+  });
+
   testWidgets('what the message field takes while the window closes is kept', (
     tester,
   ) async {
@@ -351,6 +516,9 @@ void main() {
         // Texts are written after a short while.
         while (done == null) {
           await tester.pump(const Duration(seconds: 1));
+          if (done == null) {
+            expect(find.text('Saving before closing…'), findsOneWidget);
+          }
         }
         return done!;
       }

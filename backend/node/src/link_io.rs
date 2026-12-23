@@ -12,6 +12,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use iroh_relay::client::ClientBuilder;
 use lalia_proto::link::Handle;
+use lalia_proto::note::Kind;
 use lalia_proto::sync::pair::Reason;
 use n0_future::{Stream, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -85,6 +86,17 @@ pub trait Socket: Send + Sync {
     /// At the limit, opens must wait for credit as `open_bi` does, never close the Link.
     fn audience_stream(&self, _outgoing: bool) -> IoFuture<'_, AudienceStream> {
         Box::pin(async { anyhow::bail!("socket does not support audience streams") })
+    }
+    /// Start a one-way stream of this kind. Only after the network Hello.
+    fn open_one_way(&self, _kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>> {
+        Box::pin(std::future::pending())
+    }
+    /// The next one-way stream of the peer, from its kind byte on. Dropping
+    /// it tells the peer to stop. Whoever takes one keeps reading or drops
+    /// it, however slow its consumer is: unread streams fill the window that
+    /// sync on this connection shares.
+    fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
+        Box::pin(std::future::pending())
     }
     fn close(&self);
 }
@@ -192,6 +204,22 @@ impl Socket for Connection {
                 send: Box::new(Sender(Some(send))),
                 recv: Box::new(Receiver(Some(recv))),
             })
+        })
+    }
+
+    fn open_one_way(&self, kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>> {
+        Box::pin(async move {
+            let mut send = self.open_uni().await?;
+            send.write_all(&[kind.code()]).await?;
+            let send: Box<dyn AsyncWrite + Unpin + Send> = Box::new(send);
+            Ok(send)
+        })
+    }
+
+    fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
+        Box::pin(async move {
+            let recv: Box<dyn AsyncRead + Unpin + Send> = Box::new(self.accept_uni().await?);
+            Ok(recv)
         })
     }
 

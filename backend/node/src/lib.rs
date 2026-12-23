@@ -24,8 +24,8 @@ pub use ed25519_dalek::SigningKey;
 pub use lalia_contract::{
     AcceptedInput, AimOutcome, ChatStatus, CommandActor, CommandContext, CommandOutcome,
     CommandRefusal, CommandRequest, CommandTarget, DraftRecord, EventKey, FeatureDef, FeatureOps,
-    ItemAim, ItemRowView, ItemStatus, StageError, StoreDamageRow, UnreadCount, WindowCursor,
-    WindowPage, WindowReadError, WindowRow, command_identity,
+    ItemAim, ItemRowView, ItemStatus, NotShown, StageError, StoreDamageRow, UnreadCount,
+    WindowCursor, WindowPage, WindowReadError, WindowRow, command_identity,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use lalia_core::fault::StoreFault;

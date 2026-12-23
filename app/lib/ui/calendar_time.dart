@@ -100,6 +100,17 @@ String _dayLabel(DateTime day, DateTime? today, {bool compact = false}) {
   return '${weekday.substring(0, 3)}, ${day.day} ${month.substring(0, 3)}$year';
 }
 
+/// How long the local day still lasts. Where midnight is skipped or comes
+/// twice this can end too early or too late by the change of the clock, but
+/// it is never zero, so whoever waits for it can simply ask again.
+Duration restOfDay(int now, CalendarOffset offset) {
+  final today = calendarWall(now, offset);
+  final next = DateTime.utc(today.year, today.month, today.day + 1);
+  final guess = next.millisecondsSinceEpoch - offset(now);
+  final rest = next.millisecondsSinceEpoch - offset(guess) - now;
+  return Duration(milliseconds: rest < 1 ? 1000 : rest);
+}
+
 /// UTC DateTime used as a tuple of local components, never as an instant.
 /// At the DateTime limits the shifted date may itself be out of range.
 DateTime calendarWall(int ms, CalendarOffset offset) {

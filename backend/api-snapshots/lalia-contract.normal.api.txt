@@ -12,7 +12,6 @@
   lalia_contract::FeatureDef::fn requested_time_ms(_cmd: &<Self>::Command) -> Option<i64>
   lalia_contract::FeatureDef::fn show(state: &<Self>::State, local_author: Option<AuthorId>) -> ItemRowView
   lalia_contract::FeatureDef::fn start(create: Option<&ItemEntry<'_, <Self>::Decoded>>) -> Option<<Self>::State>
-  lalia_contract::FeatureDef::fn verify_read_content(_primary_plaintext: &[u8], _row: &ItemRowView) -> bool
   lalia_contract::FeatureDef::fn view_fingerprint(view: &ItemRowView) -> [u8; 32]
   lalia_contract::FeatureDef::fn who(entry: &ItemEntry<'_, <Self>::Decoded>) -> WriteWho
   lalia_contract::RowFold::fn add(self: &mut Self, row: ItemEntry<'_>)
@@ -53,7 +52,6 @@
   pub field lalia_contract::FeatureOps.readable_signed_time: fn(&[u8]) -> Option<i64>
   pub field lalia_contract::FeatureOps.select: fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>
   pub field lalia_contract::FeatureOps.start_fold: StartFoldFn
-  pub field lalia_contract::FeatureOps.verify_read_content: fn(&[u8], &ItemRowView) -> bool
   pub field lalia_contract::FeatureOps.view_fingerprint: fn(&ItemRowView) -> [u8; 32]
   pub field lalia_contract::FeatureOps.view_version: u32
   pub field lalia_contract::FoldPage.changed: i64
@@ -146,6 +144,7 @@
   variant lalia_contract::ItemStatus::Damaged
   variant lalia_contract::ItemStatus::Deleted
   variant lalia_contract::ItemStatus::Shown
+  variant lalia_contract::NotShown::Damaged
   variant lalia_contract::Reduction::First(WriteWho)
   variant lalia_contract::Reduction::Identity
   variant lalia_contract::Reduction::LastBefore { role: usize, who: WriteWho }
@@ -166,8 +165,8 @@
   variant lalia_contract::UnreadCount::Unknown
   variant lalia_contract::WindowReadError::Store(String)
   variant lalia_contract::WindowReadError::StoreIntegrity(Vec<StoreDamageRow>)
-  variant lalia_contract::WindowRow::Damaged { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, place: i64, reason: String }
   variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool }
+  variant lalia_contract::WindowRow::NotShown { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, place: i64, why: NotShown, reason: String }
   variant lalia_contract::WriteWho::Anyone
   variant lalia_contract::WriteWho::Creator
 impl Clone for lalia_contract::AcceptedInput
@@ -188,6 +187,7 @@ impl Clone for lalia_contract::ItemAim
 impl Clone for lalia_contract::ItemEntry
 impl Clone for lalia_contract::ItemRowView
 impl Clone for lalia_contract::ItemStatus
+impl Clone for lalia_contract::NotShown
 impl Clone for lalia_contract::Primary
 impl Clone for lalia_contract::RawEntryRow
 impl Clone for lalia_contract::ReadContext
@@ -206,6 +206,7 @@ impl Clone for lalia_contract::WriteWho
 impl Copy for lalia_contract::FeatureOps
 impl Copy for lalia_contract::ItemEntry
 impl Copy for lalia_contract::ItemStatus
+impl Copy for lalia_contract::NotShown
 impl Copy for lalia_contract::Primary
 impl Copy for lalia_contract::RawEntryRow
 impl Copy for lalia_contract::Reduction
@@ -230,6 +231,7 @@ impl Debug for lalia_contract::ItemAim
 impl Debug for lalia_contract::ItemEntry
 impl Debug for lalia_contract::ItemRowView
 impl Debug for lalia_contract::ItemStatus
+impl Debug for lalia_contract::NotShown
 impl Debug for lalia_contract::Primary
 impl Debug for lalia_contract::RawEntryRow
 impl Debug for lalia_contract::ReadContext
@@ -269,6 +271,7 @@ impl Eq for lalia_contract::EventKey
 impl Eq for lalia_contract::ItemAim
 impl Eq for lalia_contract::ItemRowView
 impl Eq for lalia_contract::ItemStatus
+impl Eq for lalia_contract::NotShown
 impl Eq for lalia_contract::Primary
 impl Eq for lalia_contract::ReadContext
 impl Eq for lalia_contract::Reduction
@@ -303,6 +306,7 @@ impl PartialEq for lalia_contract::EventKey
 impl PartialEq for lalia_contract::ItemAim
 impl PartialEq for lalia_contract::ItemRowView
 impl PartialEq for lalia_contract::ItemStatus
+impl PartialEq for lalia_contract::NotShown
 impl PartialEq for lalia_contract::Primary
 impl PartialEq for lalia_contract::ReadContext
 impl PartialEq for lalia_contract::Reduction
@@ -332,6 +336,7 @@ impl StructuralPartialEq for lalia_contract::EventKey
 impl StructuralPartialEq for lalia_contract::ItemAim
 impl StructuralPartialEq for lalia_contract::ItemRowView
 impl StructuralPartialEq for lalia_contract::ItemStatus
+impl StructuralPartialEq for lalia_contract::NotShown
 impl StructuralPartialEq for lalia_contract::Primary
 impl StructuralPartialEq for lalia_contract::ReadContext
 impl StructuralPartialEq for lalia_contract::Reduction
@@ -356,6 +361,7 @@ pub enum lalia_contract::CommandTarget
 pub enum lalia_contract::DecideResult<R>
 pub enum lalia_contract::ItemAim
 pub enum lalia_contract::ItemStatus
+pub enum lalia_contract::NotShown
 pub enum lalia_contract::Reduction
 pub enum lalia_contract::StageError
 pub enum lalia_contract::StampRule

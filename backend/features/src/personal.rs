@@ -117,10 +117,6 @@ impl FeatureDef for PersonalFeature {
         }
     }
 
-    fn verify_read_content(plain: &[u8], view: &ItemRowView) -> bool {
-        plain == view.data
-    }
-
     fn command_op(cmd: &Self::Command) -> &'static str {
         match cmd {
             PersonalCommand::SetMute(..) => MUTE,

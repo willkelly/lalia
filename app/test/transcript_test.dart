@@ -8,7 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers, sampled;
 import 'package:lalia/core/protocol.dart' show Command, Snapshot;
-import 'package:lalia/ui/calendar_time.dart' show transcriptDivider;
+import 'package:lalia/ui/calendar_time.dart'
+    show restOfDay, transcriptDivider, utcOffset;
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show Log, clock;
@@ -77,6 +78,8 @@ void main() {
         transcriptDivider(null, midnight, offset, now: next),
         startsWith('Yesterday, '),
       );
+      final now = tc.draw(integers(min: midnight, max: next - 1));
+      expect(now + restOfDay(now, offset).inMilliseconds, next);
       int? previous;
       for (final current in [
         midnight - 1,
@@ -117,6 +120,47 @@ void main() {
       }
     },
   );
+
+  testWidgets('the line above today says yesterday after midnight, also when '
+      'the clock was changed or the device slept', (t) async {
+    final sent = DateTime.utc(2026, 12, 15, 12).millisecondsSinceEpoch;
+    var skipped = 0;
+    final start = t.binding.clock.now();
+    final store = await pumpApp(
+      t,
+      calendarOffset: utcOffset,
+      wallClock: () =>
+          sent +
+          skipped +
+          t.binding.clock.now().difference(start).inMilliseconds,
+    );
+    store.dispatch(
+      Inject(
+        Command.incoming(
+          chat: chat,
+          id: 'noon',
+          author: 'mira',
+          text: 'at noon',
+          ts: sent,
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    expect(find.text('Today, 15 Dec'), findsOneWidget);
+    await t.pump(const Duration(hours: 6));
+    expect(find.text('Today, 15 Dec'), findsOneWidget);
+    // Three hours pass that no timer counts. The window is used again.
+    skipped = const Duration(hours: 3).inMilliseconds;
+    store.dispatch(const WindowFocusChanged(false));
+    store.dispatch(const WindowFocusChanged(true));
+    await t.pump(const Duration(hours: 3) - const Duration(seconds: 1));
+    expect(find.text('Today, 15 Dec'), findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(find.text('Yesterday, 15 Dec'), findsOneWidget);
+    expect(find.text('Today, 15 Dec'), findsNothing);
+  });
 
   testWidgets(
     'a composer mouse selection owns PRIMARY until its draft changes',

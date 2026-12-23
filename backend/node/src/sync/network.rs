@@ -156,6 +156,14 @@ impl Node {
             // Path telemetry ending cannot terminate a healthy Link.
             std::future::pending::<()>().await;
         };
+        // Packets must not wait with this task for the node's lock.
+        let one_way = weak.upgrade().map(|node| {
+            let job = super::one_way::run(socket.clone());
+            node.tasks.network(job)
+        });
+        let Some(one_way) = one_way else {
+            return Failure::Inactive;
+        };
         // NodeTasks has one executor thread: this polls accept before any
         // open task just spawned by Connected can run.
         stream::with_accept(&weak, h, socket, cancel, async {
@@ -163,6 +171,7 @@ impl Node {
                 r = reader => r,
                 w = writer => w,
                 () = paths => Failure::Transport,
+                r = one_way => r.unwrap_or(Failure::Transport),
             }
         })
         .await

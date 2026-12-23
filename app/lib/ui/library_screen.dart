@@ -166,7 +166,7 @@ class LibraryScreen extends StatelessWidget {
       Text(byteSize(r.blob.size)),
       const SizedBox(height: 8),
       Text(
-        'Conversation: ${title != null && safeLibraryLabel(title) ? title : 'Unavailable channel'}',
+        'Conversation: ${title != null && safeLibraryLabel(title) ? title : 'unavailable'}',
       ),
       if (network)
         const Text(publicFileAudience)

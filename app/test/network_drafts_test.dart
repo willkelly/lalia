@@ -186,7 +186,7 @@ void main() {
         wire.sent.clear();
 
         final next = await start(view(1));
-        expect(next.state.name(id), 'Unavailable channel');
+        expect(next.state.name(id), 'Unavailable conversation');
         expect(next.state.listed(id), isFalse);
         expect(next.state.activeChat, isNull);
         next.dispatch(SelectChat(id));

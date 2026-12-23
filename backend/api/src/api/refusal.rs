@@ -1,0 +1,150 @@
+//! The one place where a refusal becomes a sentence for the person. The app
+//! shows it as it is. `refusals.txt` lists them all for the test of the app.
+use super::RefusalKindDto as Kind;
+use crate::error::ApiError;
+use lalia_node::roster::RosterError;
+use lalia_node::sync::profile::ChannelRefusal;
+use lalia_node::{CommandRefusal, StageError};
+
+/// A command on a message or a setting. The feature words its own reasons.
+pub(super) fn command<R: std::fmt::Display>(refusal: &CommandRefusal<R>) -> (Kind, String) {
+    use CommandRefusal as C;
+    let (kind, sentence) = match refusal {
+        C::Feature(reason) => return (Kind::Feature, reason.to_string()),
+        C::NotOpenYet { .. } | C::StoreError(_) | C::Staging(StageError::EntropyUnavailable) => {
+            (Kind::Later, "Not saved yet. Try again in a moment.")
+        }
+        C::NoAccess => (Kind::NoAccess, "You do not have access to this chat."),
+        C::NotFound => (Kind::NotFound, "This message is not on this device."),
+        C::Conflict(_) => (Kind::Conflict, "This was already saved with other content."),
+        C::RecordTooLarge(_) => (Kind::TooLarge, "This is too large to send."),
+        // No command of the app sends a base yet.
+        C::FromFuture { .. }
+        | C::BaseGone { .. }
+        | C::FingerprintMismatch
+        | C::StampOverflow
+        | C::Staging(_) => (Kind::Other, "This could not be saved."),
+    };
+    (kind, sentence.into())
+}
+
+/// A change of a channel.
+pub(super) fn channel(error: &ApiError) -> (Kind, String) {
+    let sentence = match error {
+        ApiError::Channel(reason) => {
+            let kind = match reason {
+                ChannelRefusal::Made(_) => Kind::Conflict,
+                ChannelRefusal::Name | ChannelRefusal::NotFound | ChannelRefusal::Renamed(_) => {
+                    Kind::Feature
+                }
+            };
+            return (kind, error.to_string());
+        }
+        ApiError::NoRosterSigner
+        | ApiError::Rejected(RosterError::UnauthorizedActor | RosterError::WrongSigner) => {
+            "Only the person who made this network can change its channels, \
+             and only on the device where they made it."
+        }
+        ApiError::RecordTooLarge(_) | ApiError::Rejected(RosterError::LimitExceeded) => {
+            "This network has no room for another channel."
+        }
+        ApiError::Rejected(RosterError::UnknownVariant) => {
+            "This network was changed by a newer Lalia. Update Lalia first."
+        }
+        // The app says the same if there is no answer at all.
+        ApiError::Other(_) => "Lalia could not tell whether this worked. Try again.",
+        // The rest cannot come from a change of a channel, or says nothing
+        // that a person could act on.
+        ApiError::Rejected(_)
+        | ApiError::InvalidIdentity
+        | ApiError::IncompatibleStore(_)
+        | ApiError::ProfileInUse
+        | ApiError::ProfileNotJoined
+        | ApiError::ProfileNotPrepared
+        | ApiError::ProfileNotFounder
+        | ApiError::ReaderEnrolled { .. }
+        | ApiError::ReaderConfirmationRefused { .. }
+        | ApiError::Wire(_)
+        | ApiError::Ignored(_)
+        | ApiError::AudienceRejected(..)
+        | ApiError::Dm(_)
+        | ApiError::Enrollment(_)
+        | ApiError::Provider(_)
+        | ApiError::Recovery(_)
+        | ApiError::RosterUnavailable
+        | ApiError::Fido2Disabled => "The channels could not be changed. Nothing was saved.",
+    };
+    (Kind::Feature, sentence.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lalia_node::{AudienceId, ChatRefuse, PersonalRefuse, RecordTooLarge, WireError};
+
+    /// The app reads the same list and brings each line to the screen.
+    #[test]
+    fn every_refusal_is_a_sentence_in_the_list() {
+        use CommandRefusal as C;
+        let large = RecordTooLarge {
+            actual: 2,
+            limit: 1,
+        };
+        let chat = [
+            C::NoAccess,
+            C::NotOpenYet { done: 1, total: 2 },
+            C::NotFound,
+            C::StampOverflow,
+            C::Conflict(None),
+            C::Conflict(Some(vec![1])),
+            C::FromFuture {
+                base_nr: 2,
+                max_nr: 1,
+            },
+            C::BaseGone { base_nr: 1 },
+            C::FingerprintMismatch,
+            C::Feature(ChatRefuse::TargetMissing),
+            C::Feature(ChatRefuse::Deleted),
+            C::Feature(ChatRefuse::NotCreator),
+            C::Feature(ChatRefuse::EncodeFailed),
+            C::RecordTooLarge(large),
+            C::Staging(StageError::EntropyUnavailable),
+            C::Staging(StageError::BlindPeer),
+            C::StoreError("disk I/O error (code 10)".into()),
+        ];
+        let id = AudienceId::from_bytes([0; 32]);
+        let channels = [
+            ApiError::Channel(ChannelRefusal::Name),
+            ApiError::Channel(ChannelRefusal::NotFound),
+            ApiError::Channel(ChannelRefusal::Made("tea".into())),
+            ApiError::Channel(ChannelRefusal::Renamed("tea".into())),
+            ApiError::NoRosterSigner,
+            ApiError::Rejected(RosterError::UnauthorizedActor),
+            ApiError::Rejected(RosterError::WrongSigner),
+            ApiError::Rejected(RosterError::LimitExceeded),
+            ApiError::Rejected(RosterError::UnknownVariant),
+            ApiError::Rejected(RosterError::VersionOverflow),
+            ApiError::Rejected(RosterError::DuplicateAudience(id)),
+            ApiError::RecordTooLarge(large),
+            ApiError::AudienceRejected(id, RosterError::LimitExceeded),
+            ApiError::Wire(WireError::BadSignature),
+            ApiError::RosterUnavailable,
+            ApiError::Other("unknown session 8".into()),
+        ];
+        let mut lines: Vec<_> = chat
+            .iter()
+            .map(command)
+            .chain([command(&C::Feature(PersonalRefuse::Encoding))])
+            .map(|(kind, text)| format!("message {kind:?}: {text}\n"))
+            .chain(
+                channels
+                    .iter()
+                    .map(channel)
+                    .map(|(kind, text)| format!("channel {kind:?}: {text}\n")),
+            )
+            .collect();
+        lines.sort();
+        lines.dedup();
+        assert_eq!(lines.concat(), include_str!("refusals.txt"));
+    }
+}

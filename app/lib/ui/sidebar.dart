@@ -101,12 +101,12 @@ class Sidebar extends StatelessWidget {
             for (final c in s.more)
               ChatRow(key: ValueKey(c.id), store: store, chat: c),
         ],
-      if (s.dms.isNotEmpty || s.core.directMessages)
+      if (s.dms.isNotEmpty || s.core.messagesPeople)
         [
           const _Section('DIRECT MESSAGES'),
           for (final c in s.dms)
             ChatRow(key: ValueKey(c.id), store: store, chat: c),
-          if (s.core.directMessages)
+          if (s.core.messagesPeople)
             Pressable(
               identifier: 'new-message',
               label: 'New direct message',
@@ -822,6 +822,17 @@ List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
       ChannelOption.dim,
       !dimmed,
     ),
+    if (s.canChangeChannel(chat))
+      for (final (label, change) in [
+        ('Rename channel', ChannelChange.rename),
+        s.archived(chat)
+            ? ('Restore channel', ChannelChange.restore)
+            : ('Archive channel', ChannelChange.archive),
+      ])
+        PopupMenuItem<void>(
+          onTap: () => store.dispatch(OpenChannel(chat, change)),
+          child: Text(label),
+        ),
   ];
 }
 
@@ -885,7 +896,7 @@ class _ChatRowState extends State<ChatRow> {
     final presence = chat.isDm ? s.directPresence(chat.id) : null;
     final style = _type(
       15,
-      s.dimmed(chat.id) ? Lalia.textFaint : Lalia.text,
+      s.dimmed(chat.id) || chat.archived ? Lalia.textFaint : Lalia.text,
       weight: selected ? FontWeight.w600 : null,
     );
     if (selected && !_wasSelected) {
@@ -903,6 +914,7 @@ class _ChatRowState extends State<ChatRow> {
           '${s.labelName(chat.id, chat.name)}'
           '${presence == null ? '' : ', ${presence.label.toLowerCase()}'}'
           '${s.isDiscord(chat.id) ? ', Discord, incoming only' : ''}'
+          '${chat.archived ? ', archived' : ''}'
           '${markerLabel(s, chat.id)}',
       selected: selected,
       onTap: () => store.dispatch(
@@ -939,7 +951,12 @@ class _ChatRowState extends State<ChatRow> {
                   )
                 : null,
           ),
-          Expanded(child: _Line(chat.name, style)),
+          Expanded(
+            child: _Line(
+              chat.archived ? '${chat.name} (archived)' : chat.name,
+              style,
+            ),
+          ),
         ],
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 86),

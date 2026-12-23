@@ -194,6 +194,6 @@ pub fn administer_session(
     request: lalia_node::TypedRosterRequest,
 ) -> Result<(), ApiError> {
     let rt = get_session(id)?;
-    runtime().block_on(rt.administer(Admin::Request(request)))?;
+    runtime().block_on(rt.administer(Admin::Wish(Wish::Request(request))))?;
     Ok(())
 }

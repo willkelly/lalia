@@ -388,7 +388,7 @@ impl World {
         let (id, chat, action) = (self.devices[at].id, self.general.clone(), action.to_owned());
         let personal = self.personal.clone();
         match ask.clone() {
-            Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, 1_000),
+            Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply),
             Ask::Edit(item, text) => do_edit_post(id, chat, action, item, text),
             Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),

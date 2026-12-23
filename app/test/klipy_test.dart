@@ -130,12 +130,13 @@ void main() {
         expect(find.text(url), findsOneWidget);
         expect(find.byType(KlipyImage), findsNothing);
       }
+      if (!off) {
+        expect(byId('gif:#general'), findsNothing);
+        continue;
+      }
       await tester.tap(byId('gif:#general'));
       await tester.pumpAndSettle();
-      expect(
-        find.textContaining(off ? 'in Settings' : 'isn’t set up'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('in Settings'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.text('Powered by KLIPY'), findsNothing);

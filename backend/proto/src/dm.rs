@@ -140,8 +140,8 @@ impl fmt::Display for DmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooFewParticipants => f.write_str("choose another member for this chat"),
-            Self::InactiveOrUnknownParticipant(member) => {
-                write!(f, "not an active member: {member:?}")
+            Self::InactiveOrUnknownParticipant(_) => {
+                f.write_str("this person is no longer an active member")
             }
             Self::AudienceIdCollision(id) => write!(f, "conflicting private chat: {id:?}"),
             Self::DirectDmCannotBeLeft => f.write_str("only group chats can be left"),

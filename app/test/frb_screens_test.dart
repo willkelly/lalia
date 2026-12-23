@@ -2,6 +2,7 @@
 // come from outside and a test clock would not let them in.
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -144,14 +145,23 @@ void main() {
     final bobId = bob.opened.memberIdHex;
     final known = {for (final c in mine.state.core.chats) c.id};
     bool isNew(Chat c) => !known.contains(c.id);
-    alice.send(
-      Command('create_dm', {
-        'members': [bobId],
-      }),
-      901,
-    );
-    await until(mine, (s) => s.core.chats.any(isNew));
-    final dm = mine.state.core.chats.firstWhere(isNew).id;
+    // Asked for twice, it is the same chat.
+    Future<void> privately(String row) async {
+      await tester.tap(byId('new-message'));
+      await tester.pumpAndSettle();
+      await tester.tap(byId(ident('picker', row)));
+    }
+
+    await privately('@$bobId');
+    await until(mine, (s) => isNew(s.chat(s.activeChat!)!));
+    final dm = mine.state.activeChat!;
+    await tester.pumpAndSettle();
+    await tester.tap(byId(ident('chat', _general)));
+    await until(mine, (s) => s.activeChat == _general);
+    await tester.pumpAndSettle();
+    await privately(dm);
+    await until(mine, (s) => s.activeChat == dm);
+    expect(mine.state.core.chats.where(isNew), hasLength(1));
     await until(other, (s) => s.listed(dm));
     other.dispatch(SelectChat(dm));
     bob.send(Command.submit(chat: dm, id: 'd1', text: 'just us'), 902);
@@ -172,7 +182,86 @@ void main() {
       (s) => s.rowsOf(dm).any((r) => r.reactions.containsKey('👍')),
     );
     await tester.pumpAndSettle();
+    await tester.tap(byId(ident('actions', dm, post.id)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Reply in'));
+    await tester.pumpAndSettle();
+    await tester.enterText(composer(dm), 'nobody else');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await until(
+      other,
+      (s) => s
+          .rowsOf(dm)
+          .any(
+            (r) =>
+                r.text == 'nobody else' &&
+                s.replyTarget(dm, r.replyEvent)?.text == 'just us',
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('just us'), findsNWidgets(2));
     await picture(tester, 'private');
+    await tester.tap(byId(ident('chat', _general)));
+    await until(mine, (s) => s.activeChat == _general);
+
+    // Alice makes a channel. Bob gets it, can write there, and has no button
+    // to make one himself.
+    await tester.tap(byId('new-channel'));
+    await until(mine, (s) => s.dialog is NewChannelDialog);
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('tea');
+    await tester.pump();
+    await picture(tester, 'new-channel');
+    await tester.tap(find.text('Create'));
+    await until(mine, (s) => s.dialog == null && s.activeChat != _general);
+    final tea = mine.state.activeChat!;
+    expect(mine.state.chat(tea)!.name, 'tea');
+    await until(other, (s) => s.canSendText(tea));
+    expect(other.state.canCreateChannel, isFalse);
+    expect(other.state.canChangeChannel(tea), isFalse);
+    other.dispatch(SelectChat(tea));
+    await tester.pumpAndSettle();
+    await tester.enterText(composer(tea), 'first in tea');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await until(
+      other,
+      (s) => s.rowsOf(tea).any((r) => r.text == 'first in tea'),
+    );
+    bob.send(Command.submit(chat: tea, id: 't1', text: 'milk, please'), 911);
+    await until(
+      mine,
+      (s) => s.rowsOf(tea).any((r) => r.text == 'milk, please'),
+    );
+    await tester.pumpAndSettle();
+    await picture(tester, 'channel');
+
+    Future<void> channelMenu(String choice) async {
+      await tester.tap(byId(ident('chat', tea)), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
+      await until(mine, (s) => s.dialog is ChannelDialog);
+      await tester.pumpAndSettle();
+    }
+
+    await channelMenu('Rename channel');
+    tester.testTextInput.enterText('tea room');
+    await tester.pump();
+    await tester.tap(find.text('Rename'));
+    await until(mine, (s) => s.dialog == null);
+    await until(other, (s) => s.chat(tea)?.name == 'tea room');
+    await tester.pumpAndSettle();
+    await channelMenu('Archive channel');
+    await tester.tap(find.text('Archive'));
+    await until(other, (s) => s.archived(tea));
+    await until(mine, (s) => s.dialog == null && !s.canSendText(tea));
+    if (!mine.state.moreExpanded) mine.dispatch(const ToggleMore());
+    await tester.pumpAndSettle();
+    await picture(tester, 'archived');
+    await channelMenu('Restore channel');
+    await tester.tap(find.text('Restore'));
+    await until(other, (s) => s.canSendText(tea));
+    await until(mine, (s) => s.dialog == null && s.canSendText(tea));
+    await tester.pumpAndSettle();
     await tester.tap(byId(ident('chat', _general)));
     await until(mine, (s) => s.activeChat == _general);
 
@@ -188,6 +277,14 @@ void main() {
     expect(find.textContaining('hello again'), findsOneWidget);
     expect(find.text('hello back'), findsOneWidget);
     expect(find.text('Message deleted'), findsOneWidget);
+    expect(mine.state.chat(tea)?.name, 'tea room');
+    mine.dispatch(SelectChat(tea));
+    await until(
+      mine,
+      (s) => s.rowsOf(tea).any((r) => r.text == 'milk, please'),
+    );
+    mine.dispatch(SelectChat(_general));
+    await tester.pumpAndSettle();
     await tester.tap(byId(ident('chat', dm)));
     await until(mine, (s) => s.rowsOf(dm).any((r) => r.text == 'just us'));
     await tester.tap(byId(ident('chat', _general)));

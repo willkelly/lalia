@@ -25,6 +25,7 @@ import 'path.dart';
 part 'block_model.dart';
 part 'calendar_model.dart';
 part 'catalog_model.dart';
+part 'channel_model.dart';
 part 'command_model.dart';
 part 'composer_model.dart';
 part 'layout_model.dart';
@@ -172,7 +173,8 @@ String foldName(String text) => String.fromCharCodes(
 ).toLowerCase().replaceAll(_ignorable, '');
 
 /// The dialog can close and reopen independently of a signed creation.
-/// Keep the retry ID until confirmation or a change of the actual name.
+/// Keep the retry ID until the core confirms, or refuses it because it has
+/// already made a channel. A lost answer then cannot leave two channels.
 sealed class ChannelCreation {
   const ChannelCreation(this.name);
   final String name;
@@ -707,7 +709,10 @@ class UiState {
   bool isDiscord(String id) =>
       core.networkId != null && id.startsWith('#discord-');
 
-  bool isNative(String id) => core.networkId != null && isNativeChannel(id);
+  /// A chat that was made in the network, so any but General. The old core
+  /// marks its ID, the new one has the ID alone, for private chats too.
+  bool isNative(String id) =>
+      core.networkId != null && (isNativeChannel(id) || isEndpointId(id));
 
   bool isDirect(String id) => core.networkId != null && isDirectChat(id);
 
@@ -716,6 +721,10 @@ class UiState {
   String? noteTitleError;
   ({int seq, String token, String? origin})? _creatingNote;
   bool get creatingNote => _creatingNote != null;
+
+  /// The private chat that the node was asked for. It opens if the person
+  /// has not gone elsewhere since.
+  ({int seq, String account, bool beside, String? from})? _startingChat;
   int? _continuing;
   String? get continuation {
     final budget = core.noteBudget;
@@ -745,7 +754,7 @@ class UiState {
   final _savingCommands = <int>{};
 
   bool get canCreateChannel =>
-      core.nativeChannels &&
+      core.createsChannels &&
       coreStopped == null &&
       core.networkReadOnly == null;
 
@@ -769,6 +778,7 @@ class UiState {
               isNative(c.id) &&
               (c.creationKey == key ||
                   c.searchKey == '#$key' ||
+                  foldName(c.name) == key ||
                   foldName(c.name) == '#$key'),
         );
   }
@@ -850,6 +860,7 @@ class UiState {
       ..noteTitle = noteTitle
       ..noteTitleError = noteTitleError
       .._creatingNote = _creatingNote
+      .._startingChat = _startingChat
       .._continuing = _continuing
       .._renaming = _renaming
       .._commands = _commands
@@ -1016,8 +1027,8 @@ class UiState {
         Chat(
           id: id,
           name: missing.length == 1
-              ? 'Unavailable channel'
-              : 'Unavailable channel ${i + 1}',
+              ? 'Unavailable conversation'
+              : 'Unavailable conversation ${i + 1}',
           kind: 'channel',
         ),
     ];
@@ -1122,8 +1133,8 @@ class UiState {
       if (coreStopped != null) return Presence.unknown;
       return online ? Presence.online : Presence.inactive;
     }
-    if (!isDirect(id)) return null;
-    final account = id.substring(1);
+    final account = isDirect(id) ? id.substring(1) : chat(id)?.person;
+    if (account == null) return null;
     if (coreStopped != null || !otherMember(account)) return Presence.unknown;
     return _presence[account];
   }
@@ -1132,7 +1143,11 @@ class UiState {
       '${blockLabel(chat.substring(1))}. Check Friends.';
 
   bool directMember(String account) =>
-      core.directMessages && otherMember(account);
+      core.messagesPeople && otherMember(account);
+
+  /// The chat of two with [account], where it has an ID of its own.
+  Chat? privateChat(String account) =>
+      core.chats.where((c) => c.person == account).firstOrNull;
 
   bool otherMember(String account) {
     final local = core.networkMembers?[core.localEndpoint];
@@ -1449,7 +1464,7 @@ class UiState {
         (isDirect(id)
             ? 'Unnamed member'
             : isDiscord(id) || isNative(id)
-            ? 'Unavailable channel'
+            ? 'Unavailable conversation'
             : id);
     return isDiscord(id) || isNative(id)
         ? '\u2068${text.replaceAll(_titleControls, '\uFFFD')}\u2069'
@@ -1628,10 +1643,7 @@ class UiState {
   // Root text can queue even on restricted links. Replies, reactions
   // and file actions each require a separate network grant.
   bool _allowsPlainText(String id) =>
-      id == safeChannel.id ||
-      core.networkId != null && id == generalChannel.id ||
-      isDirect(id) ||
-      isNative(id);
+      id == safeChannel.id || core.networkId != null && !isDiscord(id);
 
   bool canShare(String id) =>
       !core.recoveryHold &&
@@ -1646,7 +1658,10 @@ class UiState {
       (isDirect(id) ? canMessage(id.substring(1)) : listed(id)) &&
       !isDiscord(id) &&
       (!isNative(id) || core.nativeChannels) &&
+      !archived(id) &&
       (_allowsPlainText(id) || !core.textOnly);
+
+  bool archived(String id) => chat(id)?.archived ?? false;
 
   bool canSubmit(String id) => visible(id) && canSubmitIfVisible(id);
 
@@ -1717,11 +1732,16 @@ class UiState {
     return numbered..addAll(rest);
   }
 
-  /// The channels always shown in the sidebar.
-  List<Chat> get primary => _channels.take(primaryChannels).toList();
+  Iterable<Chat> get _liveChannels => _channels.where((c) => !c.archived);
 
-  /// The channels under "More channels".
-  List<Chat> get more => _channels.skip(primaryChannels).toList();
+  /// The channels always shown in the sidebar.
+  List<Chat> get primary => _liveChannels.take(primaryChannels).toList();
+
+  /// The channels under "More channels", the archived ones last.
+  List<Chat> get more => [
+    ..._liveChannels.skip(primaryChannels),
+    ..._channels.where((c) => c.archived),
+  ];
 
   List<Chat> get dms => [
     for (final c in chats)
@@ -2138,8 +2158,7 @@ class UiState {
     return _events[(chat, msg)];
   }
 
-  bool _generalPost(Row row) =>
-      row.chat == generalChannel.id &&
+  bool _takesReply(Row row) =>
       row.gap == null &&
       row.status != 'rejected' &&
       (row.file != null || row.text.trim().isNotEmpty) &&
@@ -2150,7 +2169,7 @@ class UiState {
     if (msg == null) return null;
     final target = _message(chat, msg);
     if (target == null || core.networkId == null) return target;
-    return _generalPost(target) ? target : null;
+    return _takesReply(target) ? target : null;
   }
 
   ReplyPause? _replyRestriction(String chat) {
@@ -2158,7 +2177,7 @@ class UiState {
       return canShare(chat) ? null : ReplyPause.disabled;
     }
     if (!canSendText(chat)) return ReplyPause.readOnly;
-    if (chat != generalChannel.id || !core.replies || core.textOnly) {
+    if (!core.replies || core.textOnly || chat == safeChannel.id) {
       return ReplyPause.disabled;
     }
     return null;
@@ -2166,7 +2185,7 @@ class UiState {
 
   bool canReply(Row row) =>
       _replyRestriction(row.chat) == null &&
-      (core.networkId == null || _generalPost(row) && canCompose(row.chat));
+      (core.networkId == null || _takesReply(row) && canCompose(row.chat));
 
   /// Recheck even after Send: a checkpoint may be overtaken by a new
   /// view. Leaving the pane alone does not retract an explicit Send.
@@ -2206,8 +2225,8 @@ class UiState {
     if (row.gap != null || coreStopped != null || core.textOnly) return false;
     if (core.networkId != null) {
       final event = row.eventId;
-      return (row.chat == generalChannel.id || core.reactsEverywhere) &&
-          core.reactions == true &&
+      return core.reactions == true &&
+          row.chat != safeChannel.id &&
           canSendText(row.chat) &&
           visible(row.chat) &&
           row.status != 'rejected' &&
@@ -2302,8 +2321,10 @@ class UiState {
     final partial = <Chat>[];
     final aliases = <Chat>[];
     final candidates = sidebarOrder;
-    if (d.filter != PickerFilter.channels && core.directMessages) {
-      final existing = candidates.map((c) => c.id).toSet();
+    if (d.filter != PickerFilter.channels && core.messagesPeople) {
+      final existing = {
+        for (final c in candidates) c.person == null ? c.id : '@${c.person}',
+      };
       for (final account in _activeAccounts.keys) {
         if (canMessage(account) && !existing.contains('@$account')) {
           candidates.add(_directChat('@$account'));
@@ -3750,6 +3771,17 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       }
       return;
     }
+    if (s._startingChat case final asked? when asked.seq == seq) {
+      s._startingChat = null;
+      final chat = s.privateChat(asked.account);
+      if (error != null || chat == null) {
+        final reason = error ?? 'The private chat could not be confirmed.';
+        s._problem(reason, _Problem.creation);
+      } else if (s.dialog == null && s.activeChat == asked.from) {
+        _select(s, chat.id, beside: asked.beside);
+      }
+      return;
+    }
     if (s._creatingNote case final request? when request.seq == seq) {
       s._creatingNote = null;
       final id = snap.createdNote;
@@ -3790,6 +3822,10 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       _postEvent(s, const SavePost(), effects);
       return;
     }
+    if (s.dialog case ChannelDialog d when d.sent == seq) {
+      s.dialog = error == null ? null : d._refused(error, s.chat(d.chat)?.name);
+      return;
+    }
     if (s.creation case _Creating d when d.sent == seq) {
       final created = snap.createdChannel;
       if (snap.error == null && created != null && s.listed(created)) {
@@ -3799,7 +3835,11 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
         _select(s, created, beside: false);
       } else {
         final error = snap.error ?? 'Channel creation could not be confirmed.';
-        s.creation = _CreationRefused(d.name, error, d.id);
+        s.creation = _CreationRefused(
+          d.name,
+          error,
+          snap.alreadySent == null ? d.id : null,
+        );
         if (s.dialog is! NewChannelDialog) {
           s._problem('Channel creation: $error', _Problem.creation);
         }
@@ -3943,9 +3983,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       : snap.networkId == null
       ? row != null || late && snap.rows.any((r) => matches(r) && r.outgoing)
       : sent.retry ||
-            sent.chat == generalChannel.id ||
-            s.isNative(sent.chat) ||
-            s.isDirect(sent.chat)
+            sent.chat != safeChannel.id && s._allowsPlainText(sent.chat)
       ? snap.posted(sent.chat, sent.copy)
       : snap.rows.where(matches).singleOrNull?.outgoing == true;
   if (snap.error != null || !seen) {
@@ -4031,6 +4069,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s._voiceRequest = null;
       s._supersededVoice.clear();
       s._creatingNote = null;
+      s._startingChat = null;
       s._continuing = null;
       s._blockRequest = null;
       if (s.dialog case MembersDialog(:final review) when review != null) {
@@ -4044,6 +4083,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s._commands = const [];
       s.convs[s.activeChat]?._endRecall();
       if (s.dialog case PostDialog d) s.dialog = d._refused(reason);
+      if (s.dialog case ChannelDialog d) s.dialog = d._refused(reason);
       s.creation = s.dialog is NewChannelDialog
           ? _CreationRefused(s.creation.name, reason)
           : const _Naming();
@@ -4259,8 +4299,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           event is Discard) {
         _note(s, key, event, w);
       }
+    case SelectChat(:final chat, :final beside) when s.isDirect(chat):
+      _openPerson(s, effects, chat.substring(1), beside: beside);
     case LayoutEvent():
       _layoutEvent(s, event);
+    case ChannelEvent():
+      _channelEvent(s, event, effects);
     case PostEvent():
       _postEvent(s, event, effects);
     case ComposerEvent():
@@ -4335,7 +4379,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
     case CourierChange():
       _changeCouriers(s, effects, event);
     case DirectoryEvent():
-      _directoryEvent(s, event);
+      _directoryEvent(s, event, effects);
     case BlockEvent():
       _blockEvent(s, event, effects);
     case OpenNewNote():
@@ -4372,10 +4416,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
     case ChannelNameChanged(:final name):
       final d = s.creation;
       if (s.dialog is NewChannelDialog && d is! _Creating) {
-        final changed = _Naming(name);
-        s.creation = changed.bareName == d.bareName
-            ? _Naming(name, d.id)
-            : changed;
+        s.creation = _Naming(name, d.id);
       }
     case CreateChannel():
       final d = s.creation;
@@ -4383,7 +4424,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           d is! _Creating &&
           s.canCreateChannel) {
         if (d.nameError case final error?) {
-          s.creation = _CreationRefused(d.name, error);
+          s.creation = _CreationRefused(d.name, error, d.id);
           return;
         }
         final id = d.id ?? _newId(s);
@@ -4430,7 +4471,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           : (matches.any((c) => c.id == chat) ? chat : null);
       if (target == null) return;
       s.dialog = null;
-      _select(s, target, beside: d.beside || beside);
+      if (s.isDirect(target)) {
+        final account = target.substring(1);
+        _openPerson(s, effects, account, beside: d.beside || beside);
+      } else {
+        _select(s, target, beside: d.beside || beside);
+      }
     case FindInChat(:final chat, :final query, :final target, :final beside):
       if (s.chat(chat) == null) return;
       final matches = s.messageMatches(query, chat: chat);

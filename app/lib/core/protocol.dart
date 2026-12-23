@@ -79,8 +79,10 @@ class Chat {
     this.encrypted,
     this.searchKey,
     this.creationKey,
+    this.person,
     this.muted = false,
     this.dimmed = false,
+    this.archived = false,
   });
 
   final String id;
@@ -103,6 +105,13 @@ class Chat {
   /// The original bare name key when the driver qualified the title.
   final String? creationKey;
 
+  /// Put away. Its messages stay readable.
+  final bool archived;
+
+  /// The account of the other person, where a chat of two has an ID of its
+  /// own. See [Snapshot.startsPrivateChats].
+  final String? person;
+
   bool get isDm => kind == 'dm';
 
   factory Chat.fromJson(Map<String, Object?> j) => Chat(
@@ -121,8 +130,10 @@ class Chat {
       final bool value => value,
       _ => null,
     },
+    person: _opt<String>(j, 'person'),
     muted: j['muted'] == true,
     dimmed: j['dimmed'] == true,
+    archived: j['archived'] == true,
   );
 
   Map<String, Object?> toJson() => {
@@ -131,9 +142,11 @@ class Chat {
     'kind': kind,
     if (muted) 'muted': true,
     if (dimmed) 'dimmed': true,
+    if (archived) 'archived': true,
     'encrypted': ?encrypted,
     'search_key': ?searchKey,
     'creation_key': ?creationKey,
+    'person': ?person,
   };
 }
 
@@ -1165,6 +1178,12 @@ bool isNativeChannel(String id) =>
     id.startsWith(_nativePrefix) &&
     _hexId.hasMatch(id.substring(_nativePrefix.length));
 
+String nativeChannelId(String key) => '$_nativePrefix$key';
+
+/// The part after the prefix, or null for any other chat.
+String? nativeChannelKey(String id) =>
+    isNativeChannel(id) ? id.substring(_nativePrefix.length) : null;
+
 bool isPublicChannel(String id) =>
     id == generalChannel.id || isNativeChannel(id);
 
@@ -1669,10 +1688,6 @@ class Snapshot {
   bool get accountSetup =>
       networkId != null && _extensions['account_setup'] != false;
 
-  /// Reactions are not limited to General.
-  bool get reactsEverywhere =>
-      networkId != null && _extensions['reacts_everywhere'] == true;
-
   /// False also covers a readable directory with a paused local writer.
   bool get nativeChannels =>
       networkId != null && _extensions['native_channels'] == true;
@@ -1687,8 +1702,20 @@ class Snapshot {
   bool hasWindow(String chat) =>
       _opt<Map>(_extensions, 'timeline_bounds')?.containsKey(chat) ?? false;
 
+  /// Whether this device may make, rename and archive channels. A core that
+  /// says nothing about it can only make them.
+  bool get createsChannels =>
+      nativeChannels && _extensions['manages_channels'] != false;
+  bool get changesChannels =>
+      nativeChannels && _extensions['manages_channels'] == true;
+
   bool get directMessages =>
       networkId != null && _extensions['direct_messages'] == true;
+
+  /// Whether a private chat must be made before it can be opened, with
+  /// [Command.startPrivateChat]. It then has an ID of its own.
+  bool get startsPrivateChats => _extensions['private_chats'] == true;
+  bool get messagesPeople => directMessages || startsPrivateChats;
 
   bool get directFiles =>
       directMessages &&
@@ -2938,9 +2965,21 @@ class Command {
   Command.setFlag(String chat, String flag, {required bool on})
     : this('set_flag', {'chat': chat, 'flag': flag, 'on': on});
 
+  /// Two people have one private chat. Asking again gives the same one.
+  Command.startPrivateChat(String account)
+    : this('create_dm', {
+        'members': [account],
+      });
+
   /// [id] identifies this request; [name] is the bare label without `#`.
   factory Command.createChannel(String id, String name) =>
       Command('create_channel', {'id': id, 'name': name});
+
+  Command.renameChannel(String chat, {required String from, required String to})
+    : this('rename_channel', {'chat': chat, 'from': from, 'to': to});
+
+  Command.archiveChannel(String chat, {required bool archived})
+    : this('archive_channel', {'chat': chat, 'archived': archived});
 
   Command.createNote(String title, String token)
     : this('create_note', {

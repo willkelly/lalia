@@ -28,7 +28,10 @@ Each download holds `LICENSE.txt` for Lalia, `THIRD-PARTY.txt` from
 standard library in `RUST-LIBRARY.html`. The app lists its Dart packages, the
 Flutter engine and the fonts under Settings, "Licenses and source". Packing
 stops at a program or library that the table `PARTS` does not name, and at a
-Rust crate without its license text. `THIRD-PARTY.txt` and the app link the
+Rust crate without its license text.
+[`desktop-notices-test.py`](../tool/desktop-notices-test.py) finds such a crate
+for all three systems on any of them, so run it after a change of `Cargo.lock`.
+`THIRD-PARTY.txt` and the app link the
 source at the commit of the build. So an app for others is built from the
 published copy.
 

@@ -5,6 +5,7 @@
 use super::*;
 use lalia_core::sync::Leave;
 use lalia_node::WindowReadError;
+use lalia_proto::chat::ChatPayload;
 use lalia_proto::sync::pair::Demand;
 use lalia_proto::trust::Left;
 
@@ -22,6 +23,8 @@ pub(super) enum Change {
     // The devices of a returned writer's peers finish their inclusion jobs
     // late: only the drawn one, or the returned writer itself.
     Inclusion(usize, Room, usize),
+    /// What one window shows of a post goes bad, not its signed entry.
+    Shown(usize, Room, usize),
     Leave(usize),
 }
 
@@ -38,11 +41,12 @@ pub(super) fn draw(peers: usize, tc: &hegel::TestCase) -> Vec<Change> {
     let mut changes = Vec::new();
     for _ in 0..=coin() {
         let i = any(peers);
-        changes.push(match tc.draw(gs::integers::<u8>().max_value(4)) {
+        changes.push(match tc.draw(gs::integers::<u8>().max_value(5)) {
             0 => Change::Damage(i, SHARED[any(4)], Part::Entry, any(1000)),
             1 => Change::Damage(i, SHARED[any(4)], Part::Wrap, any(1000)),
             2 => Change::Damage(i, PRIVATE[coin()], Part::Attestation, any(1000)),
             3 => Change::Damage(i, PRIVATE[coin()], Part::Body, 0),
+            5 => Change::Shown(i, SHARED[any(4)], any(1000)),
             _ => Change::Inclusion(1 + any(peers - 1), CHANNELS[coin()], i),
         });
     }
@@ -72,6 +76,12 @@ pub(super) async fn run(
             Change::Inclusion(i, r, late) => {
                 h.late_inclusion(i, r, late, first, t, totals).await;
                 totals.quiet_inclusions += 1;
+            }
+            Change::Shown(i, r, pick) => {
+                if !h.lose_shown(i, r, pick, t).await {
+                    continue;
+                }
+                totals.quiet_shown += 1;
             }
             Change::Leave(i) => {
                 h.leave(i).await;
@@ -202,6 +212,98 @@ impl History {
             // A device cannot restore even its own record by itself.
             assert!(repaired.origin.is_some());
         }
+        true
+    }
+
+    /// The signed entry is intact, so no peer has anything to return. The
+    /// device alone has to show the post again. If what it folds from is
+    /// wrong too, only that post may be missing from the page.
+    async fn lose_shown(&mut self, i: usize, r: Room, pick: usize, t: &mut Trace) -> bool {
+        let page = |h: &Self| h.peers[i].node.window::<ChatFeature>(r.a(), None, 50);
+        self.disconnect(t).await;
+        while self.peers[i].node.step_due(None).await.unwrap() {}
+        let before = page(self).unwrap().rows;
+        let texts: Vec<_> = before
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| match row {
+                WindowRow::Item {
+                    item_key,
+                    view,
+                    entry: Some(entry),
+                    ..
+                } if view.status == ItemStatus::Shown => Some((at, item_key.clone(), *entry)),
+                _ => None,
+            })
+            .collect();
+        if texts.is_empty() {
+            self.connect().await;
+            return false;
+        }
+        let (at, item_key, (device, event_id)) = texts[pick % texts.len()].clone();
+        let signed = (self.features).payload((r.a(), MessageRef { device, event_id }));
+        let mut other = lalia_proto::wire::decode(&signed).unwrap();
+        let ChatPayload::Post { text, .. } = &mut other else {
+            panic!("a post begins with {other:?}")
+        };
+        text.push_str(" damaged");
+        let payload = |payload| DiskCorruption::CorruptEntryPayload {
+            audience_id: r.a(),
+            device,
+            event_id,
+            payload,
+        };
+        for (fault, cured, undone) in [
+            (
+                DiskCorruption::CorruptItemText {
+                    audience_id: Some(r.a()),
+                    feature: Some(lalia_node::FeatureLabel::Chat),
+                    item_key: Some(item_key),
+                    text: "damaged".into(),
+                },
+                true,
+                false,
+            ),
+            (
+                payload(lalia_proto::wire::encode(&other).unwrap()),
+                false,
+                false,
+            ),
+            (payload(signed), true, true),
+        ] {
+            self.peers[i].node.shutdown().await.unwrap();
+            self.reopen(i, Some(fault)).await;
+            // The first read finds the damage. It must not stay for good.
+            let first = page(self);
+            // An edited post did not take over the wrong text, so it is right
+            // as soon as its entry is.
+            if undone && first.as_ref().is_ok_and(|page| page.rows == before) {
+                continue;
+            }
+            assert!(
+                matches!(first, Err(lalia_node::WindowReadError::StoreIntegrity(_))),
+                "a wrong text was shown: {first:?}, before {before:?}"
+            );
+            assert!(matches!(
+                page(self).unwrap().status,
+                ChatStatus::Preparing { .. }
+            ));
+            while self.peers[i].node.step_due(None).await.unwrap() {}
+            // Reading again starts no further rebuild.
+            for _ in 0..2 {
+                let mut after = page(self).expect("a damaged view stays damaged").rows;
+                if !cured {
+                    let entry = match &after[at] {
+                        WindowRow::NotShown { entry, .. } => *entry,
+                        row => panic!("a wrong text was shown: {row:?}"),
+                    };
+                    assert_eq!(entry, Some((device, event_id)));
+                    after[at] = before[at].clone();
+                }
+                assert_eq!(after, before);
+            }
+        }
+        self.connect().await;
         true
     }
 

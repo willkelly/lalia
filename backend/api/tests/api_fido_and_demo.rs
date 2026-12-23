@@ -235,7 +235,6 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
         "will-dm-1".into(),
         "top secret dm before device loss".into(),
         None,
-        1_700_000_000_000,
     )
     .unwrap();
 
@@ -363,7 +362,6 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         "quiet-post-1".into(),
         "hello quiet".into(),
         None,
-        1_700_000_000_000,
     )
     .unwrap();
     let mut saw_commit = false;
@@ -501,7 +499,6 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         "11".repeat(16),
         "one".into(),
         None,
-        1_700_000_000_000,
     )
     .unwrap();
     assert!(post1.state_rev > 0);
@@ -542,7 +539,6 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         "11".repeat(16),
         "one".into(),
         None,
-        1_700_000_000_000,
     )
     .unwrap();
     assert!(
@@ -562,7 +558,6 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
             format!("hidden-dm-{i}"),
             format!("hidden msg {i}"),
             None,
-            1_700_000_001_000 + i64::from(i),
         )
         .unwrap();
         assert!(c.state_rev > last_rev);
@@ -639,7 +634,6 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         "post-two".into(),
         "two".into(),
         None,
-        1_700_000_010_000,
     )
     .unwrap();
     let f_post2 = loop {
@@ -693,7 +687,7 @@ fn a_damaged_receipt_is_a_conflict_without_an_item() {
     let r = TempDir::new("damaged_receipt");
     let will = found(r.sub("will"));
     let chat = will.default_chat_id_hex.clone();
-    let send = |id| do_send_post(id, chat.clone(), "one".into(), "text".into(), None, 1_000);
+    let send = |id| do_send_post(id, chat.clone(), "one".into(), "text".into(), None);
     assert_eq!(send(will.session_id).unwrap().refusal, None);
     close_session(will.session_id).unwrap();
     rusqlite::Connection::open(r.path("will/lalia.sqlite3"))

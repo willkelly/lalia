@@ -671,9 +671,7 @@ class PaneView extends StatelessWidget {
     final discord = s.isDiscord(id);
     final safe = id == safeChannel.id && safeAudienceInPane(s);
     final encryptedChannel =
-        network &&
-        (id == generalChannel.id || s.isNative(id)) &&
-        chat?.encrypted == true;
+        network && id != safeChannel.id && chat?.encrypted == true;
     final longKind = discord || chat?.encrypted == true;
     final kind = chat == null
         ? switch (s.notes[id]?.facts) {
@@ -695,7 +693,7 @@ class PaneView extends StatelessWidget {
         (id == generalChannel.id ||
                 id == safeChannel.id ||
                 discord ||
-                s.isNative(id)) &&
+                isNativeChannel(id)) &&
             s.listed(id) &&
             chat?.kind == 'channel'
         ? s.core.networkMemberCount

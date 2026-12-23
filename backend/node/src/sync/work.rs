@@ -2,6 +2,7 @@
 //! durable page complete; ordering hints are process-local.
 use super::*;
 
+use lalia_contract::StoreDamageRow;
 use lalia_core::StepWorkerOutcome;
 use lalia_core::sync::{JobKind, Opened, Position};
 use lalia_proto::seal::{HistorySealBody, sign_history_seal};
@@ -37,6 +38,9 @@ pub(crate) struct Work {
     stalled: BTreeMap<WorkItem, String>,
     /// The app reads all its failed windows again in its next frame.
     pub(super) window_failed: bool,
+    /// Chats whose view a failed read has rebuilt since the start. A second
+    /// failure is not the view's, so it must not start another rebuild.
+    pub(super) rebuilt: BTreeSet<AudienceId>,
 }
 
 impl Work {
@@ -107,6 +111,39 @@ impl State {
         self.store
             .finish_observation(before, (self.work.problem(), false));
         self.work.notify.notify_one();
+    }
+
+    /// Signed entries that a read found different from the view. True if they
+    /// are intact although the view was already rebuilt.
+    pub(super) fn view_damaged(
+        &mut self,
+        chat: AudienceId,
+        rows: &[StoreDamageRow],
+    ) -> Result<bool> {
+        let mut intact = true;
+        for row in rows {
+            if let (Ok(d), Ok(e)) = (
+                row.device_raw.as_slice().try_into(),
+                row.event_raw.as_slice().try_into(),
+            ) {
+                let mut passes = 0;
+                self.restage(|s| {
+                    passes += 1;
+                    s.check_winner(chat, DeviceId::from_bytes(d), EventId::from_bytes(e))
+                })?;
+                // A second pass follows only on a withdrawal, which also
+                // folds the item again.
+                intact &= passes == 1;
+            }
+        }
+        if !intact || self.work.rebuilt.contains(&chat) {
+            return Ok(intact);
+        }
+        self.store.rebuild_view(chat, self.store.view_version())?;
+        self.work.rebuilt.insert(chat);
+        self.reconcile(WorkItem::Rebuild(chat));
+        self.work.notify.notify_one();
+        Ok(false)
     }
 
     // Failure here cannot undo the committed access change or rebuild.

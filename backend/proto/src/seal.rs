@@ -64,6 +64,7 @@ pub fn sign_history_seal(
 ///   so lost-last-device DM history can be sealed by the DM partner.
 /// - In a `Channel` / `Personal`: `revoked_device`'s member's other active `MemberDevice`s (with
 ///   read access to `audience_id`) OR active admin `MemberDevice`s (for channels).
+///
 /// Ordinary non-admin members in a channel can NEVER seal someone else's posts.
 pub fn can_seal(
     roster: &RosterState,

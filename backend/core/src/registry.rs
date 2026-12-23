@@ -152,16 +152,4 @@ impl FeatureRegistry {
             None => default_view_fingerprint(view),
         }
     }
-
-    pub fn verify_read_content(
-        &self,
-        label: FeatureLabel,
-        create_plaintext: &[u8],
-        row: &ItemRowView,
-    ) -> bool {
-        match self.ops.get(&label.to_tag()) {
-            Some(ops) => (ops.verify_read_content)(create_plaintext, row),
-            None => true,
-        }
-    }
 }

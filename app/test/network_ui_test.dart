@@ -2697,7 +2697,7 @@ void main() {
   });
 
   test(
-    'only a visible writable General post can start a network reply',
+    'only a visible writable post outside Safe mode can start a reply',
     () async {
       final event = '1' * 64;
       final post = _post('one', chat: _general, event: event);
@@ -2734,14 +2734,20 @@ void main() {
         ..safeMode = 'text_only'
         ..push();
       refuse(_general, event);
-      for (final chat in [_chat, _private.id]) {
+      void open(String chat) {
         driver
           ..safeMode = null
           ..history = [_post('other', chat: chat, event: event)]
           ..push();
         store.dispatch(SelectChat(chat));
-        refuse(chat, event);
       }
+
+      open(_chat);
+      refuse(_chat, event);
+      // Any other chat takes a reply, as General does.
+      open(_private.id);
+      store.dispatch(Reply(_private.id, event));
+      expect(store.state.conv(_private.id).quote, event);
     },
   );
 

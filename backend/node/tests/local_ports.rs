@@ -66,7 +66,7 @@ async fn shows(node: &Node, chat: AudienceId, texts: [&str; 2]) {
                     view: ItemRowView { text, .. },
                     ..
                 } => text.as_deref(),
-                WindowRow::Damaged { .. } => None,
+                WindowRow::NotShown { .. } => None,
             })
             .collect();
         shown.sort_unstable();

@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 const NOW: i64 = 1_700_000_000_000;
 const SERVICE: u8 = 250;
 
-fn network() -> NetworkId {
+pub fn network() -> NetworkId {
     NetworkId::from_bytes([8; 32])
 }
 

@@ -350,6 +350,7 @@ struct Totals {
     quiet_damage: [usize; 4],
     quiet_inclusions: usize,
     quiet_leaves: usize,
+    quiet_shown: usize,
     refused: usize,
     sealed: usize,
     returned: usize,
@@ -1665,7 +1666,7 @@ fn commands_loss_and_restart() {
         rows.extend(t.rows());
     };
     let (mut seen, mut unseen) = (features::Seen::default(), BTreeSet::from(restore::OWNED));
-    let mut ran = 0;
+    let (mut ran, mut shown) = (0, 0);
     // A rare cell can be missing by chance. Then a few more batches run.
     for batches in [0..7, 7..10, 10..13] {
         for (totals, own, rows) in evidence::side_by_side("peer-history", batches, 20, run) {
@@ -1673,8 +1674,9 @@ fn commands_loss_and_restart() {
             seen.add(&own);
             unseen.retain(|row| !rows.contains(row));
             ran += 1;
+            shown += totals.quiet_shown;
         }
-        if seen.missing().is_empty() && unseen.is_empty() {
+        if seen.missing().is_empty() && unseen.is_empty() && shown > 0 {
             break;
         }
         eprintln!(
@@ -1686,5 +1688,6 @@ fn commands_loss_and_restart() {
     if ran > 1 {
         seen.check();
         assert!(unseen.is_empty(), "the histories never reached {unseen:?}");
+        assert!(shown > 0, "no history damaged a view");
     }
 }

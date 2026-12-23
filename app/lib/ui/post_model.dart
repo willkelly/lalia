@@ -73,6 +73,10 @@ String _fingerprint(String text) =>
     sha256.convert(utf8.encode(text)).toString();
 
 extension SavedEdits on UiState {
+  /// The message, also when it is deleted.
+  Row? _held(String chat, String msg) =>
+      core.rows.where((r) => r.chat == chat && r.eventId == msg).firstOrNull;
+
   Map<EditKey, EditDraft> get unsavedEdits => {
     ...edits,
     if (dialog case final PostDialog d when d.changed)
@@ -88,9 +92,7 @@ extension SavedEdits on UiState {
   void resumeEdits() {
     for (final MapEntry(:key, value: edit) in edits.entries.toList()) {
       final (chat, msg) = key;
-      final row = core.rows
-          .where((r) => r.chat == chat && r.eventId == msg)
-          .firstOrNull;
+      final row = _held(chat, msg);
       if (row == null) continue;
       if (row.gap == 'deleted') {
         // There is nothing left to change, but the text is not lost.
@@ -174,6 +176,11 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
     case SavePost():
       if (d is! PostDialog || d.sent != null) return;
       final row = s._message(d.chat, d.msg);
+      if (d.delete && s._held(d.chat, d.msg)?.gap == 'deleted') {
+        // Done before, for example by a request whose answer was lost.
+        s.dialog = null;
+        return;
+      }
       if (row == null || !s.canChange(row)) {
         s.dialog = d._refused('This message can no longer be changed.');
         return;

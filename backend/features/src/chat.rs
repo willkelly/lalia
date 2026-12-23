@@ -318,28 +318,6 @@ impl FeatureDef for ChatFeature {
         }
     }
 
-    fn verify_read_content(create_plaintext: &[u8], row: &ItemRowView) -> bool {
-        if row.status == ItemStatus::Deleted {
-            return true;
-        }
-        let Ok(meta) = decode::<ChatItemData>(&row.data) else {
-            return false;
-        };
-        if meta.edited {
-            return true;
-        }
-        match decode::<ChatPayload>(create_plaintext) {
-            Ok(ChatPayload::Post { text, .. }) => row.text.as_deref() == Some(text.as_str()),
-            Ok(
-                ChatPayload::Edit { .. }
-                | ChatPayload::Withdraw { .. }
-                | ChatPayload::Reaction { .. }
-                | ChatPayload::Unknown(_),
-            )
-            | Err(_) => false,
-        }
-    }
-
     fn command_op(cmd: &Self::Command) -> &'static str {
         match cmd {
             ChatCommand::Post { .. } => "post",

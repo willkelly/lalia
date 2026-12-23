@@ -3,8 +3,8 @@
 use lalia_node::sync::app::{Directory, Window};
 use lalia_node::{
     ChatAuthorId as AuthorId, ChatFeature, ChatItemData, DeviceId, EventId, FeatureDef,
-    ItemRowView, ItemStatus, MemberId, PersonalFeature, PersonalPayload, Setting, WindowRow,
-    decode_chat_item_key,
+    ItemRowView, ItemStatus, MemberId, NotShown, PersonalFeature, PersonalPayload, Setting,
+    WindowRow, decode_chat_item_key,
 };
 
 use crate::api::{BodyDto, ChatBodyDto, ItemRowDto, ReactionViewDto, RowStatusDto, SettingBodyDto};
@@ -134,10 +134,11 @@ fn member_endpoint(names: &Directory, me: MemberId, author: AuthorId) -> String 
 /// The head is the same for every feature.
 pub(crate) fn item_row<F: View>(row: WindowRow, read: &Window, me: MemberId) -> ItemRowDto {
     let (key, place, view, author, entry, client_id, delivered) = match row {
-        WindowRow::Damaged {
+        WindowRow::NotShown {
             nr,
             entry,
             place,
+            why: NotShown::Damaged,
             reason,
         } => return damaged(nr, entry, place, reason),
         WindowRow::Item {

@@ -525,12 +525,14 @@ class _LogState extends State<Log> with _TranscriptSelection {
       });
     }
     if (rows.isEmpty) {
-      if (s.isDirect(widget.chat)) {
-        final account = widget.chat.substring(1);
+      final account = s.isDirect(widget.chat)
+          ? widget.chat.substring(1)
+          : s.chat(widget.chat)?.person;
+      if (account != null) {
         return Center(
           child: Text(
             s.core.dmBlocked(account)
-                ? s.blockedHint(widget.chat)
+                ? s.blockedHint('@$account')
                 : !s.canMessage(account)
                 ? 'Direct messages unavailable. Your draft stays here.'
                 : s.directPresence(widget.chat)?.connected == true
@@ -544,7 +546,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
       if (s.isNative(widget.chat) && !s.listed(widget.chat)) {
         return const Center(
           child: Text(
-            'Channel unavailable. Your draft stays here.',
+            'Conversation unavailable. Your draft stays here.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 13, color: Lalia.soft),
           ),

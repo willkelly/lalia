@@ -313,7 +313,7 @@ impl Device {
             .into_iter()
             .filter_map(|row| match row {
                 WindowRow::Item { view, .. } => view.text,
-                WindowRow::Damaged { .. } => panic!("damaged row"),
+                WindowRow::NotShown { .. } => panic!("damaged row"),
             })
             .collect()
     }

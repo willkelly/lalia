@@ -186,14 +186,7 @@ impl Peer {
         let reply = (!reply.is_empty()).then(|| reply.to_owned());
         let (chat, client) = (chat.to_owned(), client.to_owned());
         let body = body.to_owned();
-        Self::committed(do_send_post(
-            self.session,
-            chat,
-            client,
-            body,
-            reply,
-            now_ms(),
-        ))
+        Self::committed(do_send_post(self.session, chat, client, body, reply))
     }
 
     fn dump(&self, chat: &str) -> Result<String> {

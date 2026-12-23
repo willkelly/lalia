@@ -24,6 +24,12 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 SYSTEM = re.compile(r"(ld-linux-x86-64|lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|gtk-3|gdk-3|gdk_pixbuf-2\.0"
                     r"|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|cairo|cairo-gobject|pango-1\.0"
                     r"|pangocairo-1\.0|harfbuzz|atk-1\.0|epoxy|fontconfig))\.so[.0-9]*")
+# Names that our files show to every library in the process. Any others, as of a
+# C library inside them, would take the place of the same names of the system.
+SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+|url_launcher_\w+"
+                   r"|frb_\w+|free_zero_copy_buffer_\w+|store_dart_post_cobject"
+                   # Flutter's engine, with the memory functions of C++.
+                   r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override")
 GLIBC = (2, 35)
 # Part of every Windows 10 and 11.
 WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|shell32|ole32|oleaut32"
@@ -57,6 +63,14 @@ def check_linux(app):
         missing += [f"{path.name}: {n}" for n in needed if n not in shipped and not SYSTEM.fullmatch(n)]
         for version in re.findall(r"\bGLIBC_([0-9.]+)", about):
             newest = max(newest, tuple(map(int, version.split("."))))
+        names = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +([^@\s]+)",
+                           output("readelf", "--wide", "--dyn-syms", path))
+        if not names:
+            refuse(f"no names found in {path.name}, so readelf writes them in another form now")
+        if foreign := sorted({name for name in names if not SHOWN.fullmatch(name)}):
+            refuse(f"{path.name} shows names to the system's libraries: {', '.join(foreign[:20])}\n"
+                   "Hide them in the build (--exclude-libs for a static C library), or add them to SHOWN if they "
+                   "are ours and meant for others")
     if missing:
         refuse("libraries that are neither in the app nor in the system: " + ", ".join(missing))
     print("Needs glibc", ".".join(map(str, newest)))

@@ -78,6 +78,9 @@ impl State {
                 tx.execute("DELETE FROM chat_access WHERE chat=?", [a.as_bytes()])?;
                 crate::refold::abandon(tx, a)?;
             }
+            if batch.state.trust.body(a).is_none() {
+                tx.execute("DELETE FROM listed_chats WHERE chat=?", [a.as_bytes()])?;
+            }
         }
         batch.finish_sharing(self, None)?;
         *self = batch.state;

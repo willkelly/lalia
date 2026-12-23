@@ -114,6 +114,7 @@ class Screen {
           networkIdHex: '07' * 32,
           defaultChatIdHex: general,
           personalChatIdHex: '08' * 32,
+          canManageChannels: true,
           channels: [
             for (final id in [general, other])
               ChannelViewDto(
@@ -155,7 +156,11 @@ class Screen {
     final gestures = <String>{};
     for (var i = 0; i < rows.length; i++) {
       final r = rows[i], wanted = wantedRows[i];
-      expect(r.ts, wanted.place.toInt(), reason: 'display time for row $i');
+      expect(
+        r.ts,
+        wanted.body.chat!.postedMs.toInt(),
+        reason: 'display time for row $i',
+      );
       expect(
         r.text == wanted.body.chat!.text,
         isTrue,
@@ -199,7 +204,7 @@ void main() {
     () => stdout.writeln('window operations including replays: $counts'),
   );
 
-  property('a fast signed clock cannot move the displayed time', (TestCase tc) {
+  property('the displayed time is the signed clock, not the place', (TestCase tc) {
     final screen = Screen();
     final view = (chat: general, size: 2, number: 1);
     final time = tc.draw(integers(min: 0, max: 10));

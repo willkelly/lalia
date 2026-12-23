@@ -12,6 +12,7 @@ import '../core/player_device.dart';
 import '../core/protocol.dart';
 import 'account.dart';
 import 'calendar_time.dart';
+import 'channel_choices.dart';
 import 'channel_file_web.dart' if (dart.library.io) 'channel_file_io.dart';
 import 'drafts.dart';
 import 'drafts_web.dart' if (dart.library.io) 'drafts_io.dart';
@@ -344,8 +345,12 @@ class Store extends ChangeNotifier {
     }
     if (!previous.baseline || previous.channelScope != _state.channelScope) {
       _channelHistory = switch (core) {
+        final DraftStore node => _ChannelHistory(
+          NodeChoices(node),
+          _state.channelScope,
+        ),
         LocalCore(stateFile: final path?) => _ChannelHistory(
-          path,
+          ChannelFile(path, _state.channelScope),
           _state.channelScope,
         ),
         _ => null,
@@ -424,6 +429,8 @@ class Store extends ChangeNotifier {
     _zoneRevision++;
     notifyListeners();
   }
+
+  void dayChanged() => notifyListeners();
 
   static int _wallClock() => DateTime.now().millisecondsSinceEpoch;
   CalendarMoment get calendarTime =>
@@ -1039,7 +1046,9 @@ class Store extends ChangeNotifier {
       return true;
     }
     // What the node refuses at the last moment must still reach the screens:
-    // they say why, and a text is in its field again.
+    // they say why, and a text is in its field again. What waits for its
+    // draft is sent first.
+    await _drafts?.flush();
     if (core case final DraftStore node when !await node.settled()) {
       return false;
     }
@@ -1114,8 +1123,8 @@ class Store extends ChangeNotifier {
 /// disk catches up, remember the last explicit choice for each control:
 /// "Mute" during a slow read must never unmute an already muted channel.
 class _ChannelHistory {
-  _ChannelHistory(this.path, this.scope);
-  final String path;
+  _ChannelHistory(this._file, this.scope);
+  final ChoiceStore _file;
   final ChannelScope scope;
   final pending = <(String, SidebarOption), bool>{};
   String? selection;
@@ -1128,13 +1137,21 @@ class _ChannelHistory {
       pendingFont != null ||
       pendingMedia != null;
   bool busy = false;
-  late final _file = ChannelFile(path, scope);
   late final _opened = _open();
   ChannelPreferences? _choices;
 
+  /// Said until the app ends, because the next change removes the reason.
+  String? _notice;
+
   Future<void> _open() async {
     try {
-      _choices = await _file.read();
+      final saved = await _file.read();
+      if (saved == null) {
+        _notice =
+            'The settings that were saved on this device cannot be read. '
+            'What you choose now is saved.';
+      }
+      _choices = saved ?? const ChannelPreferences();
     } on Object {
       // Never replace an unreadable file with this session's choices.
       _choices = null;
@@ -1159,7 +1176,7 @@ class _ChannelHistory {
       );
     }
     var choices = loaded;
-    String? error;
+    var error = _notice;
     if (pending.isNotEmpty ||
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
