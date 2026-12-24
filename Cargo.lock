@@ -2082,7 +2082,9 @@ name = "lalia-node"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "bao-tree",
  "blake3",
+ "bytes",
  "ed25519-dalek",
  "fs4",
  "hegeltest",
@@ -2090,6 +2092,7 @@ dependencies = [
  "iroh",
  "iroh-base",
  "iroh-blobs",
+ "iroh-io",
  "iroh-relay",
  "lalia-contract",
  "lalia-core",

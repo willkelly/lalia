@@ -10,6 +10,12 @@ add_library(rnnoise STATIC
 target_include_directories(rnnoise PRIVATE include src)
 set_target_properties(rnnoise PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
+# For processors of ARM the release asks for a header of Opus that it does not
+# bring along, and uses only this of it.
+file(WRITE "${CMAKE_BINARY_DIR}/arm/os_support.h"
+  "#include <string.h>\n#define OPUS_CLEAR(to, n) memset((to), 0, (n) * sizeof(*(to)))\n")
+target_include_directories(rnnoise PRIVATE "${CMAKE_BINARY_DIR}/arm")
+
 # It chooses the fastest code for the processor when it starts.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   target_sources(rnnoise PRIVATE src/x86/x86_dnn_map.c src/x86/x86cpu.c

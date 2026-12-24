@@ -22,7 +22,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 84
+passed = 85
 skipped = 1
 
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.

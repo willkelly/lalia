@@ -89,13 +89,19 @@ library opus-1.6.1
 library abseil-cpp-20240722.0 -DCMAKE_CXX_STANDARD=17 -DABSL_PROPAGATE_CXX_STD=ON
 cp "$tool/rnnoise.cmake" rnnoise-0.2/CMakeLists.txt
 library rnnoise-0.2
+# A static library has to name the frameworks of macOS that its parts need.
+base=webrtc-audio-processing-2.1/webrtc/rtc_base/meson.build
+sed 's/^    link_with: libbase$/    link_with: libbase, dependencies: base_os_deps/' $base > base.new
+grep -q 'dependencies: base_os_deps$' base.new
+mv base.new $base
 "$tool/echo-factory.sh" webrtc-audio-processing-2.1 "$tool/../backend/voice"
 export PYTHONPATH=$work/meson-1.7.2-py3-none-any.whl
 meson=(python3 -m mesonbuild.mesonmain)
 "${meson[@]}" setup webrtc webrtc-audio-processing-2.1 --prefix="$prefix" --libdir=lib \
     -Dpkg_config_path="$prefix/lib/pkgconfig" --buildtype=release --default-library=static \
     --wrap-mode=nodownload ${webrtc[@]+"${webrtc[@]}"}
-"${meson[@]}" compile -C webrtc
+# -k 0 shows every error at once.
+"${meson[@]}" compile -C webrtc --ninja-args=-k,0
 "${meson[@]}" install -C webrtc --no-rebuild
 # These texts must go with every app that has the libraries in it.
 for library in opus-1.6.1 abseil-cpp-20240722.0 webrtc-audio-processing-2.1 rnnoise-0.2; do

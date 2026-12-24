@@ -3,7 +3,6 @@
 #include <optional>
 
 #include "modules/audio_processing/aec3/echo_canceller3.h"
-#include "rtc_base/system/rtc_export.h"
 
 namespace {
 
@@ -24,7 +23,7 @@ class Factory : public webrtc::EchoControlFactory {
 
 }  // namespace
 
-RTC_EXPORT std::unique_ptr<webrtc::EchoControlFactory> lalia_echo_factory(
+std::unique_ptr<webrtc::EchoControlFactory> lalia_echo_factory(
     const webrtc::EchoCanceller3Config& config) {
   return std::make_unique<Factory>(config);
 }
