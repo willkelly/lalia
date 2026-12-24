@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "close_question.h"
 #include "desktop_files.h"
 #include "win32_window.h"
 
@@ -25,6 +26,10 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // Asks Lalia, which saves and says goodbye before it lets the window go.
+  void AskToClose();
+  CloseRule close_rule_;
+
   // The project to run.
   flutter::DartProject project_;
 

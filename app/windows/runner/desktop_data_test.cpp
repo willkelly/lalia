@@ -1,6 +1,8 @@
 // Puts files and pictures on the clipboard as other programs do and sees what
-// comes back. Not part of the app; doc/design/files.md 7 says how it is run.
+// comes back. Also says when the window closes and when it asks. Not part of the app; doc/design/files.md 7 says how it is run.
 #include "desktop_data.h"
+
+#include "close_question.h"
 
 #include <ole2.h>
 #include <shlobj.h>
@@ -111,6 +113,20 @@ void Set(UINT format, const Bytes& bytes) {
 
 int main() {
   if (OleInitialize(nullptr) != S_OK) return 2;
+  for (const std::string_view answer :
+       {kCloseAnswer, std::string_view(R"([{"response":"cancel"}])"),
+        std::string_view(R"(["error","\"exit\" failed",null,null])"),
+        std::string_view()}) {
+    CloseRule rule;
+    Check(rule.may_close(), "the window closes while nobody can answer", 0);
+    rule.Started();
+    Check(!rule.may_close(), "Lalia is asked first", 0);
+    rule.Answered(reinterpret_cast<const uint8_t*>(answer.data()),
+                  answer.size());
+    Check(rule.may_close() == (answer == kCloseAnswer),
+          "only a yes closes the window", 0);
+  }
+
   std::mt19937 random(20261223);
   auto pick = [&](unsigned from, unsigned to) {
     return from + random() % (to - from + 1);

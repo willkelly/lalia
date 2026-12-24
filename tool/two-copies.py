@@ -91,8 +91,9 @@ class X11:
 
     def click(self, window, process, right, top):
         area, _ = self.places(window, process)
-        subprocess.run(["xdotool", "windowactivate", "--sync", window,
-                        "mousemove", str(area[2] - right), str(area[1] + top), "click", "1"], check=True)
+        # The place on the screen would count the title bar twice.
+        subprocess.run(["xdotool", "windowactivate", "--sync", window, "mousemove", "--window", window,
+                        str(area[2] - area[0] - right), str(top), "click", "1"], check=True)
 
     def show(self, window):
         subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
@@ -156,6 +157,10 @@ class Windows:
             raise self.c.WinError(self.c.get_last_error())
 
     def show(self, window):
+        # In front already, it would take the key below for the way to its menu
+        # and lose the first letter.
+        if self.u.GetForegroundWindow() == window:
+            return
         # A process may take the foreground just after a key press.
         self._send(0x12, 0, 0)
         self._send(0x12, 0, 2)

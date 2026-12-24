@@ -4,6 +4,7 @@
 
 #include <optional>
 
+#include "close_question.h"
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -48,6 +49,7 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    close_rule_.Started();
     this->Show();
   });
 
@@ -69,10 +71,34 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+// Flutter asks by itself only if this is the only window of the process. But
+// input methods, graphics drivers and other programs open hidden ones in it,
+// and then it would close at once and lose what was not saved yet.
+void FlutterWindow::AskToClose() {
+  flutter_controller_->engine()->messenger()->Send(
+      "flutter/platform",
+      reinterpret_cast<const uint8_t*>(kCloseQuestion.data()),
+      kCloseQuestion.size(), [this](const uint8_t* reply, size_t size) {
+        close_rule_.Answered(reply, size);
+        if (close_rule_.may_close() && GetHandle()) {
+          // Not here: closing ends the engine that is still calling this.
+          PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+        }
+      });
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE && flutter_controller_) {
+    if (!close_rule_.may_close()) {
+      AskToClose();
+      return 0;
+    }
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -162,9 +162,15 @@ def add_start(app):
     shutil.copy(ROOT / "tool/start/linux.sh", app / "lib/start.sh")
 
 
+def anyone(entry):
+    """The same owner and rights on every machine, whatever its umask is."""
+    mode = 0o755 if entry.isdir() or entry.mode & 0o111 else 0o644
+    return entry.replace(uid=0, gid=0, uname="", gname="", mode=mode, deep=False)
+
+
 def archive_linux(app, archive):
     with tarfile.open(archive, "w:gz") as tar:
-        tar.add(app, "lalia", filter=lambda m: m.replace(uid=0, gid=0, uname="", gname="", deep=False))
+        tar.add(app, "lalia", filter=anyone)
 
 
 def write_sum(archive):

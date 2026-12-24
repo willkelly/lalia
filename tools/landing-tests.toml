@@ -63,9 +63,9 @@ passed = 127
 skipped = 3
 
 [suite.tool]
-command = "for t in tool/desktop-notices-test.py tool/public-snapshot-test.py tools/test_landing_tests.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
-files = ["tool/desktop-notices-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py"]
-passed = 15
+command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
+files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py"]
+passed = 16
 skipped = 0
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.

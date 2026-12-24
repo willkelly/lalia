@@ -144,8 +144,10 @@ folder from there.
 ## Files on Windows and macOS: NOT CHECKED
 
 The workflow compiles this part, and on Windows it tests what the clipboard and
-a drop hand over. Nobody has chosen, dropped or pasted a file in the real window
-there. Try it on a real Windows computer and on a real Mac, with files made for
+a drop hand over. Two copies on GitHub's Mac with an Intel processor pasted files
+and downloaded them on 2026-12-24. On its Windows both pasted one and one was
+downloaded, then the check failed by a fault of its own. Nobody has chosen or
+dropped a file in the real window there, and no person has tried any of it. Try it on a real Windows computer and on a real Mac, with files made for
 the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
