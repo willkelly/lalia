@@ -65,8 +65,8 @@ class Source: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
     _ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation
   ) {
     say("dragged, taken \(operation.rawValue)")
-    // Promises are kept after the drag.
-    if promises == 0 || operation.isEmpty { exit(0) }
+    // Promises may be kept only after the drag. The last one ends this process.
+    if operation.isEmpty || !offers.contains(where: { $0 is Promise }) { exit(0) }
   }
 
   func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String)

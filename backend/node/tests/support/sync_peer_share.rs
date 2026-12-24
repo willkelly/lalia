@@ -73,7 +73,7 @@ impl Original {
 }
 
 impl History {
-    pub(super) fn account(&self, totals: &Totals, start: Totals) {
+    pub(super) fn account(&self, totals: &Seen, start: &Seen) {
         let mut relay = 0;
         let mut shares = 0;
         let mut entries = 0;
@@ -116,12 +116,13 @@ impl History {
         assert_eq!(shares, self.shared);
         let (resent, dropped) = (self.restored.resent, self.restored.dropped);
         assert_eq!(entries, self.posts.len() + resent - dropped);
+        let since = |cell| totals.of(cell) - start.of(cell);
         let (confirmations, rotations, walk, push, relayed) = (
-            totals.confirmations - start.confirmations,
-            totals.rotations - start.rotations,
-            totals.walk - start.walk,
-            totals.push - start.push,
-            totals.relayed - start.relayed,
+            since(seen::CONFIRMATIONS),
+            since(seen::ROTATIONS),
+            since(seen::WALK),
+            since(seen::PUSH),
+            since(seen::RELAYED),
         );
         let others = |r| {
             self.peers
@@ -133,13 +134,13 @@ impl History {
         let expected: usize = self.originals.keys().map(|&(r, _)| others(r)).sum();
         assert_eq!(walk + push, expected);
         assert_eq!(relay, relayed);
-        assert_eq!(entries, totals.posts - start.posts - dropped);
+        assert_eq!(entries, since(seen::POSTS) - dropped);
         let losses = usize::from(self.unsent.is_some());
-        assert_eq!(totals.writer_losses - start.writer_losses, losses);
-        assert_eq!(totals.writer_regains - start.writer_regains, losses);
+        assert_eq!(since(seen::WRITER_LOSSES), losses);
+        assert_eq!(since(seen::WRITER_REGAINS), losses);
         let damaged = usize::from(self.damaged.is_some());
-        assert_eq!(totals.damaged_wraps - start.damaged_wraps, damaged);
-        assert_eq!(totals.repaired_wraps - start.repaired_wraps, damaged);
+        assert_eq!(since(seen::DAMAGED_WRAPS), damaged);
+        assert_eq!(since(seen::REPAIRED_WRAPS), damaged);
         if let Some((d, r, h)) = self.unsent {
             let writer = &self.peers[usize::from(d - 1)];
             assert!(writer.node.record(r.a(), h).unwrap().unwrap().delivered);

@@ -2301,7 +2301,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(byId(ident('actions', _general, post.id)));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('React 👍'), findsNothing);
+    expect(find.bySemanticsLabel('React 👍'), findsNothing);
     final replacement = Row.fromJson({
       ..._post('replacement', chat: _general, event: _relay).toJson(),
       'id': post.id,
@@ -2854,7 +2854,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Reply'), findsNothing);
     expect(find.text('Copy author ID'), findsOneWidget);
-    await tester.tap(find.byTooltip('React ❤️'));
+    await tester.tap(find.bySemanticsLabel('React ❤️'));
     await tester.pumpAndSettle();
     final changes = driver.ops('react');
     expect(
@@ -2906,7 +2906,7 @@ void main() {
       ..history = [post('same', other), post('event:$event', event)]
       ..push();
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('React 👍'));
+    await tester.tap(find.bySemanticsLabel('React 👍'));
     await tester.pumpAndSettle();
     await tester.tap(chip);
     expect(
@@ -3020,7 +3020,7 @@ void main() {
         // A menu can survive the repaint; a chip can be tapped before it.
         if (menu) await tester.pumpAndSettle();
         await tester.tap(
-          menu ? find.byTooltip('React $emoji') : chip(original, custom),
+          menu ? find.bySemanticsLabel('React $emoji') : chip(original, custom),
         );
         if (enabled && target == moved) toggle(event, menu ? emoji : custom);
         expect(driver.ops('react'), hasLength(changes.length));
@@ -3085,7 +3085,7 @@ void main() {
     await tester.pumpAndSettle();
     final chip = byId(ident('reaction', _general, post.id, '👍'));
     final actions = byId(ident('actions', _general, post.id));
-    final choice = find.byTooltip('React 👍');
+    final choice = find.bySemanticsLabel('React 👍');
     for (final flag in [null, false]) {
       driver
         ..reactions = flag

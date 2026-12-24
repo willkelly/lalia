@@ -90,7 +90,7 @@ void main() {
     // A reaction from the menu arrives, and the chip takes it back.
     await tester.tap(byId(ident('actions', _general, back.id)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('React 👍'));
+    await tester.tap(find.bySemanticsLabel('React 👍'));
     await until(
       other,
       (s) => _post(s, 'hello back')!.reactions.containsKey('👍'),
@@ -183,7 +183,7 @@ void main() {
     final post = mine.state.rowsOf(dm).single;
     await tester.tap(byId(ident('actions', dm, post.id)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('React 👍'));
+    await tester.tap(find.bySemanticsLabel('React 👍'));
     await until(
       mine,
       (s) => s.rowsOf(dm).single.reactions['👍']?.pending == false,

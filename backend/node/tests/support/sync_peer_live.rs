@@ -9,7 +9,7 @@ use super::*;
 use lalia_contract::{FeatureOps, UnreadCount};
 use lalia_core::CoreStore;
 use lalia_core::sync::Leave;
-use lalia_node::sync::Observation;
+use lalia_node::sync::{Class, Observation};
 use lalia_node::{ChatCommand, WindowReadError};
 use lalia_proto::link::{Keeper, State as LinkState};
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
@@ -425,8 +425,10 @@ pub(super) const KINDS: [&str; 22] = [
     "refuse behind the stop",
 ];
 
-/// How often each kind was drawn, and how often it did all of its work.
-pub(super) type Counts = [[usize; 2]; KINDS.len()];
+/// A step of this kind did all of its work.
+pub(super) fn cell(kind: &str) -> String {
+    format!("live {kind}")
+}
 
 impl Step {
     fn kind(&self) -> &'static str {
@@ -457,10 +459,10 @@ impl Step {
     }
 }
 
-fn count(counts: &mut Counts, kind: &str, done: bool) {
-    let [drawn, whole] = &mut counts[KINDS.iter().position(|&k| k == kind).unwrap()];
-    *drawn += 1;
-    *whole += usize::from(done);
+fn count(totals: &mut Seen, kind: &str, done: bool) {
+    assert!(KINDS.contains(&kind));
+    let rest = if done { "" } else { ", nothing to do" };
+    totals.count(cell(kind) + rest);
 }
 
 type Done = Result<(), &'static str>;
@@ -591,7 +593,7 @@ struct Seat {
     seen: Option<(u64, BTreeMap<AudienceId, Look>)>,
     // Which jobs and classes still waited when this one had its last turn.
     jobs: BTreeMap<i64, BTreeSet<i64>>,
-    classes: [BTreeSet<usize>; 3],
+    classes: BTreeMap<Class, BTreeSet<Class>>,
 }
 
 struct Live<'a> {
@@ -627,7 +629,7 @@ fn post_request(
     }
 }
 
-pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut Counts) {
+pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
     let chats: Vec<_> = SHARED
         .into_iter()
         .map(|r| Chat {
@@ -658,7 +660,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut
         if let Err(why) = done {
             eprintln!("peer-live-skipped {}: {why}", step.kind());
         }
-        count(counts, step.kind(), done.is_ok());
+        count(totals, step.kind(), done.is_ok());
         live.look_all();
         if settle {
             live.settle().await;
@@ -669,15 +671,15 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut
     live.check();
     if let Some(removal) = plan.removal {
         live.remove(removal).await;
-        count(counts, "remove", true);
+        count(totals, "remove", true);
     }
     for i in (0..live.h.peers.len()).rev() {
         let quiet = plan.removal.is_none() && i + 1 == live.h.peers.len();
         live.stop(i, plan.stops[i], quiet).await;
     }
     for [saved, refused] in live.crossed {
-        count(counts, "save while it stops", saved);
-        count(counts, "refuse behind the stop", refused);
+        count(totals, "save while it stops", saved);
+        count(totals, "refuse behind the stop", refused);
     }
 }
 
@@ -1679,10 +1681,9 @@ impl Live<'_> {
         let progress = node.watch_progress();
         let (attest, jobs) = self.due(i);
         let running = self.running(i);
-        let ran = node.step_due(None).await.unwrap();
-        if !ran {
+        let Some(class) = node.turn().await.unwrap() else {
             return false;
-        }
+        };
         let (attest_now, jobs_now) = self.due(i);
         let running_now = self.running(i);
         // A new key or head replaces a job that waits. That is no turn.
@@ -1695,7 +1696,8 @@ impl Live<'_> {
             .iter()
             .any(|(a, done)| running_now.get(a) != Some(done));
         let seat = &mut self.seats[i];
-        if let Some((&g, _)) = page {
+        // A Link can change a job in the turn of another class.
+        if let Some((&g, _)) = page.filter(|_| class == Class::Job) {
             // No signer gets a second page before the others had one.
             let waited = seat.jobs.remove(&g).unwrap_or_default();
             assert!(
@@ -1718,36 +1720,26 @@ impl Live<'_> {
                 "another chat went before the settings"
             );
         }
-        // The same for the three classes of work.
-        let ran = [attest != attest_now, page.is_some(), rebuilt];
-        let before = [!attest.is_empty(), !jobs.is_empty(), !running.is_empty()];
-        let after = [
-            !attest_now.is_empty(),
-            !jobs_now.is_empty(),
-            !running_now.is_empty(),
-        ];
-        for class in 0..3 {
-            if ran[class] || !after[class] {
-                for others in &mut seat.classes {
-                    others.remove(&class);
-                }
+        // The same for the three classes of work. A Link brings work at any
+        // time, so only what was there before and after surely waited.
+        let mut waits = BTreeSet::new();
+        for (other, waited) in [
+            (Class::Attest, !attest.is_disjoint(&attest_now)),
+            (Class::Job, jobs.keys().any(|g| jobs_now.contains_key(g))),
+            (
+                Class::Rebuild,
+                running.keys().any(|a| running_now.contains_key(a)),
+            ),
+        ] {
+            if waited && other != class {
+                waits.insert(other);
             }
         }
-        // A Link can change the first two at any time. Then it is not
-        // clear which of them ran.
-        if ran.iter().filter(|&&r| r).count() == 1 {
-            let class = ran.iter().position(|&r| r).unwrap();
-            let waited = std::mem::take(&mut seat.classes[class]);
-            assert!(
-                waited.is_empty(),
-                "class {class} ran again before {waited:?}"
-            );
-            seat.classes[class] = (0..3)
-                .filter(|&c| c != class && before[c] && after[c])
-                .collect();
-        } else {
-            seat.classes = Default::default();
+        for others in seat.classes.values_mut() {
+            others.retain(|other| waits.contains(other));
         }
+        let waited = seat.classes.insert(class, waits).unwrap_or_default();
+        assert!(waited.is_empty(), "{class:?} ran again before {waited:?}");
         true
     }
 

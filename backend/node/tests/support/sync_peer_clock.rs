@@ -63,13 +63,7 @@ impl History {
     /// what waits for them. It can write at once, above what it has read. As
     /// soon as it has read the others, its next item stands above all that are
     /// not a day or more ahead.
-    pub(super) async fn learn(
-        &mut self,
-        i: usize,
-        first: usize,
-        t: &mut Trace,
-        totals: &mut Totals,
-    ) {
+    pub(super) async fn learn(&mut self, i: usize, first: usize, t: &mut Trace, totals: &mut Seen) {
         let p = &self.peers[i];
         let now = p.now;
         let mut waiting = Vec::new();
@@ -113,7 +107,7 @@ impl History {
                 self.peers[i].now,
                 written.early
             );
-            self.features.seen.above += 1;
+            self.features.seen.count("above");
         }
         self.peers[i].set_clock(now);
         self.drain(first).await;
@@ -124,7 +118,7 @@ impl History {
         i: usize,
         r: Room,
         of: features::Id,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) -> features::Written {
         let event = self.next_event();
         let fact = self

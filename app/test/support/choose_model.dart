@@ -51,11 +51,16 @@ const none = {
   notRead,
   noFileDropped,
   cannotBeSent,
+  otherMessage,
 };
 const manyFiles = 'Choose up to 32 files at a time.';
 const notHere = 'Files cannot be shared in this conversation.';
 const nothingThere = 'There is nothing to paste.';
 const notRead = 'The clipboard cannot be read.';
+const otherMessage =
+    'The message changed before this could be pasted. Paste again.';
+const goneMeanwhile =
+    'Nothing was pasted: that conversation cannot take it any more.';
 const noFileDropped = 'Only files and pictures can be dropped here.';
 const cannotBeSent = 'There is no file here that can be sent.';
 
@@ -103,6 +108,27 @@ class Sent {
   final List<Waits> files;
 }
 
+/// A paste that the desktop has not answered yet: where it began, and what was
+/// marked there.
+class Pasting {
+  Pasting(this.chat, this.start, this.end);
+  final String chat;
+  int start, end;
+  var sent = false, gone = false;
+
+  /// The text from [from] to [to] has made way for [length] characters.
+  void moves(int from, int to, int length) {
+    if (from >= end) return;
+    if (to < start) {
+      start += from + length - to;
+      end += from + length - to;
+    } else {
+      // The marking is gone, and the place is in front of what was typed.
+      start = end = from < start ? from : start;
+    }
+  }
+}
+
 /// A question to the core: for a file, to remove the one that waits, to
 /// exchange it with its original, or to send a message.
 class Question {
@@ -144,6 +170,18 @@ class ChooseModel {
 
   bool exchanges(Waits w) => open.any((q) => q.exchange == w);
 
+  bool get canExchange => waiting.any((w) => w.known && !exchanges(w));
+
+  /// Another file with the content of [w] waits in its chat.
+  bool hasTwin(Waits w) => waiting.any(
+    (other) => other != w && other.chat == w.chat && other.content == w.content,
+  );
+  bool get twins => mayWrite && waiting.any(hasTwin);
+
+  /// One of two files with the same content is being removed.
+  bool get twinGoes =>
+      mayWrite && open.any((q) => q.remove != null && hasTwin(q.remove!));
+
   bool get canSend =>
       mayWrite &&
       (waiting.isNotEmpty || (draft[active] ?? '').trim().isNotEmpty) &&
@@ -167,20 +205,21 @@ class ChooseModel {
   void _refuse(String chat, String name, String reason) =>
       (refused[chat] ??= []).add('$name: $reason');
 
-  void _none(String chat, String reason) {
-    active = chat;
+  void _none(String chat, String reason, {bool stay = false}) {
+    if (!stay) active = chat;
     refused[chat] = [reason];
   }
 
-  void _add(String chat, Thing thing) {
+  /// [stay]: the person may be elsewhere by now, and is not moved.
+  void _add(String chat, Thing thing, {bool stay = false}) {
     final problem = switch (thing.what) {
       What.tooMany => manyFiles,
       What.badName => nothingAdded,
       _ when !mayWrite => notHere,
       _ => null,
     };
-    if (problem != null) return _none(chat, problem);
-    active = chat;
+    if (problem != null) return _none(chat, problem, stay: stay);
+    if (!stay) active = chat;
     refused.remove(chat);
     final lost = <(String, String)>[];
     if (thing.what == What.picture) {
@@ -208,18 +247,36 @@ class ChooseModel {
     }
   }
 
-  /// [stale]: the person typed or went elsewhere while it was read.
-  void paste(Thing thing, {required bool menu, bool stale = false}) {
-    if (stale) return;
+  /// The oldest first.
+  final List<Pasting> pastings = [];
+  void beginPaste(int start, int end) =>
+      pastings.add(Pasting(active, start, end));
+
+  /// Somebody, or a paste, puts [text] in the place of what is there.
+  void put(String chat, int from, int to, String text) {
+    draft[chat] = (draft[chat] ?? '').replaceRange(from, to, text);
+    for (final p in pastings) {
+      if (p.chat == chat) p.moves(from, to, text.length);
+    }
+  }
+
+  /// The desktop answers the oldest paste, whatever happened since it began.
+  void paste(Thing thing) {
+    final Pasting(:chat, :start, :end, :sent, :gone) = pastings.removeAt(0);
+    if (gone) {
+      said = goneMeanwhile;
+      return;
+    }
+    if (sent) return _none(chat, otherMessage, stay: true);
     switch (thing.what) {
       case What.text || What.textAndPicture || What.link:
-        draft[active] = '${draft[active] ?? ''}${thing.text}';
+        put(chat, start, end, thing.text!);
       case What.nothing:
-        if (menu) _none(active, nothingThere);
+        _none(chat, nothingThere, stay: true);
       case What.broken:
-        _none(active, notRead);
+        _none(chat, notRead, stay: true);
       default:
-        _add(active, thing);
+        _add(chat, thing, stay: true);
     }
   }
 
@@ -306,6 +363,9 @@ class ChooseModel {
       w.leaves = true;
     }
     open.add(Question(send: message));
+    for (final p in pastings) {
+      if (p.chat == active) p.sent = true;
+    }
     draft[active] = '';
     refused.remove(active);
   }

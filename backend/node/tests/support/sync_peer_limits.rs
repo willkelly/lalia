@@ -292,7 +292,7 @@ impl History {
     }
 }
 
-pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mut Totals) {
+pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mut Seen) {
     eprintln!("peer-limits {plan:?}");
     if h.peers.len() == 2 {
         h.add_peer(0, plan.now).await;
@@ -344,7 +344,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
     h.within(&before);
     let refused = h.behind(x);
     assert_eq!(refused == 0, h.waiters() == 0);
-    totals.refused += refused;
+    totals.many("limits refused", refused);
     let mut up = true;
     if let Some(online) = plan.seal {
         if !online {
@@ -361,7 +361,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
         if plan.cap == Cap::Versions && sealed > 0 {
             t.observed("N", "limit", "versions", "seal", "stored");
         }
-        totals.sealed += sealed;
+        totals.many("limits sealed", sealed);
         h.check_keys(x);
     }
     if plan.restarts[1] {
@@ -387,7 +387,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
     if plan.restarts[2] {
         h.restart_offline(x).await;
     }
-    totals.returned += behind;
+    totals.many("limits returned", behind);
     h.connect().await;
     h.settle_edges(&[1, 2], &[]).await;
     assert_eq!(h.waiters(), 0);

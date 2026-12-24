@@ -5,7 +5,6 @@ use super::*;
 use lalia_node::{AlertLevel, PersonalCommand, PersonalPayload};
 use lalia_proto::personal::Setting as Wire;
 use lalia_proto::wire::decode;
-use submit::profile;
 
 #[derive(Clone)]
 pub struct Request {
@@ -14,16 +13,6 @@ pub struct Request {
     pub chat: AudienceId,
     pub value: Value,
     pub base: Option<saved::Base>,
-}
-
-pub fn mark(chat: AudienceId, (device, count): personal::Seen, action: &str) -> Request {
-    Request {
-        audience: profile::personal(),
-        chat,
-        value: Value::Read(device, count),
-        action: action.into(),
-        base: None,
-    }
 }
 
 const LEVELS: [AlertLevel; 3] = [
@@ -111,11 +100,6 @@ pub fn silencing(id: Id, chat: AudienceId) -> Fact<Payload> {
     fact(id.0, id.1, setting)
 }
 
-/// The marks of the person whose own chat this is.
-pub fn marks(tape: &Inputs) -> personal::Marks {
-    personal::marks(&slots(tape, profile::personal()))
-}
-
 /// The device that made this item.
 pub fn writer(key: &Key) -> DeviceId {
     DeviceId::from_bytes(key.2[..32].try_into().unwrap())
@@ -129,29 +113,9 @@ fn slots(tape: &Inputs, audience: AudienceId) -> personal::Slots {
     )
 }
 
-const LATER: [u8; 42] = {
-    let mut bytes = [7; 42];
-    let head = [0xa2, 0, 1, 1, 0x82, 5, 0x82, 0x58, 32];
-    let mut at = 0;
-    while at < head.len() {
-        bytes[at] = head[at];
-        at += 1;
-    }
-    bytes[41] = 3;
-    bytes
-};
-
 impl DecodeRow for PersonalFeature {
     type Row = Payload;
     type Request = Request;
-    const FUTURE_STAMP: Option<i64> = Some(1);
-    const UNASSIGNED: Unassigned = Unassigned {
-        // An alert level of a later version.
-        future: &LATER,
-        absent: &[0xff],
-        zero: &[0xa2, 0, 0, 1, 0x82, 0, 0x80],
-        zero_source: ZeroSource::Payload,
-    };
     fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
         Some(decode::<PersonalPayload>(payload).unwrap().stamp_ms)
     }
@@ -206,45 +170,18 @@ names!(COMMANDS, name_command, PersonalCommand, {
     PersonalCommand::SetDim(..) => "dim",
     PersonalCommand::MarkRead(..) => "read",
 });
-names!(PAYLOADS, name_payload, Wire, {
-    Wire::Alert(..) => "alert",
-    Wire::Mute(..) => "mute",
-    Wire::Dim(..) => "dim",
-    Wire::Read(..) => "read",
-    Wire::Unknown(_) => "unknown",
-});
-
 impl Exchange for PersonalFeature {
     const NEVER: &'static [(&'static str, &'static str)] = &[
-        ("waiting", "a setting waits for no other entry"),
-        ("row:waiting", "a setting waits for no other entry"),
-        ("fold:create", "each setting is a Slot"),
-        ("fold:on", "each setting is a Slot"),
-        ("ready:post", "each setting is a Slot"),
-        ("preparing:post", "each setting is a Slot"),
-        ("stalled:post", "each setting is a Slot"),
         (
             "command:creator",
             "a person changes only their own settings",
         ),
         ("command:deleted", "a setting cannot be deleted"),
         ("command:missing", "a setting has no target"),
-        ("mute", "retired, see the fixture of the view version"),
-        ("ready:mark", "a read position is marked in another chat"),
-        (
-            "preparing:mark",
-            "a read position is marked in another chat",
-        ),
-        ("stalled:mark", "a read position is marked in another chat"),
     ];
     const COMMANDS: &'static [&'static str] = COMMANDS;
     fn command(command: &PersonalCommand) -> &'static str {
         name_command(command)
-    }
-    const PAYLOADS: &'static [&'static str] = PAYLOADS;
-    fn payload(payload: &[u8]) -> Option<&'static str> {
-        let decoded = decode::<PersonalPayload>(payload).ok()?;
-        Some(name_payload(&decoded.setting))
     }
     fn choose(
         mut pick: Pick,
@@ -298,6 +235,24 @@ impl Exchange for PersonalFeature {
             value,
             base: None,
         }
+    }
+    const DIFFERS: bool = true;
+    fn others(req: &Request) -> Vec<(Request, bool)> {
+        let values = match req.value {
+            // No choice, or another level.
+            Value::Alert(was) => [None, Some(0), Some(1), Some(2)]
+                .into_iter()
+                .filter(|&n| n != was)
+                .map(Value::Alert)
+                .collect(),
+            Value::Dim(on) => vec![Value::Dim(!on)],
+            Value::Read(device, count) => vec![Value::Read(device, count + 1)],
+        };
+        let other = |value| Request {
+            value,
+            ..req.clone()
+        };
+        values.into_iter().map(|v| (other(v), false)).collect()
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
         let slots = slots(tape, req.audience);

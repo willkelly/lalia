@@ -5,7 +5,6 @@ use lalia_node::ChatCommand;
 use lalia_proto::chat::{ChatPayload, Count, ReactionState};
 use lalia_proto::wire::decode;
 use sql::Visible;
-use submit::{Act, post};
 
 #[path = "feature_model.rs"]
 pub mod plain;
@@ -37,20 +36,6 @@ impl Request {
             device: seed_dev(1),
             event_id: submit::event::<ChatFeature>(&ChatFeature::request(self)),
         }
-    }
-}
-
-pub fn edit_request(chat: AudienceId, target: MessageRef) -> Request {
-    effective_request(chat, target, Act::Edit("current"))
-}
-
-pub fn effective_request(chat: AudienceId, target: MessageRef, act: Act) -> Request {
-    Request {
-        chat,
-        action: "effective",
-        base: None,
-        payload: act.payload(target),
-        native: false,
     }
 }
 
@@ -151,393 +136,68 @@ fn places(tape: &Inputs, chat: AudienceId) -> Vec<i64> {
         .collect()
 }
 
-impl Registered for ChatFeature {
-    const FIELDS: &'static [&'static str] = &[
-        "attachments",
-        "preview",
-        "mentions",
-        "bridge",
-        "edit preview",
-        "edit text",
-        "reply target",
-        "edit target",
-        "withdraw target",
-        "reaction target",
-        "emoji",
-        "desired",
-    ];
-    fn changed(req: &Request, field: &str) -> Option<Request> {
-        use lalia_proto::chat::LinkPreview;
-        let preview = Some(LinkPreview {
-            url: "https://synthetic.invalid/".into(),
-            host: "synthetic.invalid".into(),
-            title: Some("title".into()),
-            summary: None,
-        });
-        let mut changed = req.clone();
-        match (field, &mut changed.payload) {
-            ("attachments", ChatPayload::Post { attachments, .. }) => {
-                *attachments = Some(vec![attachment(FILES[0])]);
-            }
-            ("preview", ChatPayload::Post { link_preview, .. })
-            | ("edit preview", ChatPayload::Edit { link_preview, .. }) => *link_preview = preview,
-            (
-                "mentions",
-                ChatPayload::Post {
-                    mentioned_member_ids,
-                    ..
-                },
-            ) => *mentioned_member_ids = Some(vec![seed_member(2)]),
-            ("bridge", ChatPayload::Post { bridge_author, .. }) => {
-                *bridge_author = Some("synthetic".into())
-            }
-            ("edit text", ChatPayload::Edit { text, .. }) => text.push('!'),
-            ("reply target", ChatPayload::Post { reply_to, .. }) => {
-                *reply_to = Some(req.id());
-            }
-            ("edit target", ChatPayload::Edit { target, .. })
-            | ("withdraw target", ChatPayload::Withdraw { target, .. })
-            | ("reaction target", ChatPayload::Reaction { target, .. }) => {
-                target.event_id = seed_event(99);
-            }
-            ("emoji", ChatPayload::Reaction { emoji, .. }) => emoji.push('!'),
-            ("desired", ChatPayload::Reaction { desired, .. }) => {
-                *desired = match desired {
-                    ReactionState::Present => ReactionState::Absent,
-                    ReactionState::Absent => ReactionState::Present,
-                };
-            }
-            _ => return None,
+pub const NO_TEXT: &str = "post without a text";
+pub const TAKEN_BACK: &str = "reaction taken back from a deleted post";
+
+const FIELDS: &[&str] = &[
+    "attachments",
+    "preview",
+    "mentions",
+    "bridge",
+    "edit preview",
+    "text",
+    "reply target",
+    "edit target",
+    "withdraw target",
+    "reaction target",
+    "emoji",
+    "desired",
+];
+// The same request with another value in this field, if it has one.
+fn changed(req: &Request, field: &str) -> Option<Request> {
+    use lalia_proto::chat::LinkPreview;
+    let preview = Some(LinkPreview {
+        url: "https://synthetic.invalid/".into(),
+        host: "synthetic.invalid".into(),
+        title: Some("title".into()),
+        summary: None,
+    });
+    let mut changed = req.clone();
+    match (field, &mut changed.payload) {
+        ("attachments", ChatPayload::Post { attachments, .. }) => {
+            *attachments = Some(vec![attachment(FILES[0])]);
         }
-        Some(changed)
-    }
-    fn kind(e: &Fact<Payload>) -> Kind {
-        if let Some(kind) = Self::UNASSIGNED.kind(&e.value) {
-            return kind;
-        }
-        match decode::<ChatPayload>(&e.value).unwrap() {
-            ChatPayload::Post { reply_to: None, .. } => Kind::Post,
-            ChatPayload::Post { .. } => Kind::Reply,
-            ChatPayload::Unknown(_) => Kind::Unknown,
-            ChatPayload::Edit { .. }
-            | ChatPayload::Reaction { .. }
-            | ChatPayload::Withdraw { .. } => Kind::On,
-        }
-    }
-    fn alternatives(chat: AudienceId, history: bool) -> Vec<Fact<Payload>> {
-        let ids = [40, 41].map(|n| {
-            (
-                chat,
-                MessageRef {
-                    device: seed_dev(1),
-                    event_id: seed_event(n),
-                },
-            )
-        });
-        let mut pool = variants(
-            ids,
-            |(_, id)| Key(chat, Self::LABEL, plain::item(id)),
-            |target| {
-                encode(&target.map_or_else(
-                    || post("body".into(), None),
-                    |(_, id)| Act::Edit("move").payload(id),
-                ))
-                .unwrap()
-            },
-        );
-        if history {
-            // Leave both Creates intact while a third event changes its
-            // content or target. Include edits ordered before the Create.
-            pool.retain(|e| Self::kind(e) == Kind::Post);
-            for (_, target) in ids {
-                for posted_time_ms in 0..6 {
-                    pool.push(Fact {
-                        id: (
-                            chat,
-                            MessageRef {
-                                device: target.device,
-                                event_id: seed_event(42),
-                            },
-                        ),
-                        item: Some(Key(chat, Self::LABEL, plain::item(target))),
-                        value: encode(&ChatPayload::Edit {
-                            target,
-                            posted_time_ms,
-                            text: format!("revision {posted_time_ms}"),
-                            link_preview: None,
-                        })
-                        .unwrap(),
-                    });
-                }
-            }
-        }
-        pool
-    }
-    fn view_vector(chat: AudienceId) -> (u32, Vec<Fact<Payload>>, Rows<Visible>) {
-        let id = |n| MessageRef {
-            device: seed_dev(1),
-            event_id: seed_event(n),
-        };
-        let key = |n| Key(chat, Self::LABEL, plain::item(id(n)));
-        let post = |n, parent| post(format!("p{n}"), parent);
-        // Both replies keep their links and own time. Equal times sort
-        // by item key, placing one reply on either side of the parent.
-        let input = [
-            (1, 1, post(1, Some(id(2)))),
-            (3, 3, post(3, Some(id(2)))),
-            (
-                4,
-                2,
-                ChatPayload::Edit {
-                    target: id(2),
-                    text: "edited".into(),
-                    posted_time_ms: 2,
-                    link_preview: None,
-                },
-            ),
-            (2, 2, post(2, None)),
-        ]
-        .into_iter()
-        .map(|(n, k, payload)| Fact {
-            id: (chat, id(n)),
-            item: Some(key(k)),
-            value: encode(&payload).unwrap(),
-        })
-        .collect();
-        let row = |n, text: &str| {
-            (
-                key(n),
-                Visible {
-                    author: AuthorId::Member(seed_member(1)),
-                    stamp: 1,
-                    place: 1,
-                    time: 1,
-                    text: text.into(),
-                    edited: n == 2,
-                    deleted: false,
-                    parent: (n != 2).then(|| plain::item(id(2))),
-                    reactions: BTreeSet::new(),
-                    files: Vec::new(),
-                    newer: false,
-                },
-            )
-        };
-        (8, input, vec![row(1, "p1"), row(2, "edited"), row(3, "p3")])
-    }
-    fn operations(tc: &TestCase, chat: AudienceId) -> Vec<InputStep<Request>> {
-        let text = match tc.draw(gs::integers::<u8>().max_value(2)) {
-            0 => String::new(),
-            1 => "λ".repeat(16385),
-            _ => "body".into(),
-        };
-        let new = |text| Request {
-            chat,
-            action: "root",
-            base: None,
-            payload: post(text, None),
-            native: false,
-        };
-        let create = new(text);
-        let root = create.id();
-        let key = Key(chat, Self::LABEL, plain::item(root));
-        let edit = |i| {
-            InputStep::Receive(Fact {
-                id: (
-                    chat,
-                    MessageRef {
-                        device: seed_dev(1),
-                        event_id: seed_event(i),
-                    },
-                ),
-                item: Some(key.clone()),
-                value: encode(&ChatPayload::Edit {
-                    posted_time_ms: 2,
-                    target: root,
-                    text: format!("edit {i}"),
-                    link_preview: None,
-                })
-                .unwrap(),
-            })
-        };
-        let mut steps = vec![edit(1), edit(2)];
-        let position = tc.draw(gs::integers::<usize>().max_value(2));
-        steps.insert(position, InputStep::Submit(create));
-        steps.push(InputStep::Submit(new("conflict".into())));
-        if chat == seed_aud(1) {
-            // All three initial inputs have arrived. The two edits tie
-            // at stamp 2; event 2 wins in every delivery order.
-            steps.push(InputStep::Submit(Request {
-                chat,
-                action: "send",
-                base: Some((3, [0; 32])),
-                payload: Act::Edit("draft 0").payload(root),
-                native: false,
-            }));
-        }
-        // Requests carry time 1. Two delivered edits have
-        // the same stamp 2. Each further write on this item advances it,
-        // even if it repeats a reaction or deletion.
-        use Act::{Edit, React, Remove};
-        let missing = MessageRef {
-            event_id: seed_event(99),
-            ..root
-        };
-        steps.push(InputStep::Submit(Request {
-            chat,
-            action: "missing",
-            base: None,
-            payload: Edit("new").payload(missing),
-            native: false,
-        }));
-        // Reuse an event ID across writers. A local edit and deletion
-        // of this live remote Create must both fail for the creator rule.
-        let remote = MessageRef {
-            device: seed_dev(2),
-            ..root
-        };
-        steps.push(InputStep::Receive(Fact {
-            id: (chat, remote),
-            item: Some(Key(chat, Self::LABEL, plain::item(remote))),
-            value: encode(&post("remote".into(), None)).unwrap(),
-        }));
-        for op in [Edit("other"), Remove] {
-            steps.push(InputStep::Submit(Request {
-                chat,
-                action: "other",
-                base: None,
-                payload: op.payload(remote),
-                native: false,
-            }));
-        }
-        if chat == seed_aud(2) {
-            // The creator withdraws it. A second withdrawal is allowed
-            // only for that creator, even though it would change no text.
-            steps.push(InputStep::Receive(Fact {
-                id: (
-                    chat,
-                    MessageRef {
-                        event_id: seed_event(98),
-                        ..remote
-                    },
-                ),
-                item: Some(Key(chat, Self::LABEL, plain::item(remote))),
-                value: encode(&Remove.at(remote, 2)).unwrap(),
-            }));
-            steps.push(InputStep::Submit(Request {
-                chat,
-                action: "other",
-                base: None,
-                payload: Remove.payload(remote),
-                native: false,
-            }));
-        }
-        // Shuffle within target states. Every trace must save an edit and
-        // a reaction before deletion, including a minimized failing trace.
-        let mut groups = [
-            vec![
-                ("one", Act::Post),
-                ("one", Edit("new")),
-                ("one", React(true)),
-                ("two", React(true)),
-            ],
-            vec![("one", Remove)],
-            vec![
-                ("two", Edit("new")),
-                ("three", React(true)),
-                ("four", React(false)),
-                ("two", Remove),
-                ("reply", Act::Reply),
-            ],
-        ];
-        if chat != seed_aud(1) && tc.draw(gs::booleans()) {
-            let [live, delete, deleted] = &mut groups;
-            live.append(delete);
-            live.append(deleted);
-        }
-        for mut commands in groups {
-            while !commands.is_empty() {
-                let i = tc.draw(gs::integers::<usize>().max_value(commands.len() - 1));
-                let (action, act) = commands.swap_remove(i);
-                steps.push(InputStep::Submit(Request {
-                    chat,
-                    action,
-                    base: None,
-                    payload: act.payload(root),
-                    native: false,
-                }));
-            }
-        }
-        // Posts by devices whose clocks differ, and what this device
-        // writes after each: a new post, then an import of that time.
-        const DAY: i64 = 24 * 60 * 60 * 1000;
-        const ACTIONS: [[&str; 2]; 3] =
-            [["new 0", "old 0"], ["new 1", "old 1"], ["new 2", "old 2"]];
-        let count = tc.draw(gs::integers::<usize>().max_value(ACTIONS.len()));
-        for (n, [new, old]) in (200..).zip(ACTIONS).take(count) {
-            let offset = tc.draw(gs::sampled_from(vec![
-                0,
-                1,
-                1000,
-                59 * 60_000,
-                DAY - 1,
-                DAY,
-                DAY + 1,
-                365 * DAY,
-            ]));
-            let stamp = match tc.draw(gs::integers::<u8>().max_value(9)) {
-                0 => saved::MAX_STAMP,
-                1 => saved::MAX_STAMP - 1,
-                2 => 0,
-                3..=5 => EPOCH - offset,
-                _ => EPOCH + offset,
-            };
-            let mut remote = post("other clock".into(), None);
-            let ChatPayload::Post {
-                posted_time_ms,
-                sent_ms,
-                count,
+        ("preview", ChatPayload::Post { link_preview, .. })
+        | ("edit preview", ChatPayload::Edit { link_preview, .. }) => *link_preview = preview,
+        (
+            "mentions",
+            ChatPayload::Post {
+                mentioned_member_ids,
                 ..
-            } = &mut remote
-            else {
-                unreachable!()
-            };
-            *posted_time_ms = stamp;
-            // A post without a count, or with a wrong one, is never unread.
-            let own = i64::try_from(n).unwrap();
-            let drawn = tc.draw(gs::sampled_from(vec![
-                Some(own),
-                Some(own),
-                Some(1),
-                None,
-                Some(0),
-                Some(saved::MAX_STAMP),
-                Some(saved::MAX_STAMP + 1),
-            ]));
-            *count = drawn.map(|now| Count { now, prev: 0 });
-            // The shown time never sorts. One beyond the range is ignored.
-            *sent_ms = [None, Some(-stamp), Some(saved::MAX_STAMP + 1)]
-                [usize::from(offset > 0) + usize::from(offset > 1000)];
-            let id = MessageRef {
-                device: seed_dev(2),
-                event_id: seed_event(n),
-            };
-            steps.push(InputStep::Receive(Fact {
-                id: (chat, id),
-                item: Some(Key(chat, Self::LABEL, plain::item(id))),
-                value: encode(&remote).unwrap(),
-            }));
-            for (action, native) in [(new, true), (old, false)] {
-                steps.push(InputStep::Submit(Request {
-                    chat,
-                    action,
-                    base: None,
-                    payload: remote.clone(),
-                    native,
-                }));
-            }
+            },
+        ) => *mentioned_member_ids = Some(vec![seed_member(2)]),
+        ("bridge", ChatPayload::Post { bridge_author, .. }) => {
+            *bridge_author = Some("synthetic".into())
         }
-        steps
+        ("text", ChatPayload::Post { text, .. } | ChatPayload::Edit { text, .. }) => text.push('!'),
+        ("reply target", ChatPayload::Post { reply_to, .. }) => {
+            *reply_to = Some(req.id());
+        }
+        ("edit target", ChatPayload::Edit { target, .. })
+        | ("withdraw target", ChatPayload::Withdraw { target, .. })
+        | ("reaction target", ChatPayload::Reaction { target, .. }) => {
+            target.event_id = seed_event(99);
+        }
+        ("emoji", ChatPayload::Reaction { emoji, .. }) => emoji.push('!'),
+        ("desired", ChatPayload::Reaction { desired, .. }) => {
+            *desired = match desired {
+                ReactionState::Present => ReactionState::Absent,
+                ReactionState::Absent => ReactionState::Present,
+            };
+        }
+        _ => return None,
     }
+    Some(changed)
 }
 
 names!(COMMANDS, name_command, ChatCommand, {
@@ -546,14 +206,6 @@ names!(COMMANDS, name_command, ChatCommand, {
     ChatCommand::Delete { .. } => "delete",
     ChatCommand::React { .. } => "react",
 });
-names!(PAYLOADS, name_payload, ChatPayload, {
-    ChatPayload::Post { .. } => "post",
-    ChatPayload::Edit { .. } => "edit",
-    ChatPayload::Withdraw { .. } => "withdraw",
-    ChatPayload::Reaction { .. } => "reaction",
-    ChatPayload::Unknown(_) => "unknown",
-});
-
 impl Exchange for ChatFeature {
     const NEVER: &'static [(&'static str, &'static str)] = &[("fold:slot", "chat has no Slot")];
     const COMMANDS: &'static [&'static str] = COMMANDS;
@@ -578,10 +230,6 @@ impl Exchange for ChatFeature {
             })
             .collect()
     }
-    const PAYLOADS: &'static [&'static str] = PAYLOADS;
-    fn payload(payload: &[u8]) -> Option<&'static str> {
-        decode(payload).ok().as_ref().map(name_payload)
-    }
     fn choose(
         mut pick: Pick,
         chat: AudienceId,
@@ -601,14 +249,20 @@ impl Exchange for ChatFeature {
         let kind = pick.next(9);
         let pool = match kind {
             0 | 1 => Vec::new(),
-            2 => pool(&|_| true),
+            // A reaction can be taken back from a deleted post, but not added.
+            2 | 6 => pool(&|_| true),
             3 | 4 => pool(&|m| own(m) && !m.withdrawn),
-            5 | 6 => pool(&|m| !m.withdrawn),
+            5 => pool(&|m| !m.withdrawn),
             _ => pool(&own),
         };
         let target = pick.target(pool, by.id.unwrap().device);
         let posted_time_ms = by.now;
-        let text = format!("{kind} {}", pick.0);
+        // Only a post uses up a choice here. `changes` tries small numbers, and
+        // a reaction needs the rest of them for an emoji that is allowed.
+        let text = match kind {
+            0..=2 if pick.next(8) == 1 => String::new(),
+            _ => format!("{kind} {}", pick.0),
+        };
         // Some posts are imports from before this device's clock.
         let age = match (kind, target) {
             (0..=2, _) | (_, None) => i64::try_from(pick.next(3)).unwrap() * 1_200_000,
@@ -664,8 +318,7 @@ impl Exchange for ChatFeature {
             "",
             "",
         ];
-        let mut request =
-            Self::changed(&request, fields[pick.next(fields.len())]).unwrap_or(request);
+        let mut request = changed(&request, fields[pick.next(fields.len())]).unwrap_or(request);
         if let Post {
             attachments: Some(files),
             ..
@@ -700,6 +353,13 @@ impl Exchange for ChatFeature {
             payload,
             native: true,
         }
+    }
+    const DIFFERS: bool = true;
+    fn others(req: &Request) -> Vec<(Request, bool)> {
+        // Mentions follow from the text and the names of that moment.
+        let other = |field: &&str| Some((changed(req, field)?, *field == "mentions"));
+        let other = FIELDS.iter().filter_map(other);
+        other.filter(|(o, _)| o.payload != req.payload).collect()
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
         use ChatPayload::{Edit, Post, Reaction, Unknown, Withdraw};
@@ -852,6 +512,19 @@ impl Exchange for ChatFeature {
             },
         }
     }
+    fn case(tape: &Inputs, fact: &Fact<Payload>) -> Option<&'static str> {
+        match decode(&fact.value).unwrap() {
+            ChatPayload::Post { text, .. } => text.is_empty().then_some(NO_TEXT),
+            ChatPayload::Reaction { target, .. } => {
+                let view = chat_view(tape);
+                let on = view.get(&(fact.id.0, target))?.as_ref()?;
+                on.withdrawn.then_some(TAKEN_BACK)
+            }
+            ChatPayload::Edit { .. } | ChatPayload::Withdraw { .. } | ChatPayload::Unknown(_) => {
+                None
+            }
+        }
+    }
     fn changes(fact: &Fact<Payload>) -> bool {
         match decode(&fact.value).unwrap() {
             ChatPayload::Post { .. } | ChatPayload::Unknown(_) => false,
@@ -892,12 +565,6 @@ impl Exchange for ChatFeature {
 }
 
 impl DecodeRow for ChatFeature {
-    const UNASSIGNED: Unassigned = Unassigned {
-        future: &[0x82, 4, 0xa0],
-        absent: &[0xff],
-        zero: &[],
-        zero_source: ZeroSource::Saved,
-    };
     type Row = Visible;
     type Request = Request;
     fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
@@ -923,9 +590,6 @@ impl DecodeRow for ChatFeature {
     }
     fn refusal(reason: Self::Refuse) -> saved::Refusal {
         submit::chat_refusal(reason)
-    }
-    fn text(row: &Visible) -> Option<&str> {
-        (!row.deleted).then_some(&row.text)
     }
     fn row(r: &sql::Item, members: &[(Id, Key, Membership)]) -> Visible {
         let nr = members

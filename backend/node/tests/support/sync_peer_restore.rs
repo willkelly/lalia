@@ -132,7 +132,7 @@ struct Saved {
 
 /// One of several signed originals of the same event.
 pub(super) struct Version {
-    event: EventId,
+    post: Event,
     sequence: u64,
     key: Key,
 }
@@ -245,6 +245,7 @@ pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Pr
         seed,
         model,
         rights_changes,
+        opened,
         core,
         limits,
         now,
@@ -259,12 +260,13 @@ pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Pr
     let mut reopened = Peer::open_with(seed, core, now, limits).await;
     reopened.model = model;
     reopened.rights_changes = rights_changes;
+    reopened.opened = opened + 1;
     reopened.clocks = clocks;
     (reopened, wiring)
 }
 
 impl History {
-    pub(super) async fn restore(&mut self, step: Step, t: &mut Trace, totals: &mut Totals) {
+    pub(super) async fn restore(&mut self, step: Step, t: &mut Trace, totals: &mut Seen) {
         match step {
             Step::Copy(i) if i >= self.peers.len() => {}
             Step::Copy(i) => {
@@ -362,7 +364,13 @@ impl History {
             (r.a(), node.inclusion_page(r.a(), 0, 1000).unwrap())
         });
         let pages = Arc::new(wire::Pages::from(pages));
-        self.closed(i, t, |_| copy.files.put_back()).await;
+        let held_files = self.held_files(i).await;
+        let mut known = BTreeSet::new();
+        self.closed(i, t, |db| {
+            copy.files.put_back();
+            known = files::known(db, &held_files.stored);
+        })
+        .await;
         let old = self.retired.iter_mut().filter(|p| p.local == id(seed));
         old.for_each(|p| {
             p.replaced.get_or_insert_with(|| pages.clone());
@@ -421,6 +429,7 @@ impl History {
         let heads = self.peers.iter().map(|p| &p.model.head);
         self.head = heads.max_by_key(|h| h.version).unwrap().clone();
         self.credit.put_back(i, copy.credit);
+        self.keep_files(i, &held_files, &known).await;
         if up {
             self.connect().await;
         }
@@ -444,7 +453,7 @@ impl History {
             return false;
         }
         let mut versions = self.restored.versions.iter();
-        let found = versions.find(|((r, _), v)| (*r, v.event) == (event.0, event.2));
+        let found = versions.find(|(_, v)| v.post == event);
         let (r, other) = *found.unwrap().0;
         let version = self.restored.versions.remove(&(r, other)).unwrap();
         if let Some(written) = self.features.uncontest(gone, other) {
@@ -477,7 +486,7 @@ impl History {
         }
     }
 
-    async fn edit(&mut self, i: usize, r: Room, totals: &mut Totals) {
+    async fn edit(&mut self, i: usize, r: Room, totals: &mut Seen) {
         let p = &self.peers[i];
         let snap = p.node.observe_snapshot().unwrap();
         let own = snap
@@ -521,7 +530,7 @@ impl History {
         leaf: usize,
         changed: bool,
         pick: usize,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let other = if i == 0 { leaf } else { 0 };
         self.resend(i, Some(other), changed, pick, totals).await;
@@ -536,7 +545,7 @@ impl History {
         over: Option<usize>,
         changed: bool,
         pick: usize,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let p = &self.peers[i];
         let device = id(p.seed);
@@ -548,7 +557,7 @@ impl History {
                 let mut sent = self.restored.versions.iter();
                 post.1 == device
                     && p.model.writes(post.0, p.seed)
-                    && !sent.any(|((r, _), v)| (*r, v.event) == (post.0, post.2))
+                    && !sent.any(|(_, v)| v.post == *post)
             })
             .collect::<BTreeSet<_>>();
         // Mostly take an entry with a tick of its own.
@@ -576,7 +585,7 @@ impl History {
             assert!(sent.is_none());
             assert!(self.version(i, r, event).unwrap().winner == before.winner);
             let made = self.features.made(named(post));
-            self.features.seen.replayed += usize::from(made);
+            self.features.seen.many("replayed", usize::from(made));
             return;
         }
         // Only another device can still have the first original.
@@ -637,7 +646,7 @@ impl History {
         }
         for (hash, sequence, key) in [(first, old_sequence, old_key), (hash, sequence, key)] {
             let version = Version {
-                event,
+                post,
                 sequence,
                 key,
             };
@@ -651,7 +660,7 @@ impl History {
 
     /// Each device repeats what it forgot and has back. Where the core made the
     /// id, it finds the entry of the command, and saves nothing.
-    pub(super) async fn replay(&mut self, totals: &mut Totals) {
+    pub(super) async fn replay(&mut self, totals: &mut Seen) {
         for i in 0..self.peers.len() {
             let p = &self.peers[i];
             let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
@@ -662,7 +671,7 @@ impl History {
                     post.1 == id(p.seed)
                         && self.features.made(named(*post))
                         && p.model.writes(post.0, p.seed)
-                        && !twice.any(|((r, _), v)| (*r, v.event) == (post.0, post.2))
+                        && !twice.any(|(_, v)| v.post == *post)
                 })
                 .collect();
             for post in returned {
@@ -675,7 +684,7 @@ impl History {
                 let sent = self.send(i, r, Some(event), again, totals).await;
                 assert!(sent.is_none());
                 assert!(self.winner(i, r, event) == Some(before));
-                self.features.seen.replayed += 1;
+                self.features.seen.count("replayed");
             }
         }
     }
@@ -731,6 +740,23 @@ impl History {
         seed_event(u64::try_from(self.posts.len()).unwrap() + 1)
     }
 
+    /// Mostly the event of an entry that another device wrote in this room.
+    /// Only the device then tells the two apart.
+    pub(super) fn taken_event(&self, i: usize, r: Room) -> Option<EventId> {
+        let own = id(self.peers[i].seed);
+        let used = |e| {
+            self.posts
+                .keys()
+                .any(|&(_, d, other)| (d, other) == (own, e))
+        };
+        let theirs = self
+            .order
+            .iter()
+            .filter(|post| (post.0, post.1 == own) == (r, false));
+        let free: Vec<_> = theirs.map(|post| post.2).filter(|&e| !used(e)).collect();
+        self.features.takes_next(&free)
+    }
+
     pub(super) fn is_gone(&self, post: &Event) -> bool {
         self.restored.gone_posts.contains(post)
     }
@@ -753,7 +779,7 @@ impl History {
             let row = p.node.record(room.a(), hash).unwrap();
             if room == r && row.is_some_and(|row| row.status == Status::Admitted) {
                 let order = rank(v.sequence, hash);
-                let highest = best.entry(v.event).or_insert(order);
+                let highest = best.entry(v.post).or_insert(order);
                 *highest = (*highest).max(order);
             }
         }
@@ -768,7 +794,7 @@ impl History {
             let winner = self.winner(i, r, event)?;
             let versions = self.restored.versions.iter();
             let others = versions
-                .filter_map(|(&(room, hash), v)| (room == r && v.event == event).then_some(hash));
+                .filter_map(|(&(_, hash), v)| (v.post == (r, id(p.seed), event)).then_some(hash));
             let hashes: BTreeSet<_> = others.chain([winner]).collect();
             let delivered: BTreeMap<_, _> = hashes
                 .into_iter()
@@ -826,10 +852,10 @@ impl History {
         let slots: BTreeSet<_> = self
             .restored
             .versions
-            .iter()
-            .filter(|((r, _), v)| self.posts.contains_key(&(*r, device, v.event)))
-            .filter(|((r, _), _)| !self.unreadable(self.peers[i].seed, *r))
-            .map(|((r, _), v)| (*r, device, v.event))
+            .values()
+            .map(|v| v.post)
+            .filter(|post| post.1 == device && self.posts.contains_key(post))
+            .filter(|post| !self.unreadable(self.peers[i].seed, post.0))
             .collect();
         for slot in slots {
             if let Some(before) = self.restored.samples.get(&slot).cloned() {

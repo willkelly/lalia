@@ -509,6 +509,10 @@ impl State {
         }
     }
 
+    pub(crate) fn local(&self) -> DeviceId {
+        self.config.local
+    }
+
     pub(crate) fn can_write(&self, a: AudienceId, signer: DeviceId) -> bool {
         signer == self.config.local && self.trust.rights(signer, a).writes
     }

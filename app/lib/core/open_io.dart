@@ -38,11 +38,13 @@ final _free = <String, Future<void>>{};
 
 /// Does [work] on [profile], after the other Lalia that has it open, if there
 /// is one. The lock of the profile alone says when: an ending process loses
-/// other locks up to 0.1 s earlier. [stop] ends the wait with [Unanswered].
+/// other locks up to 0.1 s earlier. [waiting] hears true when it waits, and
+/// false when the profile is free and [work] goes on. [stop] ends the wait
+/// with [Unanswered].
 Future<T> whenFree<T>(
   String profile,
   Future<T> Function() work, {
-  void Function()? waiting,
+  void Function(bool other)? waiting,
   Future<void>? stop,
 }) async {
   for (;;) {
@@ -52,7 +54,7 @@ Future<T> whenFree<T>(
       if (!isProfileInUse(message: reason)) rethrow;
     }
     await cutGoodbye(profile);
-    waiting?.call();
+    waiting?.call(true);
     final free = _free[profile] ??= waitForProfile(dataDir: profile)
         .whenComplete(() {
           _free.remove(profile);
@@ -62,6 +64,7 @@ Future<T> whenFree<T>(
       ?stop?.then((_) => true),
     ]);
     if (stopped) throw const Unanswered('Stopped.');
+    waiting?.call(false);
   }
 }
 
@@ -185,7 +188,9 @@ Future<Core?> openCore({
         dataDir: profile,
         localOnly: env['LALIA_V2_LOCAL_ONLY'] == '1',
       ),
-      waiting: onDraining,
+      waiting: (other) {
+        if (other) onDraining?.call();
+      },
     );
     final opened = state == StartStateDto.databaseLost
         ? LostCore(profile)

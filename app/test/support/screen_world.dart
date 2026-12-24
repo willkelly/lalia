@@ -272,6 +272,7 @@ class World {
         await f.begin(this, other);
       }
     }
+    _watchFrames();
     await window.show();
     await quiet();
   }
@@ -667,6 +668,7 @@ class World {
 
   void compare() {
     expect(tester.takeException(), isNull);
+    expect(_covered, isEmpty, reason: 'reactions stand clear in every frame');
     for (final d in [window, other]) {
       expect(d.fetched, isEmpty, reason: 'a link is only opened by a click');
       expect(d.shown(), d.expected(), reason: d.name);
@@ -675,7 +677,18 @@ class World {
     _done.clear();
   }
 
+  final _covered = <String>{};
+  var _ended = false;
+
+  /// What moves for one frame is seen by a person, but not by [compare].
+  void _watchFrames() => tester.binding.addPostFrameCallback((_) {
+    if (_ended) return;
+    _covered.addAll(coveredByReactions(tester));
+    _watchFrames();
+  });
+
   Future<void> end() async {
+    _ended = true;
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(
       () => Future.wait([window.core.close(), other.core.close()]),

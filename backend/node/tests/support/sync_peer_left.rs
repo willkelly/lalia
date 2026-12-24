@@ -141,7 +141,7 @@ impl Left<'_> {
 }
 
 async fn run(h: &mut History, plan: &Plan, t: &mut Trace) {
-    let mut totals = Totals::default();
+    let mut totals = Seen::default();
     let i = plan.leaver;
     let a = ROOM.a();
     for _ in 0..plan.walked {

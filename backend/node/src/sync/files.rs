@@ -13,8 +13,8 @@ use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::{CrashConsistency, Options};
 use lalia_contract::FileRef;
-use lalia_core::{Asked, Bytes, FileKey, FileRow, Save};
-use lalia_proto::files::{Exchange, Fetch, FileId, Moment, clean_name};
+use lalia_core::{Asked, Bytes, FileKey, FileRow, Save, SaveTo};
+use lalia_proto::files::{Exchange, Fetch, FileId, LinkId, Moment, clean_name};
 use lalia_proto::ids::BlobHash;
 use lalia_proto::sync_gate::FeatureLabel;
 
@@ -238,6 +238,11 @@ impl Files {
         self.exchange().is_linked(peer)
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn has_outlived(&self) -> bool {
+        self.exchange().has_outlived()
+    }
+
     fn view_changed(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -256,6 +261,19 @@ impl Files {
     /// file and cannot read it now. After `sync_db` this holds: what a run of
     /// the store deletes under a file that is just added is deleted by then.
     async fn stored(&self, hash: BlobHash) -> Result<Option<u64>> {
+        let Some(size) = self.whole(hash).await? else {
+            return Ok(None);
+        };
+        let blobs = self.store().await?.blobs();
+        let last = blobs.export_ranges(blob(hash), size.saturating_sub(1)..size);
+        last.concatenate().await?;
+        Ok(Some(size))
+    }
+
+    /// The same, but the store does not have to read it. Right after a file
+    /// was added again, the store can still have an older copy of it open that
+    /// somebody has cut.
+    async fn whole(&self, hash: BlobHash) -> Result<Option<u64>> {
         let blobs = self.store().await?.blobs();
         let size = match blobs.status(blob(hash)).await? {
             BlobStatus::Complete { size } => size,
@@ -266,9 +284,15 @@ impl Files {
             locked(&self.view).collection.hollow.insert(hash, size);
             return Ok(None);
         }
-        let last = blobs.export_ranges(blob(hash), size.saturating_sub(1)..size);
-        last.concatenate().await?;
         Ok(Some(size))
+    }
+
+    /// Where the store has the bytes of this file. None if it is so small that
+    /// they are in its database. The path is right for the same reason as in
+    /// `is_damaged`.
+    fn copy_path(&self, hash: BlobHash, size: u64) -> Option<PathBuf> {
+        let Options { path, inline, .. } = Options::new(self.dir.as_ref()?);
+        (size > inline.max_data_inlined).then(|| path.data_path(&blob(hash)))
     }
 
     /// Somebody deleted or cut what the store wrote for this file: its bytes,
@@ -281,6 +305,7 @@ impl Files {
     fn is_damaged(&self, hash: BlobHash, size: u64) -> bool {
         let Some(dir) = &self.dir else { return false };
         let Options { path, inline, .. } = Options::new(dir);
+        let copy = self.copy_path(hash, size);
         let hash = blob(hash);
         // Two hashes for each piece but the first.
         let hashes = size.div_ceil(PIECE).saturating_sub(1) * 64;
@@ -288,10 +313,11 @@ impl Files {
             Ok(meta) => meta.len() < len,
             Err(e) => e.kind() == ErrorKind::NotFound,
         };
-        size > inline.max_data_inlined && short(path.data_path(&hash), size)
+        copy.is_some_and(|copy| short(copy, size))
             || hashes > inline.max_outboard_inlined && short(path.outboard_path(&hash), hashes)
     }
 
+    /// Those that this device gives files to.
     fn close_connections(&self, peer: DeviceId) {
         locked(&self.connections).retain(|conn| {
             let ends = conn.remote_id().as_bytes() == peer.as_bytes();
@@ -398,10 +424,10 @@ impl Node {
         self.input(move |s| s.store.remove_draft_file(number)).await
     }
 
-    /// Fetch a file that a message names, and save it in `folder` if given.
-    pub async fn want_file(&self, key: FileKey, folder: Option<String>) -> Result<Asked> {
+    /// Fetch a file that a message names, and save it if a place is given.
+    pub async fn want_file(&self, key: FileKey, to: Option<SaveTo>) -> Result<Asked> {
         let asked = self
-            .input(move |s| s.store.want_file(&key, folder.as_deref()))
+            .input(move |s| s.store.want_file(&key, to.as_ref()))
             .await?;
         self.files.try_again();
         Ok(asked)
@@ -555,7 +581,8 @@ impl Files {
             return Ok(());
         }
         // At the start every file is in doubt: the store and the rows were not
-        // written together. Without such rows the store stays closed.
+        // written together. Without such rows only a store that is already
+        // there is opened, below.
         let held = rows.iter().filter(|r| r.bytes.should_be_here());
         let held = held.map(|r| r.file.hash);
         let doubted: BTreeSet<_> = held.filter(|h| !checked || unread.contains(h)).collect();
@@ -586,6 +613,16 @@ impl Files {
             }
         }
         if !checked {
+            match self.find_strays(node).await {
+                Ok(false) => {}
+                Ok(true) => rows = self.read_table(node).await?,
+                Err(error) => {
+                    tracing::error!(?error, "look for files that the table does not know");
+                    self.store_failed(now, format!("{error:#}"));
+                    self.publish(rows);
+                    return Ok(());
+                }
+            }
             let mut view = locked(&self.view);
             view.checked = true;
             view.faults.store = None;
@@ -620,6 +657,28 @@ impl Files {
         drop(exchange);
         self.publish(rows);
         Ok(())
+    }
+
+    /// The table can be older than the store. Then it learns here which files
+    /// its items name. True if there were any that it did not know.
+    async fn find_strays(&self, node: &Arc<Node>) -> Result<bool> {
+        let made = |dir: &PathBuf| dir.join("blobs.db").exists();
+        if !self.dir.as_ref().is_some_and(made) {
+            return Ok(false);
+        }
+        let stored = self.all_stored().await?;
+        if !node
+            .input(move |s| s.store.set_stored_files(&stored))
+            .await?
+        {
+            return Ok(false);
+        }
+        locked(&self.view).collection.strays = Some(Default::default());
+        let mut next = Some(0);
+        while let Some(after) = next {
+            next = node.input(move |s| s.store.find_stray_files(after)).await?;
+        }
+        Ok(true)
     }
 
     fn publish(&self, rows: Vec<FileRow>) {

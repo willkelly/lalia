@@ -1,5 +1,6 @@
 //! Wire compatibility at the 3b / 3c boundary.
 #[path = "support/sync_evidence.rs"]
+#[allow(dead_code)]
 mod evidence;
 
 use ed25519_dalek::SigningKey;

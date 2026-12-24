@@ -192,8 +192,10 @@ class _LogState extends State<Log> with _TranscriptSelection {
     super.dispose();
   }
 
-  /// Keeps the bottom in view once this frame's layout is known.
-  void _follow() {
+  /// Keeps the bottom in view once this frame's layout is known.  The end
+  /// that a jump aims at is a guess from the rows built so far, so after
+  /// one ([jumped]) the true end may also lie above.
+  void _follow({bool jumped = false}) {
     if (widget.openingAtBottom) return;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
@@ -216,10 +218,11 @@ class _LogState extends State<Log> with _TranscriptSelection {
         }
       }
       final end = _scroll.position.maxScrollExtent;
-      if (_conv.atEnd && _scroll.position.pixels < end) {
+      final now = _scroll.position.pixels;
+      if (_conv.atEnd && (now < end || jumped && now > end)) {
         _scroll.jumpTo(end);
         // Rows built by the jump may have moved the end again.
-        _follow();
+        _follow(jumped: true);
         SchedulerBinding.instance.scheduleFrame();
       } else if (!_scroll.position.isScrollingNotifier.value) {
         // Rows that only pass by are not read.

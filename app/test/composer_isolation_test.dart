@@ -387,12 +387,12 @@ void main() {
       clipboard.complete('only for #general');
       await tester.pumpAndSettle();
       checkScreen(tester, store.state, 'old paste completed');
-      expect(store.state.conv('#general').draft, 'here');
+      expect(store.state.conv('#general').draft, 'hereonly for #general');
       expect(store.state.conv('#dev').draft, 'aBCd');
 
       await chord(tester, LogicalKeyboardKey.keyV, control: true);
       expect(store.state.conv('#dev').draft, 'anewd');
-      expect(store.state.conv('#general').draft, 'here');
+      expect(store.state.conv('#general').draft, 'hereonly for #general');
     },
     variant: TargetPlatformVariant({
       TargetPlatform.linux,

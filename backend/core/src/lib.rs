@@ -52,7 +52,9 @@ pub use checkpoint::MaintenanceProblem;
 pub use clock::{Clock, SystemClock, unix_now_ms};
 #[cfg(any(test, feature = "test-support"))]
 pub use fault::StoreFault;
-pub use files::{Asked, Bytes, Collected, FILE_LIMIT, FileKey, FileRow, Original, PlaceData, Save};
+pub use files::{
+    Asked, Bytes, Collected, FILE_LIMIT, FileKey, FileRow, Original, PlaceData, Save, SaveTo,
+};
 pub use lost::flush;
 #[cfg(any(test, feature = "test-support"))]
 pub use observe::{

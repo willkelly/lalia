@@ -87,7 +87,9 @@ class _World {
               done: p.size ~/ 2,
               from: 'kai',
               reason: switch (p.state) {
-                Has.storeFault || Has.cannotSave => words(p.state),
+                Has.storeFault ||
+                Has.cannotSave ||
+                Has.noRoom => words(p.state),
                 _ => null,
               },
               savedPath: p.state == Has.saved ? '/home/ada/p.png' : null,
@@ -127,6 +129,16 @@ class _World {
       if (byId(ident('msg', _chat, row.id)).evaluate().isNotEmpty)
         row.id: tester.getRect(byId(ident('msg', _chat, row.id))),
   };
+
+  /// Scrolls up until message [id] is laid out.
+  Future<void> layOut(int id) async {
+    while (places()['m$id'] == null) {
+      final top = places().values.first.top;
+      await tester.drag(find.byType(Log), const Offset(0, 200));
+      await tester.pumpAndSettle();
+      expect(places().values.first.top, isNot(top), reason: 'no m$id above');
+    }
+  }
 
   void takeCommands(String after) {
     // Only a picture that is allowed to may be asked for by itself, once.
@@ -260,29 +272,44 @@ class _World {
 
 void main() {
   testWidgets('pictures in the chat', (tester) async {
+    var elsewhere = 0;
+    // The topmost picture turned into a row that would lie above the edge, and
+    // into one that is higher than what was left of the picture.
+    var above = 0, higher = 0;
+    // A picture that cannot be read now stays one: the next state asks again.
+    var unreadable = 0;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await checkProperty((tc) async {
       T draw<T>(Generator<T> g) => tc.draw(g);
-      tester.platformDispatcher.textScaleFactorTestValue = draw(
-        sampled(const [1.0, 3.0]),
-      );
+      // Half of the histories have few kinds of steps: somebody reads and
+      // scrolls while pictures turn out to be none.
+      final reads = draw(booleans());
+      // Some readers begin with little of the second picture left at the top,
+      // and it turns out to be none. Drawn freely this hardly ever happens.
+      final edge = reads && draw(booleans());
+      // Only there a picture is higher than the row that takes its place.
+      final (text, size) = edge
+          ? (1.0, const Size(1280, 800))
+          : (
+              draw(sampled(const [1.0, 3.0])),
+              draw(sampled(const [Size(1280, 800), Size(320, 480)])),
+            );
+      tester.platformDispatcher.textScaleFactorTestValue = text;
       final core = PictureCore();
       final store = await pumpApp(
         tester,
         core: core,
         disposeAtEnd: false,
-        size: draw(sampled(const [Size(1280, 800), Size(320, 480)])),
+        size: size,
       );
       try {
         final pics = <int, Pic>{};
-        // Half of the histories have few kinds of steps: somebody reads and
-        // scrolls while pictures turn out to be none.
-        final reads = draw(booleans());
         // Of the others, half are about the buttons of one picture that this
         // device does not have yet.
         final clicks = !reads && draw(booleans());
+        const lineCount = 12, second = lineCount + 1;
         final lines = reads
-            ? 12
+            ? lineCount
             : clicks
             ? 3
             : draw(sampled(const [0, 3, 12]));
@@ -309,7 +336,9 @@ void main() {
           id,
           size: 2048,
           shape: (4000, 3000),
-          really: draw(sampled(const [Pixels.good, Pixels.none, Pixels.none])),
+          really: edge && id == second
+              ? Pixels.none
+              : draw(sampled(Pixels.values)),
         )..state = Has.here;
         Pic missing(int id) =>
             Pic(id, size: 2048, shape: const (4000, 3000), really: Pixels.good);
@@ -339,7 +368,16 @@ void main() {
         final world = _World(tester, core, pics)..push();
         await world.settle();
         world.check('at the start');
-        final steps = draw(integers(min: clicks ? 5 : 1, max: 12));
+        final steps = draw(
+          integers(
+            min: clicks
+                ? 5
+                : edge
+                ? 2
+                : 1,
+            max: 12,
+          ),
+        );
         for (var step = 0; step < steps; step++) {
           final before = world.places();
           final position = tester
@@ -359,25 +397,45 @@ void main() {
               : 0.0;
           var unmasked = false;
           var stays = true;
-          final p = pics[draw(sampled(pics.keys.toList()))]!;
-          final deed = draw(
-            sampled([
-              if (clicks) ...['state', 'press', 'press', 'large', 'large'],
-              if (!clicks) ...['scroll', 'more'],
-              if (reads) ...['scroll', 'scroll'],
-              if (!reads && !clicks) ...[
-                'state', 'state', 'state', 'press', 'press', 'large', 'gone', //
-              ],
-              if (core.open.isNotEmpty) ...['answer', 'answer'],
-              if (core.decoding.isNotEmpty) ...[
-                'pixels', 'pixels', 'pixels', //
-              ],
-            ]),
-          );
+          final leads = edge && step < 2;
+          final p = pics[leads ? second : draw(sampled(pics.keys.toList()))]!;
+          // These begin with "Other folder" in the large view.
+          final deed = clicks && step < 2
+              ? const ['state', 'large'][step]
+              : leads
+              ? const ['scroll', 'pixels'][step]
+              : draw(
+                  sampled([
+                    if (clicks) ...[
+                      'state',
+                      'press',
+                      'press',
+                      'large',
+                      'large',
+                    ],
+                    if (!clicks) ...['scroll', 'more'],
+                    if (reads) ...['scroll', 'scroll'],
+                    if (!reads && !clicks) ...[
+                      'state',
+                      'state',
+                      'state',
+                      'press',
+                      'press',
+                      'large',
+                      'gone', //
+                    ],
+                    if (core.open.isNotEmpty) ...['answer', 'answer'],
+                    if (core.decoding.isNotEmpty) ...[
+                      'pixels', 'pixels', 'pixels', //
+                    ],
+                  ]),
+                );
           var what = '$deed ${p.id}';
           switch (deed) {
             case 'state':
-              final to = draw(sampled([Has.here, Has.here, ...Has.values]));
+              final to = clicks && step == 0
+                  ? Has.here
+                  : draw(sampled([Has.here, Has.here, ...Has.values]));
               what = '$what to ${to.name}';
               p.state = to;
               stays = !p.row; // A file row grows with its words.
@@ -417,7 +475,11 @@ void main() {
               stays = false;
             case 'pixels':
               final (file, side, answer) = core.decoding.removeAt(
-                draw(integers(min: 0, max: core.decoding.length - 1)),
+                leads // The newest question is the one that counts.
+                    ? core.decoding.lastIndexWhere(
+                        (d) => d.$1.hash == 'hash $second',
+                      )
+                    : draw(integers(min: 0, max: core.decoding.length - 1)),
               );
               final of = pics[int.parse(file.hash.substring(5))];
               switch (of?.really) {
@@ -442,9 +504,21 @@ void main() {
                     }
                   }
                 case Pixels.unreadable:
+                  if (has.contains(of!.state)) unreadable++;
                   answer.completeError(Exception('cannot be read'));
               }
               what = '$what of ${of?.id} ${of?.really.name}';
+            case 'scroll' when leads:
+              final id = 'm$second';
+              await world.layOut(second);
+              final left = draw(booleans())
+                  ? draw(integers(min: 5, max: 60))
+                  : draw(integers(min: 80, max: 230));
+              what = '$what until $left of it are left';
+              position.jumpTo(
+                position.pixels + world.places()[id]!.bottom - log.top - left,
+              );
+              stays = false;
             case 'scroll':
               // Often just past a picture: what becomes of it there must not
               // move the reader.
@@ -487,6 +561,12 @@ void main() {
                 p.id,
                 find.byType(InkWell, skipOffstage: false),
               );
+              if (clicks && step == 1) {
+                await world.layOut(p.id);
+                await tester.ensureVisible(at);
+                await world.settle();
+                stays = false;
+              }
               if (p.row || !has.contains(p.state) || !world.reachable(at)) {
                 break;
               }
@@ -513,12 +593,14 @@ void main() {
                 expect(size.width, lessThanOrEqualTo(w + 0.01), reason: what);
                 expect(size.height, lessThanOrEqualTo(h + 0.01), reason: what);
               }
-              final way = draw(
-                sampled(const [
-                  'gone', 'gone', 'Esc', 'Close', 'beside', 'save',
-                  'elsewhere', 'elsewhere', //
-                ]),
-              );
+              final way = clicks && step == 1
+                  ? 'elsewhere'
+                  : draw(
+                      sampled(const [
+                        'gone', 'gone', 'Esc', 'Close', 'beside', 'save',
+                        'elsewhere', //
+                      ]),
+                    );
               what = '$what $way';
               switch (way) {
                 case 'Esc':
@@ -548,6 +630,11 @@ void main() {
                   await tester.pumpAndSettle();
                   await tester.tap(other);
                   await tester.pumpAndSettle();
+                  expect(
+                    byId('save-elsewhere-path'),
+                    findsOneWidget,
+                    reason: '$what: the large view leads to no other folder',
+                  );
                   await tester.enterText(
                     find.descendant(
                       of: byId('save-elsewhere-path'),
@@ -561,6 +648,7 @@ void main() {
                   await tester.pumpAndSettle();
                   await tester.tap(here);
                   world.expected.add(('save_file', p.id));
+                  elsewhere++;
                 case 'save':
                   if (rowButton(p.state) == 'Download') {
                     await tester.tap(
@@ -588,7 +676,14 @@ void main() {
               // Where it was. If it has just become a small row itself that
               // would lie above the edge, its end stays instead, but it never
               // begins below the edge.
-              final now = world.places()[key]!;
+              final now = world.places()[key];
+              if (now == null) {
+                fail('step $step: $what: the reader lost message $key');
+              }
+              if (value.top + now.height <= log.top) {
+                above++;
+                if (value.bottom - now.height < log.top - 1) higher++;
+              }
               final to = value.top + now.height > log.top
                   ? value.top
                   : min(log.top, value.bottom - now.height);
@@ -615,5 +710,9 @@ void main() {
         store.dispose();
       }
     }, testCases: 60);
+    expect(elsewhere, greaterThan(0));
+    expect(above, greaterThan(higher));
+    expect(higher, greaterThan(0));
+    expect(unreadable, greaterThan(0));
   });
 }

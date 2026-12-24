@@ -8,7 +8,7 @@ pub const MAX_NAME_BYTES: usize = 200;
 const MAX_ENDING_BYTES: usize = 32;
 
 /// These can hide the real ending or turn the direction of the text.
-fn invisible(c: char) -> bool {
+pub(super) fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

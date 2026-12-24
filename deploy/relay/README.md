@@ -157,4 +157,7 @@ Check `systemctl status iroh-relay`, `journalctl -u iroh-relay` and `ss -lntu`
 on each host (metrics only on `127.0.0.1:9090`). Verify trusted HTTPS at
 `https://<hostname>/healthz` for each published address family, then test
 an allowed relay-only connection and rejection of an unregistered endpoint.
+In the metrics, `qad_incoming_error_total` also counts devices that hung up
+because the other relay answered first. So errors at one relay are normal as
+long as `qad_connections_total` grows at either of them.
 An active unit or a successful health check alone does not prove admission.

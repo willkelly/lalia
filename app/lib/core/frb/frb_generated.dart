@@ -257,7 +257,7 @@ abstract class RustLibApi extends BaseApi {
   Future<bool> crateApiDoWantFile({
     required BigInt sessionId,
     required FileKeyDto key,
-    String? folder,
+    SaveToDto? to,
   });
 
   Future<AnswerDto> crateApiDoWithdrawPost({
@@ -1504,7 +1504,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<bool> crateApiDoWantFile({
     required BigInt sessionId,
     required FileKeyDto key,
-    String? folder,
+    SaveToDto? to,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1512,7 +1512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(sessionId, serializer);
           sse_encode_box_autoadd_file_key_dto(key, serializer);
-          sse_encode_opt_String(folder, serializer);
+          sse_encode_opt_box_autoadd_save_to_dto(to, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1526,7 +1526,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
         ),
         constMeta: kCrateApiDoWantFileConstMeta,
-        argValues: [sessionId, key, folder],
+        argValues: [sessionId, key, to],
         apiImpl: this,
       ),
     );
@@ -1534,7 +1534,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiDoWantFileConstMeta => const TaskConstMeta(
     debugName: "do_want_file",
-    argNames: ["sessionId", "key", "folder"],
+    argNames: ["sessionId", "key", "to"],
   );
 
   @override
@@ -2247,6 +2247,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SaveToDto dco_decode_box_autoadd_save_to_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_save_to_dto(raw);
+  }
+
+  @protected
   SessionFrameDto dco_decode_box_autoadd_session_frame_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_session_frame_dto(raw);
@@ -2751,6 +2757,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SaveToDto? dco_decode_opt_box_autoadd_save_to_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_save_to_dto(raw);
+  }
+
+  @protected
   SessionFrameDto? dco_decode_opt_box_autoadd_session_frame_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_session_frame_dto(raw);
@@ -2879,6 +2891,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   RowStatusDto dco_decode_row_status_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return RowStatusDto.values[raw as int];
+  }
+
+  @protected
+  SaveToDto dco_decode_save_to_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SaveToDto(
+      folder: dco_decode_String(arr[0]),
+      isOwn: dco_decode_bool(arr[1]),
+    );
   }
 
   @protected
@@ -3222,6 +3246,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_refusal_kind_dto(deserializer));
+  }
+
+  @protected
+  SaveToDto sse_decode_box_autoadd_save_to_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_save_to_dto(deserializer));
   }
 
   @protected
@@ -3952,6 +3982,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SaveToDto? sse_decode_opt_box_autoadd_save_to_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_save_to_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   SessionFrameDto? sse_decode_opt_box_autoadd_session_frame_dto(
     SseDeserializer deserializer,
   ) {
@@ -4132,6 +4175,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return RowStatusDto.values[inner];
+  }
+
+  @protected
+  SaveToDto sse_decode_save_to_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_folder = sse_decode_String(deserializer);
+    var var_isOwn = sse_decode_bool(deserializer);
+    return SaveToDto(folder: var_folder, isOwn: var_isOwn);
   }
 
   @protected
@@ -4488,6 +4539,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_refusal_kind_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_save_to_dto(
+    SaveToDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_save_to_dto(self, serializer);
   }
 
   @protected
@@ -5087,6 +5147,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_save_to_dto(
+    SaveToDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_save_to_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_session_frame_dto(
     SessionFrameDto? self,
     SseSerializer serializer,
@@ -5260,6 +5333,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_row_status_dto(RowStatusDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_save_to_dto(SaveToDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.folder, serializer);
+    sse_encode_bool(self.isOwn, serializer);
   }
 
   @protected

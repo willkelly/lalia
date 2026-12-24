@@ -185,7 +185,7 @@ void main() {
       expect(find.text('Message deleted'), findsOneWidget);
       await tester.tap(
         choice.startsWith('React')
-            ? find.byTooltip(choice)
+            ? find.bySemanticsLabel(choice)
             : find.textContaining(choice),
       );
       await tester.pumpAndSettle();

@@ -6,6 +6,7 @@ use lalia_proto::files::numbered_name;
 use tempfile::TempPath;
 
 use super::*;
+use crate::own_folder::mark;
 
 impl Files {
     pub(super) fn start_saves(self: &Arc<Self>, node: &Arc<Node>, now: u64) {
@@ -72,17 +73,34 @@ impl Files {
             }
         }
         let part = dir.join(part_name(&row.key));
-        let (made, old) = (dir.clone(), part.clone());
-        node.tasks
+        let (made, old, at) = (dir.clone(), part.clone(), folder.clone());
+        let is_own = node
+            .input(move |s| Ok(s.store.download_folders()?.contains(&at)))
+            .await?;
+        let own = node
+            .tasks
             .blocking(move || {
-                std::fs::create_dir_all(made)?;
+                std::fs::create_dir_all(&made)?;
+                // Before the first file, or that one could be shared.
+                let own = is_own.then(|| mark(&made)).transpose()?;
                 // Of a run that did not finish.
                 match std::fs::remove_file(old) {
                     Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
+                    _ => Ok(own),
                 }
             })
             .await??;
+        // Where it really is, in case somebody deletes the mark. A name that
+        // is not text cannot be kept.
+        if let Some(real) = own.and_then(|real| real.into_os_string().into_string().ok()) {
+            node.input(move |s| {
+                if s.store.download_folders()?.contains(&real) {
+                    return Ok(());
+                }
+                s.store.add_download_folder(&real)
+            })
+            .await?;
+        }
         // Removes the file unless it gets its name.
         let mut temp = Some(TempPath::try_from_path(&part)?);
         let written = store.blobs().export(blob(row.file.hash), &part).finish();

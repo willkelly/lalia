@@ -318,7 +318,17 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
             item: item.clone(),
             part: u32::try_from(part).unwrap(),
         };
-        assert!(do_want_file(open.0, key.clone(), Some(path("saved"))).unwrap());
+        assert!(
+            do_want_file(
+                open.0,
+                key.clone(),
+                Some(SaveToDto {
+                    folder: path("saved"),
+                    is_own: false
+                })
+            )
+            .unwrap()
+        );
         let mut last = 0;
         let saved = loop {
             let frame = rt.block_on(next_frame(open.0, last)).unwrap().unwrap();

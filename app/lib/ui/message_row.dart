@@ -560,18 +560,21 @@ class _MessageLineState extends State<MessageLine> {
       at = link.start + url.length;
     }
     if (body) spans.add(TextSpan(text: row.text.substring(at)));
+    // WidgetSpan scales its child with the surrounding text.
     if (row.edited) {
       spans.add(
-        const WidgetSpan(
-          child: Text(
-            ' (edited)',
-            style: TextStyle(fontSize: 12, color: Lalia.dim),
+        WidgetSpan(
+          child: MediaQuery.withNoTextScaling(
+            child: const Text(
+              ' (edited)',
+              style: TextStyle(fontSize: 12, color: Lalia.dim),
+            ),
           ),
         ),
       );
     }
-    // WidgetSpan scales its child with the surrounding text. Give each
-    // reaction its own break opportunity, including after a wrapped body.
+    // Give each reaction its own break opportunity, including after a
+    // wrapped body.
     final enabled = row.reactions.isNotEmpty && store.state.canReact(row);
     for (final e in row.reactions.entries) {
       if (e.value.members.isEmpty) continue;
@@ -725,7 +728,7 @@ class _MessageLineState extends State<MessageLine> {
       container: true,
       button: authorId == null ? null : true,
       label: authorId == null ? null : spoken,
-      child: PopupMenuButton<String>(
+      child: _MessageMenu(
         tooltip: label,
         padding: EdgeInsets.zero,
         child: authorId == null ? child : ExcludeSemantics(child: child),
@@ -784,6 +787,78 @@ class _MessageLineState extends State<MessageLine> {
   }
 }
 
+/// Opens beside its message, never over it. Once something is chosen it is gone
+/// at once, so that what was chosen can be seen.
+class _MessageMenu extends PopupMenuButton<String> {
+  const _MessageMenu({
+    required super.itemBuilder,
+    required super.tooltip,
+    required super.child,
+    super.padding,
+  });
+
+  @override
+  PopupMenuButtonState<String> createState() => _MessageMenuState();
+}
+
+class _MessageMenuState extends PopupMenuButtonState<String> {
+  /// Below the message if the menu fits there, or else above it. If it fits
+  /// in neither place it is made shorter and scrolls. Only a message that
+  /// leaves no room at all is covered, and then not by more than half.
+  static (double top, double height) _place(
+    double want,
+    Rect message,
+    Rect button,
+    (double, double) screen,
+  ) {
+    final (top, bottom) = screen;
+    final below = bottom - message.bottom, above = message.top - top;
+    if (want <= below) return (message.bottom, want);
+    if (want <= above) return (message.top - want, want);
+    // The reactions and two choices.
+    if (max(below, above) >= 150) {
+      return below >= above ? (message.bottom, below) : (top, above);
+    }
+    final height = min(want, (bottom - top) / 2);
+    return (button.bottom.clamp(top, bottom - height), height);
+  }
+
+  @override
+  void showButtonMenu() {
+    final items = widget.itemBuilder(context);
+    final line = context.findAncestorStateOfType<_MessageLineState>()!;
+    final navigator = Navigator.of(context);
+    final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
+    final safe = MediaQuery.paddingOf(context);
+    final want = items.fold(16.0, (sum, item) => sum + item.height);
+    Rect of(BuildContext context) {
+      final box = context.findRenderObject()! as RenderBox;
+      return box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
+    }
+
+    final button = of(context);
+    final (top, height) = _place(want, of(line.context), button, (
+      safe.top + 8,
+      overlay.size.height - safe.bottom - 8,
+    ));
+    showMenu(
+      context: context,
+      items: items,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(button.left, top, button.width, 0),
+        Offset.zero & overlay.size,
+      ),
+      constraints: BoxConstraints(
+        minWidth: 112,
+        maxWidth: 280,
+        maxHeight: height,
+      ),
+      // This menu has the same duration for opening and for closing.
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+    );
+  }
+}
+
 /// The row of reaction choices at the top of a message's menu.  Each is
 /// a button of its own; a menu item would merge them into one.
 class _Palette extends PopupMenuEntry<String> {
@@ -812,7 +887,6 @@ class _PaletteState extends State<_Palette> {
         for (final emoji in reactionChoices)
           Pressable(
             label: 'React $emoji',
-            tooltip: true,
             onTap: () {
               Navigator.pop(context);
               widget.store.dispatch(

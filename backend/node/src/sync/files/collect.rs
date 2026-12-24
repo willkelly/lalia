@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use iroh_blobs::Hash;
 use iroh_blobs::store::{GcConfig, ProtectOutcome};
+use lalia_proto::trust::SyncScope;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -86,12 +87,79 @@ pub(super) struct Collection {
     pub hollow: BTreeMap<BlobHash, u64>,
     /// The size of a file that was chosen and needs room.
     chosen: u64,
-    /// Bytes whose row was never written are known to nobody. The first run
-    /// finds them, so it is never broken off.
+    /// Parts of files whose row was never written are known to nobody. The
+    /// first run finds them, so it is never broken off.
     ran: bool,
+    /// Given up by the last run. The table says so until the store has deleted
+    /// them.
+    leaving: BTreeSet<BlobHash>,
+    /// What could still bring an item that names a stray. None: there are no
+    /// strays.
+    pub strays: Option<CaughtUp>,
     /// How often the store has asked.
     #[cfg(feature = "test-support")]
     runs: u64,
+    /// How often a file was said to wait until others are gone. That is over
+    /// with the next run, so whoever only looks now and then misses it.
+    #[cfg(feature = "test-support")]
+    made_room: usize,
+}
+
+/// What has caught up at some time since the start.
+#[derive(Clone, Default)]
+pub(super) struct CaughtUp {
+    /// These have named all chats that they may name here.
+    lists: BTreeSet<DeviceId>,
+    chats: BTreeSet<AudienceId>,
+}
+
+impl State {
+    /// The one set of contents that must not go now, whatever the limit says.
+    /// Whoever needs one that the table alone would let go adds it here.
+    fn files_in_use(&self, caught_up: bool) -> Result<BTreeSet<BlobHash>> {
+        let mut in_use = BTreeSet::new();
+        if !caught_up {
+            in_use.extend(self.store.strays()?);
+        }
+        Ok(in_use)
+    }
+
+    /// True once nobody can bring an item any more that was saved before the
+    /// start.
+    fn has_caught_up(&self, ticked: &mut CaughtUp) -> Result<bool> {
+        let read = self.store.sync()?;
+        let (trust, roster) = (read.trust(), read.trust().roster());
+        let local = self.local;
+        let others = roster.known_devices().into_iter();
+        let others: Vec<_> = others
+            .filter(|&d| d != local && roster.is_device_active(d))
+            .collect();
+        let named = |d: &&DeviceId| self.lists.has_all_of(trust, **d);
+        ticked.lists.extend(others.iter().filter(named));
+        for a in pairs::audiences(trust) {
+            if ticked.chats.contains(&a) || !trust.rights(local, a).reads {
+                continue;
+            }
+            let shares = |&d: &DeviceId| trust.session(d, a) != SyncScope::None;
+            let mut pairs = self.pairs.map.iter().filter(|(key, _)| key.1 == a);
+            let compared = pairs.any(|(_, pair)| pair.in_sync(&self.devices.keeper, trust))
+                || !others.iter().any(shares);
+            let status = self.worker.chat_status(&self.store, a)?;
+            if compared && matches!(status, ChatStatus::Ready { .. }) && !read.holds_unread(a)? {
+                ticked.chats.insert(a);
+            }
+        }
+        let owner = |d: &DeviceId| roster.device_owner(*d);
+        let lists = || ticked.lists.iter().filter(|&&d| roster.is_device_active(d));
+        let knows_all = |d: &DeviceId| roster.is_blind_peer(*d) || owner(d) == owner(&local);
+        let members: BTreeSet<_> = others.iter().filter_map(owner).collect();
+        let every_member = !members.is_empty()
+            && members
+                .iter()
+                .all(|&m| lists().any(|d| owner(d) == Some(m)));
+        let mut readable = pairs::audiences(trust).filter(|&a| trust.rights(local, a).reads);
+        Ok((lists().any(knows_all) || every_member) && readable.all(|a| ticked.chats.contains(&a)))
+    }
 }
 
 impl Collection {
@@ -150,12 +218,32 @@ impl Files {
                 return None;
             }
         };
+        let (gone, mut strays) = {
+            let collection = &mut locked(&self.view).collection;
+            let leaving = std::mem::take(&mut collection.leaving);
+            (leaving, collection.strays.clone())
+        };
+        let gone = match self.not_stored(gone).await {
+            Ok(gone) => gone,
+            Err(error) => {
+                tracing::error!(?error, "ask the store what it has deleted");
+                return None;
+            }
+        };
         let decided = node.input(move |s| {
+            s.store.files_deleted(&gone)?;
             let limit = s.store.file_limit()?;
-            s.store.collect_files(limit, missing)
+            let caught_up = match &mut strays {
+                Some(ticked) => s.has_caught_up(ticked)?,
+                None => false,
+            };
+            let in_use = s.files_in_use(caught_up)?;
+            let collected = s.store.collect_files(limit, missing, &in_use)?;
+            let left = !s.store.strays()?.is_empty();
+            Ok((collected, strays.filter(|_| left)))
         });
-        let collected = match decided.await {
-            Ok(collected) => collected,
+        let (collected, strays) = match decided.await {
+            Ok(decided) => decided,
             Err(error) => {
                 tracing::error!(?error, "decide which files to keep");
                 return None;
@@ -163,6 +251,8 @@ impl Files {
         };
         let hollow = self.to_forget();
         let collection = &mut locked(&self.view).collection;
+        collection.strays = strays;
+        collection.leaving.clone_from(&collected.given_up);
         let first = !std::mem::replace(&mut collection.ran, true);
         if collected.given_up.is_empty() && hollow.is_empty() && !first {
             return None;
@@ -172,6 +262,32 @@ impl Files {
         collection.given_up = collected.given_up;
         collection.given_up.extend(hollow);
         Some(keep)
+    }
+
+    async fn not_stored(&self, mut files: BTreeSet<BlobHash>) -> Result<BTreeSet<BlobHash>> {
+        for hash in files.clone() {
+            let status = self.store().await?.blobs().status(blob(hash)).await?;
+            if !matches!(status, BlobStatus::NotFound) {
+                files.remove(&hash);
+            }
+        }
+        Ok(files)
+    }
+
+    /// Every file that the store has in full and undamaged.
+    pub(super) async fn all_stored(&self) -> Result<Vec<(BlobHash, u64)>> {
+        let blobs = self.store().await?.blobs();
+        let mut stored = Vec::new();
+        for hash in blobs.list().hashes().await? {
+            let of = BlobHash::from_bytes(*hash.as_bytes());
+            if let BlobStatus::Complete { size } = blobs.status(hash).await?
+                && hash != Hash::EMPTY
+                && !self.is_damaged(of, size)
+            {
+                stored.push((of, size));
+            }
+        }
+        Ok(stored)
     }
 
     /// The hollow files that are still hollow now: the person may have added
@@ -208,12 +324,56 @@ impl Files {
         now: u64,
     ) -> Result<Vec<(FileId, u64)>> {
         let Room { fit, no_room, .. } = self.room(node, rows).await?;
+        #[cfg(feature = "test-support")]
+        let exchange = self.exchange();
         let mut view = locked(&self.view);
         view.faults.no_room = no_room;
+        #[cfg(feature = "test-support")]
+        {
+            let says = |row: &&FileRow| self.state(row, &view, &exchange) == FileState::MakingRoom;
+            let made = rows.iter().filter(says).count();
+            view.collection.made_room += made;
+        }
         if !view.faults.no_room.is_empty() {
             view.faults.failed(now);
         }
         Ok(fit)
+    }
+
+    /// How many bytes of these files need no room any more.
+    async fn come(&self, node: &Node, files: Vec<FileId>) -> Result<Vec<u64>> {
+        let asked = files.clone();
+        let noted = node.input(move |s| {
+            let noted = asked.iter().map(|f| s.store.file_reached(f.chat, f.hash));
+            noted.collect::<Result<Vec<_>>>()
+        });
+        let mut come = Vec::new();
+        for (file, noted) in files.iter().zip(noted.await?) {
+            let done = locked(&self.view).done.get(file).copied();
+            // A store that cannot be read has nothing. The fetch says why.
+            let here = self.here(file.hash, noted.max(done.unwrap_or_default()));
+            come.push(here.await.unwrap_or_default());
+        }
+        Ok(come)
+    }
+
+    /// For every wanted file how much counts as here, and how much is. Not for
+    /// those that the store may just be deleting.
+    #[cfg(feature = "test-support")]
+    pub(in crate::sync) async fn counted(&self, node: &Node) -> Result<Vec<(FileId, u64, u64)>> {
+        let rows = node.file_table()?;
+        let wanted = rows.iter().filter(|r| r.bytes == Bytes::Wanted);
+        let mut wanted: Vec<_> = wanted.map(id).collect();
+        wanted.retain(|f| !locked(&self.view).collection.holds_back(&f.hash));
+        let mut counted = Vec::new();
+        for (file, come) in wanted.iter().zip(self.come(node, wanted.clone()).await?) {
+            let has = match self.store.get() {
+                Some(_) => self.here(file.hash, u64::MAX).await?,
+                None => 0,
+            };
+            counted.push((*file, come, has));
+        }
+        Ok(counted)
     }
 
     async fn room(&self, node: &Arc<Node>, rows: &[FileRow]) -> Result<Room> {
@@ -227,24 +387,18 @@ impl Files {
         let mut missing = 0;
         if !wanted.is_empty() {
             wanted.retain(|(file, _)| !locked(&self.view).collection.holds_back(&file.hash));
-            let files = wanted.clone();
-            let (reached, may_go, no_limit) = node
-                .input(move |s| {
-                    let reached = files
-                        .iter()
-                        .map(|f| s.store.file_reached(f.0.chat, f.0.hash));
-                    let reached: Vec<_> = reached.collect::<Result<_>>()?;
-                    let no_limit = s.store.file_limit()?.is_none();
-                    Ok((reached, s.store.files_may_go()?, no_limit))
+            let files = wanted.iter().map(|w| w.0).collect();
+            let come = self.come(node, files).await?;
+            let (mut may_go, no_limit) = node
+                .input(|s| {
+                    let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
+                    Ok((may_go, s.store.file_limit()?.is_none()))
                 })
                 .await?;
             let mut free = self.free_room(node).await;
-            let mut may_go = may_go;
-            let mut reached = reached.into_iter();
+            let mut come = come.into_iter();
             wanted.retain(|&(file, size)| {
-                let come = reached.next().unwrap_or_default();
-                let come = come.max(locked(&self.view).done.get(&file).copied().unwrap_or(0));
-                let needed = size.saturating_sub(come);
+                let needed = size.saturating_sub(come.next().unwrap_or_default());
                 let lacks = lacks(needed, free);
                 // One that has begun is never stopped for this.
                 if lacks == 0 || matches!(self.exchange().moment(file), Moment::Fetching(_)) {
@@ -281,7 +435,10 @@ impl Files {
         if lacks == 0 {
             return Ok(());
         }
-        let asked = node.input(|s| Ok((s.store.files_may_go()?, s.store.file_limit()?)));
+        let asked = node.input(|s| {
+            let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
+            Ok((may_go, s.store.file_limit()?))
+        });
         let (may_go, limit) = asked.await?;
         if lacks <= may_go {
             locked(&self.view).collection.chosen = needed;
@@ -346,6 +503,17 @@ impl Files {
         let stored = stored.into_iter().filter(|&h| h != Hash::EMPTY);
         let stored = stored.map(|h| BlobHash::from_bytes(*h.as_bytes()));
         Ok(Some(stored.collect()))
+    }
+
+    pub(in crate::sync) async fn stored_now(&self) -> Result<Vec<(BlobHash, u64)>> {
+        match self.store.get() {
+            Some(_) => self.all_stored().await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub(in crate::sync) fn made_room(&self) -> usize {
+        locked(&self.view).collection.made_room
     }
 
     pub(in crate::sync) fn set_room(&self) -> Option<i64> {

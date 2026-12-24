@@ -50,6 +50,16 @@ class Reader {
       lastNumber: last?.frame.number ?? BigInt.zero,
     );
     if (frame == null) return null;
+    // Files have no state number of their own: a new one comes with the two
+    // numbers of the last frame.
+    final had = last?.frame;
+    if (frame.files == null || listEquals(frame.files, had?.files)) {
+      expect(
+        (frame.showNumber, frame.stateRev),
+        isNot((had?.showNumber, had?.stateRev)),
+        reason: 'a frame without news',
+      );
+    }
     final taken = SessionFrameReceived(frame, last);
     for (final (i, sent) in frame.windows.indexed) {
       final held = last?.frame.windows
@@ -163,14 +173,9 @@ Future<void> exercise(
     while (true) {
       // However long the app did not ask: one frame, with all of it.
       final (show, state) = (shown, saved);
-      final last = frames.lastOrNull?.frame;
       final frame = (await reader.next())!.frame;
       expect(frame.showNumber, greaterThanOrEqualTo(show));
       expect(frame.stateRev, greaterThanOrEqualTo(state));
-      expect((
-        frame.showNumber,
-        frame.stateRev,
-      ), isNot((last?.showNumber, last?.stateRev)));
       if (frame.showNumber >= number) return;
     }
   }
@@ -309,7 +314,8 @@ Future<void> exercise(
         expect(r.body.chat!.postedMs, inInclusiveRange(c.before, c.after));
       }
     }
-    expect(lastRev >= saved.last.rev, isTrue);
+    // A history can be of files alone.
+    expect(saved.every((c) => c.rev <= lastRev), isTrue);
     expect(alreadySeen, saved.length);
   }
 }
@@ -356,6 +362,51 @@ void main() {
     }
   });
 
+  test('a new file alone comes with the numbers of the last frame', () async {
+    await ensureFrbInitialized();
+    final dir = await Directory.systemTemp.createTemp('file-frame-');
+    final session = await createProfile(
+      dataDir: dir.path,
+      memberName: 'first',
+      localOnly: true,
+    );
+    final sid = session.sessionId;
+    try {
+      await showWindows(
+        sessionId: sid,
+        showNumber: BigInt.one,
+        windows: [
+          WindowRequestDto(
+            chatIdHex: session.defaultChatIdHex,
+            feature: FeatureDto.chat,
+            limit: 1,
+          ),
+        ],
+        lookingAt: const [],
+      );
+      final reader = Reader(session);
+      final before = (await reader.next())!.frame;
+      expect(before.files, isEmpty);
+      final file = File('${dir.path}/a.txt');
+      await file.writeAsString('a');
+      await doAddDraftFile(
+        sessionId: sid,
+        chatIdHex: session.defaultChatIdHex,
+        path: file.path,
+        original: false,
+      );
+      final after = (await reader.next())!.frame;
+      expect(
+        (after.showNumber, after.stateRev),
+        (before.showNumber, before.stateRev),
+      );
+      expect(after.files!.map((f) => f.file.name), ['a.txt']);
+    } finally {
+      await closeSession(sessionId: sid);
+      await dir.delete(recursive: true);
+    }
+  });
+
   Future<void> run(List<int> schedule, {int preload = 0}) async {
     await ensureFrbInitialized();
     final dir = await Directory.systemTemp.createTemp('f');
@@ -396,9 +447,14 @@ void main() {
       for (var i = 0; i < steps; i++) tc.draw(integers(min: 0, max: 5)),
     ]);
   }, testCases: 12);
-  test('files of a frame that the app has overtaken are kept', () async {
+  // Makes sure that such frames bring files at all. Whether a loss shows here
+  // depends on what the next frame brings; the drawn test above finds it.
+  test('files come with a frame that the app has overtaken', () async {
+    final before = counts['overtaken files'] ?? 0;
     await run(List.filled(12, 4));
-    expect(counts['overtaken files'], greaterThan(0));
+    final overtaken = counts['overtaken files']! - before;
+    stdout.writeln('overtaken here: $overtaken');
+    expect(overtaken, greaterThan(0));
   });
   test(
     'a cold second window cannot hide a commit in the first',

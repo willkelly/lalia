@@ -71,16 +71,22 @@ fn read_original(known: &Original) -> Result<Vec<u8>> {
         .context(CHANGED)
 }
 
+/// All of a file that can be a picture, and enough of any other to see that.
+fn start_of(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let file = open_plain(path)?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn unknown_place(name: &str) -> Option<PlaceData> {
     named_like_a_place(name).then_some(PlaceData::Unknown)
 }
 
 /// None if place data cannot be removed, so the person has to decide.
 fn prepare(path: PathBuf, original: bool) -> Result<Option<Prepared>> {
-    use std::io::Read;
-    let file = open_plain(&path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    let bytes = start_of(&path)?;
     let whole = u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES);
     let place = match without_place(&bytes) {
         Place::Clean => None,
@@ -294,15 +300,18 @@ impl Node {
         let tag = added.map_err(|e| anyhow::anyhow!("read the file: {e:#}"))?;
         let hash = BlobHash::from_bytes(*tag.hash().as_bytes());
         store.sync_db().await?;
-        let size = self.files.stored(hash).await?;
+        let size = self.files.whole(hash).await?;
         let size = size.context("Lalia lost this file while it was added. Choose it again.")?;
         if let Some(judged) = judged {
             // It was read a second time for the store.
-            let start = store
-                .blobs()
-                .export_ranges(blob(hash), 0..size.min(MAX_BYTES + 1));
-            let start = start.concatenate().await?;
-            let start = self.tasks.blocking(move || hash_of(&start)).await?;
+            let start = if let Some(copy) = self.files.copy_path(hash, size) {
+                let start = move || start_of(&copy).map(|start| hash_of(&start));
+                self.tasks.blocking(start).await??
+            } else {
+                let start = 0..size.min(MAX_BYTES + 1);
+                let start = store.blobs().export_ranges(blob(hash), start);
+                hash_of(&start.concatenate().await?)
+            };
             ensure!(start == judged, "This file has changed. Choose it again.");
         }
         let file = FileRef {

@@ -143,7 +143,7 @@ void main() {
     await click(tester, byId('actions:#dev:m'));
     await tester.pumpAndSettle();
     checkScreen(tester, store.state, 'reaction menu');
-    await click(tester, find.byTooltip('React 👍'));
+    await click(tester, find.bySemanticsLabel('React 👍'));
     await tester.pumpAndSettle();
     expect(store.state.reacted('#dev', 'm', '👍'), isTrue);
     expect(store.state.activeChat, '#general');

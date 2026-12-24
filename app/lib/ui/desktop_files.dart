@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
@@ -79,9 +80,14 @@ List<String>? desktopSelection(String data) {
 /// The desktop hands over the paths of files, or a list for each thing that is
 /// no file: its name, which may be empty, and its bytes, or `size` or `read`
 /// for what kept them away.
-void addSelection(Store store, String chat, List<Object?> selection) {
+void addSelection(
+  Store store,
+  String chat,
+  List<Object?> selection, {
+  bool pasted = false,
+}) {
   final s = store.state;
-  if (!s.canCompose(chat) || s.notes.containsKey(chat)) return;
+  if (!pasted && !s.canCompose(chat) || s.notes.containsKey(chat)) return;
   final loose = selection.firstOrNull is List<Object?>;
   final paths = loose ? const <String>[] : selection.cast<String>();
   final refused =
@@ -92,46 +98,63 @@ void addSelection(Store store, String chat, List<Object?> selection) {
                 ? 'Only files can be shared in this conversation.'
                 : null
           : selectionProblem(paths)) ??
-      (s.canAttachIn(chat)
-          ? null
-          : 'Files cannot be shared in this conversation.');
-  if (refused != null) return store.dispatch(FilesRefused(chat, refused));
+      (!s.canAttachIn(chat)
+          ? 'Files cannot be shared in this conversation.'
+          // That core has files reviewed in a dialog first.
+          : s.core.fileUses == null && !s.canCompose(chat)
+          ? 'Nothing was pasted, because something else was opened. Paste again.'
+          : null);
+  if (refused != null) {
+    return store.dispatch(FilesRefused(chat, refused, pasted: pasted));
+  }
   store.dispatch(
     !loose
-        ? AttachFile(chat, paths: paths)
-        : AttachLoose(chat, [
-            for (final item in selection)
-              switch (item) {
-                [String name, Uint8List bytes] => (
-                  name: name,
-                  bytes: bytes,
-                  problem: null,
-                ),
-                [String name, final reason] => (
-                  name: name,
-                  bytes: null,
-                  problem: reason == 'size'
-                      ? 'This is too large to take without a file. '
-                            'Save it first, then attach the file.'
-                      : 'This cannot be read.',
-                ),
-                _ => throw FormatException('$item'),
-              },
-          ], nowMs: store.wallClock()),
+        ? AttachFile(chat, paths: paths, pasted: pasted)
+        : AttachLoose(
+            chat,
+            [
+              for (final item in selection)
+                switch (item) {
+                  [String name, Uint8List bytes] => (
+                    name: name,
+                    bytes: bytes,
+                    problem: null,
+                  ),
+                  [String name, final reason] => (
+                    name: name,
+                    bytes: null,
+                    problem: reason == 'size'
+                        ? 'This is too large to take without a file. '
+                              'Save it first, then attach the file.'
+                        : 'This cannot be read.',
+                  ),
+                  _ => throw FormatException('$item'),
+                },
+            ],
+            nowMs: store.wallClock(),
+            pasted: pasted,
+          ),
   );
 }
 
 /// For what belongs to no chat. It lies over the message field for a while.
-void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
-  ..clearSnackBars()
-  ..showSnackBar(SnackBar(content: Text(text)));
+void _say(ScaffoldMessengerState messenger, String text) {
+  // The whole window may have been replaced while the desktop was asked.
+  if (!messenger.mounted) return;
+  messenger
+    ..clearSnackBars()
+    ..showSnackBar(SnackBar(content: Text(text)));
+}
 
 /// What the desktop dropped on [chat], or beside every open one; see
 /// [addSelection]. A GTK desktop gives its list of addresses as text.
 void dropped(BuildContext context, Store store, String? chat, Object? data) {
   final selection = data is String ? desktopSelection(data) : data;
   if (chat == null) {
-    _say(context, 'Files and pictures can be dropped on an open chat.');
+    _say(
+      ScaffoldMessenger.of(context),
+      'Files and pictures can be dropped on an open chat.',
+    );
   } else if (selection is List<Object?> && selection.isNotEmpty) {
     addSelection(store, chat, selection);
   } else {
@@ -150,7 +173,7 @@ const stillChoosing = 'Choose in the window that is already open, or close it.';
 
 /// Whether a dialog of the system is open already. Then this says so.
 bool _choosing(BuildContext context, UiState state) {
-  if (state.choosing) _say(context, stillChoosing);
+  if (state.choosing) _say(ScaffoldMessenger.of(context), stillChoosing);
   return state.choosing;
 }
 
@@ -269,7 +292,10 @@ Future<void> chooseSharedFolder(
     return;
   }
   if (s.dialog != null) {
-    _say(context, 'No folder was taken, because something else was opened.');
+    _say(
+      ScaffoldMessenger.of(context),
+      'No folder was taken, because something else was opened.',
+    );
     return;
   }
   store.dispatch(ShowFolders.header(chat, choose: true));
@@ -282,6 +308,8 @@ Future<void> chooseSharedFolder(
   }
 }
 
+/// Pastes into the message field of [chat]. It belongs to the message in which
+/// it began, wherever the keyboard is once the desktop has answered.
 Future<void> pasteInComposer(
   Store store,
   String chat,
@@ -289,66 +317,139 @@ Future<void> pasteInComposer(
   SelectionChangedCause cause = SelectionChangedCause.keyboard,
   Offset? primaryAt,
 }) async {
-  final editor = focus.context?.findAncestorStateOfType<EditableTextState>();
-  if (editor == null) return;
-  final identity = store.state.core.identity;
-  final before = editor.textEditingValue;
-  bool current() =>
+  EditableTextState? field() =>
       focus.hasPrimaryFocus &&
-      store.state.activeChat == chat &&
-      store.state.canCompose(chat) &&
-      store.state.core.identity == identity &&
-      editor.textEditingValue == before;
-  if (!current() || !before.selection.isValid) return;
-  if (cause == SelectionChangedCause.toolbar) editor.hideToolbar();
-  String? text;
+          store.state.activeChat == chat &&
+          store.state.canCompose(chat)
+      ? focus.context?.findAncestorStateOfType<EditableTextState>()
+      : null;
+  final editor = field();
+  if (editor == null) return;
+  final before = editor.textEditingValue;
   var range = before.selection;
+  if (!range.isValid) return;
+  final identity = store.state.core.identity;
+  final message = store.state.conv(chat).message;
+  final messenger = ScaffoldMessenger.of(editor.context);
+  if (cause == SelectionChangedCause.toolbar) editor.hideToolbar();
   if (primaryAt != null) {
     if (!usesGtk || before.isComposingRangeValid) return;
     range = TextSelection.fromPosition(
       editor.renderEditable.getPositionForPoint(primaryAt),
     );
-    try {
-      text = await desktopPaths.invokeMethod<String>('getPrimary');
-    } on MissingPluginException {
-      return;
-    } on PlatformException {
-      return;
-    }
-  } else {
-    // First files, whose names may be there as text too; then text, which a
-    // table brings along with a picture of itself; then a picture.
-    final files = await _clipboard('clipboardFiles');
-    if (!editor.mounted || !current()) return;
-    final selection = files is String ? desktopSelection(files) : files;
-    if (selection is List<Object?>) {
-      addSelection(store, chat, selection);
-      return;
-    }
-    // EditableText.pasteText applies the result after awaiting the platform,
-    // even if the old editor has since been unmounted by a chat switch.
-    text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.isEmpty) {
-      final picture = await _clipboard('clipboardPicture');
-      if (!editor.mounted || !current()) return;
-      if (picture is List<Object?>) {
-        addSelection(store, chat, picture);
-      } else if (files == _unreadable || picture == _unreadable) {
-        store.dispatch(FilesRefused(chat, 'The clipboard cannot be read.'));
-      } else if (cause == SelectionChangedCause.toolbar) {
-        store.dispatch(FilesRefused(chat, 'There is nothing to paste.'));
-      }
-      return;
+  }
+  final found = primaryAt == null
+      ? await _onClipboard()
+      : await _clipboard('getPrimary');
+  // With nothing marked a middle click does nothing, as everywhere.
+  if (found == null && primaryAt != null) return;
+  final s = store.state;
+  if (s.core.identity != identity ||
+      s.chat(chat) == null ||
+      s.coreStopped != null) {
+    return _say(
+      messenger,
+      'Nothing was pasted: that conversation cannot take it any more.',
+    );
+  }
+  final problem = s.conv(chat).message != message
+      ? 'The message changed before this could be pasted. Paste again.'
+      : switch (found) {
+          null => 'There is nothing to paste.',
+          _unreadable => 'The clipboard cannot be read.',
+          _ => null,
+        };
+  if (problem != null) {
+    store.dispatch(FilesRefused(chat, problem, pasted: true));
+  } else if (found is List<Object?>) {
+    addSelection(store, chat, found, pasted: true);
+  } else if (found is String) {
+    if (field() case final editor?) {
+      editor.userUpdateTextEditingValue(
+        _pasted(editor.textEditingValue, before.text, range, found),
+        cause,
+      );
+    } else {
+      final conv = s.conv(chat);
+      final now = TextEditingValue(
+        text: conv.draft,
+        selection: TextSelection(
+          baseOffset: conv.selBase,
+          extentOffset: conv.selExtent,
+        ),
+      );
+      final next = _pasted(now, before.text, range, found);
+      final TextSelection(:baseOffset, :extentOffset) = next.selection;
+      store.dispatch(DraftChanged(chat, next.text, baseOffset, extentOffset));
     }
   }
-  if (text == null || !editor.mounted || !current()) return;
-  final pasted = before.replaced(range, text);
-  editor.userUpdateTextEditingValue(
-    pasted.copyWith(
-      selection: TextSelection.collapsed(offset: range.start + text.length),
+}
+
+/// [now] with [text] where [range] was in [before]. What was typed there since
+/// then stays behind it.
+TextEditingValue _pasted(
+  TextEditingValue now,
+  String before,
+  TextSelection range,
+  String text,
+) {
+  // Whatever was changed is taken as one piece between two that are the same.
+  // Neither of them ends between the halves of a character.
+  final current = now.text;
+  final shorter = min(before.length, current.length);
+  final grown = current.length - before.length;
+  var front = 0, back = 0;
+  while (front < shorter &&
+      current.codeUnitAt(front) == before.codeUnitAt(front)) {
+    front++;
+  }
+  if (front > 0 && before.codeUnitAt(front - 1) & 0xFC00 == 0xD800) front--;
+  while (back < shorter - front &&
+      current.codeUnitAt(current.length - back - 1) ==
+          before.codeUnitAt(before.length - back - 1)) {
+    back++;
+  }
+  if (back > 0 && before.codeUnitAt(before.length - back) & 0xFC00 == 0xDC00) {
+    back--;
+  }
+  int place(int at) => at <= front
+      ? at
+      : at > before.length - back
+      ? at + grown
+      : front;
+  final start = place(range.start);
+  var end = place(range.end);
+  // What was marked is replaced only as it was, so nothing typed is lost.
+  if (current.substring(start, end) != range.textInside(before)) end = start;
+  int moved(int at) =>
+      at < start ? at : max(at - (end - start), start) + text.length;
+  final composing = now.composing;
+  return TextEditingValue(
+    text: current.replaceRange(start, end, text),
+    selection: now.selection.copyWith(
+      baseOffset: moved(now.selection.baseOffset),
+      extentOffset: moved(now.selection.extentOffset),
     ),
-    cause,
+    composing: composing.isValid && composing.start >= end
+        ? TextRange(start: moved(composing.start), end: moved(composing.end))
+        : TextRange.empty,
   );
+}
+
+/// First files, whose names may be there as text too; then text, which a table
+/// brings along with a picture of itself; then a picture. Null if there is
+/// none of them.
+Future<Object?> _onClipboard() async {
+  final files = await _clipboard('clipboardFiles');
+  final selection = files is String ? desktopSelection(files) : files;
+  if (selection is List<Object?>) return selection;
+  try {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text != null && text.isNotEmpty) return text;
+  } on PlatformException {
+    return _unreadable;
+  }
+  return await _clipboard('clipboardPicture') ?? selection;
 }
 
 const _unreadable = false;

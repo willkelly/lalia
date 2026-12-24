@@ -28,6 +28,15 @@ impl Read<'_> {
             .unwrap_or_default())
     }
 
+    /// An entry is here that cannot be read yet.
+    pub fn holds_unread(&self, a: AudienceId) -> Result<bool> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT 1 FROM sync_records WHERE a=? AND status IN (?,?) LIMIT 1")?;
+        let (seal, key) = (Status::HeldSeal as u8, Status::Key as u8);
+        Ok(stmt.exists(params![a.as_bytes(), seal, key])?)
+    }
+
     pub fn waiting(
         &self,
         a: AudienceId,

@@ -707,6 +707,8 @@ class PathAsk extends StatefulWidget {
 }
 
 class _PathAskState extends State<PathAsk> {
+  static const _unavailable =
+      'The chooser is unavailable. Type the full path below.';
   static const _exists = 'That destination already exists. Choose a new name.';
   late final _path = TextEditingController(text: widget.path);
   final _focus = FocusNode(debugLabel: 'path');
@@ -715,7 +717,10 @@ class _PathAskState extends State<PathAsk> {
   /// Why nothing came from the dialog of the system. It says nothing against
   /// the path in the field.
   String? _pickerError;
-  String? _typedNote;
+
+  /// Why the path in the field cannot be taken now: what was typed, or what
+  /// was chosen after it, is no good. It stands until there is something new.
+  String? _notNow;
 
   @override
   void didUpdateWidget(PathAsk oldWidget) {
@@ -725,7 +730,7 @@ class _PathAskState extends State<PathAsk> {
     if (widget.path != _path.text) {
       _path.text = widget.path;
       _pickerError = null;
-      _typedNote = null;
+      _notNow = null;
     }
   }
 
@@ -733,7 +738,7 @@ class _PathAskState extends State<PathAsk> {
   // rebuilding for an incoming snapshot must not touch the filesystem.
   Future<void> _typed(String value) async {
     _pickerError = null;
-    _typedNote = null;
+    _notNow = null;
     widget.onChanged(value);
     if (!onDesktop ||
         widget.choice != PathChoice.save ||
@@ -741,7 +746,7 @@ class _PathAskState extends State<PathAsk> {
       return;
     }
     final question = widget.store.state.dialog;
-    _typedNote = 'Checking destination…';
+    _notNow = 'Checking destination…';
     String? note;
     try {
       if (await destinationExists(value)) note = _exists;
@@ -750,7 +755,7 @@ class _PathAskState extends State<PathAsk> {
     }
     // Each edit replaces the dialog, even if the same name is typed again.
     if (!mounted || question != widget.store.state.dialog) return;
-    setState(() => _typedNote = note);
+    setState(() => _notNow = note);
   }
 
   String? _problem(String path) => switch (widget.validate) {
@@ -760,7 +765,7 @@ class _PathAskState extends State<PathAsk> {
 
   // Enter or a click can arrive before the next frame disables the button.
   void _confirm() {
-    if (!_choosing && _typedNote == null) widget.onConfirm();
+    if (!_choosing && _notNow == null) widget.onConfirm();
   }
 
   Future<void> _choose() async {
@@ -770,6 +775,7 @@ class _PathAskState extends State<PathAsk> {
     setState(() => _pickerError = null);
     String? picked;
     String? error;
+    String? refused;
     try {
       picked = await choosePath(
         context,
@@ -778,11 +784,16 @@ class _PathAskState extends State<PathAsk> {
         widget.choice,
       );
     } on PlatformException catch (e) {
-      error = e.code == 'exists'
-          ? _exists
-          : 'Cannot use that path. Choose another or type it below.';
+      switch (e.code) {
+        case 'exists':
+          refused = _exists;
+        case 'path':
+          refused = 'Cannot use that path. Choose another or type it below.';
+        default:
+          error = _unavailable;
+      }
     } on MissingPluginException {
-      error = 'The chooser is unavailable. Type the full path below.';
+      error = _unavailable;
     }
     if (!mounted) return;
     // The peer can withdraw an action or replace the dialog while the
@@ -795,9 +806,9 @@ class _PathAskState extends State<PathAsk> {
     }
     if (picked != null) {
       if (!safeLibraryLabel(picked)) {
-        error = 'Choose a path without control or direction characters.';
+        refused = 'Choose a path without control or direction characters.';
       } else {
-        _typedNote = null;
+        _notNow = null;
         _path.value = TextEditingValue(
           text: picked,
           selection: TextSelection.collapsed(offset: picked.length),
@@ -807,11 +818,13 @@ class _PathAskState extends State<PathAsk> {
         } else {
           await _typed(picked);
           if (!mounted) return;
-          error = _pickerError;
         }
       }
     }
-    setState(() => _pickerError = error);
+    setState(() {
+      _pickerError = error;
+      _notNow = refused ?? _notNow;
+    });
     _focus.requestFocus();
   }
 
@@ -836,7 +849,7 @@ class _PathAskState extends State<PathAsk> {
         ? null
         : widget.blocked ??
               (_choosing ? stillChoosing : null) ??
-              _typedNote ??
+              _notNow ??
               _problem(widget.path);
     final problem = widget.blocked ?? _pickerError ?? blocked;
     final ready = blocked == null && working == null;

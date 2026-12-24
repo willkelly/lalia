@@ -169,7 +169,7 @@ void main() {
     await tester.tap(byId('actions:#general:m1'));
     await tester.pumpAndSettle();
     expect(
-      tester.getSemantics(find.byTooltip('React $emoji')),
+      tester.getSemantics(find.bySemanticsLabel('React $emoji')),
       isSemantics(
         label: 'React $emoji',
         isButton: true,
@@ -215,7 +215,7 @@ void main() {
     await tester.pumpAndSettle();
     await check(
       'a choice in a menu',
-      find.byTooltip('React ${reactionChoices[1]}'),
+      find.bySemanticsLabel('React ${reactionChoices[1]}'),
     );
     await click(tester, byId('actions:#general:m1'));
     await tester.pumpAndSettle();
@@ -229,7 +229,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('React $emoji'), findsNothing);
+    expect(find.bySemanticsLabel('React $emoji'), findsNothing);
     expect(typingGoesTo(tester, '#general'), isTrue, reason: 'menu escaped');
     // A stack: #general over #dev, the keyboard in #general.
     await openBeside(tester, '#dev');

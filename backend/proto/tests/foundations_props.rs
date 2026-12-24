@@ -2,9 +2,11 @@
 mod test_common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ed25519_dalek::SigningKey;
-use hegel::{TestCase, generators as gs};
+use hegel::{Hegel, TestCase, generators as gs};
 use lalia_proto::ids::{
     AudienceId, BlobHash, DeviceId, EventId, KeyId, MemberId, NetworkId, Nonce, X25519Public,
 };
@@ -271,10 +273,22 @@ struct RosterMachine {
     audiences: BTreeMap<AudienceId, AudienceRecord>,
     history: Vec<SignedEnvelope>,
     next_seed: u8,
+    reached: Reached,
+}
+
+/// How often a roster had each of these: a device with another person, one
+/// without its person, and a removal beside a bad record.
+#[derive(Clone, Default)]
+struct Reached(Arc<[AtomicUsize; 3]>);
+
+impl Reached {
+    fn add(&self, case: usize) {
+        self.0[case].fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl RosterMachine {
-    fn new() -> Self {
+    fn new(reached: Reached) -> Self {
         let service_sk = sk(250);
         let service_id = dev_id(250);
         let mut m = Self {
@@ -288,6 +302,7 @@ impl RosterMachine {
             audiences: BTreeMap::new(),
             history: Vec::new(),
             next_seed: 10,
+            reached,
         };
         let founder = mem_id(1);
         m.members.insert(founder, (Role::Founder, true));
@@ -929,9 +944,15 @@ impl RosterMachine {
         let cur_body = self.build_body(self.version);
         let mut body = self.build_body(self.version + 1);
         // One bad record must not hold back a removal in the same roster.
-        let removed = candidates[tc.draw(gs::integers::<usize>().max_value(candidates.len() - 1))];
-        let other = body.devices.iter_mut().find(|d| d.device_id == removed);
-        other.unwrap().active = false;
+        let mut others: Vec<_> = body.devices.iter_mut().collect();
+        others.retain(|d| d.device_id != target && self.sut.is_device_active(d.device_id));
+        let removed = if others.is_empty() {
+            None
+        } else {
+            let other = tc.draw(gs::integers::<usize>().max_value(others.len() - 1));
+            others[other].active = false;
+            Some(others[other].device_id)
+        };
         let (members, devices) = (&mut body.members, &mut body.devices);
         let d = devices.iter_mut().find(|d| d.device_id == target).unwrap();
         let expected_warn = match &mut d.kind {
@@ -946,6 +967,7 @@ impl RosterMachine {
                     *enc_key = enc_pub(240);
                     RosterError::InvalidEnrollmentProof(target)
                 } else if change == 1 {
+                    self.reached.add(0);
                     // The device never agreed to belong to this person.
                     let person = members.iter().map(|m| m.member_id).find(|m| m != member_id);
                     *member_id = person.unwrap_or_else(|| {
@@ -960,6 +982,7 @@ impl RosterMachine {
                     });
                     RosterError::InvalidEnrollmentProof(target)
                 } else if change == 2 {
+                    self.reached.add(1);
                     members.retain(|m| m.member_id != *member_id);
                     RosterError::UnknownMember(*member_id)
                 } else {
@@ -1017,7 +1040,10 @@ impl RosterMachine {
         let mut probe = self.sut.clone();
         let effs = step_roster(&mut probe, env.clone());
         assert!(effs.contains(&RosterEffect::Warning(expected_warn.clone())));
-        assert!(!probe.is_device_active(removed));
+        if let Some(removed) = removed {
+            self.reached.add(2);
+            assert!(!probe.is_device_active(removed));
+        }
         if matches!(
             expected_warn,
             RosterError::InvalidEnrollmentProof(_) | RosterError::UnknownMember(_)
@@ -1272,15 +1298,19 @@ impl RosterMachine {
     }
 }
 
-#[hegel::test]
-fn roster_state_machine_matches_doc1(tc: TestCase) {
-    hegel::stateful::machine(RosterMachine::new()).run(tc);
+#[test]
+fn roster_state_machine_matches_doc1() {
+    let reached = Reached::default();
+    Hegel::new(|tc| hegel::stateful::machine(RosterMachine::new(reached.clone())).run(tc)).run();
+    let reached = reached.0.each_ref().map(|n| n.load(Ordering::Relaxed));
+    eprintln!("bad records reached {reached:?}");
+    assert!(!reached.contains(&0), "never reached all of {reached:?}");
 }
 
 /// A drawn case of the state machine above, found once in many runs.
 #[test]
 fn a_removed_reader_without_a_first_device_stays_out() {
-    let mut machine = RosterMachine::new();
+    let mut machine = RosterMachine::new(Reached::default());
     let phone = machine.approve(mem_id(1), 1, true);
     let phone_seed = machine.device_seeds[&phone];
     let reader = machine.approve(mem_id(1), phone_seed, false);

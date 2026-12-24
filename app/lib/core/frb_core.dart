@@ -1321,11 +1321,15 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
           final found = await doWantFile(
             sessionId: opened.sessionId,
             key: _fileKey(command),
-            folder: command.op == 'show_file'
+            to: command.op == 'show_file'
                 ? null
-                : command.args['folder'] as String? ??
-                      downloads ??
-                      _downloads(),
+                : switch (command.args['folder'] as String?) {
+                    final folder? => SaveToDto(folder: folder, isOwn: false),
+                    null => SaveToDto(
+                      folder: downloads ?? _downloads(),
+                      isOwn: true,
+                    ),
+                  },
           );
           _apply(
             found

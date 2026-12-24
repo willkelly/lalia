@@ -346,7 +346,7 @@ async fn settle(h: &History) {
 }
 
 async fn run(h: &mut History, posts: &[(usize, Room)], acts: &[Act], tail: &[Act], t: &mut Trace) {
-    let mut totals = Totals::default();
+    let mut totals = Seen::default();
     h.connect().await;
     h.add_peer(0, 3_600_000).await;
     for &(i, r) in posts {
@@ -492,7 +492,7 @@ impl History {
 async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     let r = Group;
     let a = r.a();
-    let mut totals = Totals::default();
+    let mut totals = Seen::default();
     h.connect().await;
     h.add_peer(0, 3_600_000).await;
     h.post(2, r, &mut totals).await;

@@ -1083,6 +1083,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Resume chat'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isA<DiskIoFailure>(), reason: 'for the log');
     expect(peer.lines.isClosed, isTrue);
     expect(reopened, isFalse);
     expect(find.text(DiskIoFailure.message), findsOneWidget);
@@ -1145,7 +1146,10 @@ void main() {
     await tester.pumpWidget(
       LaliaApp(
         store: store,
-        onRecoveryFolder: (path) async => folders.add(path),
+        onRecoveryFolder: (path) async {
+          folders.add(path);
+          if (folders.length == 2) throw StateError('"/fresh" is broken');
+        },
         onReconnectVoice: () => reopened = true,
       ),
     );
@@ -1169,7 +1173,10 @@ void main() {
     peer.push(3, held: true, ready: true);
     await tester.pumpAndSettle();
     expect(find.textContaining('redo blocks or deletions'), findsOneWidget);
-    expect(find.text('Sign in to a new folder…'), findsOneWidget);
+    await tester.tap(find.text('Sign in to a new folder…'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Couldn’t open that folder'), findsOneWidget);
+    expect(tester.takeException(), isStateError, reason: 'for the log');
     await tester.tap(find.text('Resume chat'));
     await tester.pump();
     expect(reopened, isTrue);

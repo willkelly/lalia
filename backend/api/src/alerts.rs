@@ -142,16 +142,21 @@ mod tests {
 
     /// Rings: what is written now rings in every frame that has it. A
     /// catch-up rings once, however many frames it takes, also when somebody
-    /// writes in between or a frame has parts of two of them.
+    /// writes in between or a frame has parts of two of them. An item is
+    /// decided once: what came at a lower level is not announced later.
     #[hegel::test]
     fn a_catch_up_rings_once(tc: TestCase) {
         let below = |n: u64| tc.draw(gs::integers::<u64>().max_value(n - 1));
         let (mut alerts, mut nr, mut walk) = (Alerts::default(), 0, 2);
         let mut rung = 0;
+        let mut held = [1, 2].map(|_| Vec::new());
         for _ in 0..below(20) {
             walk += u64::from(below(4) == 0);
             let (mut live, mut walks) = (false, BTreeSet::new());
+            let mut calling = BTreeMap::<_, usize>::new();
             let chats = [1, 2].map(|chat| {
+                let held: &mut Vec<_> = &mut held[usize::from(chat) - 1];
+                let chat = AudienceId::from_bytes([chat; 32]);
                 let level = [
                     AlertLevel::Nothing,
                     AlertLevel::Mentions,
@@ -169,13 +174,19 @@ mod tests {
                     if level == AlertLevel::Everything || calls && level == AlertLevel::Mentions {
                         live |= caught_up.is_none();
                         walks.extend(caught_up);
+                        *calling.entry(chat).or_default() += 1;
                     }
-                    NewItem {
-                        nr,
-                        at: (nr, Vec::new()),
-                        facts,
-                        caught_up,
-                    }
+                    (nr, facts, caught_up)
+                });
+                held.extend(new);
+                // As the store does, whatever was decided before.
+                let above = alerts.ask(chat).above;
+                let new = held.iter().filter(|(nr, ..)| *nr > above);
+                let new = new.map(|&(nr, facts, caught_up)| NewItem {
+                    nr,
+                    at: (nr, Vec::new()),
+                    facts,
+                    caught_up,
                 });
                 let unread = Unread {
                     new: new.collect(),
@@ -183,7 +194,7 @@ mod tests {
                     ..Unread::default()
                 };
                 Now {
-                    chat: AudienceId::from_bytes([chat; 32]),
+                    chat,
                     gone: false,
                     level,
                     looking: false,
@@ -192,6 +203,8 @@ mod tests {
             });
             let before = alerts.rings;
             let shown = alerts.step(chats.into());
+            let counts = shown.iter().map(|a| (a.chat, a.count));
+            assert_eq!(counts.collect::<BTreeMap<_, _>>(), calling);
             // While the settings are prepared nothing is decided, and
             // nothing goes.
             let unprepared = [1, 2].map(|chat| Now {

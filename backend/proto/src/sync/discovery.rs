@@ -106,6 +106,17 @@ impl Lists {
         Some((&o.audiences, o.last, o.partial))
     }
 
+    /// This peer has named every DM that it may offer here, and this device
+    /// knows them all.
+    pub fn has_all_of(&self, trust: &Trust, peer: DeviceId) -> bool {
+        let same_roster = |c: &&Contact| Some(c.head) == Head::current(trust);
+        let offers = self.peers.get(&peer).filter(same_roster);
+        offers.and_then(|c| c.incoming.as_ref()).is_some_and(|o| {
+            let mut offered = o.audiences.iter();
+            o.last && !o.partial && offered.all(|&a| trust.body(a).is_some())
+        })
+    }
+
     pub fn outgoing(&self, peer: DeviceId) -> Option<(u64, Handle)> {
         self.peers.get(&peer).map(|c| (c.generation, c.writer))
     }

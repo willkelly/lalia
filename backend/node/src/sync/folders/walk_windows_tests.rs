@@ -1,0 +1,79 @@
+//! What only Windows has: the mark of hidden files, and folders that lead to
+//! another place without being symlinks.
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use super::{LeftOut, NoWalk, root, walk};
+use crate::own_folder::{MARK, mark};
+
+fn cmd(args: &[&str], path: &[&Path]) {
+    let done = Command::new("cmd").arg("/c").args(args).args(path).output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{args:?} {path:?}: {done:?}");
+}
+
+#[test]
+fn hidden_files_and_junctions_stay_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    // `attrib` and `mklink` do not take the long form of a path.
+    let plain = dir.path();
+    for folder in ["films/a", "films/secret", "films/Lalia", "outside"] {
+        fs::create_dir_all(plain.join(folder)).unwrap();
+    }
+    let files = [
+        "films/a/one.txt",
+        "films/two.txt",
+        "films/marked.txt",
+        "films/system.txt",
+        "films/secret/three.txt",
+        "films/Lalia/private.txt",
+        "outside/private.txt",
+    ];
+    for file in files {
+        fs::write(plain.join(file), file).unwrap();
+    }
+    cmd(
+        &["attrib", "+h"],
+        &[&plain.join("films").join("marked.txt")],
+    );
+    cmd(
+        &["attrib", "+s"],
+        &[&plain.join("films").join("system.txt")],
+    );
+    cmd(&["attrib", "+h"], &[&plain.join("films").join("secret")]);
+    let ways = [&*plain.join("films").join("way"), &*plain.join("outside")];
+    cmd(&["mklink", "/J"], &ways);
+
+    let films = base.join("films");
+    // The same folder, spelled otherwise.
+    let own = mark(&plain.join("FILMS").join("lalia")).unwrap();
+    assert_eq!(own, films.join("Lalia"), "its real path");
+    let walked = walk(&films, &[], |_| true).unwrap();
+    let paths: Vec<_> = walked.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(paths, ["a/one.txt", "two.txt"]);
+    let left_out = LeftOut {
+        own: 1,
+        hidden: 3,
+        links: 1,
+        ..LeftOut::default()
+    };
+    assert_eq!((walked.left_out, &*walked.unread), (left_out, &[][..]));
+    let own_one = root(&plain.join("films").join("LALIA"), &[]);
+    assert!(matches!(own_one, Err(NoWalk::Own)), "{own_one:?}");
+
+    // Somebody deletes the mark, and the noted path is enough.
+    fs::remove_file(own.join(MARK)).unwrap();
+    assert_eq!(walk(&films, &[own.clone()], |_| true).unwrap(), walked);
+    let own_one = root(&plain.join("films").join("LALIA"), &[own]);
+    assert!(matches!(own_one, Err(NoWalk::Own)), "{own_one:?}");
+    // The download folder can be behind a junction.
+    let behind = mark(&plain.join("films").join("way")).unwrap();
+    assert_eq!(behind, base.join("outside"));
+    let own_one = root(&plain.join("outside"), &[]);
+    assert!(matches!(own_one, Err(NoWalk::Own)), "{own_one:?}");
+
+    let secret = root(&films.join("secret"), &[]);
+    assert!(matches!(secret, Err(NoWalk::Hidden)), "{secret:?}");
+}

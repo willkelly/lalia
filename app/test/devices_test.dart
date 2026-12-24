@@ -279,6 +279,13 @@ class _Computer {
 
   /// Until the core shows the newest roster, and then so does the screen.
   Future<void> current() async {
+    // Otherwise this would wait for a view that never comes.
+    final online = network.online;
+    const did = 'the service did what the person asked for';
+    expect(online.devices.keys.toSet(), network.active, reason: did);
+    for (final person in network.owner.values) {
+      expect(online.active(person), network.here.contains(person), reason: did);
+    }
     // Without a device the other person can still be let in or removed.
     await until(
       () =>
@@ -426,6 +433,7 @@ void main() {
             'join', 'join', 'act', 'act', 'act', 'act', 'act', 'answer', //
             'answer', 'answer', 'answer', 'fault', 'fault', 'dismiss', 'later',
             'refresh', 'refresh', 'restart', 'person', 'lost', 'lost',
+            'meanwhile', 'meanwhile',
           ]),
         );
         final computer = tc.draw(sampled([founder, ...computers]));
@@ -514,6 +522,29 @@ void main() {
           case 'lost' when network.own(1).length > 1:
             await founder.removes(tc.draw(sampled(network.own(1).toList())));
             if (tc.draw(booleans())) await computer.refresh();
+          case 'meanwhile' when room && network.own(1).length > 1:
+            // Another device comes in while the founder reads the question.
+            await founder.refresh();
+            final person = founder.state.person(SignInService.memberHex(1))!;
+            final about = tc.draw(sampled(person.devices));
+            await founder.run(
+              () => founder.devices.act(DeviceAct.remove, about),
+            );
+            final alone = founder.state.job!.text.contains('their only device');
+            await join();
+            await founder.run(founder.devices.refresh);
+            await founder.current();
+            expect(
+              founder.state.job == null,
+              alone,
+              reason: 'it is asked anew only if it would say something else',
+            );
+            if (alone) {
+              await founder.run(
+                () => founder.devices.act(DeviceAct.remove, about),
+              );
+            }
+            founder.warns();
           case 'person':
             await founder.person1(letIn: false);
             if (tc.draw(booleans())) await computer.refresh();

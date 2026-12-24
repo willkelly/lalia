@@ -5,12 +5,14 @@ mod model;
 #[path = "support/saved_model.rs"]
 pub mod saved;
 #[path = "support/saved_sql.rs"]
+#[allow(dead_code)]
 mod sql;
 #[path = "support/saved_staging.rs"]
 mod staging;
 #[path = "support/saved_steps.rs"]
 mod steps;
 #[path = "../../test_common/store.rs"]
+#[allow(dead_code)]
 mod store;
 #[path = "../../test_common.rs"]
 mod test_common;

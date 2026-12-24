@@ -67,6 +67,8 @@ struct Operator {
     passed: bool,
     /// It was our home since its last check, which passed.
     homed: bool,
+    /// Its last check failed.
+    denied: bool,
 }
 
 struct World<'a> {
@@ -121,6 +123,7 @@ impl World<'_> {
             return;
         }
         self.home = home;
+        let before = self.operators.map(|o| o.out);
         for i in 0..2 {
             if self.operators[i].out {
                 continue;
@@ -146,10 +149,30 @@ impl World<'_> {
                 Home::Unknown => {}
             }
         }
+        let out = self.operators.map(|o| o.out);
+        if out != before && out == [true; 2] {
+            self.last_went_out(before);
+        }
         let status = [self.status(0), self.status(1)];
         let jitter = self.jitter();
         self.plan.home(status, self.now, jitter);
         self.compare();
+    }
+
+    fn last_went_out(&mut self, out_before: [bool; 2]) {
+        for (i, was_out) in out_before.into_iter().enumerate() {
+            let operator = &mut self.operators[i];
+            if !was_out || operator.check.is_some() {
+                continue;
+            }
+            if operator.denied {
+                operator.since = None;
+                operator.check = Some(self.now);
+                self.row(("last one out, the other failed its check", "checks at once"));
+            } else {
+                self.row(("last one out, the other failed as home", "keeps its wait"));
+            }
+        }
     }
 
     fn failed(&mut self, i: usize) {
@@ -165,6 +188,7 @@ impl World<'_> {
             proven: false,
             passed: self.operators[i].passed,
             homed: self.operators[i].homed,
+            denied: self.operators[i].denied,
         };
     }
 
@@ -242,10 +266,12 @@ impl World<'_> {
             self.operators[i].since = None;
             self.operators[i].check = None;
             self.operators[i].passed = true;
+            self.operators[i].denied = false;
             self.operators[i].homed = false;
         } else {
             self.operators[i].passed = false;
             self.operators[i].homed = false;
+            self.operators[i].denied = true;
             self.row(("check fails", "stays out, longer wait"));
             self.failed(i);
         }
@@ -268,6 +294,7 @@ impl World<'_> {
                     self.row(("check hangs for 10 s", "failed"));
                     self.operators[i].passed = false;
                     self.operators[i].homed = false;
+                    self.operators[i].denied = true;
                     self.failed(i);
                 }
                 Place::In | Place::Waiting(_) | Place::Checking(_) => {}
@@ -455,7 +482,7 @@ const HOMED: Row = (
     "checks at once",
 );
 
-const HOME_ROWS: [Row; 24] = [
+const HOME_ROWS: [Row; 26] = [
     HOMED,
     ("no report yet", "operators only"),
     ("a check was running", "it finishes"),
@@ -467,6 +494,8 @@ const HOME_ROWS: [Row; 24] = [
     ("check succeeds", "back in the map"),
     ("dropped us", "out"),
     ("failed as home", "out"),
+    ("last one out, the other failed as home", "keeps its wait"),
+    ("last one out, the other failed its check", "checks at once"),
     ("neither operator answers", "public added"),
     ("network returned or registered", "checks at once"),
     (

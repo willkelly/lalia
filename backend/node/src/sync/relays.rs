@@ -42,14 +42,24 @@ enum Place {
     Checking(u64),
 }
 
+/// What an operator showed last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// It was our home, or has not been checked yet.
+    Home,
+    /// Its check passed, and it has not been our home since.
+    Passed,
+    /// Its check failed.
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 struct Operator {
     place: Place,
     /// The next wait. Only a connection as our home shows that the relay
     /// works, so passing a check does not shorten it.
     wait: u64,
-    /// The last check passed, and it has not been our home since.
-    unproven: bool,
+    shown: Shown,
     connected: bool,
     answers: bool,
 }
@@ -74,7 +84,7 @@ impl Default for Plan {
         let operator = Operator {
             place: Place::In,
             wait: FIRST_WAIT,
-            unproven: false,
+            shown: Shown::Home,
             connected: false,
             answers: false,
         };
@@ -92,7 +102,7 @@ impl Plan {
         // empty the next report. The public relays that then answer do not
         // mean that the network returned, and must not end its wait.
         if online && self.online == Some(false) {
-            self.check_now(now, |operator| !operator.unproven);
+            self.check_now(now, |operator| operator.shown != Shown::Passed);
         }
         self.online = Some(online);
         for (operator, answers) in self.operators.iter_mut().zip(answers) {
@@ -104,16 +114,29 @@ impl Plan {
     /// Call this only when the status changed: a failure from before a
     /// successful check must not count against the relay again.
     fn home(&mut self, home: [Home; 2], now: u64, jitter: u8) {
+        let mut lost = false;
         for (operator, home) in self.operators.iter_mut().zip(home) {
             operator.connected = home == Home::Connected;
             match (home, operator.place) {
                 (Home::Connected, Place::In) => {
                     operator.wait = FIRST_WAIT;
-                    operator.unproven = false;
+                    operator.shown = Shown::Home;
                 }
-                (Home::Failed, Place::In) => operator.fail(now, jitter),
+                (Home::Failed, Place::In) => {
+                    operator.fail(now, jitter);
+                    lost = true;
+                }
                 (Home::Connected | Home::Failed, Place::Waiting(_) | Place::Checking(_))
                 | (Home::Unknown, _) => {}
+            }
+        }
+        // Never one that failed as home: two operators that pass checks and
+        // then fail us would call each other in without a pause.
+        if lost && self.operators.iter().all(|o| o.place != Place::In) {
+            for operator in &mut self.operators {
+                if operator.shown == Shown::Failed && matches!(operator.place, Place::Waiting(_)) {
+                    operator.place = Place::Checking(now.saturating_add(CHECK_LIMIT));
+                }
             }
         }
         self.choose_public();
@@ -123,10 +146,11 @@ impl Plan {
         let operator = &mut self.operators[i];
         match operator.place {
             Place::Checking(_) => {
-                operator.unproven = admitted;
                 if admitted {
+                    operator.shown = Shown::Passed;
                     operator.place = Place::In;
                 } else {
+                    operator.shown = Shown::Failed;
                     operator.fail(now, jitter);
                 }
             }
@@ -163,7 +187,7 @@ impl Plan {
                     operator.place = Place::Checking(now.saturating_add(CHECK_LIMIT));
                 }
                 Place::Checking(at) if at <= now => {
-                    operator.unproven = false;
+                    operator.shown = Shown::Failed;
                     operator.fail(now, jitter);
                 }
                 Place::In | Place::Waiting(_) | Place::Checking(_) => {}

@@ -996,6 +996,14 @@ pub fn create_initial_roster(
 /// Signer-side structural validation of a proposed `next` roster against `current`.
 /// Private: callers must use `create_initial_roster` (v1) or `propose_requests` (v2+).
 fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Result<(), RosterError> {
+    // First, because it needs no version: it holds after the last one too.
+    if let Some(cur) = current
+        && cur.members == next.members
+        && cur.devices == next.devices
+        && cur.audiences == next.audiences
+    {
+        return Err(RosterError::NoOpChange);
+    }
     if next.version == 0 {
         return Err(RosterError::ZeroVersion);
     }
@@ -1014,12 +1022,6 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
         }
         if next.version <= cur.version {
             return Err(RosterError::ZeroVersion);
-        }
-        if cur.members == next.members
-            && cur.devices == next.devices
-            && cur.audiences == next.audiences
-        {
-            return Err(RosterError::NoOpChange);
         }
     }
     let mut members = BTreeMap::new();
@@ -1273,11 +1275,7 @@ pub(crate) fn propose_requests(
     requests: impl IntoIterator<Item = (RosterActor, TypedRosterRequest)>,
 ) -> Result<RosterBody, RosterError> {
     let mut next = current.clone();
-    next.version = current
-        .version
-        .checked_add(1)
-        .filter(|&v| v < u64::MAX)
-        .ok_or(RosterError::VersionOverflow)?;
+    next.version = current.version.saturating_add(1);
     for (actor, request) in requests {
         apply_request(&mut next, actor, request)?;
     }

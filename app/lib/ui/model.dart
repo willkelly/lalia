@@ -3022,23 +3022,33 @@ class FileRevealed extends UiEvent {
 
 /// Asks to offer a file of this device in [chat].
 class AttachFile extends UiEvent {
-  const AttachFile(this.chat, {this.paths});
+  const AttachFile(this.chat, {this.paths, this.pasted = false});
   final String chat;
   final List<String>? paths;
+
+  /// The person may be elsewhere by now, and stays there.
+  final bool pasted;
 }
 
 /// What came from the clipboard or another window and is no file.
 class AttachLoose extends UiEvent {
-  const AttachLoose(this.chat, this.files, {required this.nowMs});
+  const AttachLoose(
+    this.chat,
+    this.files, {
+    required this.nowMs,
+    this.pasted = false,
+  });
   final String chat;
   final List<LooseFile> files;
   final int nowMs;
+  final bool pasted;
 }
 
 /// Nothing was taken for [chat], and why.
 class FilesRefused extends UiEvent {
-  const FilesRefused(this.chat, this.reason);
+  const FilesRefused(this.chat, this.reason, {this.pasted = false});
   final String chat, reason;
+  final bool pasted;
 }
 
 /// Send the waiting picture [use] with its place and camera data, or without
@@ -5190,17 +5200,20 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.revealToken += 1;
     case FileRevealed(:final token):
       if (token == s.revealToken) s.reveal = null;
-    case AttachFile(:final chat, :final paths):
-      if (s.dialog != null || s.chat(chat) == null || !s.canAttachIn(chat)) {
+    case AttachFile(:final chat, :final paths, :final pasted):
+      final waits = pasted && s.core.fileUses != null;
+      if (s.dialog != null && !waits ||
+          s.chat(chat) == null ||
+          !s.canAttachIn(chat)) {
         return;
       }
       if (s.coreStopped != null) return;
       if (paths != null &&
-          (!s.canCompose(chat) || selectionProblem(paths) != null)) {
+          (!waits && !s.canCompose(chat) || selectionProblem(paths) != null)) {
         return;
       }
       // The file is for the chat whose composer was used.
-      _focus(s, chat);
+      if (!pasted) _focus(s, chat);
       if (s.core.fileUses != null && paths != null) {
         s._forgetRefusals(chat);
         for (final path in paths.toSet()) {
@@ -5214,16 +5227,16 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           : paths == null
           ? FileOfferDialog(chat)
           : FileOfferDialog._files(chat, paths.toSet().toList());
-    case AttachLoose(:final chat, :final files, :final nowMs):
-      if (s.dialog != null ||
+    case AttachLoose(:final chat, :final files, :final nowMs, :final pasted):
+      if (s.dialog != null && !pasted ||
           s.coreStopped != null ||
           s.core.fileUses == null ||
           s.chat(chat) == null ||
           !s.canAttachIn(chat) ||
-          !s.canCompose(chat)) {
+          !pasted && !s.canCompose(chat)) {
         return;
       }
-      _focus(s, chat);
+      if (!pasted) _focus(s, chat);
       s._forgetRefusals(chat);
       for (final (:name, :bytes, :problem) in files) {
         final shown = validFolderComponent(name)
@@ -5235,8 +5248,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           _addFile(s, effects, chat, shown, bytes: bytes);
         }
       }
-    case FilesRefused(:final chat, :final reason):
-      _focus(s, chat);
+    case FilesRefused(:final chat, :final reason, :final pasted):
+      if (!pasted) _focus(s, chat);
       s._forgetRefusals(chat);
       s.notTaken.add((chat: chat, text: reason));
     case SaveFile(:final row, :final part):

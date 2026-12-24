@@ -287,11 +287,11 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('React or reply'));
     await tester.pumpAndSettle();
-    final heart = tester.getSemantics(find.byTooltip('React ❤️'));
-    final thumb = tester.getSemantics(find.byTooltip('React 👍'));
+    final heart = tester.getSemantics(find.bySemanticsLabel('React ❤️'));
+    final thumb = tester.getSemantics(find.bySemanticsLabel('React 👍'));
     expect(heart.id, isNot(thumb.id));
     expect(thumb.label, 'React 👍');
-    await tester.tap(find.byTooltip('React 👍'));
+    await tester.tap(find.bySemanticsLabel('React 👍'));
     await tester.pumpAndSettle();
     expect(store.state.reacted('#general', 'm1', '👍'), isTrue);
     expect(store.state.reacted('#general', 'm1', '❤️'), isFalse);

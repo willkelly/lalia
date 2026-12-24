@@ -3,7 +3,7 @@
 //! Damage needs a closed file: its device reconnects before the change,
 //! and only reads the bad bytes after all sessions have finished.
 use super::*;
-use features::faulty::{Fault, Kind as Rule, Reached};
+use features::faulty::{Fault, Kind as Rule};
 use lalia_core::REBUILD_CHUNK_SIZE;
 use lalia_core::sync::Leave;
 use lalia_node::WindowReadError;
@@ -91,31 +91,35 @@ pub(super) async fn run(
     changes: &[Change],
     first: usize,
     t: &mut Trace,
-    totals: &mut Totals,
+    totals: &mut Seen,
 ) {
     for &change in changes {
         eprintln!("peer-quiet {change:?}");
         match change {
             Change::Damage(i, r, part, pick) => {
                 let done = if part == Part::Sequence {
-                    h.lose_sequence(i, r, pick, t, totals).await
+                    let lost = h.lose_sequence(i, r, pick, t, totals).await;
+                    lost.then_some(false)
                 } else {
                     h.damage(i, r, part, pick, t).await
                 };
-                if !done {
+                let Some(decodes) = done else {
                     continue;
+                };
+                if decodes && matches!(part, Part::Wrap | Part::Attestation) {
+                    totals.count("quiet damage of a control record that still decodes");
                 }
-                totals.quiet_damage[part as usize] += 1;
+                totals.count(format!("quiet damage {part:?}"));
             }
             Change::Inclusion(i, r, late) => {
                 h.late_inclusion(i, r, late, first, t, totals).await;
-                totals.quiet_inclusions += 1;
+                totals.count("quiet inclusions");
             }
             Change::Shown(i, r, pick) => {
                 let Some(edited) = h.lose_shown(i, r, pick, t).await else {
                     continue;
                 };
-                totals.quiet_shown[usize::from(edited)] += 1;
+                totals.count(["quiet shown", "quiet shown, edited"][usize::from(edited)]);
             }
             Change::Faulty(i, r, fault, pick) => {
                 h.faulty(i, r, fault, pick, t, totals).await;
@@ -124,11 +128,11 @@ pub(super) async fn run(
                 if !h.outdate(i, r, t).await {
                     continue;
                 }
-                totals.quiet_outdated += usize::from(r == Personal);
+                totals.many("quiet outdated", usize::from(r == Personal));
             }
             Change::Leave(i) => {
                 h.leave(i).await;
-                totals.quiet_leaves += 1;
+                totals.count("quiet leaves");
             }
         }
         h.rest().await;
@@ -152,8 +156,23 @@ fn marks(fault: &Fault) -> bool {
     fault.kind == Rule::Post
 }
 
-/// What no history reached, of all that each fault can do.
-pub(super) fn faults_missing(reached: &Reached) -> Vec<(Fault, &'static str)> {
+/// A record that still decodes, so that only its id shows the damage.
+fn other_signature(raw: &[u8]) -> Vec<u8> {
+    let signature = SignedEnvelope::from_bytes(raw).unwrap().signature;
+    let at = raw.windows(64).position(|w| w == &signature[..]).unwrap();
+    let mut bytes = raw.to_vec();
+    bytes[at] ^= 1;
+    assert!(SignedEnvelope::from_bytes(&bytes).is_ok());
+    bytes
+}
+
+fn faulty(fault: Fault, cell: &str) -> String {
+    let place = if fault.reading { "read" } else { "fold" };
+    format!("faulty {:?} {place}: {cell}", fault.kind)
+}
+
+/// All that each fault can do.
+pub(super) fn faulty_cells() -> impl Iterator<Item = String> {
     let kinds = [Rule::Post, Rule::Counter, Rule::Label, Rule::Silence];
     let faults = kinds
         .into_iter()
@@ -164,7 +183,7 @@ pub(super) fn faults_missing(reached: &Reached) -> Vec<(Fault, &'static str)> {
     // The device between the two others does not hold their settings.
     let cells = cells.filter(|(f, cell)| !(f.kind == Rule::Silence && *cell == "passed on"));
     let cells = cells.filter(|(f, cell)| *cell != if f.ends() { "still failed" } else { "ended" });
-    cells.filter(|cell| !reached.contains_key(cell)).collect()
+    cells.map(|(fault, cell)| faulty(fault, cell))
 }
 
 impl History {
@@ -217,7 +236,7 @@ impl History {
         fault: Fault,
         pick: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let r = if fault.kind == Rule::Silence {
             Personal
@@ -299,7 +318,7 @@ impl History {
             reached.push("repaired");
         }
         for cell in reached {
-            *totals.quiet_faults.entry((fault, cell)).or_default() += 1;
+            totals.count(faulty(fault, cell));
         }
     }
 
@@ -318,7 +337,14 @@ impl History {
         *self.quiet.holes.entry((d, r)).or_default() += 1 + usize::from(relisted);
     }
 
-    async fn damage(&mut self, i: usize, r: Room, part: Part, pick: usize, t: &mut Trace) -> bool {
+    async fn damage(
+        &mut self,
+        i: usize,
+        r: Room,
+        part: Part,
+        pick: usize,
+        t: &mut Trace,
+    ) -> Option<bool> {
         let leaves: Vec<_> = (1..self.peers.len()).collect();
         let a = r.a();
         let d = self.peers[i].seed;
@@ -338,7 +364,7 @@ impl History {
             })
             .collect();
         if rows.is_empty() {
-            return false;
+            return None;
         }
         let (hash, signer) = rows[pick % rows.len()];
         self.disconnect(t).await;
@@ -349,7 +375,13 @@ impl History {
                 while self.step(j).await {}
             }
         }
-        let bytes = vec![0xff];
+        let decodes = part != Part::Body && (pick / rows.len()).is_multiple_of(2);
+        let bytes = if decodes {
+            let row = self.peers[i].node.record(a, hash).unwrap().unwrap();
+            other_signature(&row.raw)
+        } else {
+            vec![0xff]
+        };
         self.peers[i].node.shutdown().await.unwrap();
         let fault = if part == Part::Body {
             DiskCorruption::CorruptDmBody {
@@ -418,7 +450,7 @@ impl History {
             // A device cannot restore even its own record by itself.
             assert!(repaired.origin.is_some());
         }
-        true
+        Some(decodes)
     }
 
     // The device lists the entries again from its own records, once a walk has
@@ -430,7 +462,7 @@ impl History {
         r: Room,
         pick: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) -> bool {
         let (a, d) = (r.a(), self.peers[i].seed);
         let other = usize::from(i == 0);
@@ -526,7 +558,7 @@ impl History {
         self.disconnect(t).await;
         while self.peers[i].node.step_due(None).await.unwrap() {}
         let before = page(self).unwrap().rows;
-        let texts: Vec<_> = before
+        let mut texts: Vec<_> = before
             .iter()
             .filter_map(|row| match row {
                 WindowRow::Item {
@@ -544,14 +576,25 @@ impl History {
             self.connect().await;
             return None;
         }
-        let (item_key, shown, (device, event_id)) = texts[pick % texts.len()].clone();
-        let signed = (self.features).payload((r.a(), MessageRef { device, event_id }));
-        let mut other = lalia_proto::wire::decode(&signed).unwrap();
-        let ChatPayload::Post { text, .. } = &mut other else {
-            panic!("a post begins with {other:?}")
+        // How the post began. An edit shows another text.
+        let begin = |shown: &Option<String>, (device, event_id)| {
+            let signed = (self.features).payload((r.a(), MessageRef { device, event_id }));
+            let post = lalia_proto::wire::decode(&signed).unwrap();
+            let ChatPayload::Post { text, .. } = &post else {
+                panic!("a post begins with {post:?}")
+            };
+            let edited = shown.as_ref() != Some(text);
+            (post, edited)
         };
-        let edited = shown.as_ref() != Some(text);
-        text.push_str(" damaged");
+        // Few posts are edited, so every second pick wants one of those.
+        if pick % 2 == 1 && texts.iter().any(|(_, shown, at)| begin(shown, *at).1) {
+            texts.retain(|(_, shown, at)| begin(shown, *at).1);
+        }
+        let (item_key, shown, (device, event_id)) = texts[pick / 2 % texts.len()].clone();
+        let (mut other, edited) = begin(&shown, (device, event_id));
+        if let ChatPayload::Post { text, .. } = &mut other {
+            text.push_str(" damaged");
+        }
         let view = DiskCorruption::CorruptItemText {
             audience_id: Some(r.a()),
             feature: Some(lalia_node::FeatureLabel::Chat),
@@ -675,7 +718,7 @@ impl History {
         late: usize,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         self.disconnect(t).await;
         for (d, room, hash) in self.removed.keys().copied().collect::<Vec<_>>() {

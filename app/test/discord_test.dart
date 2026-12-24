@@ -1002,7 +1002,7 @@ void main() {
       await tester.tap(byId(ident('actions', _chat, _native.id)));
       await tester.pumpAndSettle();
       expect(find.text('Reply in General'), findsOneWidget);
-      expect(find.byTooltip('React 👍'), findsOneWidget);
+      expect(find.bySemanticsLabel('React 👍'), findsOneWidget);
       expect(find.text('Copy author ID'), findsOneWidget);
     },
   );

@@ -1,6 +1,7 @@
 //! §11. Feed each signed history to both the pure reducer and a real sync
 //! store. The shared expectation uses exhaustive closure and whole products.
 #[path = "support/sync_evidence.rs"]
+#[allow(dead_code)]
 mod evidence;
 #[path = "support/sync_share_history.rs"]
 mod history;

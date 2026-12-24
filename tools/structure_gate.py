@@ -13,6 +13,7 @@ Checks:
   (f) Rust lexer/token clone detector (> 25 lines FAIL, 15..=25 lines WARN)
   (g) Per-file production line budget (> 2,500 FAIL, > 1,500 WARN)
   (h) Review aid (non-failing): `.ok()`, `.unwrap_or*`, `let Ok`, `filter_map(Result::ok)` in core
+  (i) Test helpers with hidden unused code, although only one test file uses them
 """
 
 from __future__ import annotations
@@ -1393,6 +1394,46 @@ def check_h_review_aid(
 
 
 # =============================================================================
+# (i) Test helpers with hidden unused code, although only one test file uses them
+# =============================================================================
+TEST_MODULE = re.compile(
+    r'^#\[path = "([^"]+)"\]\n((?:#\[.*\]\n)*)(?:pub(?:\([^)]*\))? )?mod \w+;', re.MULTILINE
+)
+
+
+def check_i_hidden_unused(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bool, List[str]]:
+    """Each test file is a program of its own, so a helper that several of them share
+    needs `allow(dead_code)`. A helper with one user does not. There the attribute hides
+    a check that nobody calls any more."""
+    lines = ["=== (i) `allow(dead_code)` on test helpers with one user ==="]
+    users: Dict[Path, Set[Path]] = collections.defaultdict(set)
+    hidden: Dict[Path, Set[str]] = collections.defaultdict(set)
+    for cr in crates:
+        for root in sorted((cr.manifest_path.parent / "tests").glob("*.rs")):
+            todo, seen = [root], {root}
+            while todo:
+                path = todo.pop()
+                text = path.read_text(encoding="utf-8")
+                for m in TEST_MODULE.finditer(text):
+                    helper = (path.parent / m.group(1)).resolve()
+                    users[helper].add(root)
+                    if "dead_code" in m.group(2):
+                        line = text.count("\n", 0, m.start()) + 1
+                        hidden[helper].add(f"{rel_path(ws_root, path)}:{line}")
+                    if helper not in seen:
+                        seen.add(helper)
+                        todo.append(helper)
+    for helper, places in sorted(hidden.items()):
+        if len(users[helper]) == 1:
+            for place in sorted(places):
+                lines.append(f"  FAIL {place}: only this test uses {rel_path(ws_root, helper)}")
+    ok = len(lines) == 1
+    if ok:
+        lines.append("  PASS: unused code is hidden only in helpers that several tests share")
+    return ok, lines
+
+
+# =============================================================================
 # Main driver
 # =============================================================================
 
@@ -1403,7 +1444,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--snapshot-dir", type=Path, default=Path("backend/api-snapshots"), help="Directory for saved API snapshots")
     ap.add_argument("--update-snapshots", action="store_true", help="Write/update API snapshot files")
     ap.add_argument("--skip-surface", action="store_true", help="Skip (b) rustdoc JSON check")
-    ap.add_argument("--only", type=str, default="a,b,c,d,e,f,g,h", help="Comma-separated checks to run")
+    ap.add_argument("--only", type=str, default="a,b,c,d,e,f,g,h,i", help="Comma-separated checks to run")
     ap.add_argument("--full-review", action="store_true", help="Print all (h) review-aid sites")
     args = ap.parse_args(argv)
 
@@ -1454,6 +1495,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if "h" in selected:
         ok, out = check_h_review_aid(ws_root, files, prod_tokens, full_review=args.full_review)
         results.append(("h", ok, out))
+
+    if "i" in selected:
+        ok, out = check_i_hidden_unused(ws_root, crates)
+        results.append(("i", ok, out))
 
     for check_id, ok, out in results:
         if not ok:

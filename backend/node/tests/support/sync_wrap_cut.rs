@@ -49,7 +49,7 @@ impl History {
         r: Room,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) -> usize {
         self.connect().await;
         self.drain(first).await;
@@ -130,7 +130,7 @@ impl History {
         r: Room,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let i = self.fill_page(T, r, first, t, totals).await;
         let writer = &self.peers[i];
@@ -207,7 +207,7 @@ impl History {
         position: usize,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         assert!(self.posts.is_empty() && self.connected.is_none());
         let i = match mode {
@@ -328,10 +328,10 @@ impl History {
             self.shared - before
         );
         match (mode, reached) {
-            (Mode::Push, true) => totals.push_split += 1,
-            (Mode::Push, false) => totals.push_missed += 1,
-            (Mode::Walk, true) => totals.walk_split += 1,
-            (Mode::Walk, false) => totals.walk_missed += 1,
+            (Mode::Push, true) => totals.count("push split"),
+            (Mode::Push, false) => totals.count("push missed"),
+            (Mode::Walk, true) => totals.count("walk split"),
+            (Mode::Walk, false) => totals.count("walk missed"),
         }
     }
 }

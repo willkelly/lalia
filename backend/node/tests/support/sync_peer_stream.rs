@@ -399,7 +399,7 @@ type Posts = BTreeSet<(DeviceId, EventId)>;
 struct Held<'a> {
     h: &'a mut History,
     plan: &'a Plan,
-    totals: Totals,
+    totals: Seen,
     facts: [Arc<Mutex<Facts>>; 2],
     /// The post whose Ack is held.
     acked: Option<EntryHash>,
@@ -1016,7 +1016,7 @@ fn one_audience_under_backpressure() {
             Held {
                 h: &mut h,
                 plan: &plan,
-                totals: Totals::default(),
+                totals: Seen::default(),
                 facts,
                 acked: None,
                 left: None,

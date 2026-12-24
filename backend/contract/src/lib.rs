@@ -733,6 +733,11 @@ pub struct Projection {
     pub primary: Primary,
     pub effect: Option<SummaryEffect>,
     pub files: Vec<FileRef>,
+    /// The device whose entry names each of these files. In an item that
+    /// others may change it need not be the maker of the item. This is the
+    /// device after whose entry the file first shows, so no entry may make a
+    /// file show that an earlier entry of another device brought.
+    pub named_by: BTreeMap<BlobHash, DeviceId>,
 }
 
 /// A file that an item names. Its part is its place in the item's list.
@@ -1074,6 +1079,7 @@ pub struct Folded<F: FeatureDef> {
     creator: Option<AuthorId>,
     // The entry that the row names, and its stamp.
     primary: Option<(Primary, i64)>,
+    named_by: BTreeMap<BlobHash, DeviceId>,
 }
 
 /// T2: the stamp of the latest write that this new one competes with. The
@@ -1245,11 +1251,26 @@ fn select_page<'a, F: FeatureDef>(key: &[u8], rows: &[RawEntryRow<'a>]) -> FoldP
 
 impl<F: FeatureDef> Folded<F> {
     fn start(create: Option<&ItemEntry<'_, F::Decoded>>) -> Option<Self> {
-        Some(Self {
+        let mut folded = Self {
             state: F::start(create)?,
             creator: create.map(|e| e.author),
             primary: create.map(|e| (Primary::of(e, Some(e.nr)), e.stamp_ms)),
-        })
+            named_by: BTreeMap::new(),
+        };
+        if let Some(create) = create {
+            folded.note_files(create.device);
+        }
+        Some(folded)
+    }
+
+    /// What the item names since the last entry was named by this device.
+    fn note_files(&mut self, by: DeviceId) {
+        let files = F::files(&self.state);
+        let is_named = |hash: &BlobHash| files.iter().any(|file| file.hash == *hash);
+        self.named_by.retain(|hash, _| is_named(hash));
+        for file in &files {
+            self.named_by.entry(file.hash).or_insert(by);
+        }
     }
 
     /// Only the creator may make this change, and nobody can say yet who
@@ -1286,6 +1307,7 @@ impl<F: FeatureDef> Folded<F> {
             self.primary = Some((Primary::of(e, None), e.stamp_ms));
         }
         F::add(&mut self.state, e);
+        self.note_files(e.device);
     }
 
     /// The row, with everything in it that the core decides.
@@ -1303,6 +1325,7 @@ impl<F: FeatureDef> Folded<F> {
             primary,
             effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
             files: F::files(&self.state),
+            named_by: self.named_by.clone(),
         })
     }
 }

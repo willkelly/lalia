@@ -52,13 +52,11 @@ fn judge(error: GetError, progress: bool) -> End {
 }
 
 /// A connection for one file. Nothing of it stays, however the fetch ends.
-struct Dialled<'a>(&'a Files, Connection);
+struct Dialled(Connection);
 
-impl Drop for Dialled<'_> {
+impl Drop for Dialled {
     fn drop(&mut self) {
-        let Self(files, conn) = self;
-        conn.close(0u32.into(), b"done");
-        locked(&files.connections).retain(|c| c.stable_id() != conn.stable_id());
+        self.0.close(0u32.into(), b"done");
     }
 }
 
@@ -87,7 +85,7 @@ impl Files {
             {
                 files.remember(&weak, fetch, reached).await;
             }
-            files.exchange().finished(fetch.peer, outcome);
+            files.exchange().finished(fetch.link.peer, outcome);
             let mut view = locked(&files.view);
             if outcome == Outcome::Done {
                 view.faults.store = None;
@@ -122,6 +120,17 @@ impl Files {
         }
     }
 
+    /// A dial to a device that is gone ends only after half a minute, also if it
+    /// has long been back on another Link. So it does not wait for that.
+    async fn ended(&self, link: LinkId) {
+        let mut wake = self.wake.subscribe();
+        while self.exchange().is_up(link) {
+            if wake.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// So many bytes from the start have come through this chat. An empty file
     /// has come in full with none, and that has to be noted too.
     async fn remember(&self, node: &Weak<Node>, fetch: Fetch, reached: u64) {
@@ -149,7 +158,12 @@ impl Files {
             node.tasks
                 .network(async move { files.dial_and_load(&*transport, fetch, reached).await })
         };
-        load.await??;
+        // What has come in full is still saved without the Link.
+        tokio::select! {
+            biased;
+            loaded = load => loaded??,
+            () = self.ended(fetch.link) => return Err(End::Source(Outcome::Cancelled)),
+        }
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
         self.remember(node, fetch, fetch.size).await;
@@ -173,17 +187,12 @@ impl Files {
         fetch: Fetch,
         reached: u64,
     ) -> Result<(), End> {
-        let conn = transport.files(fetch.peer).await.map_err(|error| {
+        let conn = transport.files(fetch.link.peer).await.map_err(|error| {
             tracing::debug!(?error, "dial for a file");
             End::Source(Outcome::Lost { progress: false })
         })?;
-        locked(&self.connections).push(conn.clone());
-        let conn = Dialled(self, conn);
-        // The Link may have ended during the dial, and the list was read then.
-        if !self.exchange().is_linked(fetch.peer) {
-            self.close_connections(fetch.peer);
-        }
-        self.load(self.store().await?, &conn.1, fetch, reached)
+        let conn = Dialled(conn);
+        self.load(self.store().await?, &conn.0, fetch, reached)
             .await
     }
 
@@ -206,12 +215,8 @@ impl Files {
         // offer the file here only after somebody of this chat has shown that
         // they have all of it. The store may also have lost what was noted.
         // At least the last piece is always asked for.
-        let have = store.blobs().observe(hash).await?;
-        let have = match have.ranges.boundaries() {
-            [first, rest @ ..] if first.0 == 0 => rest.first().map_or(u64::MAX, |n| n.to_bytes()),
-            _ => 0,
-        };
-        let before = reached.min(have).min(size.saturating_sub(1)) / PIECE * PIECE;
+        let here = self.here(fetch.file.hash, reached).await?;
+        let before = here.min(size.saturating_sub(1)) / PIECE * PIECE;
         let request = GetRequest::builder()
             .root(ChunkRanges::bytes(before..))
             .build(hash);
@@ -229,6 +234,20 @@ impl Files {
             }
         }
         Err(End::Source(Outcome::Lost { progress }))
+    }
+
+    /// How many of the first `noted` bytes are here. A note says through which
+    /// chat bytes came, and it outlives them. What is here only the store knows.
+    pub(super) async fn here(&self, hash: BlobHash, noted: u64) -> Result<u64> {
+        if noted == 0 {
+            return Ok(0);
+        }
+        let has = self.store().await?.blobs().observe(blob(hash)).await?;
+        let has = match has.ranges.boundaries() {
+            [first, rest @ ..] if first.0 == 0 => rest.first().map_or(u64::MAX, |n| n.to_bytes()),
+            _ => 0,
+        };
+        Ok(noted.min(has))
     }
 
     /// The app hears of each percent once.

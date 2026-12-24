@@ -24,16 +24,10 @@ fn written(cmd: &[u8], stamp: i64) -> Vec<u8> {
     }
 }
 
-pub struct Counter<
-    const BROKEN_CREATE: bool = false,
-    const PRIOR: bool = false,
-    const ALONE: bool = false,
->;
-pub type Alone = Counter<false, false, true>;
+pub struct Counter<const ALONE: bool = false>;
+pub type Alone = Counter<true>;
 
-impl<const BROKEN_CREATE: bool, const PRIOR: bool, const ALONE: bool> FeatureDef
-    for Counter<BROKEN_CREATE, PRIOR, ALONE>
-{
+impl<const ALONE: bool> FeatureDef for Counter<ALONE> {
     /// The time, once an entry gives one, the sum, and if the Create is here.
     type State = (Option<i64>, i64, bool);
     type Decoded = ();
@@ -62,14 +56,6 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool, const ALONE: bool> FeatureDef
             );
         };
         let aim = match bytes[0] {
-            // The prior reader can read the time on an unknown increment.
-            // Its other increments were all applied to the first counter.
-            1 if PRIOR && bytes[9].is_multiple_of(2) => ItemAim::ForwardUnknown {
-                signed_time_ms: Some(stamp),
-            },
-            1 if PRIOR => {
-                ItemAim::On([seed_dev(1).as_bytes().as_slice(), seed_event(1).as_bytes()].concat())
-            }
             0 => ItemAim::Create,
             1 | 2 => ItemAim::On(key.to_vec()),
             3 => ItemAim::Slot(key.to_vec()),
@@ -87,10 +73,6 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool, const ALONE: bool> FeatureDef
         }
     }
     fn start(create: Option<&ItemEntry<'_>>) -> Option<Self::State> {
-        assert!(
-            !BROKEN_CREATE || create.is_none(),
-            "synthetic Create fold panic"
-        );
         Some(create.map_or((None, 0, false), |e| {
             (Some(e.stamp_ms), i64::from(e.payload[9]), true)
         }))
@@ -149,75 +131,28 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool, const ALONE: bool> FeatureDef
     }
 }
 
-impl<const ALONE: bool> Generate for Counter<false, false, ALONE> {
+impl<const ALONE: bool> Generate for Counter<ALONE> {
     const OPERATIONS: &'static [&'static str] = if ALONE {
         &["create", "increment"]
     } else {
         &["create", "increment", "label"]
     };
-    const EXAMPLES: Unassigned = Unassigned {
-        future: &[4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        absent: &[0xff],
-        zero: &[1, 0, 0, 0, 0, 0, 0, 0, 0],
-        zero_source: ZeroSource::Payload,
-    };
-    fn inputs(tc: &TestCase) -> Vec<Sample> {
-        let root = MessageRef {
-            device: seed_dev(1),
-            event_id: seed_event(1),
-        };
-        let key = [root.device.as_bytes().as_slice(), root.event_id.as_bytes()].concat();
-        let mut inputs = vec![];
-        for (i, op) in [0, 1, 2, 2, 3, 3, 3, 3].into_iter().enumerate() {
-            let writer = match i {
-                0 | 1 | 2 | 4 | 5 => 1,
-                3 | 6 => 2,
-                _ => tc.draw(gs::integers::<u8>().min_value(1).max_value(2)),
-            };
-            let id = MessageRef {
-                // The same person can contribute from two devices. In
-                // particular a creator-only change and a Slot replacement
-                // need not come from the original device.
-                device: seed_dev(if matches!(i, 2 | 5) { 3 } else { writer }),
-                event_id: seed_event(u64::try_from(i + 1).unwrap()),
-            };
-            let stamp = tc.draw(gs::integers::<u8>().max_value(2));
-            let value = tc.draw(gs::integers::<u8>().min_value(1).max_value(9));
-            let mut payload = vec![op];
-            payload.extend(i64::from(stamp).to_be_bytes());
-            payload.push(value);
-            match op {
-                0 => {}
-                1 | 2 => payload.extend(&key),
-                _ => payload.extend(b"label"),
-            }
-            let author = AuthorId::Member(seed_member(writer));
-            inputs.push(Self::sample(id, author, payload));
-        }
-        inputs
-    }
     fn sample(id: MessageRef, author: AuthorId, payload: Payload) -> Sample {
         let target = payload[10..].to_vec();
-        let (operation, aim) = match payload[0] {
-            0 | CUT | WRONG => ("create", Aim::Create(personal::key((Self::LABEL, id)))),
-            1 => ("increment", Aim::On(target, Who::Anyone)),
-            2 => ("increment", Aim::On(target, Who::Creator)),
-            3 => ("label", Aim::Slot(target)),
+        let aim = match payload[0] {
+            0 | CUT | WRONG => Aim::Create(personal::key((Self::LABEL, id))),
+            1 => Aim::On(target, Who::Anyone),
+            2 => Aim::On(target, Who::Creator),
+            3 => Aim::Slot(target),
             op => unreachable!("Counter has no operation {op}"),
         };
         let value = i64::from(payload[9]);
-        let mut changed_content = payload.clone();
-        changed_content[9] += 1;
         Sample {
             id,
-            operation,
             author,
             stamp: i64::from_be_bytes(payload[1..9].try_into().unwrap()),
             aim,
-            payload,
-            changed_content,
             contribution: value,
-            changed_contribution: value + 1,
         }
     }
     fn choose(mut pick: Pick, writer: DeviceId, items: Vec<MessageRef>) -> Payload {
@@ -238,13 +173,6 @@ impl<const ALONE: bool> Generate for Counter<false, false, ALONE> {
             _ => op,
         };
         [&[op][..], &[0; 8], &[value], &key].concat()
-    }
-    fn on(key: &[u8], who: Who) -> Option<Payload> {
-        let op = match who {
-            Who::Anyone => 1,
-            Who::Creator => 2,
-        };
-        Some([&[op][..], &[0; 8], &[1], key].concat())
     }
     const NEVER: &'static [(&'static str, &'static str)] = [
         ("command:deleted", "a counter cannot be deleted"),

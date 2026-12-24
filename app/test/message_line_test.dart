@@ -1,3 +1,4 @@
+import 'dart:math' show max;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart' hide Row;
@@ -501,6 +502,236 @@ void main() {
       expect(chip.hitTestable(), findsOneWidget);
     }
     expect(tester.takeException(), isNull);
+  }, variant: desktop);
+
+  testWidgets('the newest message stays in view when all text grows', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester, size: const Size(320, 1600));
+    // Only the first rows are built while the end is guessed, so a long
+    // one before short ones puts the guess far below the true end.
+    say(store, '#general', 'a', 'A paragraph that needs many lines. ' * 40);
+    for (var i = 0; i < 12; i++) {
+      say(store, '#general', 'b$i', 'Hi');
+    }
+    await tester.pumpAndSettle();
+    expect(byId('msg:#general:b11'), findsOneWidget);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    for (var frame = 0; frame < 4; frame++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    final last = byId('msg:#general:b11');
+    expect(last, findsOneWidget);
+    final position = Scrollable.of(tester.element(last)).position;
+    expect(position.pixels, position.maxScrollExtent);
+  }, variant: desktop);
+
+  testWidgets('a reaction covers nothing in any frame, whatever changes', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester);
+    const long = 'A paragraph that needs more than one line to be read here. ';
+    const direct = Chat(id: 'bob', name: 'Bob', kind: 'dm', encrypted: true);
+    var rev = store.state.core.rev;
+    await checkProperty((tc) async {
+      final chat = tc.draw(booleans()) ? '#general' : direct.id;
+      tester.view.physicalSize = Size(
+        tc.draw(sampled(const [320, 380, 600, 1000])),
+        1600,
+      );
+      tester.platformDispatcher.textScaleFactorTestValue = tc.draw(
+        sampled(const [1, 1.25, 1.5, 2]),
+      );
+      final texts = [
+        for (var i = 0; i < 3; i++)
+          tc.draw(
+            sampled([
+              'Hi',
+              'He looks very busy.',
+              'first\nand second',
+              long * 3,
+              '$long https://example.org/ and more',
+              '\u{1f642}',
+            ]),
+          ),
+      ];
+      Row row(int i) => Row(
+        chat: chat,
+        id: 'm$i',
+        author: tc.draw(sampled(const ['mira', 'kai', localMember])),
+        ts: i,
+        text: texts[i],
+        edited: tc.draw(booleans()),
+        late: tc.draw(booleans()),
+        status: tc.draw(sampled(const ['received', 'queued', 'rejected'])),
+        peer: tc.draw(booleans()),
+        device: tc.draw(booleans()),
+        undeliverable: tc.draw(booleans()),
+        reactions: {
+          for (final emoji in [
+            '❤️',
+            '👍',
+            '👨‍👩‍👧‍👦',
+            'a long one',
+            'Z\u0334\u0327\u031b',
+          ])
+            if (tc.draw(integers(min: 0, max: 2)) == 0)
+              emoji: Reaction(
+                members: [localMember, if (tc.draw(booleans())) 'kai'],
+                pending: tc.draw(booleans()),
+              ),
+        },
+      );
+      for (var step = 0; step < 4; step++) {
+        store.dispatch(
+          CoreSnapshot(
+            Snapshot(
+              rev: ++rev,
+              online: true,
+              defaultChat: '#general',
+              chats: const [generalChannel, direct],
+              rows: [for (var i = 0; i < 3; i++) row(i)],
+            ),
+          ),
+        );
+        if (store.state.activeChat != chat) store.dispatch(SelectChat(chat));
+        for (var frame = 0; frame < 4; frame++) {
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(coveredByReactions(tester), isEmpty);
+        }
+        expect(byId('msg:$chat:m2'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    }, testCases: 60);
+  }, variant: desktop);
+
+  testWidgets('the menu of a message opens beside it and goes at once', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester);
+    var rev = store.state.core.rev;
+    const words = 'A few words that fill a line and go on in the next one. ';
+    // Opens the menu of one message and says where it came to be.
+    Future<String?> open(
+      Size size,
+      double scale,
+      List<String> texts,
+      double Function() drag,
+      String Function(List<String>) pick,
+    ) async {
+      // Each case starts with an empty chat. The log keeps its old place when
+      // its messages change size, a fault of its own (OPEN in the roadmap).
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: ++rev,
+            online: true,
+            defaultChat: '#general',
+            chats: const [generalChannel],
+            rows: const [],
+          ),
+        ),
+      );
+      store.dispatch(const JumpToLatest('#general'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = size;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: ++rev,
+            online: true,
+            reactions: true,
+            defaultChat: '#general',
+            chats: const [generalChannel],
+            rows: [
+              for (final (i, text) in texts.indexed)
+                Row(
+                  chat: '#general',
+                  id: 'r$rev-$i',
+                  author: i.isEven ? 'mira' : localMember,
+                  ts: i,
+                  text: text,
+                  status: 'received',
+                ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        Offset(size.width / 2, size.height / 2),
+        Offset(0, drag()),
+      );
+      await tester.pumpAndSettle();
+      final ids = [
+        for (var i = 0; i < texts.length; i++)
+          if (byId('actions:#general:r$rev-$i').hitTestable() case final button
+              when button.evaluate().isNotEmpty)
+            'r$rev-$i',
+      ];
+      if (ids.isEmpty) return null;
+      final id = pick(ids);
+      await tester.tap(byId('actions:#general:$id'));
+      await tester.pumpAndSettle();
+      final heart = find.bySemanticsLabel('React ❤️');
+      final menu = tester.getRect(
+        find
+            .ancestor(of: heart, matching: find.byType(SingleChildScrollView))
+            .first,
+      );
+      final message = tester.getRect(byId('msg:#general:$id'));
+      expect(heart.hitTestable(), findsOneWidget);
+      expect((Offset.zero & size).expandToInclude(menu), Offset.zero & size);
+      final room = max(message.top, size.height - message.bottom) - 8;
+      final String place;
+      if (room >= 150) {
+        place = menu.top >= message.bottom ? 'below' : 'above';
+        expect(menu.overlaps(message), isFalse, reason: '$menu on $message');
+      } else {
+        place = 'on a long message';
+        expect(menu.height, lessThanOrEqualTo(size.height / 2));
+      }
+      await tester.tap(heart);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(heart, findsNothing, reason: 'the menu does not fade out');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      return place;
+    }
+
+    // The drawn cases reach each place only by chance, so these do it first.
+    const wide = Size(1000, 480);
+    expect(
+      [
+        await open(wide, 1, ['Hi'], () => 0, (ids) => ids.first),
+        await open(wide, 1, List.filled(30, 'Hi'), () => 0, (ids) => ids.last),
+        await open(wide, 1, [words * 40], () => 5000, (ids) => ids.single),
+      ],
+      ['below', 'above', 'on a long message'],
+    );
+    await checkProperty((tc) async {
+      final size = Size(
+        tc.draw(sampled(const [320, 380, 600, 1000])),
+        tc.draw(sampled(const [480, 800, 1200])),
+      );
+      final scale = tc.draw(sampled(const [1.0, 1.5, 2.0]));
+      final count = tc.draw(integers(min: 1, max: 30));
+      await open(
+        size,
+        scale,
+        [
+          for (var i = 0; i < count; i++)
+            tc.draw(sampled(['Hi', words, words * 6, words * 40, 'one\ntwo'])),
+        ],
+        () => 100.0 * tc.draw(integers(min: 0, max: 12)),
+        (ids) => tc.draw(sampled(ids)),
+      );
+    }, testCases: 80);
   }, variant: desktop);
 
   testWidgets(

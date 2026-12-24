@@ -254,7 +254,11 @@ final _react = Gesture<(Deed, bool)>(
   saves: true,
   when: _anyLine,
   window: (d, on) => switch (on) {
-    (final line, true) => _menu(d, line, find.byTooltip('React $_emoji')),
+    (final line, true) => _menu(
+      d,
+      line,
+      find.bySemanticsLabel('React $_emoji'),
+    ),
     (final line, false) => d.tap(
       byId(ident('reaction', d.chat, d.row(line).id, _emoji)),
     ),

@@ -101,12 +101,12 @@ Future<FrbCore> joinAs(SignInService online, int person, String folder) async {
   final login = {'code': code['code']!, 'secret': secret};
   final account = Account.of(online.post('ask', login));
   final io = SignInIo(environment: const {'LALIA_V2_LOCAL_ONLY': '1'});
-  final prepared = await io.prepare(folder, 'Åsa', account, () {});
+  final prepared = await io.prepare(folder, 'Åsa', account, (_) {});
   final reply = online.post('join', {
     ...login,
     'request': base64Encode(prepared.request!),
   });
   expect(reply['refused'], isNull);
   final roster = base64Decode(reply['roster']! as String);
-  return await io.join(folder, account, roster, () {}) as FrbCore;
+  return await io.join(folder, account, roster, (_) {}) as FrbCore;
 }

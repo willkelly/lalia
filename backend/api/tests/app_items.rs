@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use hegel::{HealthCheck, TestCase, generators as gs};
+use hegel::{HealthCheck, Hegel, Settings, TestCase, generators as gs};
 use lalia_api::api::*;
 use lalia_contract::{DecideResult, ItemEntry};
 use lalia_node::{
@@ -706,12 +706,21 @@ fn answer_again(tc: &TestCase, w: &World, saved: &[Saved]) {
     assert_eq!(named.as_ref(), Some(item), "{ask:?}");
 }
 
-#[hegel::test(
-    test_cases = 40,
-    show_statistics = true,
-    suppress_health_check = [HealthCheck::TooSlow]
-)]
-fn a_command_has_one_answer(tc: TestCase) {
+#[test]
+fn a_command_has_one_answer() {
+    let mut at_once = 0;
+    Hegel::new(|tc| one_answer(tc, &mut at_once))
+        .settings(
+            Settings::new()
+                .test_cases(40)
+                .show_statistics(true)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
+    assert!(at_once > 0, "never sent two commands at once");
+}
+
+fn one_answer(tc: TestCase, at_once: &mut u32) {
     let mut w = World::new();
     let founder = w.devices[0].id;
     let network = export_join(founder).unwrap();
@@ -763,6 +772,7 @@ fn a_command_has_one_answer(tc: TestCase) {
             }
             5 if !deleted => {
                 tc.event("at once");
+                *at_once += 1;
                 // Twice the same and a post beside it. Any order gives this.
                 let post = (w.action(), Ask::Post("beside".into(), None));
                 let calls = [

@@ -1230,11 +1230,11 @@ fn wire__crate__api__do_want_file_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_session_id = <u64>::sse_decode(&mut deserializer);
             let api_key = <crate::api::FileKeyDto>::sse_decode(&mut deserializer);
-            let api_folder = <Option<String>>::sse_decode(&mut deserializer);
+            let api_to = <Option<crate::api::SaveToDto>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ApiError>((move || {
-                    let output_ok = crate::api::do_want_file(api_session_id, api_key, api_folder)?;
+                    let output_ok = crate::api::do_want_file(api_session_id, api_key, api_to)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2646,6 +2646,17 @@ impl SseDecode for Option<crate::api::RefusalKindDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::SaveToDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::SaveToDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::SessionFrameDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2856,6 +2867,18 @@ impl SseDecode for crate::api::RowStatusDto {
             1 => crate::api::RowStatusDto::Deleted,
             2 => crate::api::RowStatusDto::Damaged,
             _ => unreachable!("Invalid variant for RowStatusDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::SaveToDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_folder = <String>::sse_decode(deserializer);
+        let mut var_isOwn = <bool>::sse_decode(deserializer);
+        return crate::api::SaveToDto {
+            folder: var_folder,
+            is_own: var_isOwn,
         };
     }
 }
@@ -3860,6 +3883,22 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::RowStatusDto> for crate::api:
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::SaveToDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.folder.into_into_dart().into_dart(),
+            self.is_own.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::SaveToDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::SaveToDto> for crate::api::SaveToDto {
+    fn into_into_dart(self) -> crate::api::SaveToDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::SessionEndDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -4687,6 +4726,16 @@ impl SseEncode for Option<crate::api::RefusalKindDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::SaveToDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::SaveToDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::SessionFrameDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4889,6 +4938,14 @@ impl SseEncode for crate::api::RowStatusDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::SaveToDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.folder, serializer);
+        <bool>::sse_encode(self.is_own, serializer);
     }
 }
 

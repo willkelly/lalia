@@ -76,6 +76,7 @@ const MAX_ASKED: usize = 2 * MAX_OPEN;
 
 #[derive(Clone, Copy, Debug)]
 struct Running {
+    link: LinkId,
     file: FileId,
     /// The device has said "yes" since the start, so a refusal is outdated.
     renewed: bool,
@@ -83,7 +84,9 @@ struct Running {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fetch {
-    pub peer: DeviceId,
+    /// The Link that offered the file. Its end is the end of the fetch: the
+    /// device may have started again, and then nobody answers the old one.
+    pub link: LinkId,
     pub file: FileId,
     pub size: u64,
 }
@@ -100,7 +103,7 @@ pub enum Outcome {
     Wrong,
     /// This device could not store the bytes. No source is to blame.
     OwnFault,
-    /// Nobody wants it any more, or a small file goes first.
+    /// Nobody wants it any more, a small file goes first, or the Link ended.
     Cancelled,
 }
 
@@ -174,6 +177,10 @@ impl<A: Access> Exchange<A> {
 
     pub fn link_down(&mut self, link: LinkId) {
         self.links.remove(&link);
+    }
+
+    pub fn is_up(&self, link: LinkId) -> bool {
+        self.links.contains_key(&link)
     }
 
     pub fn is_linked(&self, peer: DeviceId) -> bool {
@@ -321,24 +328,30 @@ impl<A: Access> Exchange<A> {
             };
             let (link, _) = ready(Source::Yes).or_else(|| ready(Source::Failed))?;
             Some(Fetch {
-                peer: link.peer,
+                link: *link,
                 file,
                 size,
             })
         })?;
         let running = Running {
+            link: fetch.link,
             file: fetch.file,
             renewed: false,
         };
-        self.fetching.insert(fetch.peer, running);
+        self.fetching.insert(fetch.link.peer, running);
         Some(fetch)
+    }
+
+    /// A fetch still runs over a Link that has ended.
+    pub fn has_outlived(&self) -> bool {
+        self.fetching.values().any(|r| !self.is_up(r.link))
     }
 
     /// Whether a running fetch still has a reason. One whose file is here is
     /// just ending. `starts`: another one may start now.
     pub fn goes_on(&self, fetch: Fetch, starts: bool) -> bool {
         let wanted = self.wanted.iter().any(|w| w.0 == fetch.file);
-        self.shares(fetch.peer, fetch.file.chat)
+        self.shares(fetch.link.peer, fetch.file.chat)
             && (self.has(fetch.file) || wanted && !(starts && self.steps_aside(fetch)))
     }
 
@@ -349,7 +362,8 @@ impl<A: Access> Exchange<A> {
             !self.fetching.values().any(|r| r.file.hash == file.hash)
                 && self.links.iter().any(|(link, linked)| {
                     let source = linked.sources.get(&file);
-                    link.peer == fetch.peer && matches!(source, Some(Source::Yes | Source::Failed))
+                    link.peer == fetch.link.peer
+                        && matches!(source, Some(Source::Yes | Source::Failed))
                 })
         };
         let mut small = self.wanted.iter().filter(|w| w.1 <= SMALL);
@@ -357,7 +371,7 @@ impl<A: Access> Exchange<A> {
     }
 
     pub fn finished(&mut self, peer: DeviceId, outcome: Outcome) {
-        let Some(Running { file, renewed }) = self.fetching.remove(&peer) else {
+        let Some(Running { file, renewed, .. }) = self.fetching.remove(&peer) else {
             return;
         };
         if outcome == Outcome::Done {

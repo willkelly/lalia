@@ -93,12 +93,6 @@ impl<'a> FoldStmts<'a> {
         shown_opt: Option<Projection>,
         changes: &mut Changes,
     ) -> Result<()> {
-        // An item that cannot be shown here is not deleted.
-        if let Some(shown) = &shown_opt
-            && shown.view.status != lalia_contract::ItemStatus::Failed
-        {
-            changes.files |= crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
-        }
         let feat_tag = i64::from(feature.to_tag());
         let old_opt = self
             .existing
@@ -129,6 +123,14 @@ impl<'a> FoldStmts<'a> {
                 },
             )
             .optional()?;
+        // An item that cannot be shown here is not deleted.
+        if let Some(shown) = &shown_opt
+            && shown.view.status != lalia_contract::ItemStatus::Failed
+        {
+            changes.files |= crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
+            changes.files |=
+                crate::files::find_strays(tx, chat, feature, item_key, shown, old_opt.is_none())?;
+        }
         let target = shown_opt
             .as_ref()
             .and_then(|p| p.effect.as_ref())
@@ -155,6 +157,7 @@ impl<'a> FoldStmts<'a> {
                     primary,
                     effect,
                     files: _,
+                    named_by: _,
                 }),
             ) => {
                 let effect = effect.as_ref().map(encode).transpose()?;

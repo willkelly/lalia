@@ -146,12 +146,13 @@ abstract interface class SignInPort implements ServicePort {
 
   /// Saves keys in [folder] if it has none, and says whether it was new. No
   /// request if the folder belongs to another person or network. Calls
-  /// [waiting] if another Lalia has it open, and goes on when that one closes.
+  /// [waiting] with true if another Lalia has it open, and with false when
+  /// that one has closed and this goes on.
   Future<({bool fresh, Uint8List? request})> prepare(
     String folder,
     String name,
     Account account,
-    void Function() waiting,
+    void Function(bool other) waiting,
   );
 
   /// Waits like [prepare].
@@ -159,7 +160,7 @@ abstract interface class SignInPort implements ServicePort {
     String folder,
     Account account,
     Uint8List roster,
-    void Function() waiting,
+    void Function(bool other) waiting,
   );
 
   /// Makes [folder] the one that opens at the start.
@@ -390,10 +391,11 @@ class SignIn {
 
   Future<void> _join(int run) async {
     final account = _account!;
-    void waiting() {
-      if (run == _run) {
-        state.value = const SignInState(SignInStep.joining, waitsForOther);
-      }
+    void waiting(bool other) {
+      if (run != _run) return;
+      state.value = other
+          ? const SignInState(SignInStep.joining, waitsForOther)
+          : _joining;
     }
 
     for (final folder in _port.folders(account)) {
@@ -404,7 +406,6 @@ class SignIn {
         waiting,
       );
       _check(run);
-      state.value = _joining;
       if (request == null) continue;
       final reply = await _port.post('join', {
         ..._proof,

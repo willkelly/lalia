@@ -16,7 +16,7 @@ features = ["*/test-support", "lalia-voice/opus"]
 # All of the workspace but the two suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice"
-passed = 122
+passed = 123
 skipped = 0
 
 # Every test file of the crate but the two that the seeds run.
@@ -49,7 +49,7 @@ skipped = 0
 [suite.app]
 command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded $(find test -name '*_test.dart' | sort | grep -v '/notes_\\(authors\\|model\\)_test')"
 files = ["app/test/*_test.dart"]
-passed = 2042
+passed = 2055
 skipped = 1
 
 [suite.notes]
@@ -82,6 +82,13 @@ files = ["cloudflare/*.test.mjs"]
 passed = 48
 skipped = 0
 
+# FLUTTER_ENGINE names the engine folder of a Flutter SDK. Needs docker and the image of
+# tool/linux-runner/Dockerfile. It counts the files that the compiler of the download reads.
+[suite.runner]
+command = "tool/linux-runner/check.sh"
+passed = 5
+skipped = 0
+
 [not_run]
 "skip started by a_killed_device_is_noticed" = "that test runs it, as a process to kill"
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
@@ -93,11 +100,12 @@ skipped = 0
 "file app/*/RunnerTests/*" = "the empty tests of the Flutter template"
 "file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
-"file app/linux/runner/voice_*_test.cc" = "OPEN: no landing builds the runner of the desktop app"
-"file app/linux/runner/notifier_test.cc" = "OPEN: no landing builds the runner of the desktop app"
+"file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
+"file app/linux/runner/notifier_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"
 "file tool/linux-player-test.py" = "OPEN: needs a shell with GStreamer and a matching clang"
+"file tool/linux-loopback-test.py" = "OPEN: needs Xvfb, which no landing shell has"
 "file tool/test-member-relay.py" = "OPEN: needs a built relay and tool/linux-loopback"
 "file app/integration_test/*" = "OPEN: needs the built desktop app, see tool/linux-test"
 "file ux/test.py" = "OPEN: needs a web build and Bombadil"

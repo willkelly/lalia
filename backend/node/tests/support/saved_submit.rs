@@ -1,14 +1,10 @@
 //! Translate test inputs and typed command outcomes at the API boundary.
-use super::model::{Answer, Refusal};
-use lalia_node::{ChatCommand, ChatRefuse, CommandOutcome, CommandRefusal, CommandRequest};
-use lalia_proto::chat::{ChatPayload, Count, MessageRef, ReactionState};
+use super::model::Refusal;
+pub use crate::profile;
+use lalia_node::{ChatCommand, ChatRefuse, CommandRefusal, CommandRequest};
+use lalia_proto::chat::{ChatPayload, Count, MessageRef};
 use lalia_proto::ids::{AudienceId, EventId};
-#[path = "saved_profile.rs"]
-pub mod profile;
 pub use profile::common;
-use profile::common::seed_dev;
-
-pub const EPOCH: i64 = 100_000;
 
 #[path = "saved_window.rs"]
 mod window;
@@ -33,76 +29,6 @@ pub fn post(text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         bridge_author: None,
         sent_ms: None,
         count: Some(Count { now: 1, prev: 0 }),
-    }
-}
-
-/// A post that says which one of its device it is.
-pub fn numbered(n: i64, text: String) -> ChatPayload {
-    let mut body = post(text, None);
-    let ChatPayload::Post { count, .. } = &mut body else {
-        unreachable!()
-    };
-    *count = Some(Count { now: n, prev: 0 });
-    body
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Act {
-    Post,
-    Reply,
-    Edit(&'static str),
-    React(bool),
-    Remove,
-}
-
-impl Act {
-    pub fn payload(self, target: MessageRef) -> ChatPayload {
-        self.at(target, 1)
-    }
-    pub fn at(self, target: MessageRef, posted_time_ms: i64) -> ChatPayload {
-        match self {
-            Self::Post | Self::Reply => {
-                assert_eq!(posted_time_ms, 1);
-                post("body".into(), (self == Self::Reply).then_some(target))
-            }
-            Self::Edit(s) => ChatPayload::Edit {
-                target,
-                posted_time_ms,
-                text: s.into(),
-                link_preview: None,
-            },
-            Self::React(on) => ChatPayload::Reaction {
-                target,
-                posted_time_ms,
-                emoji: "x".into(),
-                desired: if on {
-                    ReactionState::Present
-                } else {
-                    ReactionState::Absent
-                },
-            },
-            Self::Remove => ChatPayload::Withdraw {
-                target,
-                posted_time_ms,
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reply {
-    Written(u64),
-    Replayed(u64),
-    Refused(Refusal),
-}
-
-impl Reply {
-    pub fn decision(self) -> Answer {
-        match self {
-            Self::Written(_) => Answer::Write,
-            Self::Replayed(_) => Answer::Retry,
-            Self::Refused(r) => Answer::Refuse(r),
-        }
     }
 }
 
@@ -178,32 +104,6 @@ pub fn event<F: lalia_contract::FeatureDef>(req: &CommandRequest<F::Command>) ->
         Ok((event, _)) => event,
         Err(_) => panic!("fixture without a fingerprint"),
     }
-}
-
-pub fn reply<R>(
-    result: CommandOutcome<R>,
-    id: EventId,
-    refusal: impl FnOnce(R) -> Refusal,
-) -> Reply {
-    let why = match result {
-        CommandOutcome::Done {
-            device,
-            event_id,
-            nr,
-            replayed,
-        } => {
-            assert_eq!((device, event_id), (seed_dev(1), id));
-            assert!(nr > 0);
-            let nr = u64::try_from(nr).unwrap();
-            return if replayed {
-                Reply::Replayed(nr)
-            } else {
-                Reply::Written(nr)
-            };
-        }
-        CommandOutcome::Refused(reason) => reason,
-    };
-    Reply::Refused(refused(why, refusal))
 }
 
 pub fn refused<R>(why: CommandRefusal<R>, refusal: impl FnOnce(R) -> Refusal) -> Refusal {

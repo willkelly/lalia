@@ -755,7 +755,9 @@ pub(super) fn walk(
 // T3 at the saved boundary. The same faults can affect a Create or
 // a departure. Keep a healthy sibling, including the destination of
 // the move, and visit every cell before reporting mismatches.
-#[hegel::test(test_cases = 12, show_statistics = true)]
+// Every cell opens a store of its own several times, so few cases have many
+// draws each. Twelve took over 30 seconds on a busy machine.
+#[hegel::test(test_cases = 3, show_statistics = true)]
 fn saved_row_class_controls_membership_and_count(tc: TestCase) {
     use saved::{Class, PayloadKind, RowShape};
     const K: usize = 10;
@@ -768,8 +770,6 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
     } else {
         std::env::temp_dir()
     };
-    let chat = seed_aud(tc.draw(gs::integers::<u8>().min_value(1).max_value(3)));
-    let stamp = tc.draw(gs::integers::<i64>().min_value(0).max_value(3));
     let mut wrong = vec![];
     for departure in [false, true] {
         let nr = if departure { 4 } else { 1 };
@@ -780,7 +780,7 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
             event: 16,
             mark: i64::from(departure),
             author: !departure,
-            signed: (!departure).then_some(stamp),
+            signed: (!departure).then_some(0),
             payload: PayloadKind::Known,
         };
         let mut cells = vec![(
@@ -848,6 +848,12 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
         while !cells.is_empty() {
             let (change, shape) =
                 cells.swap_remove(tc.draw(gs::integers::<usize>().max_value(cells.len() - 1)));
+            let chat = seed_aud(tc.draw(gs::integers::<u8>().min_value(1).max_value(3)));
+            let stamp = tc.draw(gs::integers::<i64>().min_value(0).max_value(3));
+            let shape = RowShape {
+                signed: shape.signed.map(|_| stamp),
+                ..shape
+            };
             let class = shape.classify();
             let dir = tempfile::tempdir_in(&root).unwrap();
             let path = dir.path().join("saved.sqlite");

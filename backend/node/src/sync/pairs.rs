@@ -52,7 +52,7 @@ impl Pairs {
     }
 }
 
-fn audiences(trust: &Trust) -> impl Iterator<Item = AudienceId> + '_ {
+pub(super) fn audiences(trust: &Trust) -> impl Iterator<Item = AudienceId> + '_ {
     let roster = trust.roster().audience_ids();
     roster.into_iter().chain(trust.dm_ids())
 }

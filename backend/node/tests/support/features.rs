@@ -3,8 +3,7 @@
 use super::model::{self as saved, Entry, History, Membership};
 use super::personal;
 use super::sql::{self, Action};
-use super::submit::{self, EPOCH, common::*, profile::fixture_author};
-use hegel::{TestCase, generators as gs};
+use super::submit::{self, common::*, profile::fixture_author};
 use lalia_node::{ChatFeature, CommandRequest, FeatureDef, ItemStatus, PersonalFeature};
 use lalia_proto::chat::{AttachmentRef, AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId};
@@ -35,89 +34,23 @@ pub struct Projection<R> {
     pub unread: BTreeMap<Key, personal::Counted>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    Post,
-    Reply,
-    On,
-    Slot,
-    Unknown,
-    Damage { signed: Option<i64>, received: i64 },
-}
-
-pub fn variants<V>(
-    ids: [Id; 2],
-    key: impl Fn(Id) -> Key,
-    make: impl Fn(Option<Id>) -> V,
-) -> Vec<Fact<V>> {
-    let mut pool = Vec::new();
-    for id in ids {
-        for target in [None, Some(ids[0]), Some(ids[1])] {
-            pool.push(Fact {
-                id,
-                item: Some(key(target.unwrap_or(id))),
-                value: make(target),
-            });
-        }
-    }
-    pool
-}
-
 // A generator supplies wire bytes and the independent meaning of each
 // operation. The core owns selection, grouping, ordering and revisions.
 #[derive(Clone)]
 pub struct Sample {
     pub id: MessageRef,
-    pub operation: &'static str,
     pub author: AuthorId,
     pub stamp: i64,
     pub aim: saved::Aim<Vec<u8>>,
-    pub payload: Payload,
-    pub changed_content: Payload,
     pub contribution: i64,
-    pub changed_contribution: i64,
-}
-
-// Only a time recoverable from the damaged body can arrive via ingest.
-// The core also accepts a previously saved time alongside the body.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum ZeroSource {
-    Payload,
-    Saved,
-}
-
-#[derive(Clone, Copy)]
-pub struct Unassigned {
-    pub future: &'static [u8],
-    pub absent: &'static [u8],
-    pub zero: &'static [u8],
-    pub zero_source: ZeroSource,
-}
-impl Unassigned {
-    pub fn kind(self, payload: &[u8]) -> Option<Kind> {
-        if payload == self.future {
-            Some(Kind::Unknown)
-        } else if payload == self.absent || payload == self.zero {
-            Some(Kind::Damage {
-                signed: (payload == self.zero).then_some(0),
-                received: 7,
-            })
-        } else {
-            None
-        }
-    }
 }
 
 pub trait Generate: FeatureDef<Command = Payload, Refuse = std::convert::Infallible> {
     const OPERATIONS: &'static [&'static str];
-    const EXAMPLES: Unassigned;
-    fn inputs(tc: &TestCase) -> Vec<Sample>;
     // The meaning of a payload, independent of the feature's own reading.
     fn sample(id: MessageRef, author: AuthorId, payload: Payload) -> Sample;
     // The next command of a device, among the items that it can see.
     fn choose(pick: Pick, writer: DeviceId, items: Vec<MessageRef>) -> Payload;
-    // An operation on this item that these writers may apply, if any.
-    fn on(key: &[u8], who: saved::Who) -> Option<Payload>;
     const NEVER: &'static [(&'static str, &'static str)];
     fn value(place: i64, values: impl Iterator<Item = i64>) -> Vec<u8>;
     fn place(data: &[u8]) -> i64;
@@ -158,11 +91,6 @@ pub fn selected_value<'a, F: Generate>(
     Some(F::value(place, selected.iter().map(|e| e.contribution)))
 }
 
-pub enum InputStep<C> {
-    Receive(Fact<Payload>),
-    Submit(C),
-}
-
 // A feature describes what a write would mean. Whether it is allowed
 // and whether it is a retry are always decided by the T2 model.
 pub struct Proposal {
@@ -180,7 +108,6 @@ pub struct Proposal {
 }
 
 pub trait DecodeRow: FeatureDef<Command: Send> {
-    const UNASSIGNED: Unassigned;
     type Row: Eq + std::fmt::Debug;
     type Request: Clone;
     fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64>;
@@ -188,11 +115,7 @@ pub trait DecodeRow: FeatureDef<Command: Send> {
     fn request(request: &Self::Request) -> CommandRequest<Self::Command>;
     fn base_mut(request: &mut Self::Request) -> &mut Option<saved::Base>;
     fn refusal(reason: Self::Refuse) -> saved::Refusal;
-    const FUTURE_STAMP: Option<i64> = None;
     fn row(row: &sql::Item, members: &[(Id, Key, Membership)]) -> Self::Row;
-    fn text(_: &Self::Row) -> Option<&str> {
-        None
-    }
 }
 
 #[derive(Clone)]
@@ -226,7 +149,6 @@ pub fn fingerprint<F: FeatureDef>(stamp: i64, data: Vec<u8>) -> [u8; 32] {
 }
 
 impl<F: Generate> DecodeRow for F {
-    const UNASSIGNED: Unassigned = F::EXAMPLES;
     type Row = Payload;
     type Request = GeneratedRequest;
     fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
@@ -267,8 +189,8 @@ impl<F: Generate> DecodeRow for F {
     }
 }
 
-// The device that writes. One device alone has fixed values. Several
-// devices have their own clocks, and the history names each event.
+// The device that writes. Each has its own clock, and the history names
+// each event.
 #[derive(Clone, Copy)]
 pub struct Writer {
     pub author: AuthorId,
@@ -276,17 +198,6 @@ pub struct Writer {
     pub id: Option<MessageRef>,
     /// The highest count used before, if more than the history shows.
     pub last: i64,
-}
-
-impl Writer {
-    pub fn local() -> Self {
-        Self {
-            author: AuthorId::Member(seed_member(1)),
-            now: EPOCH,
-            id: None,
-            last: 0,
-        }
-    }
 }
 
 // A number drawn before the history runs. What it selects depends on what
@@ -336,10 +247,6 @@ pub trait Exchange: DecodeRow {
     // Every kind of command. The history must send and deliver each one.
     const COMMANDS: &'static [&'static str];
     fn command(command: &Self::Command) -> &'static str;
-    // Every kind of payload, with the ones that an older version sees from
-    // a newer one. Unreadable bytes have no kind.
-    const PAYLOADS: &'static [&'static str];
-    fn payload(payload: &[u8]) -> Option<&'static str>;
     // Personal settings live in a room of their own. All else is shared.
     fn lives(personal: bool) -> bool {
         !personal
@@ -360,7 +267,18 @@ pub trait Exchange: DecodeRow {
     // The request that wrote this entry. With `changed` it may ask for
     // something else under the same name.
     fn again(fact: &Fact<Payload>, changed: bool) -> Self::Request;
+    /// The same command with other content, once for each part of it that it
+    /// has. A repeat must notice every one, except those that are marked as
+    /// still the same command.
+    const DIFFERS: bool = false;
+    fn others(_: &Self::Request) -> Vec<(Self::Request, bool)> {
+        Vec::new()
+    }
     fn propose_by(tape: &Inputs, request: &Self::Request, by: Writer) -> Proposal;
+    // A case of this write that the histories must reach, by its name.
+    fn case(_: &Inputs, _: &Fact<Payload>) -> Option<&'static str> {
+        None
+    }
     fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row>;
     // An operation on an item that another entry creates.
     fn changes(fact: &Fact<Payload>) -> bool;
@@ -455,11 +373,6 @@ impl<F: Generate> Exchange for F {
     }
     fn command(command: &Payload) -> &'static str {
         F::command_op(command)
-    }
-    const PAYLOADS: &'static [&'static str] = F::OPERATIONS;
-    fn payload(payload: &[u8]) -> Option<&'static str> {
-        let known = F::EXAMPLES.kind(payload).is_none();
-        known.then(|| F::command_op(&payload.to_vec()))
     }
     fn choose(
         pick: Pick,
@@ -611,20 +524,6 @@ impl<F: Generate> Exchange for F {
             unread: BTreeMap::new(),
         }
     }
-}
-
-pub trait Registered: Exchange {
-    fn kind(e: &Fact<Payload>) -> Kind;
-    fn operations(tc: &TestCase, chat: AudienceId) -> Vec<InputStep<Self::Request>>;
-    fn alternatives(chat: AudienceId, history: bool) -> Vec<Fact<Payload>>;
-    fn propose(tape: &Inputs, request: &Self::Request) -> Proposal {
-        Self::propose_by(tape, request, Writer::local())
-    }
-    const FIELDS: &'static [&'static str];
-    fn changed(request: &Self::Request, field: &str) -> Option<Self::Request>;
-    // Fixed encoded deliveries and literal portable rows, independent of
-    // both the changing model and production fold.
-    fn view_vector(chat: AudienceId) -> (u32, Vec<Fact<Payload>>, Rows<Self::Row>);
 }
 
 // Declare test features once. Storage must recognize them via the

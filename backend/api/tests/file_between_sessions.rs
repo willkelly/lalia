@@ -33,7 +33,16 @@ impl Frames {
 
     /// Click on Download once the message is there, and wait for the file.
     fn save(&mut self, key: &FileKeyDto, folder: &str) -> FileDto {
-        while !do_want_file(self.1, key.clone(), Some(folder.to_owned())).unwrap() {
+        while !do_want_file(
+            self.1,
+            key.clone(),
+            Some(SaveToDto {
+                folder: folder.to_owned(),
+                is_own: false,
+            }),
+        )
+        .unwrap()
+        {
             self.next();
         }
         self.file(|f| f.key == *key && f.state == FileStateDto::Saved)

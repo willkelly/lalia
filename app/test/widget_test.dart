@@ -321,7 +321,7 @@ void main() {
     await tester.pump();
     await tester.tap(byId('actions:@mira:d1'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('React ❤️'));
+    await tester.tap(find.bySemanticsLabel('React ❤️'));
     await tester.pumpAndSettle();
     expect(store.state.rowsOf('@mira').single.reactions['❤️']!.mine, isTrue);
     expect(store.state.activeChat, '#dev');

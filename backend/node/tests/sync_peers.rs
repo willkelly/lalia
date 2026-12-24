@@ -23,6 +23,7 @@ mod discovery;
 #[path = "support/sync_peer_edges.rs"]
 mod edges;
 #[path = "support/sync_evidence.rs"]
+#[allow(dead_code)]
 pub mod evidence;
 #[path = "support/sync_peer_features.rs"]
 mod features;
@@ -67,6 +68,8 @@ mod read;
 mod read_store;
 #[path = "support/sync_peer_restore.rs"]
 mod restore;
+#[path = "support/sync_peer_seen.rs"]
+mod seen;
 #[path = "support/sync_peer_share.rs"]
 mod share;
 #[path = "../../test_common/store.rs"]
@@ -115,6 +118,7 @@ use model::{Device::*, Input::*, Room::*, *};
 use profile::common as test_common;
 use profile::common::*;
 use progress::{Asks, End, Moves};
+use seen::Seen;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -128,6 +132,8 @@ struct Peer {
     seed: u8,
     model: Model,
     rights_changes: usize,
+    // How often it was opened again.
+    opened: usize,
     now: i64,
     clock: Arc<lalia_core::ManualClock>,
     // Every value this clock had. Receipts are one of them.
@@ -179,6 +185,7 @@ impl Peer {
                 ..Model::empty()
             },
             rights_changes: 0,
+            opened: 0,
             now,
             clock,
             clocks: BTreeSet::from([now]),
@@ -352,75 +359,26 @@ enum Change {
     /// A device has a small limit for files, or none.
     FileLimit(usize, bool),
     /// Its disk has little free room, or enough.
-    FreeRoom(usize, usize),
+    FreeRoom(usize, usize, Pick),
     /// The files of a device are gone at its next start.
     LoseFiles(usize),
     Overtake(overtake::Overtake),
     Later(features::Pick),
 }
 
-#[derive(Clone, Default, Debug)]
-struct Totals {
-    posts: usize,
-    jumps: usize,
-    apart: usize,
-    restarts: usize,
-    linked_restarts: usize,
-    walk: usize,
-    push: usize,
-    walk_cuts: usize,
-    push_cuts: usize,
-    later_cuts: usize,
-    walk_split: usize,
-    walk_missed: usize,
-    push_split: usize,
-    push_missed: usize,
-    rosters: usize,
-    rights: [usize; 3],
-    private: usize,
-    confirmations: usize,
-    rotations: usize,
-    newcomers: usize,
-    relayed: usize,
-    writer_losses: usize,
-    writer_regains: usize,
-    damaged_wraps: usize,
-    repaired_wraps: usize,
-    helpers: usize,
-    created: usize,
-    introduced: usize,
-    introduction_cuts: [usize; 3],
-    helper_cuts: [usize; 2],
-    quiet_damage: [usize; 5],
-    quiet_inclusions: usize,
-    quiet_leaves: usize,
-    /// Posts as they were written, and edited ones.
-    quiet_shown: [usize; 2],
-    quiet_outdated: usize,
-    quiet_faults: features::faulty::Reached,
-    refused: usize,
-    sealed: usize,
-    returned: usize,
-    live: live::Counts,
-    // A Hello that was heard out, or that met an old Link still ending.
-    rejected: [usize; 2],
-}
-
-impl Totals {
-    /// What a run must have seen happen, and not only have tried.
-    fn required(&self) -> [(&'static str, usize); 8] {
-        [
-            ("a reader confirmed", self.confirmations),
-            ("a record refused for want of room", self.refused),
-            ("a refused record taken once sealed", self.sealed),
-            ("a refused record taken later", self.returned),
-            ("a member left", self.quiet_leaves),
-            ("a damaged post found", self.quiet_shown[0]),
-            ("a damaged edited post found", self.quiet_shown[1]),
-            ("the settings prepared alone", self.quiet_outdated),
-        ]
-    }
-}
+/// What a run must have seen happen, and not only have tried.
+const HAPPENED: [&str; 10] = [
+    seen::CONFIRMATIONS,
+    "limits refused",
+    "limits sealed",
+    "limits returned",
+    "quiet leaves",
+    "quiet damage of a control record that still decodes",
+    "quiet shown",
+    "quiet shown, edited",
+    "quiet outdated",
+    "removed device heard out",
+];
 
 struct History {
     peers: Vec<Peer>,
@@ -759,17 +717,19 @@ impl History {
             (p.core.path.as_deref(), self.features.files.get_mut(&p.seed))
         {
             let lost = asked.lose(path);
-            self.features.seen.lost_files += usize::from(lost);
             if lost {
+                self.features.seen.count(files::LOST);
                 self.restored.lost_files(p.seed);
             }
         }
         let mut reopened = Peer::open_as(p.seed, p.core.clone(), p.now, p.limits, p.fault).await;
         let rows = reopened.node.file_table().unwrap();
-        self.features.seen.wanted_at_start +=
-            usize::from(rows.iter().any(|r| r.bytes == lalia_core::Bytes::Wanted));
+        if rows.iter().any(|r| r.bytes == lalia_core::Bytes::Wanted) {
+            self.features.seen.count(files::WANTED_AT_START);
+        }
         reopened.model = p.model.clone();
         reopened.rights_changes = p.rights_changes;
+        reopened.opened = p.opened + 1;
         reopened.clocks = p.clocks.clone();
         let previous = std::mem::replace(&mut self.peers[i], reopened);
         self.retired.push(previous.wiring);
@@ -796,7 +756,7 @@ impl History {
         result
     }
 
-    async fn post(&mut self, i: usize, r: Room, totals: &mut Totals) {
+    async fn post(&mut self, i: usize, r: Room, totals: &mut Seen) {
         // There are only settings here. The device must first know them all.
         while r == Personal && !self.features.ready(&self.peers[i], r.a()) {
             assert!(self.step(i).await);
@@ -811,11 +771,14 @@ impl History {
             }
         }
         let chosen = !self.features.makes_next();
-        let event = chosen.then(|| self.next_event());
+        let event = chosen.then(|| {
+            let taken = self.taken_event(i, r);
+            taken.unwrap_or_else(|| self.next_event())
+        });
         assert!(self.send(i, r, event, Ask::Any, totals).await.is_some());
     }
 
-    async fn post_text(&mut self, i: usize, r: Room, text: String, totals: &mut Totals) {
+    async fn post_text(&mut self, i: usize, r: Room, text: String, totals: &mut Seen) {
         let (p, event) = (&self.peers[i], self.next_event());
         let post = features::post((r.a(), p.message(event)), text);
         let sent = self.send(i, r, Some(event), Ask::Again(&post, false), totals);
@@ -830,7 +793,7 @@ impl History {
         r: Room,
         event: Option<EventId>,
         ask: Ask<'_>,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) -> Option<(EntryHash, features::Written, Key)> {
         self.check_acks();
         let p = &self.peers[i];
@@ -864,7 +827,7 @@ impl History {
                 .keys()
                 .filter(|&&(a, k)| a == r && k.0 == p.seed)
                 .count();
-            totals.rotations += usize::from(epoch != 0);
+            totals.many(seen::ROTATIONS, usize::from(epoch != 0));
             let key = Key(p.seed, u8::try_from(epoch).unwrap());
             let first = rows.iter().find(|row| row.origin.is_none()).unwrap();
             let view = self.view(p, r, first.sequence - 1);
@@ -918,8 +881,8 @@ impl History {
             place.insert((written.clone(), key));
             self.order.push(post);
         }
-        totals.posts += 1;
-        totals.apart += usize::from(self.connected.is_none());
+        totals.count(seen::POSTS);
+        totals.many("apart", usize::from(self.connected.is_none()));
         if existing.is_none() {
             assert!(self.peers[i].model.keys.insert((r, key), true).is_none());
         }
@@ -933,7 +896,7 @@ impl History {
         position: usize,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         // A fresh event is guaranteed to have a transfer. While apart it
         // belongs to the next walk. While linked, wait for mutual Done so
@@ -975,7 +938,7 @@ impl History {
         let prefix = self.receive_prefix(i, r, position).await;
         let hash = prefix.hash;
         assert_eq!(prefix.push, push);
-        totals.later_cuts += usize::from(prefix.later);
+        totals.many("later cuts", usize::from(prefix.later));
         eprintln!(
             "peer-prefix len={} frame={} later={} push={}",
             prefix.len, prefix.frame, prefix.later, push
@@ -1001,9 +964,9 @@ impl History {
             t.observed("N", "handoff", "awaiting", "partialFrame", "awaiting");
         }
         if push {
-            totals.push_cuts += 1;
+            totals.count("push cuts");
         } else {
-            totals.walk_cuts += 1;
+            totals.count("walk cuts");
         }
     }
 
@@ -1421,7 +1384,7 @@ impl History {
         }
         self.check(true);
     }
-    fn count_deliveries(&self, totals: &mut Totals) {
+    fn count_deliveries(&self, totals: &mut Seen) {
         for p in &self.peers {
             for &(r, hash) in self.originals.keys() {
                 if !p.model.reads(r, p.seed) {
@@ -1461,7 +1424,10 @@ impl History {
                     &self.traffic
                 };
                 let returned = own || (p.seed == 1 && lost);
-                totals.relayed += usize::from(origin.peer != record.signer && !returned);
+                totals.many(
+                    seen::RELAYED,
+                    usize::from(origin.peer != record.signer && !returned),
+                );
                 let pushed = {
                     let traffic = traffic.lock().unwrap();
                     let sent = traffic.sent(origin, hash);
@@ -1472,9 +1438,9 @@ impl History {
                     // Others gave this record back in that session.
                     assert!(record.sequence.is_some());
                 } else if pushed {
-                    totals.push += 1;
+                    totals.count(seen::PUSH);
                 } else {
-                    totals.walk += 1;
+                    totals.count(seen::WALK);
                 }
             }
         }
@@ -1485,7 +1451,7 @@ impl History {
         plan: &live::Plan,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let start = totals.clone();
         let mut resumed = None;
@@ -1511,20 +1477,20 @@ impl History {
                 Change::Post(i, r) => self.post(i, r, totals).await,
                 Change::Clock(i, now) => {
                     self.peers[i].set_clock(now);
-                    totals.jumps += 1;
+                    totals.count("jumps");
                 }
                 Change::AddPeer(i, now) => {
                     self.add_peer(i, now).await;
-                    totals.rosters += 1;
-                    totals.newcomers += 1;
+                    totals.count("rosters");
+                    totals.count("newcomers");
                 }
                 Change::Private(i, r) => {
                     self.post(i, r, totals).await;
-                    totals.private += 1;
+                    totals.count("private");
                 }
                 Change::Roster(i, d) => {
                     self.roster(i, d).await;
-                    totals.rosters += 1;
+                    totals.count("rosters");
                 }
                 Change::RemoveWriter(i, r) => self.remove_writer(i, r, totals).await,
                 Change::RestoreWriter(i) => self.restore_writer(i, totals).await,
@@ -1538,22 +1504,25 @@ impl History {
                 Change::RefreshRoster => {
                     // Queue a real Wraps scan without changing any rights.
                     self.service(self.head.next()).await;
-                    totals.rosters += 1;
+                    totals.count("rosters");
                 }
                 Change::DamageWrap(i, r) => {
                     let witness = resumed.take().unwrap();
                     assert_eq!((self.peers[i].seed, r), (witness.local, witness.room));
                     repair_cut = Some(self.damage_wrap(i, witness, t).await);
-                    totals.restarts += 1;
-                    totals.damaged_wraps += 1;
+                    totals.count("restarts");
+                    totals.count(seen::DAMAGED_WRAPS);
                 }
                 Change::RepairWrap(i, r) => {
                     self.repair_wrap(i, r, repair_cut.take().unwrap()).await;
-                    totals.repaired_wraps += 1;
+                    totals.count(seen::REPAIRED_WRAPS);
                 }
                 Change::Confirm(i, r, d) => {
                     let result = self.confirm(i, r, d).await;
-                    totals.confirmations += usize::from(result == Confirmation::Saved);
+                    totals.many(
+                        seen::CONFIRMATIONS,
+                        usize::from(result == Confirmation::Saved),
+                    );
                 }
                 Change::Interrupt(i, r, bytes) => {
                     self.interrupt(i, r, bytes, first, t, totals).await
@@ -1572,8 +1541,8 @@ impl History {
                     self.early = early;
                 }
                 Change::Restart(i) => {
-                    totals.restarts += 1;
-                    totals.linked_restarts += usize::from(self.connected.is_some());
+                    totals.count("restarts");
+                    totals.many("linked restarts", usize::from(self.connected.is_some()));
                     self.restart(i, t).await;
                     if let Some(cut) = repair_cut {
                         self.check_mark(i, cut);
@@ -1591,7 +1560,7 @@ impl History {
                 Change::LoseFiles(i) => self.lose_files(i),
                 Change::UnreadFile(i) => self.unread_file(i),
                 Change::FileLimit(i, small) => self.limit_files(i, small).await,
-                Change::FreeRoom(i, little) => self.free_room(i, little),
+                Change::FreeRoom(i, little, pick) => self.free_room(i, little, pick).await,
                 Change::Later(pick) => self.later(pick, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
                 Change::Overtake(plan) => self.overtake(plan, first, t, totals).await,
@@ -1604,7 +1573,9 @@ impl History {
             }
             self.check_acks();
             self.check(false);
+            self.check_fetches().await;
             self.check_order();
+            self.named_again();
         }
         schedule.step = changes.len();
         if self.connected.is_none() {
@@ -1627,13 +1598,15 @@ impl History {
         self.rebuild(first).await;
         self.settle_files().await;
         self.check(true);
+        self.check_fetches().await;
         self.check_order();
+        self.named_again();
         self.read_all(first, totals).await;
         self.count_deliveries(totals);
         for p in &self.peers {
             self.features.count(p, self.posts.values().map(|(w, _)| w));
         }
-        self.account(totals, start);
+        self.account(totals, &start);
         wire::check(self, t);
         eprintln!("peer-shared {}", self.shared);
         let head = self.head.signed();
@@ -1646,9 +1619,9 @@ impl History {
         self.credit.emit(t);
         self.restored.emit(t);
         for (i, p) in self.peers.iter().enumerate() {
-            totals.rights[i] += p.rights_changes;
+            totals.many(format!("rights {i}"), p.rights_changes);
         }
-        live::run(self, plan, first, &mut totals.live).await;
+        live::run(self, plan, first, totals).await;
         wire::check_ended(self, t);
     }
 }
@@ -1673,8 +1646,13 @@ impl Drop for Schedule<'_> {
 fn commands_loss_and_restart() {
     // One history in four gets a helper as its hub. The others keep
     // the number of histories with a reading hub near one hundred.
-    type Own = (Totals, features::Seen, BTreeSet<evidence::Observation>);
-    let run = |tc: hegel::TestCase, t: &mut Trace, (totals, seen, rows): &mut Own| {
+    let owned = || {
+        (restore::OWNED.iter())
+            .chain(&overtake::OWNED)
+            .chain(&quiet::OWNED)
+            .chain(&limits::OWNED)
+    };
+    let run = |tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen| {
         let side = || usize::from(tc.draw(gs::booleans()));
         let len = tc.draw(gs::integers::<usize>().min_value(16).max_value(32));
         let mut changes = Vec::new();
@@ -1789,7 +1767,7 @@ fn commands_loss_and_restart() {
                 t,
                 totals,
             ));
-            seen.add(&kit.seen);
+            totals.add(&kit.seen);
             return;
         }
         worker::run(async {
@@ -1801,68 +1779,41 @@ fn commands_loss_and_restart() {
                 history.restart(i, t).await;
             }
             history.run(&changes, &plan, first, t, totals).await;
-            seen.add(&history.features.seen);
+            totals.add(&history.features.seen);
         });
-        rows.extend(t.rows());
+        for row in t.rows().filter(|&row| owned().any(|o| o == row)) {
+            totals.count(row.join(" "));
+        }
     };
-    let (mut seen, mut unseen) = (
-        features::Seen::default(),
-        BTreeSet::from_iter(
-            restore::OWNED
-                .into_iter()
-                .chain(overtake::OWNED)
-                .chain(quiet::OWNED)
-                .chain(limits::OWNED),
-        ),
-    );
-    let (mut ran, mut heard) = (0, 0);
-    let mut required = BTreeMap::new();
-    let mut faults = features::faulty::Reached::new();
-    let mut live: BTreeMap<_, _> = live::KINDS.map(|kind| (kind, [0, 0])).into();
+    let seen = Seen::default();
+    let required = |seen: &Seen| {
+        let mut all = features::required(seen);
+        all.extend(live::KINDS.map(live::cell));
+        all.extend(HAPPENED.map(str::to_owned));
+        all.extend(quiet::faulty_cells());
+        all.extend(owned().map(|row| row.join(" ")));
+        all
+    };
+    let mut ran = 0;
     // A rare cell can be missing by chance. Then a few more batches run.
     for batches in [0..7, 7..10, 10..13] {
-        for (totals, own, rows) in evidence::side_by_side("peer-history", batches, 20, run) {
-            eprintln!("peer-totals {totals:?}");
+        for own in evidence::side_by_side("peer-history", batches, 20, run) {
+            // So a planted fault can run in one batch that would show it.
+            let lacks = own.missing(required(&own));
+            eprintln!("peer-history: batch {ran} of this run lacks {lacks:?}");
             seen.add(&own);
-            unseen.retain(|row| !rows.contains(row));
             ran += 1;
-            for (what, n) in totals.required() {
-                *required.entry(what).or_insert(0) += n;
-            }
-            for (cell, n) in totals.quiet_faults {
-                *faults.entry(cell).or_default() += n;
-            }
-            for (kind, own) in live::KINDS.iter().zip(totals.live) {
-                let sum = live.get_mut(kind).unwrap();
-                *sum = [sum[0] + own[0], sum[1] + own[1]];
-            }
-            heard += totals.rejected[0];
         }
-        let missed = live.values().any(|&[_, whole]| whole == 0)
-            || required.values().any(|&count| count == 0);
-        let failed = quiet::faults_missing(&faults);
-        if seen.missing().is_empty() && unseen.is_empty() && failed.is_empty() && !missed {
+        let missing = seen.missing(required(&seen));
+        if missing.is_empty() {
             break;
         }
-        eprintln!(
-            "peer-history: not yet reached {:?} {unseen:?} {live:?} {required:?} {failed:?}",
-            seen.missing()
-        );
+        eprintln!("peer-history: not yet reached {missing:?}");
     }
-    eprintln!("peer-live-counts [drawn, whole] {live:?}");
+    seen.print();
     // One batch repeated alone cannot reach every command.
     if ran > 1 {
-        seen.check();
-        assert!(unseen.is_empty(), "the histories never reached {unseen:?}");
-        for (what, count) in required {
-            assert!(count > 0, "never happened: {what}");
-        }
-        eprintln!("peer-faults {faults:?}");
-        let failed = quiet::faults_missing(&faults);
-        assert!(failed.is_empty(), "no faulty version met {failed:?}");
-        for (kind, [_, whole]) in live {
-            assert!(whole > 0, "no live step did this: {kind}");
-        }
-        assert!(heard > 0, "no removed device was heard out");
+        seen.check(required(&seen));
+        eprintln!("peer-history: nothing is missing after {ran} batches");
     }
 }

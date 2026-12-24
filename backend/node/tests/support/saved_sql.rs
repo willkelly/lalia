@@ -126,7 +126,6 @@ fn append<K: Ord, V>(all: &mut BTreeMap<K, V>, page: BTreeMap<K, V>) {
 }
 
 pub struct Entry {
-    pub version: lalia_core::SnapshotVersion,
     pub chat: AudienceId,
     pub id: MessageRef,
     pub feature: FeatureLabel,
@@ -387,7 +386,6 @@ pub fn snapshot(raw: CoreSnapshot) -> (Saved, Vec<Global>) {
                 return None;
             }
             Some(Entry {
-                version: r.version,
                 chat: AudienceId::from_bytes(chat.try_into().unwrap()),
                 id,
                 feature: FeatureLabel::from_tag(r.feature.try_into().unwrap()),

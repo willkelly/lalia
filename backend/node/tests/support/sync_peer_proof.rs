@@ -164,7 +164,7 @@ impl Edge {
 }
 
 impl History {
-    pub(super) async fn act(&mut self, act: Act, first: usize, t: &mut Trace, totals: &mut Totals) {
+    pub(super) async fn act(&mut self, act: Act, first: usize, t: &mut Trace, totals: &mut Seen) {
         let up = self.connected.is_some();
         if !up {
             self.connect().await;
@@ -203,7 +203,7 @@ impl History {
     }
 
     // The ledger names the row while it takes the Link down.
-    async fn lost_ack(&mut self, e: Edge, t: &mut Trace, totals: &mut Totals) {
+    async fn lost_ack(&mut self, e: Edge, t: &mut Trace, totals: &mut Seen) {
         let start = self.session(e);
         let delay = e.delay_ack(self);
         self.post(e.writer, e.room, totals).await;
@@ -215,7 +215,7 @@ impl History {
         assert!(!e.row(self, e.writer, hash).unwrap().delivered);
     }
 
-    async fn duplicate(&mut self, e: Edge, totals: &mut Totals) {
+    async fn duplicate(&mut self, e: Edge, totals: &mut Seen) {
         let a = e.room.a();
         let readers = self.push_readers(e.writer, e.room);
         assert_eq!(readers.len(), 2);
@@ -259,7 +259,7 @@ impl History {
     }
 
     // Jobs only run when stepped, so the receiver's next commit is the push.
-    async fn rollback(&mut self, e: Edge, t: &mut Trace, totals: &mut Totals) {
+    async fn rollback(&mut self, e: Edge, t: &mut Trace, totals: &mut Seen) {
         let (writer, reader) = (self.peers[e.writer].seed, self.peers[e.reader].seed);
         let mut reads = e.traffic(self).lock().unwrap().reads.subscribe();
         self.peers[e.reader]
@@ -296,7 +296,7 @@ impl History {
         self.disconnect(t).await;
     }
 
-    async fn large(&mut self, e: Edge, sizes: [usize; 3], totals: &mut Totals) {
+    async fn large(&mut self, e: Edge, sizes: [usize; 3], totals: &mut Seen) {
         let start = self.session(e);
         let delay = e.delay_ack(self);
         self.post(e.writer, e.room, totals).await;
@@ -314,7 +314,7 @@ impl History {
         older: bool,
         repair: bool,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let (i, a) = (e.writer, e.room.a());
         self.disconnect(t).await;

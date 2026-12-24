@@ -186,7 +186,8 @@ class ShellState extends State<Shell> {
         return;
       }
       await networks.switchTo(source, target, recipient, dialog.query);
-    } on Exception {
+    } on Object catch (error, stack) {
+      _trace(error, stack);
       if (mounted) {
         setState(
           () => _closeError =
@@ -236,12 +237,21 @@ class ShellState extends State<Shell> {
       } else {
         _resumeInput();
       }
-    } on Exception catch (error) {
-      _failedClose(error);
+    } on Object catch (error, stack) {
+      _failedClose(error, stack);
     }
   }
 
-  void _failedClose(Exception error) {
+  /// For the log that a person can send, as for a fault that nobody caught:
+  /// its kind and place. The words stay out, also of the console of a finished
+  /// app, as they can hold what somebody wrote.
+  static void _trace(Object error, StackTrace stack) =>
+      FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: stack, silent: true),
+      );
+
+  void _failedClose(Object error, StackTrace stack) {
+    _trace(error, stack);
     if (!mounted) return;
     setState(() {
       _closing = true;
@@ -265,8 +275,8 @@ class ShellState extends State<Shell> {
       }
       if (mounted && !wasClosing) _resumeInput();
       return AppExitResponse.cancel;
-    } on Exception catch (error) {
-      _failedClose(error);
+    } on Object catch (error, stack) {
+      _failedClose(error, stack);
       return AppExitResponse.cancel;
     }
   }
@@ -1131,10 +1141,11 @@ class ShellState extends State<Shell> {
         PathChoice.folder,
       );
       if (mounted && path != null) await widget.onRecoveryFolder!(path);
-    } on Exception catch (error) {
+    } on Object catch (error, stack) {
       if (store.closed) {
-        _failedClose(error);
+        _failedClose(error, stack);
       } else {
+        _trace(error, stack);
         _folderError = error is CoreFailure
             ? error.reason
             : 'Couldn’t open that folder. Choose another empty folder.';

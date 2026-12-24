@@ -1,8 +1,6 @@
 //! Personal: decoded input facts, independent of the feature and of SQLite.
 //! The shared history chooses live copies. The shared T4 model chooses Slots.
-use lalia_node::{CommandRequest, PersonalCommand, PersonalFeature};
-
-use super::model::{Actions, Aim, Answer, Conditions, Refusal, Rule, Target, Worker, ordered};
+use super::model::{Aim, ordered};
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -11,8 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 // Each generated Create has its own device + event key. An unrelated
 // feature can reuse those bytes without sharing a read reference.
 pub type Item = (FeatureLabel, MessageRef);
-pub const LABEL: FeatureLabel = FeatureLabel::from_tag(6);
-
 pub fn key((_, id): Item) -> Vec<u8> {
     [id.device.as_bytes().as_slice(), id.event_id.as_bytes()].concat()
 }
@@ -124,27 +120,8 @@ pub fn fold(facts: impl Iterator<Item = (MessageRef, AuthorId, Setting)>) -> Slo
 /// What a read mark says: the member has seen this device up to this count.
 pub type Seen = (DeviceId, i64);
 
-pub fn read_event(home: AudienceId, chat: AudienceId, seen: Seen, action: &str) -> EventId {
-    super::submit::event::<PersonalFeature>(&CommandRequest {
-        chat: home,
-        action_id: action.into(),
-        base_nr: None,
-        base_fingerprint: None,
-        explicit_event_id: None,
-        command: PersonalCommand::MarkRead(chat, seen.0, seen.1),
-    })
-}
-
 /// Up to which count the member has seen each writer.
 pub type Marks = BTreeMap<(AudienceId, DeviceId), i64>;
-
-pub fn marks(slots: &Slots) -> Marks {
-    let seen = slots.iter().filter_map(|(&(chat, _), s)| match s.value {
-        Value::Read(device, count) => Some(((chat, device), count)),
-        Value::Alert(_) | Value::Dim(_) => None,
-    });
-    seen.collect()
-}
 
 /// A Create that can be unread: its number here, and the count it carries.
 pub type Counted = (u64, i64);
@@ -204,130 +181,5 @@ pub fn advance(slots: &Slots, chat: AudienceId, value: Value) -> Value {
             Value::Read(device, count.max(seen))
         }
         _ => value,
-    }
-}
-
-// Mixed schedules have a single Personal audience, shared by devices
-// of one member. Only the signed setting travels to the other receiver.
-#[derive(Default)]
-pub struct Reads {
-    pub entries: BTreeMap<MessageRef, Setting>,
-    actions: Actions<AudienceId, AudienceId, &'static str, String, (AudienceId, Seen)>,
-}
-
-pub struct Decision {
-    pub answer: Answer,
-    pub write: Option<Setting>,
-    pub cell: Option<&'static str>,
-    /// The mark is higher than before.
-    pub risen: bool,
-}
-
-pub struct Mark {
-    pub chat: AudienceId,
-    pub seen: Seen,
-    pub action: String,
-    pub id: MessageRef,
-    pub author: AuthorId,
-    pub now: i64,
-}
-
-impl Reads {
-    pub fn slots(&self, author: AuthorId) -> Slots {
-        fold(
-            self.entries
-                .iter()
-                .map(|(&id, &setting)| (id, author, setting)),
-        )
-    }
-
-    pub fn request(&mut self, worker: &Worker<AudienceId>, mark: Mark) -> Decision {
-        let Mark {
-            chat,
-            seen,
-            action,
-            id,
-            author,
-            now,
-        } = mark;
-        let home = worker.personal.unwrap();
-        let personal = state(worker, home);
-        let slots = self.slots(author);
-        let value = Value::Read(seen.0, seen.1);
-        let prior = slots.get(&(chat, value.field()));
-        let stamp = super::model::stamp(now, Rule::Beat(prior.map(|s| s.stamp)));
-        let error = stamp.is_none().then_some(Refusal::StampOverflow);
-        let answer = self.actions.command(
-            home,
-            (home, "read", action),
-            None,
-            (chat, seen),
-            |_| unreachable!(),
-            conditions(true, personal, personal, Target::Slot, 0, error),
-        );
-        let write = (answer == Answer::Write).then(|| {
-            let setting = Setting {
-                chat,
-                value: advance(&slots, chat, value),
-                stamp: stamp.unwrap(),
-            };
-            assert!(self.entries.insert(id, setting).is_none());
-            setting
-        });
-        // The chat may be in any state: a mark names only a device.
-        let risen = write.is_some_and(|s| prior.is_none_or(|p| p.value != s.value));
-        let cell = match state(worker, chat) {
-            State::Denied => None,
-            State::Preparing => Some("preparing"),
-            State::Stalled => Some("stalled"),
-            State::Ready => Some("ready"),
-        };
-        Decision {
-            answer,
-            write,
-            cell: cell.filter(|_| risen),
-            risen,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum State {
-    Denied,
-    Preparing,
-    Stalled,
-    Ready,
-}
-
-pub fn state(worker: &Worker<AudienceId>, chat: AudienceId) -> State {
-    if worker.denied.contains(&chat) {
-        State::Denied
-    } else if worker.due.contains_key(&chat) {
-        State::Stalled
-    } else if worker.runs.contains_key(&chat) {
-        State::Preparing
-    } else {
-        State::Ready
-    }
-}
-
-pub fn conditions(
-    canonical: bool,
-    personal: State,
-    state: State,
-    target: Target,
-    highest: u64,
-    write_error: Option<Refusal>,
-) -> Conditions {
-    Conditions {
-        readable: canonical
-            && personal != State::Denied
-            && (target == Target::Slot || state != State::Denied),
-        ready: personal == State::Ready && (target == Target::Slot || state == State::Ready),
-        target,
-        creator_only: false,
-        allow_deleted: true,
-        highest,
-        write_error,
     }
 }

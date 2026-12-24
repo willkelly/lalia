@@ -1016,9 +1016,9 @@ void main() {
       await middle();
       expect(reads, 4);
       await t.enterText(composer(chat), 'new draft');
-      late.complete('stale');
+      late.complete('late ');
       await t.pumpAndSettle();
-      expect(store.state.conv(chat).draft, 'new draft');
+      expect(store.state.conv(chat).draft, 'late new draft');
       expect(primary, 'bc');
       await t.tapAt(body.center, kind: PointerDeviceKind.mouse);
       await t.pump();

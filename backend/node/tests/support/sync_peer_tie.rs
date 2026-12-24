@@ -8,7 +8,7 @@ pub(super) struct Tie(Pick);
 
 /// One device writes an entry of a later version, wherever it may write.
 pub(super) fn draw_later(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(5)) {
         let at = tc.draw(
             gs::integers::<usize>()
                 .min_value(proof::after_blocks(changes))
@@ -28,7 +28,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
 }
 
 impl History {
-    pub(super) async fn later(&mut self, mut pick: Pick, totals: &mut Totals) {
+    pub(super) async fn later(&mut self, mut pick: Pick, totals: &mut Seen) {
         let i = pick.next(self.peers.len());
         let p = &self.peers[i];
         let able = ROOMS.into_iter().filter(|r| p.model.writes(*r, p.seed));
@@ -45,7 +45,7 @@ impl History {
         Tie(mut pick): Tie,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let up = self.connected.is_some();
         if !up {
@@ -83,8 +83,7 @@ impl History {
             for label in self.features.common(pair.map(|i| &self.peers[i]), home) {
                 let [i, other] = pair;
                 let q = &self.peers[other];
-                let version = features::Version::of(q);
-                let ask = Ask::Shared(label, (id(q.seed), q.now), &version);
+                let ask = Ask::Shared(label, (id(q.seed), q.now));
                 let event = self.next_event();
                 let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
                 items.push((r, written.fact.item.unwrap()));

@@ -48,6 +48,10 @@ fn goes_on(from: &Path) {
             }
         }
     }
+    // What is confirmed after the last look would be new at the next start.
+    for (person, _) in &mut people {
+        person.delivered();
+    }
     let last = people.map(|(mut person, _)| {
         let shown = shown(&person.watch(), person.id);
         close_session(person.id).unwrap();

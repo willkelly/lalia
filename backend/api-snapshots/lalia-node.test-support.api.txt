@@ -258,6 +258,7 @@ pub lalia_node::sync::Node::async fn save_drafts<F: FeatureDef>(self: &Self, cha
 pub lalia_node::sync::Node::async fn shutdown(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn step_due(self: &Self, class: Option<crate::sync::Class>) -> Result<bool>
 pub lalia_node::sync::Node::async fn stop(self: &Self) -> Result<()>
+pub lalia_node::sync::Node::async fn turn(self: &Self) -> Result<Option<crate::sync::Class>>
 pub lalia_node::sync::Node::async fn weigh_channel(self: &Self, change: ChannelChange) -> Result<bool, Refusal>
 pub lalia_node::sync::Node::fn accept_link(self: &Arc<Self>, socket: Arc<dyn crate::link_io::Socket>)
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>

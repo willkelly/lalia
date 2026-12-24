@@ -153,6 +153,9 @@ pub fn side_by_side<S: Default + Send>(
                         red.store(true, Ordering::Relaxed);
                         failure = Some(why);
                     });
+                    // In a run that is killed, the batches without this line
+                    // were still running.
+                    eprintln!("{name}: LALIA_BATCH={n} ended");
                     failure.map_or(Ok(own), Err)
                 };
                 let thread = std::thread::Builder::new().name(format!("{name}-{n}"));

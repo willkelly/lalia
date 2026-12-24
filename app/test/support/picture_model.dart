@@ -18,6 +18,9 @@ enum Has {
   saved,
   noAccess,
   unreadable,
+  nobodyLeft,
+  makingRoom,
+  noRoom,
 }
 
 /// What the pixels of a content are.
@@ -52,7 +55,9 @@ String? words(Has state) => switch (state) {
   Has.nobodyOnline => 'Nobody else is online. It continues by itself.',
   Has.mismatch => 'The content does not match what the sender signed.',
   Has.storeFault => 'This device cannot keep files.',
-  Has.cannotSave => 'The disk is full.',
+  Has.cannotSave || Has.noRoom => 'The disk is full.',
+  Has.nobodyLeft => 'No device of this chat has this file any more.',
+  Has.makingRoom => 'Making room for it',
   Has.saving => 'Saving',
   Has.saved => 'Saved',
   Has.noAccess => 'You can no longer read this chat.',

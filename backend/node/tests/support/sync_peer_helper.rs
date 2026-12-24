@@ -164,7 +164,7 @@ struct Run<'a> {
     // A device can miss heads while offline. Look up what it holds now.
     heads: Vec<Head>,
     linked: Option<usize>,
-    totals: &'a mut Totals,
+    totals: &'a mut Seen,
 }
 
 pub(super) async fn run(
@@ -174,7 +174,7 @@ pub(super) async fn run(
     steps: &[Step],
     kit: &mut features::Kit,
     t: &mut Trace,
-    totals: &mut Totals,
+    totals: &mut Seen,
 ) {
     let mut h = discovery::fresh(dir, clocks).await;
     h.early = early;
@@ -194,7 +194,7 @@ pub(super) async fn run(
     }
     progress.1 = steps.len();
     run.finish(t).await;
-    totals.helpers += 1;
+    totals.count("helpers");
     for p in &h.peers {
         h.features.count(p, h.posts.values().map(|(w, _)| w));
     }
@@ -286,7 +286,7 @@ impl Run<'_> {
             p.node.create_dm(r.body()).await.unwrap();
             p.model.apply(&join, join.event().as_ref(), &[], p.now);
             self.h.attested(i, r);
-            self.totals.created += 1;
+            self.totals.count("created");
             if self.linked == Some(i) {
                 assert!(self.introduced(i).await);
                 self.learn(i);
@@ -308,7 +308,7 @@ impl Run<'_> {
         let p = &mut self.h.peers[i];
         p.node.apply_roster(self.h.head.signed()).await.unwrap();
         p.see_head(&self.h.head);
-        self.totals.rosters += 1;
+        self.totals.count("rosters");
         if let Some(leaf) = self.linked
             && (i == 0 || i == leaf)
         {
@@ -373,7 +373,7 @@ impl Run<'_> {
                 let p = &mut self.h.peers[i];
                 let join = Join(r, signer);
                 p.model.apply(&join, join.event().as_ref(), &[], p.now);
-                self.totals.introduced += 1;
+                self.totals.count("introduced");
             }
         }
     }
@@ -406,7 +406,8 @@ impl Run<'_> {
         if let Some(cut) = cut
             && traffic.lock().unwrap().introduction.take().is_none()
         {
-            self.totals.introduction_cuts[cut.part as usize] += 1;
+            self.totals
+                .count(format!("introduction cut {:?}", cut.part));
         } else if up {
             self.h.pass(release);
             self.learn(leaf);
@@ -459,9 +460,9 @@ impl Run<'_> {
             && (i == 0 || i == leaf)
         {
             self.lost(leaf, Some(i)).await;
-            self.totals.linked_restarts += 1;
+            self.totals.count("linked restarts");
         }
-        self.totals.restarts += 1;
+        self.totals.count("restarts");
         self.h.reopen(i, None).await;
     }
 
@@ -494,7 +495,8 @@ impl Run<'_> {
             let prefix = traffic.lock().unwrap().prefix.take().unwrap();
             assert_eq!((prefix.hash, prefix.push), (hash, false));
             assert!(!self.h.held(receiver, r, hash));
-            self.totals.helper_cuts[usize::from(leaf != i)] += 1;
+            let side = if leaf == i { "same" } else { "other" };
+            self.totals.count(format!("helper cut {side}"));
         }
     }
 

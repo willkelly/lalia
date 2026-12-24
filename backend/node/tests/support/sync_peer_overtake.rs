@@ -143,7 +143,7 @@ impl History {
         plan: Overtake,
         first: usize,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let up = self.connected.is_some();
         if !up {
@@ -297,7 +297,7 @@ impl History {
         old: Key,
         who: &'static str,
         t: &mut Trace,
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) {
         let r = plan.room;
         let sender = self.peers[plan.sender].node.device_id();

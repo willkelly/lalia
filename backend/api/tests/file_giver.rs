@@ -257,10 +257,12 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         };
         assert_eq!(wanted.hash, hash);
         peer.say(Note::Answer(wanted, true)).await;
-        for _ in 0..2 {
-            let conn = peer.dialled().await;
-            conn.close(0u32.into(), b"cannot give it");
-        }
+        // The dial itself fails, then the connection without a byte. The Link
+        // lives on.
+        let dial = in_time("a dial", peer.endpoint.accept()).await;
+        dial.unwrap().refuse();
+        let conn = peer.dialled().await;
+        conn.close(0u32.into(), b"cannot give it");
         // Left alone now, until this device says something new.
         peer.say(Note::Answer(wanted, true)).await;
         let held = peer.dialled().await;
@@ -330,7 +332,17 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
         item,
         part: 0,
     };
-    assert!(do_want_file(session, key.clone(), Some(sub("Lalia"))).unwrap());
+    assert!(
+        do_want_file(
+            session,
+            key.clone(),
+            Some(SaveToDto {
+                folder: sub("Lalia"),
+                is_own: true
+            })
+        )
+        .unwrap()
+    );
     let run = Runtime::new().unwrap();
     let mut seen = 0;
     let of = |files: &[FileDto], state| files.iter().any(|f| f.key == key && f.state == state);
@@ -594,9 +606,91 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     assert!(0 < more && more <= 4 * MIB + PIECE, "{from:?}");
     assert!(two < last && last <= two + 3 * MIB + PIECE, "{from:?}");
     let stored = sub("b/copy");
-    do_want_file(b, first, Some(stored.clone())).unwrap();
+    do_want_file(
+        b,
+        first,
+        Some(SaveToDto {
+            folder: stored.clone(),
+            is_own: false,
+        }),
+    )
+    .unwrap();
     run.block_on(files(b, &mut seen, |f| first_is(f, FileStateDto::Saved)));
     let saved = std::path::Path::new(&stored).join("file.bin");
     assert!(std::fs::read(saved).unwrap() == content);
+    // The person chose this place, and may share it.
+    let there = std::fs::read_dir(&stored).unwrap();
+    assert_eq!(there.count(), 1);
     close_session(b).unwrap();
+}
+
+/// Nothing from a private chat may lie in a folder that could be shared.
+#[cfg(unix)]
+#[test]
+fn no_file_is_saved_where_the_mark_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let founder = create_profile(sub("a"), "one".into(), true).unwrap();
+    let (session, chat) = (founder.session_id, founder.default_chat_id_hex);
+    std::fs::write(sub("sent.txt"), "one").unwrap();
+    let draft = do_add_draft_file(session, chat.clone(), sub("sent.txt"), false);
+    let file = draft.unwrap().unwrap().file;
+    let post = ("x".to_owned(), String::new());
+    let sent = do_send_post(session, chat.clone(), post.0, post.1, None, vec![file]);
+    show_windows(session, 1, window(&chat), vec![]).unwrap();
+    let key = FileKeyDto {
+        chat_id_hex: chat,
+        feature: FeatureDto::Chat,
+        item: sent.unwrap().item.unwrap(),
+        part: 0,
+    };
+    // The real path is longer than the system takes, so the mark fails. Files
+    // can be written, as the path through the links is short.
+    let long = ["x".repeat(200), "y".repeat(200), "z".repeat(200)].join("/");
+    let mut deep = dir.path().join("deep");
+    for step in 0..8 {
+        std::fs::create_dir_all(deep.join(&long)).unwrap();
+        let link = dir.path().join(format!("link{step}"));
+        std::os::unix::fs::symlink(deep.join(&long), &link).unwrap();
+        deep = link;
+    }
+    let own = dir.path().join("Lalia");
+    std::os::unix::fs::symlink(&deep, &own).unwrap();
+    std::fs::write(own.join("by hand"), "x").unwrap();
+    let to = SaveToDto {
+        folder: sub("Lalia"),
+        is_own: true,
+    };
+    assert!(do_want_file(session, key.clone(), Some(to)).unwrap());
+    let run = Runtime::new().unwrap();
+    let mut seen = 0;
+    let reason = std::cell::RefCell::new(None);
+    run.block_on(files(session, &mut seen, |files| {
+        let file = files.iter().find(|f| f.key == key);
+        let said = file.and_then(|f| f.reason.clone());
+        let ended = said.is_some() || file.is_some_and(|f| f.state == FileStateDto::Saved);
+        reason.replace(said);
+        ended
+    }));
+    let there = || {
+        let names = std::fs::read_dir(&own).unwrap();
+        let mut names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(there(), ["by hand"], "saved without a mark");
+    let reason = reason.into_inner().unwrap();
+    assert!(
+        reason.contains("cannot mark its folder as private"),
+        "{reason}"
+    );
+    // Nobody clicks again, and Lalia makes the folder.
+    std::fs::remove_file(&own).unwrap();
+    run.block_on(files(session, &mut seen, |files| {
+        files
+            .iter()
+            .any(|f| f.key == key && f.state == FileStateDto::Saved)
+    }));
+    assert_eq!(there(), [".lalia-own", "sent.txt"]);
+    close_session(session).unwrap();
 }

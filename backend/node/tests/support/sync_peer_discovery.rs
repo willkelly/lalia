@@ -738,7 +738,7 @@ async fn run(h: &mut History, waves: &[Wave], t: &mut Trace) {
     let logs = h.peers.iter().map(Log::start).collect();
     let mut expected: Vec<_> = h.peers.iter().map(|_| Log::default()).collect();
     let mut rooms = Vec::new();
-    let mut totals = Totals::default();
+    let mut totals = Seen::default();
     for wave in waves {
         let first = rooms.is_empty();
         let prior = rooms.first().map(|&r| (r, bindings(h, r)));

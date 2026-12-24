@@ -160,14 +160,14 @@ class _Outside implements SignInPort {
 
   /// The other Lalia is noticed where it matters, as [waiting] says it.
   Future<T> _whenFree<T>(
-    void Function() waiting,
-    Future<T> Function(void Function()) work,
+    void Function(bool) waiting,
+    Future<T> Function(void Function(bool)) work,
   ) async {
     try {
-      return await work(() {
-        other = true;
-        waiting();
-        _wait();
+      return await work((now) {
+        other = now;
+        waiting(now);
+        if (now) _wait();
       });
     } finally {
       other = false;
@@ -192,7 +192,7 @@ class _Outside implements SignInPort {
     String folder,
     String name,
     Account account,
-    void Function() waiting,
+    void Function(bool) waiting,
   ) => _step(_disk, () async {
     final result = await _whenFree(
       waiting,
@@ -216,7 +216,7 @@ class _Outside implements SignInPort {
     String folder,
     Account account,
     Uint8List roster,
-    void Function() waiting,
+    void Function(bool) waiting,
   ) => _step(_disk, () async {
     expect(folder, _folder);
     final core = await _whenFree(
@@ -306,11 +306,30 @@ const _strange = [
 /// The app on one device, from start to start.
 class _Device {
   _Device(this.folder)
-    : environment = {'HOME': folder, 'LALIA_V2_LOCAL_ONLY': '1'};
+    : environment = {'HOME': folder, 'LALIA_V2_LOCAL_ONLY': '1'},
+      online = SignInService(),
+      joined = {},
+      devices = {},
+      lost = {},
+      _aside = {},
+      _foreign = {};
+
+  /// A second window on the same computer.
+  _Device._beside(_Device first)
+    : folder = first.folder,
+      environment = first.environment,
+      online = first.online,
+      joined = first.joined,
+      devices = first.devices,
+      lost = first.lost,
+      _aside = first._aside,
+      _foreign = first._foreign {
+    opens = first.opens;
+  }
 
   final String folder;
   final Map<String, String> environment;
-  final online = SignInService();
+  final SignInService online;
 
   late _Outside outside;
   SignIn? signIn;
@@ -320,18 +339,24 @@ class _Device {
   Core? other;
 
   /// The person of each folder that has joined, and the folder that opens.
-  final Map<String, String> joined = {};
-  final Map<String, String> devices = {};
+  final Map<String, String> joined;
+  final Map<String, String> devices;
   late String opens = '$folder/.local/share/lalia-profiles/default';
 
   /// The folders whose database is gone, with what was left of each.
-  final Map<String, String?> lost = {};
+  final Map<String, String?> lost;
+
+  /// What each folder has set aside. Only a loss adds to it.
+  final Map<String, List<String>> _aside;
   String? _first;
 
   /// Lost profiles that a sign-in brought back, in all histories.
   static int found = 0;
 
-  final Map<String, List<String>> _foreign = {};
+  /// Sign-ins on a lost profile that another window had brought back.
+  static int second = 0;
+
+  final Map<String, List<String>> _foreign;
 
   /// The database of the profile that opens is gone. A crash leaves a WAL.
   void lose({required bool wal}) {
@@ -341,21 +366,34 @@ class _Device {
     lost[opens] = left;
   }
 
+  /// Whether the network lets this person in.
+  bool may(int person) =>
+      online.roster.isNotEmpty &&
+      online.role.contains(person) &&
+      online.active(person) != false;
+
   /// Who has the chats open.
   int get person {
     final member = (core! as FrbCore).opened.memberIdHex;
     return [1, 2].firstWhere((n) => SignInService.memberHex(n) == member);
   }
 
-  /// Every byte that was left lies in the folder that the screen names.
+  /// Every byte that was left lies in the folder that the screen names, and
+  /// nothing else does.
   void _kept(String folder) {
+    final files = [
+      for (final entry in Directory(folder).listSync())
+        if (entry is Directory && entry.path.contains('/backup-'))
+          for (final file in entry.listSync()) file as File,
+    ];
     if (lost[folder] case final left?) {
-      final backups = [
-        for (final entry in Directory(folder).listSync())
-          if (entry is Directory && entry.path.contains('/backup-'))
-            for (final file in entry.listSync()) file as File,
-      ];
-      expect(backups.map((file) => file.readAsStringSync()), contains(left));
+      expect(files.map((file) => file.readAsStringSync()), contains(left));
+    }
+    final paths = [for (final file in files) file.path]..sort();
+    if (lost.containsKey(folder)) {
+      _aside[folder] = paths;
+    } else {
+      expect(paths, _aside[folder] ?? isEmpty, reason: 'nothing was lost');
     }
   }
 
@@ -376,7 +414,17 @@ class _Device {
     // It opens nothing that this one is about to use.
     if (outside.waiting && !outside.other) return;
     other = await openCore(environment: environment);
-    expect(other, isA<FrbCore>());
+    expect(other, lost.containsKey(opens) ? isA<LostCore>() : isA<FrbCore>());
+    _kept(opens);
+  }
+
+  /// It signs in, while this one stands where it is.
+  Future<void> otherSignsIn(int person) async {
+    if (outside.waiting) return;
+    final window = _Device._beside(this);
+    await window.signInAs(person);
+    other = window.core;
+    opens = window.opens;
   }
 
   /// It closes, and a sign-in that waits for it goes on.
@@ -424,6 +472,7 @@ class _Device {
     }
     // Not in the network any more: never said at an ordinary start.
     if (opened != null) {
+      _kept(opens);
       expect((await opened.snapshots.first).networkReadOnly, isNull);
     }
     if (opened == null) _screen();
@@ -596,8 +645,9 @@ class _Device {
     int person, {
     bool inUse = false,
     bool silent = false,
+    bool beside = false,
   }) async {
-    await otherCloses();
+    if (!beside) await otherCloses();
     if (signIn == null) {
       await end();
       _screen();
@@ -612,8 +662,10 @@ class _Device {
     expect(signIn!.state.value.step, SignInStep.confirm);
     if (inUse) await otherOpens();
     await press(SignInAction.join);
-    if (other != null) {
+    // One that stands on a lost profile has nothing open.
+    if (other is FrbCore) {
       expect(signIn?.state.value.text, waitsForOther);
+      if (beside) second++;
       if (silent) outside.plan = (_Fault.silent, 0);
       await otherCloses();
       // It goes on, and must not say any more that it waits for the other.
@@ -755,10 +807,18 @@ void main() {
             device.lose(wal: tc.draw(booleans()));
             await device.start();
             // Often the owner comes back at once. Random steps seldom do.
-            if (tc.draw(booleans()) &&
-                online.role.contains(person) &&
-                online.active(person) == true) {
-              await device.signInAs(person);
+            if (tc.draw(booleans()) && device.may(person)) {
+              // Also in two windows, of which the other one may come first.
+              final beside = tc.draw(booleans());
+              if (beside) await device.otherOpens();
+              if (beside && tc.draw(booleans())) {
+                await device.otherSignsIn(person);
+              }
+              await device.signInAs(
+                person,
+                beside: beside,
+                silent: tc.draw(booleans()),
+              );
             }
           } else {
             // The usual reason to sign in again.
@@ -813,9 +873,7 @@ void main() {
           // Nothing goes wrong. So accounts often change, and back.
           case 'whole':
             final person = tc.draw(integers(min: 1, max: 2));
-            if (online.roster.isNotEmpty &&
-                online.role.contains(person) &&
-                online.active(person) != false) {
+            if (device.may(person)) {
               await device.signInAs(
                 person,
                 inUse: tc.draw(booleans()),
@@ -823,9 +881,12 @@ void main() {
               );
             }
           case 'other' when signIn != null:
-            await (device.other == null
-                ? device.otherOpens()
-                : device.otherCloses());
+            final person = tc.draw(integers(min: 1, max: 2));
+            await switch (device.other) {
+              null => device.otherOpens(),
+              LostCore() when device.may(person) => device.otherSignsIn(person),
+              _ => device.otherCloses(),
+            };
           case 'strange':
             final (name, keys) = tc.draw(sampled(_strange));
             device.strange(name, keys: keys);
@@ -859,6 +920,8 @@ void main() {
   test('the histories brought lost profiles back', () {
     printOnFailure('${_Device.found}');
     expect(_Device.found, greaterThan(5));
+    printOnFailure('${_Device.second}');
+    expect(_Device.second, greaterThan(0));
   });
 
   testWidgets('every state shows its sentence and a button for each way out', (

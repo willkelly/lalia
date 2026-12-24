@@ -243,7 +243,17 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     assert!(format!("{error:?}").contains("no longer read"), "{error:?}");
     // It is not saved either.
     fs::create_dir(sub("saved")).unwrap();
-    assert!(!do_want_file(b, key, Some(sub("saved"))).unwrap_or(false));
+    assert!(
+        !do_want_file(
+            b,
+            key,
+            Some(SaveToDto {
+                folder: sub("saved"),
+                is_own: false
+            })
+        )
+        .unwrap_or(false)
+    );
     let node = session_node(b).unwrap();
     rt.block_on(node.files_loaded()).unwrap();
     assert_eq!(fs::read_dir(sub("saved")).unwrap().count(), 0);

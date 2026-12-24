@@ -93,6 +93,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefusalKindDto dco_decode_box_autoadd_refusal_kind_dto(dynamic raw);
 
   @protected
+  SaveToDto dco_decode_box_autoadd_save_to_dto(dynamic raw);
+
+  @protected
   SessionFrameDto dco_decode_box_autoadd_session_frame_dto(dynamic raw);
 
   @protected
@@ -255,6 +258,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefusalKindDto? dco_decode_opt_box_autoadd_refusal_kind_dto(dynamic raw);
 
   @protected
+  SaveToDto? dco_decode_opt_box_autoadd_save_to_dto(dynamic raw);
+
+  @protected
   SessionFrameDto? dco_decode_opt_box_autoadd_session_frame_dto(dynamic raw);
 
   @protected
@@ -304,6 +310,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RowStatusDto dco_decode_row_status_dto(dynamic raw);
+
+  @protected
+  SaveToDto dco_decode_save_to_dto(dynamic raw);
 
   @protected
   SessionEndDto dco_decode_session_end_dto(dynamic raw);
@@ -432,6 +441,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefusalKindDto sse_decode_box_autoadd_refusal_kind_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SaveToDto sse_decode_box_autoadd_save_to_dto(SseDeserializer deserializer);
 
   @protected
   SessionFrameDto sse_decode_box_autoadd_session_frame_dto(
@@ -632,6 +644,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SaveToDto? sse_decode_opt_box_autoadd_save_to_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SessionFrameDto? sse_decode_opt_box_autoadd_session_frame_dto(
     SseDeserializer deserializer,
   );
@@ -691,6 +708,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RowStatusDto sse_decode_row_status_dto(SseDeserializer deserializer);
+
+  @protected
+  SaveToDto sse_decode_save_to_dto(SseDeserializer deserializer);
 
   @protected
   SessionEndDto sse_decode_session_end_dto(SseDeserializer deserializer);
@@ -840,6 +860,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_refusal_kind_dto(
     RefusalKindDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_save_to_dto(
+    SaveToDto self,
     SseSerializer serializer,
   );
 
@@ -1087,6 +1113,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_save_to_dto(
+    SaveToDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_session_frame_dto(
     SessionFrameDto? self,
     SseSerializer serializer,
@@ -1169,6 +1201,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_row_status_dto(RowStatusDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_save_to_dto(SaveToDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_session_end_dto(SessionEndDto self, SseSerializer serializer);

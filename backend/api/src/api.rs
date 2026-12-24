@@ -37,7 +37,8 @@ use lalia_node::sync::files::FileState;
 use lalia_node::sync::profile::{Admin, Ask, ChannelChange, NetworkChange, Newcomer, Wish};
 use lalia_node::sync::{Confirmation, Ended, Node, Recovery};
 use lalia_node::{
-    AlertLevel, Asked, AttachmentRef, BlobHash, FileKey, FileRef, FileRow, PlaceData, clean_name,
+    AlertLevel, Asked, AttachmentRef, BlobHash, FileKey, FileRef, FileRow, PlaceData, SaveTo,
+    clean_name,
 };
 use lalia_node::{
     AudienceId, ChatCommand, ChatFeature, ChatStatus, CommandOutcome, CommandRefusal,
@@ -1579,15 +1580,25 @@ pub fn do_remove_draft_file(session_id: u64, number: u32) -> Result<(), ApiError
     Ok(removed.map_err(|e| e.to_string())?)
 }
 
-/// Fetch a file, and save it in `folder` if given. False if the item is not
+/// Where a file shall be saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveToDto {
+    pub folder: String,
+    /// The usual folder. Lalia never shares it. False for one that the person
+    /// chose for this file.
+    pub is_own: bool,
+}
+
+/// Fetch a file, and save it if a place is given. False if the item is not
 /// here or names no such file. Asking again changes nothing.
 pub fn do_want_file(
     session_id: u64,
     key: FileKeyDto,
-    folder: Option<String>,
+    to: Option<SaveToDto>,
 ) -> Result<bool, ApiError> {
     let (rt, key) = file_key(session_id, key)?;
-    let asked = runtime().block_on(rt.node.want_file(key, folder));
+    let to = to.map(|SaveToDto { folder, is_own }| SaveTo { folder, is_own });
+    let asked = runtime().block_on(rt.node.want_file(key, to));
     Ok(asked.map_err(|e| e.to_string())? == Asked::Done)
 }
 

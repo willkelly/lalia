@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/app_log.dart';
 import 'package:lalia/core/core.dart' show CoreFailure;
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/store.dart';
@@ -77,13 +79,31 @@ void main() {
       );
       expect(asked.last, 'show');
       expect(find.text('Not saved: hello'), findsOneWidget);
+      expect(tester.takeException(), isA<CoreFailure>());
     },
     variant: TargetPlatformVariant.desktop(),
   );
 
   testWidgets('a fault in the close is no yes', (tester) async {
+    // The log that a person can send says its kind and place, not its words.
+    final dir = Directory.systemTemp.createTempSync('lalia-close-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final before = (FlutterError.onError, PlatformDispatcher.instance.onError);
+    final path = AppLog('${dir.path}/log.txt').path;
     final (answer, asked) = await _close(tester, _Broken());
+    FlutterError.onError = before.$1;
+    PlatformDispatcher.instance.onError = before.$2;
+    expect(tester.takeException(), isStateError);
+    final log = File(path).readAsStringSync();
+    expect('error '.allMatches(log), hasLength(1));
+    expect(log, contains(' error StateError '));
+    expect(log, contains('close_window_test.dart'));
+    expect(log, isNot(contains('is broken')));
     expect(answer, isNot(_words('kCloseAnswer')));
     expect(asked.last, 'show');
+    // The window says so. It does not look as if it were still saving.
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not close chat cleanly'), findsOneWidget);
+    expect(find.text('Saving before closing…'), findsNothing);
   }, variant: TargetPlatformVariant.desktop());
 }

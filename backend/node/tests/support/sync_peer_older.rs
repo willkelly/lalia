@@ -205,6 +205,7 @@ impl Kit {
             before: BTreeMap::from([(id(1), Before::of(&saved, |e| e.feature != label))]),
             ..Self::default()
         };
+        part.begin_anew();
         let p = Peer::open(1, core, source.now).await;
         while p.node.step_due(None).await.unwrap() {}
         let rooms = ROOMS.map(Room::a);
@@ -227,14 +228,18 @@ impl Kit {
                     part.orphan(&p, &rooms, &item, asked).await;
                 }
             }
-            let mut orphans = part.seen.orphans.borrow_mut();
-            *orphans.entry((f.name(), PAGED)).or_default() += paged;
+            part.seen.many(orphan(f.name(), PAGED), paged);
         }
         part.check(&p, Personal.a(), &rooms);
         p.node.shutdown().await.unwrap();
-        for (cell, n) in part.seen.orphans.borrow().iter() {
-            *self.seen.orphans.get_mut().entry(*cell).or_default() += n;
-        }
+        self.seen.add_of(&part.seen, ORPHAN);
+    }
+
+    /// Device 1 has the same key as before, but a new table and no files.
+    fn begin_anew(&mut self) {
+        let own = self.facts.values().filter(|f| f.id.1.device == id(1));
+        let asked = super::files::Asked::anew(own.filter_map(|f| Some((f.item.clone()?, f.id))));
+        self.files.insert(1, asked);
     }
 
     /// Set up device 1 again on a version without one feature, and give it
@@ -271,7 +276,7 @@ impl Kit {
         let saved = self.check_older(&older, label, &records);
         let before = Before::of(&saved, |e| e.feature != label);
         let unknown = saved.entries.iter().filter(|e| e.feature == label);
-        *self.seen.older.entry(name).or_default() += unknown.count();
+        self.seen.many(format!("{name} older"), unknown.count());
 
         self.part(dir, source, (&head, &keys), &records, label)
             .await;
@@ -293,6 +298,7 @@ impl Kit {
             before: BTreeMap::from([(id(1), before)]),
             ..Self::default()
         };
+        fresh.begin_anew();
         for core in [core, current] {
             let p = Peer::open(1, core, source.now).await;
             while p.node.step_due(None).await.unwrap() {}

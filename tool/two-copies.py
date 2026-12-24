@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -284,6 +285,7 @@ class Mac:
         print(f"The quit event {reason}: {done.stdout.strip()}", flush=True)
         if done.returncode or "-1743" in done.stdout:
             raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
+        return done.stdout
 
     def type(self, window, text, end="\r"):
         self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', *["key code 36"] * bool(end))
@@ -384,9 +386,10 @@ class Copy:
     def stop(self, twice=False):
         process = self.leave()
         if twice:
-            if "app closed" in self.log()[self.seen:]:
-                raise SystemExit("FAILED: the goodbye was too short, so a second Cmd+Q is NOT CHECKED")
-            self.desk.quit(process)
+            answer = self.desk.quit(process)
+            # -128 is the "cancel" of a living app.
+            if "-128" not in answer or "app closed" in self.log()[self.seen:]:
+                raise SystemExit("FAILED: it did not refuse a second Cmd+Q during its goodbye, or that was over before")
         self.end(process)
         self.process = None
         # Without a new start nothing may cut the goodbye short.
@@ -590,9 +593,17 @@ def main():
             vanishes.start()
             for copy in pair:
                 copy.logged("connected 1 direct 1")
+            if sys.platform == "darwin":
+                # A frozen copy does not answer the goodbye, so that takes seconds.
+                stays.process.send_signal(signal.SIGSTOP)
+                try:
+                    vanishes.stop(twice=True)
+                finally:
+                    stays.process.send_signal(signal.SIGCONT)
+                vanishes.start()
+                vanishes.logged("connected 1 direct 1")
             log_off(stays, written)
-            # The other copy went without a goodbye, so this one waits for it.
-            vanishes.stop(twice=sys.platform == "darwin")
+            vanishes.stop()
         else:
             stays.stop()
         for copy in copies:

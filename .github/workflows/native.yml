@@ -211,6 +211,8 @@ jobs:
       matrix:
         runner: [windows-2025, macos-15-intel, macos-15]
     runs-on: ${{ matrix.runner }}
+    outputs:
+      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,6 +222,14 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
           cargo test --release --locked -p lalia-node $FEATURES --test folder_file_edits -- --nocapture
+      - name: The walk of shared folders
+        if: always()
+        # The tests refuse a place below a hidden folder. A filter that finds
+        # fewer tests is green for cargo, so their number is checked.
+        run: |
+          TMPDIR="$RUNNER_TEMP" cargo test --release --locked -p lalia-node $FEATURES \
+            --lib folder_walk -- --nocapture 2>&1 | tee walk.txt
+          grep "test result: ok. ${{ runner.os == 'Windows' && 1 || 5 }} passed" walk.txt
 
   check:
     name: Two copies on ${{ matrix.runner }}
@@ -297,8 +307,8 @@ jobs:
 
   unchecked:
     name: Say so if no Apple processor was free
-    needs: [check, pictures]
-    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
+    needs: [check, pictures, files]
+    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '' || needs.files.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."

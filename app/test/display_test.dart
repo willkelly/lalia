@@ -214,7 +214,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Reply in #general'), findsOneWidget);
       expect(
-        find.byTooltip('React 👍'),
+        find.bySemanticsLabel('React 👍'),
         enabled ? findsOneWidget : findsNothing,
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);

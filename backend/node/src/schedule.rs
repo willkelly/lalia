@@ -14,6 +14,11 @@ impl crate::sync::Node {
 
     /// Select a class or use the automatic driver's next due class.
     pub async fn step_due(&self, class: Option<crate::sync::Class>) -> Result<bool> {
-        self.dispatch(class).await.map(|(ran, _)| ran)
+        self.dispatch(class).await.map(|(ran, _)| ran.is_some())
+    }
+
+    /// The same for the next due class, and which one that was.
+    pub async fn turn(&self) -> Result<Option<crate::sync::Class>> {
+        self.dispatch(None).await.map(|(ran, _)| ran)
     }
 }

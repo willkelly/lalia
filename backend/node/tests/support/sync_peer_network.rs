@@ -295,7 +295,7 @@ fn latest_head_while_list_blocked() {
         let dir = tempfile::tempdir().unwrap();
         worker::run(async {
             let mut h = History::new(dir.path(), [3600000; 2], false).await;
-            h.post(first, room, &mut Totals::default()).await;
+            h.post(first, room, &mut Seen::default()).await;
             run(&mut h, position, heads, first, t).await;
         });
     });

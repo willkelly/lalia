@@ -12,6 +12,7 @@ import 'package:lalia/core/protocol.dart' show Doc, Snapshot;
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/account.dart';
 import 'package:lalia/ui/app.dart';
+import 'package:lalia/ui/commands.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart';
@@ -102,7 +103,13 @@ void checkInteraction(WidgetTester tester, Store store, String why) {
   checkScreen(tester, store.state, why);
   // A button must take focus or let a browser click through. Only a
   // barrier that dismisses what holds the keyboard is exempt.
-  bool control(String id) => !id.startsWith('Close') && id != 'Dismiss menu';
+  final picking =
+      find.byType(DatePickerDialog).evaluate().isNotEmpty ||
+      find.byType(TimePickerDialog).evaluate().isNotEmpty;
+  bool control(String id) =>
+      !id.startsWith('Close') &&
+      id != 'Dismiss menu' &&
+      !(picking && id == 'Dismiss');
   expect(pressedWithoutFocus(tester).where(control), isEmpty, reason: why);
   expect(clickedWithoutFocus(tester).where(control), isEmpty, reason: why);
 }
@@ -249,8 +256,9 @@ Future<String> act(
           !s.drawerOpen &&
           s.coreStopped == null &&
           s.conv(chat).draft.trim().isNotEmpty;
-      // The only commands left in this fixture are failed requests.
-      final sends = submits && !invalidCommands.contains(s.conv(chat).draft);
+      // The only commands left in this fixture are failed requests. A visit
+      // to a screen may have typed on after one.
+      final sends = submits && parseCommand(s.conv(chat).draft) is PlainText;
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       // Repeating Enter on an invalid command must never send its text.

@@ -58,6 +58,15 @@ impl Node {
         Ok(())
     }
 
+    /// Wait until no fetch runs over a Link that has ended.
+    pub async fn fetches_ended(&self) -> Result<()> {
+        let mut changed = self.watch_files();
+        while self.files.has_outlived() {
+            changed.changed().await?;
+        }
+        Ok(())
+    }
+
     /// The next device that asks for a file finds it unreadable, once.
     pub fn fail_next_file_read(&self) {
         self.files.fail_next_read();
@@ -67,6 +76,23 @@ impl Node {
     /// of what nobody needs. None if it was never opened.
     pub async fn stored_files(&self) -> Result<Option<BTreeSet<lalia_proto::ids::BlobHash>>> {
         self.files.stored_after_collection().await
+    }
+
+    /// Every content that the file store has in full now, also what nobody needs
+    /// any more. Nothing if it was never opened.
+    pub async fn files_in_store(&self) -> Result<Vec<(lalia_proto::ids::BlobHash, u64)>> {
+        self.files.stored_now().await
+    }
+
+    /// For every wanted file: which, how many bytes count as here when room is
+    /// made for it, and how many the file store has.
+    pub async fn files_counted(&self) -> Result<Vec<(lalia_proto::files::FileId, u64, u64)>> {
+        self.files.counted(self).await
+    }
+
+    /// How often a file was said to wait until others are gone, since the start.
+    pub fn made_room(&self) -> usize {
+        self.files.made_room()
     }
 
     /// Files may take so much more on the disk. None: what the system says.

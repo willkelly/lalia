@@ -421,7 +421,7 @@ fn core_commit_reaches_reader_before_replay() {
         let dir = tempfile::tempdir().unwrap();
         worker::run(async {
             let mut h = History::new(dir.path(), clocks, early).await;
-            let mut totals = Totals::default();
+            let mut totals = Seen::default();
             for (i, r) in prefix {
                 h.post(i, r, &mut totals).await;
             }

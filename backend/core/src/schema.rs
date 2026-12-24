@@ -129,6 +129,11 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
           CREATE TABLE IF NOT EXISTS last_counts (chat BLOB NOT NULL, device BLOB NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (chat, device)) WITHOUT ROWID;",
     )?;
     tx.raw().execute_batch(crate::files::TABLE)?;
+    tx.execute("DELETE FROM this_device", [])?;
+    tx.execute(
+        "INSERT INTO this_device(id) VALUES(?1)",
+        [store.sync.local().as_bytes()],
+    )?;
     store.sync.init(&tx)?;
     let features = store.registry.view_versions();
     let same_features = crate::meta::read::<Vec<u8>>(&tx, "feature_views")?

@@ -37,12 +37,12 @@ no voice yet, so that row is only about its libraries.
 
 | | Windows | Mac, Intel | Mac, Apple |
 | --- | --- | --- | --- |
-| Two copies: start, messages, files, restart | 51547037557 | 51547037557 | 51537094145 |
-| Log off with a sent message and unsent words | 51547037557 | 51547037557 | NOT CHECKED |
-| A second Cmd+Q while Lalia closes | - | NOT CHECKED | NOT CHECKED |
-| Files and pictures: paste, drop, choose | 51547037557 | 51537094145 | 51547037557 |
-| Several pictures at once without a file | NOT CHECKED | NOT CHECKED | NOT CHECKED |
-| Edits of a shared file | 51547037557 | 51547037557 | 51537094145 |
+| Two copies: start, messages, files, restart | 51556027919 | 51556027919 | 51556027919 |
+| Log off with a sent message and unsent words (the check sends the event) | 51556027919 | 51556027919 | 51556027919 |
+| A second Cmd+Q while Lalia closes | - | 51556027919 | NOT CHECKED |
+| Files and pictures: paste, drop, choose | 51556027919 | 51556027919 | 51556027919 |
+| Several pictures or promised files at once | NOT CHECKED | 51556027919 | 51556027919 |
+| Edits of a shared file | 51556027919 | 51556027919 | 51537094145 |
 | Voice libraries: Opus, echo, noise | 51530887248 | 51530887248 | 51530887248 |
 
 ## Licenses and source
@@ -122,8 +122,8 @@ WebRTC and RNNoise with [`voice-libs.sh`](../tool/voice-libs.sh), and the
 strong noise suppression DeepFilterNet 3. [`voice-probe`](../tool/voice-probe)
 then gives each of them invented sound and looks at what comes out. It says
 nothing about real microphones and loudspeakers, and keeps no files. The Mac
-with an Intel processor only builds for Apple processors; the other Mac runs
-that.
+with an Intel processor also builds them for Apple processors, but only the
+other Mac can run those.
 
 `voice-libs.sh` is also the way for the Linux download, because Guix cannot
 build for the oldest system we support. Our own app from `tool/linux-build`

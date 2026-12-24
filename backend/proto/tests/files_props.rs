@@ -241,7 +241,7 @@ fn many_wanted_files_stay_within_the_limit() {
     while !wanted.is_empty() {
         let fetch = world.devices[0].state.next_fetch().unwrap();
         let state = &mut world.devices[0].state;
-        state.finished(fetch.peer, Outcome::Done);
+        state.finished(fetch.link.peer, Outcome::Done);
         wanted.retain(|w| w.0 != fetch.file);
         if wanted.len() < 20 || wanted.len().is_multiple_of(512) {
             state.set_wanted(wanted.clone());
@@ -384,7 +384,7 @@ impl World {
         let fetch = self.devices[at].state.next_fetch();
         self.devices[at].running = fetch;
         if let Some(fetch) = fetch {
-            let sent = (at, self.number(fetch.peer), fetch.file);
+            let sent = (at, self.number(fetch.link.peer), fetch.file);
             assert!(self.failed.get(&sent) < Some(&2), "dials without news");
         }
         fetch.is_some()
@@ -395,12 +395,12 @@ impl World {
         let Some(fetch) = self.devices[at].running.take() else {
             return false;
         };
-        let giver = self.number(fetch.peer);
+        let giver = self.number(fetch.link.peer);
         let gives = self.devices[giver].state.gives(device(at), fetch.file.hash);
         let goes_on = self.devices[at].state.goes_on(fetch, starts);
         let wants = self.devices[at].wanted.iter().any(|w| w.0 == fetch.file);
         let known = &self.devices[at].known;
-        let shared = [device(at), fetch.peer]
+        let shared = [device(at), fetch.link.peer]
             .iter()
             .all(|&d| known.reads(d, fetch.file.chat));
         let has = self.devices[at].here.contains(&fetch.file);
@@ -410,12 +410,12 @@ impl World {
         let may_stop = starts && !has && fetch.size > SMALL && picture;
         assert!(goes_on == reason || reason && may_stop, "{fetch:?}");
         let outcome = match broken {
-            _ if !goes_on => Outcome::Cancelled,
+            _ if !goes_on || !self.devices[at].state.is_up(fetch.link) => Outcome::Cancelled,
             Some(progress) => Outcome::Lost { progress },
             None if !gives => Outcome::Refused,
             None => Outcome::Done,
         };
-        self.devices[at].state.finished(fetch.peer, outcome);
+        self.devices[at].state.finished(fetch.link.peer, outcome);
         match outcome {
             Outcome::Lost { progress: false } => {
                 *self.failed.entry((at, giver, fetch.file)).or_default() += 1;
@@ -611,7 +611,7 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
         "for a picture that cannot start"
     );
     assert!(!state.goes_on(running, true));
-    state.finished(running.peer, Outcome::Cancelled);
+    state.finished(running.link.peer, Outcome::Cancelled);
     let next = state.next_fetch().unwrap();
     assert_eq!(next.file, picture);
     assert_eq!(state.next_fetch(), None);
@@ -625,10 +625,10 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     world.devices[0].wanted.retain(|w| w.0 != picture);
     world.devices[0].here.insert(picture);
     let state = &mut world.devices[0].state;
-    state.finished(next.peer, Outcome::Done);
+    state.finished(next.link.peer, Outcome::Done);
     let next = state.next_fetch().unwrap();
     assert_eq!(next.file, second);
-    state.finished(next.peer, Outcome::Done);
+    state.finished(next.link.peer, Outcome::Done);
     assert_eq!(state.next_fetch().unwrap().file, film);
 }
 
@@ -659,7 +659,9 @@ fn a_wrong_source_is_left_until_its_next_link() {
         world.devices[0].state.moment(f),
         Moment::Fetching(device(1))
     );
-    world.devices[0].state.finished(fetch.peer, Outcome::Wrong);
+    world.devices[0]
+        .state
+        .finished(fetch.link.peer, Outcome::Wrong);
     assert_eq!(world.devices[0].state.moment(f), Moment::Mismatch);
     let link = world.links[&(0, 1)].0;
     for yes in [false, true] {

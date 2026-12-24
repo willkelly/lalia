@@ -6,7 +6,7 @@ pub mod partition;
 
 use super::profile::{common::*, network};
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{Connection, presets};
+use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode};
 use lalia_core::{CoreConfig, ManualClock, StoreFault};
 use lalia_node::LinkClock;
@@ -114,7 +114,23 @@ impl Transport for ManualRoute {
         }
     }
     fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
-        self.endpoint.files(peer)
+        let dial = self.endpoint.files(peer);
+        Box::pin(async move {
+            let dialled = dial.await;
+            // A dial that nobody answers must end because something happened,
+            // not because the network library gives up some time.
+            if let Err(error) = &dialled
+                && error.chain().any(|e| {
+                    matches!(
+                        e.downcast_ref::<ConnectionError>(),
+                        Some(ConnectionError::TimedOut)
+                    )
+                })
+            {
+                pending::<()>().await;
+            }
+            dialled
+        })
     }
 }
 

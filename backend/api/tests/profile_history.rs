@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hegel::{TestCase, generators as gs};
+use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_api::api::*;
 use lalia_node::roster::{Role, RosterError};
 use lalia_node::sync::profile::{ChannelRefusal, Member, Reach, Writer};
@@ -141,12 +141,11 @@ struct Profile {
     beside: bool,
     /// All that lost databases left behind. Nobody may delete it.
     remains: Vec<Vec<u8>>,
-    /// What the person wrote here: the chat and the text.
+    /// What the person wrote, as far as it is in the present database: the
+    /// chat and the text.
     posts: Vec<(String, String)>,
     /// A copy that the person made of the closed database.
     copy: Option<Store>,
-    /// The database that is lost, as the crash left it.
-    moved: Option<Store>,
     /// A request repeats exactly for the same network.
     requests: BTreeMap<usize, JoinRequest>,
     session: Option<SessionOpenDto>,
@@ -339,6 +338,19 @@ fn stop(dir: &Path, at: Stop) {
     }
 }
 
+/// A red case leaves its sessions open, and each keeps seven files. After
+/// enough replays that ended in "too many open files" and hid the finding.
+impl Drop for World {
+    fn drop(&mut self) {
+        for me in &mut self.profiles {
+            if let Some(session) = me.session.take() {
+                let closed = close_session(session.session_id);
+                assert!(closed.is_ok() || std::thread::panicking(), "{closed:?}");
+            }
+        }
+    }
+}
+
 impl World {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -352,7 +364,6 @@ impl World {
                 remains: Vec::new(),
                 posts: Vec::new(),
                 copy: None,
-                moved: None,
                 requests: BTreeMap::new(),
                 session: None,
                 trouble: None,
@@ -943,8 +954,9 @@ impl World {
     }
 
     /// The device loses power after the person wrote something, and then its
-    /// database. The real WAL stays.
-    fn crash(&mut self, p: usize, at: Stop, first: bool) {
+    /// database. The real WAL stays. Gives the file that is lost, without and
+    /// with that WAL.
+    fn crash(&mut self, p: usize, at: Stop, first: bool) -> [Store; 2] {
         self.close(p);
         let me = &self.profiles[p];
         let database = me.dir.join(DATABASE);
@@ -954,6 +966,7 @@ impl World {
             posts: me.posts.clone(),
         };
         assert!(self.give(p, Input::Open, false));
+        self.check_posts(p);
         let me = &mut self.profiles[p];
         let session = me.session.as_ref().unwrap();
         let (id, chat) = (session.session_id, session.default_chat_id_hex.clone());
@@ -969,17 +982,19 @@ impl World {
         let left = std::fs::read(&wal).unwrap();
         // In the middle of a checkpoint the file would need its WAL.
         assert_eq!(std::fs::read(&database).unwrap(), moved.bytes);
-        let posts = me.posts.clone();
+        let whole = Store {
+            posts: me.posts.clone(),
+            ..moved.clone()
+        };
         // Without the mark only a WAL tells that there was a database.
         self.stop(p, at, first && !left.is_empty());
         let me = &mut self.profiles[p];
-        me.moved = Some(moved);
         if !left.is_empty() {
             std::fs::write(wal, &left).unwrap();
             me.remains.push(left);
             me.beside = true;
-            me.posts = posts;
         }
+        [moved, whole]
     }
 
     /// The person puts a database back. Only with its own WAL may Lalia not
@@ -994,9 +1009,8 @@ impl World {
         if with_wal {
             me.remains.pop();
             me.beside = false;
-        } else {
-            me.posts = store.posts;
         }
+        me.posts = store.posts;
         assert!(self.give(p, Input::Open, false));
         self.check_posts(p);
         self.close(p);
@@ -1245,6 +1259,7 @@ impl World {
         }
         for p in 0..PROFILES {
             assert!(self.give(p, Input::Open, false));
+            self.check_posts(p);
         }
         for p in 0..PROFILES {
             if let Saved::Joined(n) = self.profiles[p].saved {
@@ -1322,7 +1337,8 @@ impl World {
             })
             .collect();
         for id in [a, b] {
-            show_windows(id, 1, windows.clone(), vec![]).unwrap();
+            // `check_posts` has sent number 1, and the app ignores a number again.
+            show_windows(id, 2, windows.clone(), vec![]).unwrap();
         }
         // Also in an archived one: whoever writes there may not know it yet.
         for chat in chats {
@@ -1356,9 +1372,19 @@ fn pick(tc: &TestCase, len: usize) -> usize {
     tc.draw(gs::integers::<usize>().max_value(len - 1))
 }
 
-#[hegel::test(test_cases = 150, show_statistics = true)]
-fn every_history_can_still_join(tc: TestCase) {
+#[test]
+fn every_history_can_still_join() {
+    let mut unseen = 0;
+    Hegel::new(|tc| history(tc, &mut unseen))
+        .settings(Settings::new().test_cases(150).show_statistics(true))
+        .run();
+    eprintln!("joins cut off on a loss that no start had seen: {unseen}");
+    assert!(unseen > 0, "nothing shows that the mark comes first");
+}
+
+fn history(tc: TestCase, unseen: &mut usize) {
     let mut w = World::new();
+    let mut joins = None;
     for _ in 0..tc.draw(gs::integers::<usize>().max_value(40)) {
         let mut p = pick(&tc, PROFILES);
         let at = [
@@ -1398,6 +1424,10 @@ fn every_history_can_still_join(tc: TestCase) {
         // Half of the time do what the owner would do next for this device.
         // Random inputs alone seldom get as far as a join.
         let next = tc.draw(gs::booleans()).then(|| w.next(p)).flatten();
+        // Only what is left tells of this loss, and a join is the first to
+        // see it. Cut off, it has to leave the mark in place of that.
+        let first_sight = joins.take();
+        let next = first_sight.map_or(next, |p| w.next(p));
         // The founder mostly, as only that device may change channels.
         let changer = match w.networks.len() {
             0 => p,
@@ -1521,10 +1551,11 @@ fn every_history_can_still_join(tc: TestCase) {
                     tc.event(format!("lost, {:?}, {at:?}", me.saved));
                     let beside = !matches!(at, Stop::NoRoster) && tc.draw(gs::booleans());
                     // As a profile from before the mark: only the remains tell.
-                    let first = beside && tc.draw(gs::booleans());
+                    let first = beside && pick(&tc, 3) > 0;
                     let crash = beside && tc.draw(gs::booleans());
+                    let mut left = None;
                     if crash {
-                        w.crash(p, at, first);
+                        left = Some(w.crash(p, at, first));
                         let marked = w.profiles[p].opened;
                         tc.event(format!("crash, {at:?}, marked {marked}"));
                     } else {
@@ -1547,11 +1578,16 @@ fn every_history_can_still_join(tc: TestCase) {
                         std::fs::write(me.dir.join(format!("{DATABASE}{suffix}")), &left).unwrap();
                         me.remains.push(left);
                     }
+                    // Otherwise the person may put a database back.
+                    if first && pick(&tc, 3) > 0 {
+                        joins = Some(p);
+                        continue;
+                    }
                     let me = &w.profiles[p];
-                    let (store, with_wal) = match pick(&tc, 4) {
-                        0 | 1 => (me.copy.clone(), false),
-                        2 if crash => (me.moved.clone(), false),
-                        3 if crash => (me.moved.clone(), me.beside),
+                    let (store, with_wal) = match (pick(&tc, 4), left) {
+                        (0 | 1, _) => (me.copy.clone(), false),
+                        (2, Some([moved, _])) => (Some(moved), false),
+                        (3, Some([_, whole])) => (Some(whole), me.beside),
                         _ => continue,
                     };
                     if let Some(store) = store {
@@ -1597,8 +1633,10 @@ fn every_history_can_still_join(tc: TestCase) {
         if refusal.is_none()
             && !had_roster
             && matches!(input, Input::Create(_) | Input::Join(_))
-            && pick(&tc, if w.profiles[p].lost() { 2 } else { 3 }) == 0
+            && (first_sight.is_some() || pick(&tc, if w.profiles[p].lost() { 2 } else { 3 }) == 0)
         {
+            let me = &w.profiles[p];
+            *unseen += usize::from(me.beside && !me.opened);
             tc.event(format!("{label} cut off, lost {}", w.profiles[p].lost()));
             w.cut_off(p, input);
         }

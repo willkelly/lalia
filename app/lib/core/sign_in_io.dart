@@ -87,7 +87,7 @@ class SignInIo extends ServiceIo implements SignInPort {
     String folder,
     String name,
     Account account,
-    void Function() waiting,
+    void Function(bool other) waiting,
   ) async {
     await ensureFrbInitialized();
     return _whenFree(folder, waiting, () async {
@@ -105,7 +105,7 @@ class SignInIo extends ServiceIo implements SignInPort {
 
   Future<T> _whenFree<T>(
     String folder,
-    void Function() waiting,
+    void Function(bool other) waiting,
     Future<T> Function() work,
   ) => whenFree(folder, work, waiting: waiting, stop: stopped());
 
@@ -114,7 +114,7 @@ class SignInIo extends ServiceIo implements SignInPort {
     String folder,
     Account account,
     Uint8List roster,
-    void Function() waiting,
+    void Function(bool other) waiting,
   ) => _whenFree(
     folder,
     waiting,

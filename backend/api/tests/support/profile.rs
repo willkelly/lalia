@@ -72,6 +72,11 @@ impl Person {
         ))
     }
 
+    /// Waits until the others have all that this person wrote.
+    pub fn delivered(&mut self) {
+        self.until(|f| f.channels.channels.iter().all(|c| c.unconfirmed == 0));
+    }
+
     /// Waits for a message that is as `wanted` and gives its item.
     pub fn sees(&mut self, text: &str, wanted: impl Fn(&ItemRowDto) -> bool) -> String {
         let shows =
@@ -265,7 +270,7 @@ pub fn write(root: &Path) {
         person.sees("Hello Bo", reacted);
         person.sees("Hi Ada", reacted);
         person.sees("How are you?", any);
-        person.until(|f| f.channels.channels.iter().all(|c| c.unconfirmed == 0));
+        person.delivered();
         person.until(|f| {
             let mut rows = f.windows.iter().flat_map(rows);
             rows.any(|r| r.status == RowStatusDto::Deleted)

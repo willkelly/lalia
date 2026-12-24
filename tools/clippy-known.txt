@@ -1,7 +1,4 @@
 1 clippy::collapsible_if backend/node/tests/support/sync_reducer_discovery/crossings.rs
-1 clippy::duplicate_mod backend/node/tests/support/saved_profile.rs
-1 clippy::duplicate_mod backend/node/tests/support/saved_submit.rs
-1 clippy::duplicate_mod backend/node/tests/sync_peers.rs
 1 clippy::large_enum_variant backend/proto/tests/chat_props.rs
 2 clippy::let_underscore_must_use backend/api/tests/api_fido_and_demo.rs
 2 clippy::let_underscore_must_use backend/node/tests/support/sync_peer_link.rs
@@ -63,6 +60,3 @@
 2 clippy::wildcard_enum_match_arm backend/proto/tests/chat_props.rs
 3 clippy::wildcard_enum_match_arm backend/proto/tests/foundations_props.rs
 1 clippy::wildcard_enum_match_arm backend/voice/wire/queue.rs
-1 dead_code backend/node/tests/../../test_common/store.rs
-2 dead_code backend/node/tests/support/saved_sql.rs
-2 dead_code backend/node/tests/support/sync_evidence.rs

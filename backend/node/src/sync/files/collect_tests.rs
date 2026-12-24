@@ -25,18 +25,23 @@ async fn add(files: &Files, bytes: &[u8]) -> Option<BlobHash> {
     let added = store.blobs().add_bytes(bytes.to_vec()).temp_tag().await;
     let hash = BlobHash::from_bytes(*added.unwrap().hash().as_bytes());
     store.sync_db().await.unwrap();
-    let size = files.stored(hash).await.unwrap()?;
+    let size = files.whole(hash).await.unwrap()?;
     assert_eq!(size, u64::try_from(bytes.len()).unwrap());
     Some(hash)
 }
 
-/// The next run of the store, which keeps everything but these.
-async fn run(asked: &mut KeepAsked, hash: BlobHash, forget: &BTreeSet<BlobHash>) {
-    let keep = [hash].into_iter().filter(|hash| !forget.contains(hash));
-    let keep = keep.map(blob).collect();
-    asked.recv().await.unwrap().send(Some(keep)).unwrap();
+/// The next run of the store. True if it forgets the file. As in the app, that
+/// is decided when the run has begun: the store itself protects only what is
+/// added from then on.
+async fn run(files: &Files, asked: &mut KeepAsked, hash: BlobHash) -> bool {
+    let answer = asked.recv().await.unwrap();
+    let forgets = files.to_forget().contains(&hash);
+    assert!(!locked(&files.view).collection.holds_back(&hash));
+    let keep = [hash].into_iter().filter(|_| !forgets);
+    answer.send(Some(keep.map(blob).collect())).unwrap();
     // It is over when the one after it begins.
     asked.recv().await.unwrap().send(None).unwrap();
+    forgets
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,7 +58,8 @@ fn a_damaged_file_is_forgotten_and_what_is_added_again_stays() {
     Hegel::new(|tc| seen.extend(rt.block_on(history(&tc))))
         .settings(Settings::new().test_cases(150))
         .run();
-    // Four kinds of damage, of which a small file can have two.
+    // Each of the three times to add it again must have been drawn, also the
+    // one during a run, with four kinds of damage (a small file can have two).
     assert_eq!(seen.len(), 3 * (4 + 2), "{seen:?}");
 }
 
@@ -90,9 +96,6 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
         // So that run has to end first.
         asked.recv().await.unwrap().send(None).unwrap();
     }
-    let forget = files.to_forget();
-    assert_eq!(forget.contains(&hash), again != Again::BeforeTheRun);
-    assert!(!locked(&files.view).collection.holds_back(&hash));
     let mut here = again == Again::BeforeTheRun;
     if again == Again::DuringTheRun {
         let wait = |n: usize| Duration::from_micros(u64::try_from(n * 100).unwrap());
@@ -100,7 +103,7 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
         let ((), added) = tokio::join!(
             async {
                 tokio::time::sleep(first).await;
-                run(&mut asked, hash, &forget).await;
+                run(&files, &mut asked, hash).await;
             },
             async {
                 tokio::time::sleep(second).await;
@@ -109,7 +112,8 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
         );
         here = added.is_some();
     } else {
-        run(&mut asked, hash, &forget).await;
+        let forgets = run(&files, &mut asked, hash).await;
+        assert_eq!(forgets, again != Again::BeforeTheRun);
     }
     if !here {
         // The person chooses it once more, or a fetch brings it.

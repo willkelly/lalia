@@ -7,8 +7,14 @@ pub mod fido2;
 mod api_support;
 mod device_links;
 mod fault;
+/// Only for the run on Windows and macOS. Folders bring it to its real place.
+#[cfg(test)]
+#[path = "sync/folders/walk.rs"]
+#[allow(dead_code)]
+mod folder_walk;
 pub mod link_io;
 mod link_timer;
+mod own_folder;
 pub use link_timer::LinkClock;
 #[cfg(any(test, feature = "test-support"))]
 mod observe;
@@ -35,7 +41,7 @@ pub use lalia_core::observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
     SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation, run_sql,
 };
-pub use lalia_core::{Asked, Bytes, FileKey, FileRow, PlaceData, Save};
+pub use lalia_core::{Asked, Bytes, FileKey, FileRow, PlaceData, Save, SaveTo};
 pub use lalia_core::{
     CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, Failed, FeatureRegistry,
     MAX_WINDOW_PAGE_SIZE, MaintenanceProblem, REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS,

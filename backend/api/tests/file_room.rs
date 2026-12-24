@@ -147,7 +147,10 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     b.waits_until_on_disk(hash(0), false);
 
     // It comes back from its sender, and a saved file goes before others.
-    let folder = Some(sub("saved"));
+    let folder = Some(SaveToDto {
+        folder: sub("saved"),
+        is_own: true,
+    });
     assert!(do_want_file(b.session, z.clone(), folder).unwrap());
     b.becomes(&[(z, Some(Saved))]);
     assert!(do_want_file(b.session, x.clone(), None).unwrap());
@@ -163,7 +166,11 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     let rows = session_node(b.session).unwrap().file_table().unwrap();
     let saved = |row: &FileRow| row.file.name == "2.bin" && matches!(row.save, Save::Done { .. });
     assert!(rows.iter().any(saved), "{rows:?}");
-    assert_eq!(fs::read_dir(sub("saved")).unwrap().count(), 1);
+    // Lalia marks its own folder with the first file.
+    let saved = fs::read_dir(sub("saved")).unwrap();
+    let mut saved: Vec<_> = saved.map(|e| e.unwrap().file_name()).collect();
+    saved.sort();
+    assert_eq!(saved, [".lalia-own", "2.bin"]);
 
     // Three files lie on a disk for three and a half. Only one goes for the
     // fourth, however many runs follow.

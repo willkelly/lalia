@@ -71,12 +71,12 @@ impl Node {
                 let turn = node.dispatch(None).await;
                 drop(node);
                 match turn {
-                    Ok((false, due)) => {
+                    Ok((None, due)) => {
                         lalia_core::timer::wait_until_due_or_notified(&notify, clock.as_ref(), due)
                             .await;
                     }
                     // The next turn waits for the writer, which runs elsewhere.
-                    Ok((true, _)) => {}
+                    Ok((Some(_), _)) => {}
                     Err(error) => {
                         let Some(node) = weak.upgrade() else { return };
                         // A stop refuses the next turn too. That is no failure.
@@ -94,7 +94,11 @@ impl Node {
         });
     }
 
-    pub(crate) async fn dispatch(&self, class: Option<Class>) -> Result<(bool, Option<i64>)> {
+    /// The class that had the turn, and when more work is due.
+    pub(crate) async fn dispatch(
+        &self,
+        class: Option<Class>,
+    ) -> Result<(Option<Class>, Option<i64>)> {
         self.input(move |s| {
             let ran = s.step(class)?;
             Ok((ran, s.worker.next_due_ms()))
@@ -200,7 +204,7 @@ impl State {
         self.progress.send_replace(());
     }
 
-    fn step(&mut self, selected: Option<Class>) -> Result<bool> {
+    fn step(&mut self, selected: Option<Class>) -> Result<Option<Class>> {
         let start = self.work.next;
         for offset in 0..CLASSES.len() {
             let i = (start + offset) % CLASSES.len();
@@ -217,9 +221,9 @@ impl State {
             if class == Class::Rebuild {
                 self.progress.send_replace(());
             }
-            return result;
+            return result.map(|_| Some(class));
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn page(&mut self, class: Class) -> Result<bool> {

@@ -165,6 +165,7 @@ def main(app, source, out):
                      [bytes_of[one], bytes_of[big]]))
         dragged.append(("a file that is only promised", [f"promise={one}"], f"{one.name} {bytes_of[one]}"))
         # Each brings a picture along. With several the promised files count, since they have names.
+        # NOT CHECKED: a promise beside a picture that nobody promised, and the 64 MiB that several share.
         dragged.append(("two files that are only promised",
                         [f"promise={one}", f"png={one}", "next", f"promise={named}", f"png={one}"],
                         [f"{one.name} {bytes_of[one]}", f"{named.name} {bytes_of[named]}"]))

@@ -30,9 +30,6 @@ pub struct Fault {
     pub reading: bool,
 }
 
-/// What each fault did. Every cell must be reached.
-pub type Reached = BTreeMap<(Fault, &'static str), usize>;
-
 trait Planted: FeatureDef {
     fn strikes(payload: &[u8]) -> bool;
 }

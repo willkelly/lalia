@@ -111,7 +111,12 @@ class Conv {
 
   bool get awaitingName => composer.rename != null;
   DraftCopy get composer => _composer;
+
+  /// Goes up when another message takes the place of the one in the field, as
+  /// when it is sent. What is being pasted belongs to one of them.
+  int message = 0;
   set composer(DraftCopy copy) {
+    message++;
     _recall = null;
     _composer = copy;
     _commandTarget = null;
@@ -214,6 +219,7 @@ class Conv {
 
   Conv copy() => Conv()
     ..composer = composer
+    ..message = message
     .._commandTarget = _commandTarget
     ..commandError = commandError
     .._recall = _recall

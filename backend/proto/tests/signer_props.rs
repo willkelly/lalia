@@ -2,7 +2,7 @@
 //! compares that with a check after each request.
 
 use ed25519_dalek::SigningKey;
-use hegel::{TestCase, generators as gs};
+use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::*;
 use lalia_proto::roster::*;
@@ -574,8 +574,16 @@ fn reopens(tc: &TestCase, service: &SigningKey, old: &RosterBody, actor: DeviceI
     tc.event(format!("an old network opens again for {role:?}"));
 }
 
-#[hegel::test(test_cases = 1000, show_statistics = true)]
-fn one_check_decides_like_a_check_after_each_request(tc: TestCase) {
+#[test]
+fn one_check_decides_like_a_check_after_each_request() {
+    let mut last_version = 0;
+    Hegel::new(|tc| one_check(tc, &mut last_version))
+        .settings(Settings::new().test_cases(1000).show_statistics(true))
+        .run();
+    assert!(last_version > 0, "never reached the last version");
+}
+
+fn one_check(tc: TestCase, last_version: &mut u32) {
     let service = SigningKey::from_bytes(&[99; 32]);
     let signer = DeviceId::from_bytes(service.verifying_key().to_bytes());
     let mut state = RosterState::new(network(), signer);
@@ -701,27 +709,31 @@ fn one_check_decides_like_a_check_after_each_request(tc: TestCase) {
             old.version = 1;
             reopens(&tc, &service, &old, actor);
         }
-        if body.version == u64::MAX - 1 {
-            // The last version. After it nothing may ever be signed.
-            assert!(!matches!(once, Ok(Some(_))), "{ask:?}");
-            let last = once == Err(Refusal::Rejected(RosterError::VersionOverflow));
-            tc.event(format!("the last version, overflow {last}"));
-            assert!(last || requests(&body, actor, wish()).is_err() || left(&body, actor));
-            continue;
-        }
         // It counts one version for each request, so it starts low.
         let low = RosterBody {
             version: 1,
             ..body.clone()
         };
         let each = chain(&low, actor, wish());
+        if body.version == u64::MAX - 1 {
+            // The last version. After it nothing may ever be signed.
+            assert!(!matches!(once, Ok(Some(_))), "{ask:?}");
+            let last = once == Err(Refusal::Rejected(RosterError::VersionOverflow));
+            tc.event(format!("the last version, overflow {last}"));
+            *last_version += 1;
+            assert_eq!(last, matches!(each, Ok(Some(_))), "{ask:?}: {once:?}");
+            if last {
+                continue;
+            }
+        }
         let result = match &once {
             Ok(Some(_)) => "signed",
             Ok(None) => "holds",
             Err(_) => "refused",
         };
-        // Each of these is new and the founder's right.
-        if step < new {
+        // Each of these is new and the founder's right. After the last
+        // version none was signed, so a later one may miss an earlier one.
+        if step < new && body.version < u64::MAX - 1 {
             assert!(matches!(once, Ok(Some(_))), "{ask:?}: {once:?}");
         }
         if once == Err(Refusal::Rejected(RosterError::UnauthorizedActor)) {
@@ -901,14 +913,7 @@ fn one_check_decides_like_a_check_after_each_request(tc: TestCase) {
         // Who removed itself is no longer heard.
         if !left(&body, actor) && !matches!(&wish, Wish::Channel(ChannelChange::Rename { .. })) {
             let again = propose(&saved, &body, actor, wish);
-            // At the last version even that is refused. Nothing is signed.
-            let last = Err(Refusal::Rejected(RosterError::VersionOverflow));
-            let held = if body.version == u64::MAX - 1 {
-                last
-            } else {
-                Ok(None)
-            };
-            assert_eq!(again, held, "{ask:?}");
+            assert_eq!(again, Ok(None), "{ask:?}");
         }
     }
 }

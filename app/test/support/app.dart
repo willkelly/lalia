@@ -1,6 +1,7 @@
 import 'dart:ui' show SemanticsHitTestBehavior, Tristate;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -534,3 +535,70 @@ void say(
     ),
   ),
 );
+
+/// What a reaction covers: a written letter or another reaction, of its own
+/// message or of any other on the screen.
+List<String> coveredByReactions(WidgetTester tester) {
+  final chips = <(String, Rect)>[];
+  final letters = <(String, Rect)>[];
+  void read(Element e) {
+    final widget = e.widget;
+    if (widget is Semantics &&
+        (widget.properties.identifier ?? '').startsWith('reaction:')) {
+      chips.add((widget.properties.identifier!, _onScreen(e)));
+      return;
+    }
+    if (e.renderObject case final RenderParagraph p when widget is RichText) {
+      final text = widget.text.toPlainText();
+      // A blank is no letter: one before a word that wraps stays alone on
+      // the line above it, where nobody sees it.
+      for (final word in RegExp(r'\S+').allMatches(text)) {
+        for (final box in p.getBoxesForSelection(
+          TextSelection(baseOffset: word.start, extentOffset: word.end),
+        )) {
+          final rect = MatrixUtils.transformRect(
+            p.getTransformTo(null),
+            box.toRect(),
+          );
+          // The place of a widget in the text is a box too, not a letter.
+          if (!_places(p, rect)) letters.add((text, rect));
+        }
+      }
+    }
+    e.visitChildren(read);
+  }
+
+  for (final e in find.byType(Semantics).evaluate()) {
+    final id = (e.widget as Semantics).properties.identifier ?? '';
+    if (id.startsWith('msg:')) e.visitChildren(read);
+  }
+  return [
+    for (final (i, (chip, rect)) in chips.indexed)
+      for (final (what, other) in [...letters, ...chips.skip(i + 1)])
+        if (rect.intersect(other) case final both
+            when both.width > .5 && both.height > .5)
+          '$chip covers "$what" by $both',
+  ];
+}
+
+Rect _onScreen(Element e) {
+  final box = e.renderObject! as RenderBox;
+  return MatrixUtils.transformRect(
+    box.getTransformTo(null),
+    Offset.zero & box.size,
+  );
+}
+
+// Whether a widget within the text of [p] stands at [rect].
+bool _places(RenderParagraph p, Rect rect) {
+  var found = false;
+  p.visitChildren((child) {
+    final box = child as RenderBox;
+    final at = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    found = found || (at.center - rect.center).distance < 1;
+  });
+  return found;
+}

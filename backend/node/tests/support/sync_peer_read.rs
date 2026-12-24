@@ -10,7 +10,7 @@ impl History {
         r: Room,
         row: Pick,
         [part, before]: [bool; 2],
-        totals: &mut Totals,
+        totals: &mut Seen,
     ) -> bool {
         let p = &self.peers[i];
         // While the settings prepare, nobody knows what is unread.
@@ -27,7 +27,9 @@ impl History {
         let old = now
             .iter()
             .any(|(key, counted)| held.get(key) != Some(counted));
-        self.features.seen.old_pages += usize::from(old);
+        self.features
+            .seen
+            .many("read an old page", usize::from(old));
         // Each writer has an entry of its own. The app can end between two.
         if part {
             risen.truncate(1);
@@ -44,7 +46,7 @@ impl History {
 
     /// The person reads each chat to its end on one device. Then nothing is
     /// unread there, nor on their other device once both have the same.
-    pub(super) async fn read_all(&mut self, first: usize, totals: &mut Totals) {
+    pub(super) async fn read_all(&mut self, first: usize, totals: &mut Seen) {
         // Device 2 belongs to somebody else.
         let own: Vec<_> = (0..self.peers.len())
             .filter(|&i| self.peers[i].seed != 2)

@@ -121,7 +121,7 @@ void main() {
   });
 
   testWidgets('a path is typed or chosen, and only the path in the field '
-      'decides about the button', (tester) async {
+      'is taken', (tester) async {
     await checkProperty((tc) async {
       T draw<T>(Generator<T> g) => tc.draw(g);
       debugDefaultTargetPlatformOverride = draw(
@@ -152,6 +152,8 @@ void main() {
       var shown = '';
       // Typed since the dialog opened. What is chosen then is not taken.
       var typed = false;
+      // What they chose was no good, so the path before it is not taken.
+      var refused = false;
       // Another place of the app asks for a path too, as the folder to restore
       // from does: only one of them has the dialog.
       var own = true;
@@ -189,7 +191,9 @@ void main() {
             sampled([
               'type', 'type bad', 'press', 'elsewhere', //
               if (asked == null) ...['browse', 'browse'] else 'browse',
-              if (asked != null) ...['good', 'cancel', 'fault', 'no dialog'],
+              if (asked != null) ...[
+                'good', 'cancel', 'fault', 'bad name', 'broken', 'no dialog', //
+              ],
             ]),
           );
           trail.add(step);
@@ -197,6 +201,7 @@ void main() {
           switch (step) {
             case 'type' || 'type bad':
               typed = true;
+              refused = false;
               field = path(n, good: step == 'type');
               await tester.enterText(find.byType(TextField), field);
             case 'browse':
@@ -240,7 +245,9 @@ void main() {
               ).clearSnackBars();
             case 'press':
               await tester.tap(find.text('Take it'), warnIfMissed: false);
-              if (open == null && field.contains(RegExp(r'^(/|D:)'))) {
+              if (open == null &&
+                  !refused &&
+                  field.contains(RegExp(r'^(/|D:)'))) {
                 confirmed.add(field);
               }
             default:
@@ -249,11 +256,20 @@ void main() {
                 case 'good':
                   final chosen = path(100 + n, good: true);
                   open!.complete(chosen);
-                  if (own && !typed) field = chosen;
+                  if (own && !typed) {
+                    field = chosen;
+                    refused = false;
+                  }
                 case 'cancel':
                   open!.complete(null);
                 case 'fault':
                   open!.completeError(PlatformException(code: 'path'));
+                  if (own && !typed) refused = true;
+                case 'bad name':
+                  open!.complete('${path(100 + n, good: true)}\nx');
+                  if (own && !typed) refused = true;
+                case 'broken':
+                  open!.completeError(PlatformException(code: 'other'));
                 case 'no dialog':
                   open!.completeError(MissingPluginException());
               }
@@ -270,7 +286,8 @@ void main() {
             reason: after,
           );
           // Whoever cannot press the button reads why.
-          final able = asked == null && field.contains(RegExp(r'^(/|D:)'));
+          final able =
+              asked == null && !refused && field.contains(RegExp(r'^(/|D:)'));
           expect(
             tester
                 .widget<TextButton>(find.widgetWithText(TextButton, 'Take it'))

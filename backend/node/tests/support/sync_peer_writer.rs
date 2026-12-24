@@ -127,7 +127,7 @@ impl History {
         (row.key.id(), event, key)
     }
 
-    pub(super) async fn remove_writer(&mut self, i: usize, r: Room, totals: &mut Totals) {
+    pub(super) async fn remove_writer(&mut self, i: usize, r: Room, totals: &mut Seen) {
         assert!(self.removed.is_empty());
         self.service(self.head.clone()).await;
         let d = self.peers[i].seed;
@@ -196,7 +196,8 @@ impl History {
                 }
                 for (from, to) in [(writer, p), (p, writer)] {
                     let ending = link::Route::rejected(&from.node, &to.node).await;
-                    totals.rejected[usize::from(ending)] += 1;
+                    let met = ["heard out", "met an old Link that ends"];
+                    totals.count(format!("removed device {}", met[usize::from(ending)]));
                 }
             }
         }
@@ -221,8 +222,8 @@ impl History {
             "peer-loss signer={d} room={r:?} unsent={hash:?} held={}",
             self.removed.len()
         );
-        totals.rosters += 1;
-        totals.writer_losses += 1;
+        totals.count("rosters");
+        totals.count(seen::WRITER_LOSSES);
     }
 
     pub(super) fn check_inclusion(
@@ -290,7 +291,7 @@ impl History {
         assert_eq!(usize::try_from(high).unwrap(), len + holes);
     }
 
-    pub(super) async fn restore_writer(&mut self, i: usize, totals: &mut Totals) {
+    pub(super) async fn restore_writer(&mut self, i: usize, totals: &mut Seen) {
         let d = self.peers[i].seed;
         for p in &self.peers {
             for r in ROOMS {
@@ -330,8 +331,8 @@ impl History {
                 .unwrap()
                 .1
         );
-        totals.rosters += 1;
-        totals.writer_regains += 1;
+        totals.count("rosters");
+        totals.count(seen::WRITER_REGAINS);
     }
 
     async fn received(&self, i: usize, r: Room, h: EntryHash) -> Record {
