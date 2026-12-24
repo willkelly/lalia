@@ -104,6 +104,7 @@ class _Node {
             routes: const [],
           ),
           windows: const [],
+          files: const [],
         ),
       ),
     );

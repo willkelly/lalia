@@ -217,7 +217,9 @@ class _World {
         for (final t in tester.widgetList<Text>(
           find.byType(Text, skipOffstage: false),
         ))
-          if (t.data?.endsWith(': $folder') ?? false) t.data,
+          if (reasons.contains(t.data) ||
+              (t.data?.endsWith(': $folder') ?? false))
+            t.data,
       ],
       model.refused[model.active] ?? const <String>[],
       reason: after,
@@ -239,17 +241,33 @@ String _folder(TargetPlatform system, TestCase tc) => switch (system) {
   _ => '/home/ada/#1 100%/',
 };
 
-Thing _thing(TestCase tc, TargetPlatform system, List<What> whats) {
+/// [few]: the same two files come again and again.
+Thing _thing(
+  TestCase tc,
+  TargetPlatform system,
+  List<What> whats, {
+  bool few = false,
+}) {
   final what = tc.draw(sampled(whats));
-  final folder = _folder(system, tc);
-  final name = tc.draw(
-    sampled(const ['a.png', 'été 写真.jpg', '.hidden', 'b.c.pdf', '100%.txt']),
-  );
+  final folder = few && system == TargetPlatform.windows
+      ? r'C:\'
+      : _folder(system, tc);
+  final name = few
+      ? 'a.png'
+      : tc.draw(
+          sampled(const [
+            'a.png',
+            'été 写真.jpg',
+            '.hidden',
+            'b.c.pdf',
+            '100%.txt',
+          ]),
+        );
   return switch (what) {
     What.files || What.filesAndText => Thing(
       what,
       names: [
-        for (var i = tc.draw(integers(min: 1, max: 3)); i > 0; i--)
+        for (var i = tc.draw(integers(min: 1, max: few ? 2 : 3)); i > 0; i--)
           '$folder$i $name',
       ],
       text: name,
@@ -405,11 +423,15 @@ void main() {
         expect(store.state.activeChat, model.active, reason: 'at the start');
         final steps = draw(integers(min: photos ? 5 : 1, max: 8));
         for (var step = 0; step < steps; step++) {
-          ScaffoldMessenger.of(
-            tester.element(composer(model.active)),
-          ).clearSnackBars();
-          await tester.pumpAndSettle();
-          model.said = null;
+          // The person waits until the line at the bottom has gone. Any other
+          // would cover what they press next.
+          if (model.said != null) {
+            ScaffoldMessenger.of(
+              tester.element(composer(model.active)),
+            ).clearSnackBars();
+            await tester.pumpAndSettle();
+            model.said = null;
+          }
           final deed = draw(
             sampled([
               'paste',
@@ -461,6 +483,7 @@ void main() {
                 tc,
                 system,
                 photos ? const [What.files] : What.values,
+                few: photos,
               );
               world.clipboard = thing;
               what = 'paste $thing menu $menu typed $typed left $left';
@@ -476,7 +499,7 @@ void main() {
                   What.tooMany,
                   What.badName,
                 ],
-              ]);
+              ], few: photos);
               final to = draw(sampled([chat, if (world.wide) other, null]));
               what = 'drop $thing on $to';
               await world.drop(
@@ -524,10 +547,13 @@ void main() {
           await tester.pumpAndSettle();
           world.check('$system step $step: $what');
           checkSent(what);
-          // Often the core has answered before the person goes on.
+          // Often the core has answered before the person goes on. Photos wait
+          // soon, but one can still be on its way out when others are sent.
           if (deed != 'answer' &&
               core.open.isNotEmpty &&
-              (photos || draw(booleans()))) {
+              (photos
+                  ? deed != 'remove' && deed != 'send'
+                  : draw(booleans()))) {
             while (core.open.isNotEmpty) {
               what = await answer();
               await tester.pumpAndSettle();

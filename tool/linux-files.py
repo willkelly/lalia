@@ -104,17 +104,22 @@ def main(bundle, out):
             for what, offers, expected in cases:
                 if way == "DRAG" and what == "text with its picture":
                     continue
-                owner = hand_over(way, offers)
+                owners = [hand_over(way, offers)]
                 if expected is None:
                     # Nothing is taken: the next line belongs to the plain file.
                     do("sleep", 1)
                     picture()
-                    hand_over(way, end)
+                    owners.append(hand_over(way, end))
                     expected = f"file {name}"
                 line = took()
+                for owner in owners:
+                    if way == "COPY":
+                        owner.terminate()
+                    # A drag ends by itself. Until then it holds the mouse, and
+                    # a click would be lost.
+                    owner.wait()
                 # Nobody is asked for the content of a picture.
-                owner.terminate()
-                given = owner.stdout.read().split()
+                given = owners[0].stdout.read().split()
                 ok = line == expected and not any(g.startswith("image/") for g in given)
                 print(f"{'ok' if ok else 'FAILED'}: {way.lower()} {what}: {line}, given {given}", flush=True)
                 if not ok:

@@ -6,7 +6,8 @@ starts only by hand and has read-only rights. Each app is an artifact of the
 run, with its SHA-256. The same run unpacks each app on a fresh machine and
 starts two copies with [`two-copies.py`](../tool/two-copies.py). The first
 window must fit on the screen. The copies exchange messages over 127.0.0.1,
-close, start again, and must still have the messages. Pictures and logs are
+close, start again, and must still have the messages. Before and after the new
+start, each copy pastes a file and the other one downloads it. Pictures and logs are
 kept for a week as the artifact `check-…`, also when the check fails. No relay
 is contacted.
 
@@ -51,6 +52,14 @@ terminal and in the log. Tried in clean containers of Ubuntu 22.04 and 24.04,
 Debian 12 and 13, Fedora 45, Arch and openSUSE Tumbleweed on 2026-12-23: the
 message came on the bare system, its command installed everything, and then the
 app started. A real desktop with a graphics card was not part of it.
+
+Fedora Silverblue has everything already, and nobody has to add a package. In
+its unchanged official images 44 and 45 two copies exchanged messages and files
+on 2026-12-23, and the app also kept running on GNOME's Wayland compositor.
+NOT CHECKED there: the drawn window on Wayland, the file dialog, SELinux (a
+container does not show it) and a graphics card. Kinoite and Bluefin were not
+tried. Fedora builds Mesa without H.264 and H.265 for the graphics chip, so
+films and shared screens must work without it.
 
 ## Starting an app that is not signed
 

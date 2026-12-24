@@ -78,12 +78,7 @@ List<String>? desktopSelection(String data) {
 /// Takes what a person chose, pasted or dropped for [chat], or says why not.
 /// The desktop hands over the paths of files, or only says that it has a
 /// picture or something else that is no file (doc/design/files.md 7).
-void addSelection(
-  BuildContext context,
-  Store store,
-  String chat,
-  Object? selection,
-) {
+void addSelection(Store store, String chat, Object? selection) {
   final s = store.state;
   if (!s.canCompose(chat) || s.notes.containsKey(chat)) return;
   final paths = selection is List<Object?> ? selection.cast<String>() : null;
@@ -96,7 +91,7 @@ void addSelection(
           : null);
   refused == null
       ? store.dispatch(AttachFile(chat, paths: paths))
-      : _say(context, refused);
+      : store.dispatch(FilesRefused(chat, refused));
 }
 
 /// What a runner says instead of paths: there is something, but no file.
@@ -105,6 +100,7 @@ const noFileYet =
     'Only files can be attached so far. Save this as a file first, then '
     'attach that.';
 
+/// For what belongs to no chat. It lies over the message field for a while.
 void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
   ..clearSnackBars()
   ..showSnackBar(SnackBar(content: Text(text)));
@@ -117,13 +113,15 @@ void dropped(BuildContext context, Store store, String? chat, Object? data) {
     _say(context, 'Files can be dropped on an open chat.');
   } else if (selection == _noFile ||
       selection is List<Object?> && selection.isNotEmpty) {
-    addSelection(context, store, chat, selection);
+    addSelection(store, chat, selection);
   } else {
-    _say(
-      context,
-      selection == null
-          ? 'Only files can be dropped here.'
-          : selectionProblem(const [])!,
+    store.dispatch(
+      FilesRefused(
+        chat,
+        selection == null
+            ? 'Only files can be dropped here.'
+            : selectionProblem(const [])!,
+      ),
     );
   }
 }
@@ -181,7 +179,7 @@ Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
   if (paths == null) {
     store.dispatch(AttachFile(chat));
   } else {
-    addSelection(context, store, chat, paths);
+    addSelection(store, chat, paths);
   }
 }
 
@@ -304,7 +302,7 @@ Future<void> pasteInComposer(
     if (!editor.mounted || !current()) return;
     final selection = files is String ? desktopSelection(files) : files;
     if (selection is List<Object?>) {
-      addSelection(editor.context, store, chat, selection);
+      addSelection(store, chat, selection);
       return;
     }
     // EditableText.pasteText applies the result after awaiting the platform,
@@ -314,11 +312,11 @@ Future<void> pasteInComposer(
       final picture = await _clipboard('clipboardPicture');
       if (!editor.mounted || !current()) return;
       if (picture == _noFile) {
-        addSelection(editor.context, store, chat, picture);
+        addSelection(store, chat, picture);
       } else if (files == _unreadable || picture == _unreadable) {
-        _say(editor.context, 'The clipboard cannot be read.');
+        store.dispatch(FilesRefused(chat, 'The clipboard cannot be read.'));
       } else if (cause == SelectionChangedCause.toolbar) {
-        _say(editor.context, 'There is nothing to paste.');
+        store.dispatch(FilesRefused(chat, 'There is nothing to paste.'));
       }
       return;
     }

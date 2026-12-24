@@ -49,8 +49,10 @@ WindowAddress _messagesOf(String chatIdHex) =>
 
 /// Whole-window view state for one visible chat (`V1`: replaced whole on every frame).
 class ChatWindowState {
-  ChatWindowState(WindowDto window, List<ItemRowDto> rows, String uiChat)
-    : this._(window, [for (final r in rows) itemOf(window.feature, r)], uiChat);
+  ChatWindowState(WindowDto window, String uiChat)
+    : this._(window, [
+        for (final r in window.rows!) itemOf(window.feature, r),
+      ], uiChat);
 
   ChatWindowState._(this.window, this.items, String uiChat)
     : rows = List.unmodifiable([for (final i in items) ?_rowOf(i, uiChat)]);
@@ -178,19 +180,41 @@ final class ShowRequested extends FrbAdapterEvent {
   final BigInt showNumber;
 }
 
-/// A frame, with the rows of every window. Rust leaves out rows that are the
-/// same as in the frame before, so they are kept from [before].
+/// A frame, whole: Rust leaves out what is the same as in the frame [before].
 final class SessionFrameReceived extends FrbAdapterEvent {
-  SessionFrameReceived(this.frame, [WindowRows before = const {}])
-    : rows = {
-        for (final w in frame.windows)
-          _addressOf(w): w.rows ?? before[_addressOf(w)]!,
-      };
+  SessionFrameReceived(SessionFrameDto frame, [SessionFrameReceived? before])
+    : frame = _whole(frame, before?.frame);
   final SessionFrameDto frame;
-  final WindowRows rows;
 }
 
-typedef WindowRows = Map<WindowAddress, List<ItemRowDto>>;
+/// Everything that a frame may leave out is taken over here and nowhere else,
+/// before anybody decides whether the frame is shown. Rust counts it as taken
+/// in any case and does not say it again.
+SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
+    SessionFrameDto(
+      number: now.number,
+      showNumber: now.showNumber,
+      stateRev: now.stateRev,
+      channels: now.channels,
+      files: now.files ?? before!.files,
+      windows: [
+        for (final w in now.windows)
+          WindowDto(
+            chatIdHex: w.chatIdHex,
+            feature: w.feature,
+            item: w.item,
+            limit: w.limit,
+            status: w.status,
+            hasMore: w.hasMore,
+            arrival: w.arrival,
+            rows:
+                w.rows ??
+                before!.windows
+                    .singleWhere((old) => _addressOf(old) == _addressOf(w))
+                    .rows,
+          ),
+      ],
+    );
 
 final class CommandAnswered extends FrbAdapterEvent {
   const CommandAnswered(
@@ -292,38 +316,35 @@ Item itemOf(FeatureDto feature, ItemRowDto row) => switch (row.status) {
 NamedFile _named(FileRefDto file) =>
     NamedFile(hash: file.hashHex, size: file.size.toInt(), name: file.name);
 
-/// Null if they are as in the last frame.
-List<FileUse>? _filesOf(List<FileDto>? files, String Function(String) chat) =>
-    files == null
-    ? null
-    : List.unmodifiable([
-        for (final f in files)
-          FileUse(
-            chat: chat(f.key.chatIdHex),
-            item: f.key.item,
-            part: f.key.part_,
-            file: _named(f.file),
-            state: switch (f.state) {
-              FileStateDto.draft => FileUseState.draft,
-              FileStateDto.fetching => FileUseState.fetching,
-              FileStateDto.waiting => FileUseState.waiting,
-              FileStateDto.nobodyHasIt => FileUseState.nobodyHasIt,
-              FileStateDto.nobodyOnline => FileUseState.nobodyOnline,
-              FileStateDto.mismatch => FileUseState.mismatch,
-              FileStateDto.storeFault => FileUseState.storeFault,
-              FileStateDto.here => FileUseState.here,
-              FileStateDto.saving => FileUseState.saving,
-              FileStateDto.cannotSave => FileUseState.cannotSave,
-              FileStateDto.saved => FileUseState.saved,
-              FileStateDto.noAccess => FileUseState.noAccess,
-              FileStateDto.unreadable => FileUseState.unreadable,
-            },
-            done: f.done.toInt(),
-            from: f.from,
-            reason: f.reason,
-            savedPath: f.savedPath,
-          ),
-      ]);
+List<FileUse> _filesOf(List<FileDto> files, String Function(String) chat) =>
+    List.unmodifiable([
+      for (final f in files)
+        FileUse(
+          chat: chat(f.key.chatIdHex),
+          item: f.key.item,
+          part: f.key.part_,
+          file: _named(f.file),
+          state: switch (f.state) {
+            FileStateDto.draft => FileUseState.draft,
+            FileStateDto.fetching => FileUseState.fetching,
+            FileStateDto.waiting => FileUseState.waiting,
+            FileStateDto.nobodyHasIt => FileUseState.nobodyHasIt,
+            FileStateDto.nobodyOnline => FileUseState.nobodyOnline,
+            FileStateDto.mismatch => FileUseState.mismatch,
+            FileStateDto.storeFault => FileUseState.storeFault,
+            FileStateDto.here => FileUseState.here,
+            FileStateDto.saving => FileUseState.saving,
+            FileStateDto.cannotSave => FileUseState.cannotSave,
+            FileStateDto.saved => FileUseState.saved,
+            FileStateDto.noAccess => FileUseState.noAccess,
+            FileStateDto.unreadable => FileUseState.unreadable,
+          },
+          done: f.done.toInt(),
+          from: f.from,
+          reason: f.reason,
+          savedPath: f.savedPath,
+        ),
+    ]);
 
 /// Where files go that the person asks for.
 String _downloads() {
@@ -428,136 +449,131 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             null,
           ),
 
-  (FrbAdapterPhase.live, SessionFrameReceived(:final frame, :final rows)) =>
-    () {
-      // V1: Drop any frame belonging to a superseded older `show_number`!
-      if (frame.showNumber < state.showNumber) {
-        return (state, null);
-      }
-      final nextRev = state.rev + 1;
-      final dto = frame.channels;
-      final defaultHex = dto.defaultChatIdHex.isEmpty
-          ? state.defaultChatIdHex
-          : dto.defaultChatIdHex;
-      String mapChat(String hex) => _uiChatId(hex, defaultHex);
+  (FrbAdapterPhase.live, SessionFrameReceived(:final frame)) => () {
+    // V1: Drop any frame belonging to a superseded older `show_number`!
+    if (frame.showNumber < state.showNumber) {
+      return (state, null);
+    }
+    final nextRev = state.rev + 1;
+    final dto = frame.channels;
+    final defaultHex = dto.defaultChatIdHex.isEmpty
+        ? state.defaultChatIdHex
+        : dto.defaultChatIdHex;
+    String mapChat(String hex) => _uiChatId(hex, defaultHex);
 
-      final chats = <Chat>[
-        for (final c in dto.channels)
-          Chat(
-            id: mapChat(c.idHex),
-            name: c.name,
-            kind: c.kind,
-            person: c.personHex,
-            encrypted: true,
-            muted: c.muted,
-            dimmed: c.dimmed,
-            archived: c.archived,
-            unread: c.unreadCount,
-          ),
-      ];
-      final pendingReshares = [
-        for (final p in dto.pendingReaders)
-          {
-            'dm_id': p.audienceIdHex,
-            'target_device': p.deviceHex,
-            'member': p.name,
-          },
-      ];
-      final networkNames = Map<String, NetworkName>.unmodifiable({
-        for (final n in dto.networkNames)
-          n.deviceHex: NetworkName.fromJson({
-            'account': n.memberIdHex,
-            if (n.displayName != null) 'self_name': n.displayName,
-          }),
-      });
-      final networkMembers = Map<String, String>.unmodifiable({
-        for (final n in dto.networkNames)
-          if (n.active) n.deviceHex: n.memberIdHex,
-      });
-      final routes = Map<String, PeerRoute>.unmodifiable({
-        for (final rt in dto.routes)
-          rt.deviceHex: PeerRoute.fromJson({
-            'status': rt.status,
-            'path': rt.path,
-          }),
-      });
-      final windows = Map<WindowAddress, ChatWindowState>.unmodifiable({
-        for (final w in frame.windows)
-          _addressOf(w): ChatWindowState(
-            w,
-            rows[_addressOf(w)]!,
-            mapChat(w.chatIdHex),
-          ),
-      });
-      final preparingChats = Map<String, String>.unmodifiable({
-        for (final c in dto.channels) mapChat(c.idHex): ?_problem(c.status),
-      });
-      final baseExtensions = Map<String, Object?>.unmodifiable({
-        ..._features,
-        'manages_channels': dto.canManageChannels,
-        'messages_waiting': [
-          for (final w in dto.waiting)
-            {
-              'chat': mapChat(w.audienceIdHex),
-              'device': w.deviceHex,
-              'name': w.name,
-            },
-        ],
-        'unconfirmed': {
-          for (final c in dto.channels)
-            mapChat(c.idHex): {
-              'live': c.unconfirmed.toInt(),
-              'at_leave': ?c.unconfirmedAtLeave?.toInt(),
-            },
+    final chats = <Chat>[
+      for (final c in dto.channels)
+        Chat(
+          id: mapChat(c.idHex),
+          name: c.name,
+          kind: c.kind,
+          person: c.personHex,
+          encrypted: true,
+          muted: c.muted,
+          dimmed: c.dimmed,
+          archived: c.archived,
+          unread: c.unreadCount,
+        ),
+    ];
+    final pendingReshares = [
+      for (final p in dto.pendingReaders)
+        {
+          'dm_id': p.audienceIdHex,
+          'target_device': p.deviceHex,
+          'member': p.name,
         },
-        if (pendingReshares.isNotEmpty) 'pending_dm_reshares': pendingReshares,
-        if (preparingChats.isNotEmpty) 'preparing_chats': preparingChats,
-      });
-      final snapExtensions = _withTimelineBounds(
-        baseExtensions,
-        windows,
-        frame.showNumber,
-        frame.stateRev,
-        mapChat,
-      );
-      final snap = Snapshot(
-        rev: nextRev,
-        online: dto.online,
-        storageError: dto.lastError,
-        reactions: true,
-        chats: chats.isEmpty ? const [generalChannel] : chats,
-        rows: [for (final w in _messageWindows(windows)) ...w.rows],
-        defaultChat: generalChannel.id,
-        localEndpoint: dto.localEndpoint,
-        networkId: dto.networkIdHex,
-        networkNames: networkNames,
-        networkMembers: networkMembers,
-        networkReadOnly: networkMembers.containsKey(dto.localEndpoint)
-            ? null
-            : notInNetwork,
-        routes: routes,
-        fileUses: _filesOf(frame.files, mapChat) ?? state.lastSnapshot.fileUses,
-        extensions: snapExtensions,
-      );
-      final nextState = FrbAdapterState(
-        phase: FrbAdapterPhase.live,
-        rev: nextRev,
-        showNumber: frame.showNumber > state.showNumber
-            ? frame.showNumber
-            : state.showNumber,
-        lastDeliveredShowNumber: frame.showNumber,
-        lastStateRev: frame.stateRev > state.lastStateRev
-            ? frame.stateRev
-            : state.lastStateRev,
-        defaultChatIdHex: defaultHex,
-        localEndpoint: dto.localEndpoint,
-        networkIdHex: dto.networkIdHex,
-        lastSnapshot: snap,
-        extensions: baseExtensions,
-        windows: windows,
-      );
-      return (nextState, snap);
-    }(),
+    ];
+    final networkNames = Map<String, NetworkName>.unmodifiable({
+      for (final n in dto.networkNames)
+        n.deviceHex: NetworkName.fromJson({
+          'account': n.memberIdHex,
+          if (n.displayName != null) 'self_name': n.displayName,
+        }),
+    });
+    final networkMembers = Map<String, String>.unmodifiable({
+      for (final n in dto.networkNames)
+        if (n.active) n.deviceHex: n.memberIdHex,
+    });
+    final routes = Map<String, PeerRoute>.unmodifiable({
+      for (final rt in dto.routes)
+        rt.deviceHex: PeerRoute.fromJson({
+          'status': rt.status,
+          'path': rt.path,
+        }),
+    });
+    final windows = Map<WindowAddress, ChatWindowState>.unmodifiable({
+      for (final w in frame.windows)
+        _addressOf(w): ChatWindowState(w, mapChat(w.chatIdHex)),
+    });
+    final preparingChats = Map<String, String>.unmodifiable({
+      for (final c in dto.channels) mapChat(c.idHex): ?_problem(c.status),
+    });
+    final baseExtensions = Map<String, Object?>.unmodifiable({
+      ..._features,
+      'manages_channels': dto.canManageChannels,
+      'messages_waiting': [
+        for (final w in dto.waiting)
+          {
+            'chat': mapChat(w.audienceIdHex),
+            'device': w.deviceHex,
+            'name': w.name,
+          },
+      ],
+      'unconfirmed': {
+        for (final c in dto.channels)
+          mapChat(c.idHex): {
+            'live': c.unconfirmed.toInt(),
+            'at_leave': ?c.unconfirmedAtLeave?.toInt(),
+          },
+      },
+      if (pendingReshares.isNotEmpty) 'pending_dm_reshares': pendingReshares,
+      if (preparingChats.isNotEmpty) 'preparing_chats': preparingChats,
+    });
+    final snapExtensions = _withTimelineBounds(
+      baseExtensions,
+      windows,
+      frame.showNumber,
+      frame.stateRev,
+      mapChat,
+    );
+    final snap = Snapshot(
+      rev: nextRev,
+      online: dto.online,
+      storageError: dto.lastError,
+      reactions: true,
+      chats: chats.isEmpty ? const [generalChannel] : chats,
+      rows: [for (final w in _messageWindows(windows)) ...w.rows],
+      defaultChat: generalChannel.id,
+      localEndpoint: dto.localEndpoint,
+      networkId: dto.networkIdHex,
+      networkNames: networkNames,
+      networkMembers: networkMembers,
+      networkReadOnly: networkMembers.containsKey(dto.localEndpoint)
+          ? null
+          : notInNetwork,
+      routes: routes,
+      fileUses: _filesOf(frame.files!, mapChat),
+      extensions: snapExtensions,
+    );
+    final nextState = FrbAdapterState(
+      phase: FrbAdapterPhase.live,
+      rev: nextRev,
+      showNumber: frame.showNumber > state.showNumber
+          ? frame.showNumber
+          : state.showNumber,
+      lastDeliveredShowNumber: frame.showNumber,
+      lastStateRev: frame.stateRev > state.lastStateRev
+          ? frame.stateRev
+          : state.lastStateRev,
+      defaultChatIdHex: defaultHex,
+      localEndpoint: dto.localEndpoint,
+      networkIdHex: dto.networkIdHex,
+      lastSnapshot: snap,
+      extensions: baseExtensions,
+      windows: windows,
+    );
+    return (nextState, snap);
+  }(),
 
   (
     FrbAdapterPhase.live,
@@ -784,7 +800,7 @@ class FrbCore implements DraftStore {
   /// one fails or a newer `show` has replaced it.
   Future<void> _read() async {
     var last = BigInt.zero;
-    WindowRows rows = const {};
+    SessionFrameReceived? before;
     while (true) {
       final frame = await nextFrame(
         sessionId: opened.sessionId,
@@ -792,13 +808,13 @@ class FrbCore implements DraftStore {
       );
       if (frame == null) return;
       last = frame.number;
-      final event = SessionFrameReceived(frame, rows);
-      rows = event.rows;
+      final event = SessionFrameReceived(frame, before);
+      before = event;
       try {
-        final before = _state.defaultChatIdHex;
+        final chat = _state.defaultChatIdHex;
         _personalChatHex = frame.channels.personalChatIdHex;
         _apply(event);
-        _followDefaultChat(before);
+        _followDefaultChat(chat);
       } on Object catch (error, trace) {
         _out.addError(error, trace);
       }

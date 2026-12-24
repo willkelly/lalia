@@ -61,6 +61,25 @@ class Question {
   final Sent? send;
 }
 
+const manyFiles = 'Choose up to 32 files at a time.';
+const notHere = 'Files cannot be shared in this conversation.';
+const nothingThere = 'There is nothing to paste.';
+const unreadable = 'The clipboard cannot be read.';
+const noFileDropped = 'Only files can be dropped here.';
+const cannotBeSent = 'There is no file here that can be sent.';
+
+/// What stands above the message field when nothing was taken.
+const reasons = {
+  manyFiles,
+  nothingAdded,
+  notHere,
+  noFile,
+  nothingThere,
+  unreadable,
+  noFileDropped,
+  cannotBeSent,
+};
+
 const nothingAdded =
     'Nothing was added. The name or the place of a file has characters that '
     'cannot be sent.';
@@ -76,10 +95,10 @@ class ChooseModel {
 
   final List<Asked> asked = [];
 
-  /// The line that is said at the bottom.
+  /// The line at the bottom, for what belongs to no chat.
   String? said;
 
-  /// Why the core did not do it, for each chat.
+  /// Why something was not taken or done, for each chat.
   final Map<String, List<String>> refused = {};
 
   List<Waits> get waiting => [
@@ -95,18 +114,20 @@ class ChooseModel {
   void _refuse(String chat, String name, String reason) =>
       (refused[chat] ??= []).add('$name: $reason');
 
+  void _none(String chat, String reason) {
+    active = chat;
+    refused[chat] = [reason];
+  }
+
   void _add(String chat, Thing thing) {
     final problem = switch (thing.what) {
-      What.tooMany => 'Choose up to 32 files at a time.',
+      What.tooMany => manyFiles,
       What.badName => nothingAdded,
-      _ when !mayWrite => 'Files cannot be shared in this conversation.',
+      _ when !mayWrite => notHere,
       What.picture => noFile,
       _ => null,
     };
-    if (problem != null) {
-      said = problem;
-      return;
-    }
+    if (problem != null) return _none(chat, problem);
     active = chat;
     refused.remove(chat);
     for (final name in {...thing.names}) {
@@ -123,9 +144,9 @@ class ChooseModel {
       case What.text || What.textAndPicture || What.link:
         draft[active] = '${draft[active] ?? ''}${thing.text}';
       case What.nothing:
-        if (menu) said = 'There is nothing to paste.';
+        if (menu) _none(active, nothingThere);
       case What.broken:
-        said = 'The clipboard cannot be read.';
+        _none(active, unreadable);
       default:
         _add(active, thing);
     }
@@ -136,9 +157,9 @@ class ChooseModel {
     if (chat == null) {
       said = 'Files can be dropped on an open chat.';
     } else if (thing.what == What.link) {
-      said = 'Only files can be dropped here.';
+      _none(chat, noFileDropped);
     } else if (thing.what == What.nothing) {
-      said = 'There is no file here that can be sent.';
+      _none(chat, cannotBeSent);
     } else {
       _add(chat, thing);
     }

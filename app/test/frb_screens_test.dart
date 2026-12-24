@@ -2,6 +2,8 @@
 // come from outside and a test clock would not let them in.
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/services.dart';
@@ -9,7 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/desktop_files.dart' show desktopPaths;
 import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -311,6 +315,77 @@ void main() {
 
     await mine.core.close();
     mine.dispose();
+    await other.core.close();
+    other.dispose();
+  });
+
+  testWidgets('the paperclip is there from the start, and its files arrive', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final root = await Directory.systemTemp.createTemp('lalia-paperclip-');
+    addTearDown(() => root.delete(recursive: true));
+    final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
+    final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+    final other = Store(bob, clientId: 'bob');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? chosen;
+    messenger.setMockMethodCallHandler(
+      desktopPaths,
+      (call) async => call.method == 'openFiles' ? [?chosen] : null,
+    );
+    final paperclip = byId(ident('attach', _general));
+    // As in the packed app.
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      var core = alice;
+      for (final start in ['first', 'second', 'third']) {
+        final mine = await pumpApp(
+          tester,
+          core: core,
+          key: start,
+          preview: (_) async => null,
+          disposeAtEnd: false,
+        );
+        await until(mine, (s) => s.activeChat == _general);
+        await tester.pumpAndSettle();
+        expect(paperclip, findsOneWidget, reason: '$start start');
+        final name = '$start list.txt';
+        chosen = '${root.path}/$name';
+        await File(chosen).writeAsString(start);
+        await clickButton(tester, ident('attach', _general));
+        await until(mine, (s) => s.waitingFiles(_general).isNotEmpty);
+        await tester.pumpAndSettle();
+        final waiting = find.byType(MessageFile);
+        expect(
+          find.descendant(of: waiting, matching: find.text(name)),
+          findsOneWidget,
+        );
+        await tester.enterText(composer(_general), 'from the $start start');
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        if (start == 'first') {
+          await until(
+            other,
+            (s) => _post(s, 'from the $start start')?.files.single.name == name,
+          );
+        }
+        await until(mine, (s) => _post(s, 'from the $start start') != null);
+        await tester.pumpAndSettle();
+        expect(mine.state.waitingFiles(_general), isEmpty);
+        await closeWindow(core, () async {});
+        mine.dispose();
+        if (start != 'third') {
+          core = await FrbCore.openLocal(
+            dataDir: '${root.path}/alice',
+            localOnly: true,
+          );
+        }
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(desktopPaths, null);
+    }
     await other.core.close();
     other.dispose();
   });

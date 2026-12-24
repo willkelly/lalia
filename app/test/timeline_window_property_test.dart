@@ -137,6 +137,7 @@ class Screen {
           routes: const [],
         ),
         windows: windows ?? [answer.page],
+        files: const [],
       ),
     ),
   );

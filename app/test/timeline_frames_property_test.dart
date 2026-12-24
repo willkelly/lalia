@@ -24,10 +24,23 @@ typedef Commit = ({
 
 int clockNow() => DateTime.now().millisecondsSinceEpoch;
 
-/// The app's reading loop: it keeps the rows that it is not sent again.
+/// The app's reading loop: it keeps what it is not sent again, and shows what
+/// no newer view has overtaken.
 class Reader {
-  Reader(this.sid);
+  Reader(SessionOpenDto session)
+    : sid = session.sessionId,
+      app = FrbAdapterState.initial(
+        defaultChatIdHex: session.defaultChatIdHex,
+        localEndpoint: 'local',
+        networkIdHex: '07' * 32,
+      );
   final BigInt sid;
+  FrbAdapterState app;
+
+  /// What Rust said last of the files, and how often that was overtaken.
+  List<FileDto>? files;
+  var overtaken = 0;
+
   final frames = <SessionFrameReceived>[];
 
   Future<SessionFrameReceived?> next() async {
@@ -37,20 +50,74 @@ class Reader {
       lastNumber: last?.frame.number ?? BigInt.zero,
     );
     if (frame == null) return null;
-    final taken = SessionFrameReceived(frame, last?.rows ?? const {});
-    for (final MapEntry(key: address, value: rows) in taken.rows.entries) {
-      final sent = frame.windows.singleWhere(
-        (w) => w.chatIdHex == address.chatIdHex,
-      );
-      final held = last?.rows[address];
-      expect(sent.rows == null, held != null && listEquals(held, rows));
+    final taken = SessionFrameReceived(frame, last);
+    for (final (i, sent) in frame.windows.indexed) {
+      final held = last?.frame.windows
+          .where((w) => w.chatIdHex == sent.chatIdHex)
+          .firstOrNull
+          ?.rows;
+      final now = taken.frame.windows[i].rows;
+      expect(sent.rows == null, held != null && listEquals(held, now));
     }
     frames.add(taken);
+    files = frame.files ?? files;
+    final (after, snapshot) = stepFrbAdapter(app, taken);
+    app = after;
+    if (snapshot == null) {
+      if (frame.files != null) overtaken++;
+    } else {
+      expect(
+        snapshot.fileUses?.map((use) => (use.part, use.file.name)),
+        files!.map((f) => (f.key.part_, f.file.name)),
+      );
+    }
     return taken;
+  }
+
+  /// What the app has put together is what a new program would be told now.
+  /// Whoever lets Rust leave out one more field finds this red: `==` sees the
+  /// field, and neither this test nor the app knows it yet.
+  Future<void> missesNothing() async {
+    final full = (await nextFrame(sessionId: sid, lastNumber: BigInt.zero))!;
+    final seen = frames.last.frame;
+    expect(
+      SessionFrameDto(
+        number: full.number,
+        showNumber: seen.showNumber,
+        stateRev: full.stateRev,
+        channels: full.channels,
+        windows: full.windows,
+        files: full.files,
+      ),
+      full,
+    );
+    expect(
+      seen.files!.map((f) => (f.key.part_, f.file.name, f.state)),
+      full.files!.map((f) => (f.key.part_, f.file.name, f.state)),
+    );
+    for (final (i, now) in full.windows.indexed) {
+      final had = seen.windows[i];
+      expect(
+        WindowDto(
+          chatIdHex: had.chatIdHex,
+          feature: had.feature,
+          item: had.item,
+          limit: had.limit,
+          status: had.status,
+          rows: now.rows,
+          hasMore: had.hasMore,
+          arrival: had.arrival,
+        ),
+        now,
+      );
+      expect(had.rows!.map((r) => r.id), now.rows!.map((r) => r.id));
+    }
+    frames.add(SessionFrameReceived(full));
   }
 }
 
 Future<void> exercise(
+  Directory dir,
   SessionOpenDto session,
   Reader reader,
   List<String> chats,
@@ -74,6 +141,7 @@ Future<void> exercise(
       if (!hideSecond) preload + schedule.length + 1 + which,
     ];
     requests[number] = limits;
+    reader.app = stepFrbAdapter(reader.app, ShowRequested(number)).$1;
     await showWindows(
       sessionId: sid,
       showNumber: number,
@@ -103,6 +171,17 @@ Future<void> exercise(
       ), isNot((last?.showNumber, last?.stateRev)));
       if (frame.showNumber >= number) return;
     }
+  }
+
+  var added = 0;
+  Future<void> addFile() async {
+    final file = File('${dir.path}/${added++} a.txt');
+    await file.writeAsString('$added');
+    await doAddDraftFile(
+      sessionId: sid,
+      chatIdHex: chats.first,
+      path: file.path,
+    );
   }
 
   Future<void> write(int i) async {
@@ -147,6 +226,15 @@ Future<void> exercise(
       count('cold B');
       continue;
     }
+    if (step >= 4) {
+      // A frame with a new file is on its way when the app looks elsewhere.
+      await addFile();
+      final coming = reader.next();
+      await show(which);
+      await coming;
+      count('looks elsewhere');
+      continue;
+    }
     // Leave one size unchanged while changing the other, including
     // repeated selections. Start all three calls before awaiting any.
     final slow = step >= 2;
@@ -154,18 +242,29 @@ Future<void> exercise(
       write(0),
       show(which),
       write(1),
+      addFile(),
       if (!slow) receiveThrough(BigInt.from(requests.length)),
     ]);
     count(slow ? 'slow app' : 'resize $which');
   }
   await show(0);
   await receiveThrough(requests.keys.last);
+  // The answer to a new file can come before the frame that has it.
+  while (frames.last.frame.files!.length < added) {
+    await reader.next();
+  }
+  await reader.missesNothing();
+  counts.update(
+    'overtaken files',
+    (n) => n + reader.overtaken,
+    ifAbsent: () => reader.overtaken,
+  );
   for (final (i, chat) in chats.indexed) {
     final saved = commits[chat]!;
     var alreadySeen = 0;
     var lastShow = BigInt.zero;
     var lastRev = BigInt.zero;
-    for (final SessionFrameReceived(:frame, :rows) in frames) {
+    for (final SessionFrameReceived(:frame) in frames) {
       expect(frame.showNumber >= lastShow, isTrue);
       expect(frame.stateRev >= lastRev, isTrue);
       lastShow = frame.showNumber;
@@ -185,8 +284,7 @@ Future<void> exercise(
       expect(window.limit, limits[i]);
       expect(window.hasMore, isFalse);
       final floor = saved.where((c) => c.rev <= frame.stateRev).length;
-      final now =
-          rows[(chatIdHex: chat, feature: FeatureDto.chat, item: null)]!;
+      final now = window.rows!;
       final actual = now.length;
       count('window $i');
       if (actual > floor) count('ahead of floor $i');
@@ -264,8 +362,9 @@ void main() {
     );
     try {
       final dm = await createOfflineDm(founder);
-      final reader = Reader(founder.sessionId);
+      final reader = Reader(founder);
       await exercise(
+        dir,
         founder,
         reader,
         [founder.defaultChatIdHex, dm],
@@ -290,7 +389,7 @@ void main() {
   ) async {
     final steps = tc.draw(integers(min: 2, max: 12));
     await run([
-      for (var i = 0; i < steps; i++) tc.draw(integers(min: 0, max: 3)),
+      for (var i = 0; i < steps; i++) tc.draw(integers(min: 0, max: 5)),
     ]);
   }, testCases: 12);
   test(

@@ -7,7 +7,7 @@ APP is the program of the app, PROFILE_TOOL the matching lalia-profile. OUT is
 a new folder: it gets the screenshots, the logs and result.json. Everything in
 the profiles is synthetic, and the copies only use 127.0.0.1.
 
-On Linux this needs DISPLAY, xdotool, wmctrl, ImageMagick and openbox. A
+On Linux this needs DISPLAY, xdotool, xclip, wmctrl, ImageMagick and openbox. A
 program that ends in .exe is started there with Wine. On Windows and macOS it
 needs a desktop session, as the machines of GitHub have one.
 """
@@ -80,6 +80,19 @@ class X11:
         subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
         subprocess.run(["xdotool", "type", "--delay", "30", text], check=True)
         subprocess.run(["xdotool", "key", "Return"], check=True)
+
+    def copy_file(self, path):
+        # It stays in the background until something else is copied. Wine makes a Windows path of it.
+        subprocess.run(["xclip", "-selection", "clipboard", "-t", "text/uri-list"], check=True,
+                       input=path.as_uri().encode() + b"\r\n", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def paste(self, window):
+        subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "ctrl+v"], check=True)
+
+    def click(self, window, process, right, top):
+        area, _ = self.places(window, process)
+        subprocess.run(["xdotool", "windowactivate", "--sync", window,
+                        "mousemove", str(area[2] - right), str(area[1] + top), "click", "1"], check=True)
 
     def show(self, window):
         subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
@@ -159,6 +172,25 @@ class Windows:
             self._send(ord(char), scan, 2)
             time.sleep(0.03)
 
+    def copy_file(self, path):
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -LiteralPath $env:FILE"],
+                       check=True, env={**os.environ, "FILE": str(path)})
+
+    def paste(self, window):
+        self.show(window)
+        time.sleep(1)
+        for vk, flags in ((0x11, 0), (0x56, 0), (0x56, 2), (0x11, 2)):  # Ctrl and V
+            self._send(vk, self.u.MapVirtualKeyW(vk, 0), flags)
+
+    def click(self, window, process, right, top):
+        self.show(window)
+        area, corner = self.w.RECT(), self.w.POINT()
+        self.u.GetClientRect(self.w.HWND(window), self.c.byref(area))
+        self.u.ClientToScreen(self.w.HWND(window), self.c.byref(corner))
+        self.u.SetCursorPos(corner.x + area.right - right, corner.y + top)
+        self.u.mouse_event(2, 0, 0, 0, 0)  # The left button goes down and up.
+        self.u.mouse_event(4, 0, 0, 0, 0)
+
     def picture(self, path):
         subprocess.run(["powershell", "-NoProfile", "-Command", """
             Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -214,6 +246,25 @@ class Mac:
 
     def type(self, window, text):
         self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', "key code 36")
+
+    def copy_file(self, path):
+        subprocess.run(["osascript", "-e", "on run argv", "-e", "set the clipboard to POSIX file (item 1 of argv)",
+                        "-e", "end run", str(path)], check=True)
+
+    def paste(self, window):
+        self._do(window, "set frontmost to true", "delay 1", 'keystroke "v" using command down')
+
+    def click(self, window, process, right, top):
+        self.show(window)
+        area, _ = self.places(window, process)
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", """
+            ObjC.import("CoreGraphics");
+            function run(at) {
+              for (const what of [$.kCGEventMouseMoved, $.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {
+                $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, what, {x: +at[0], y: +at[1]}, 0));
+                delay(0.1);
+              }
+            }""", str(area[2] - right), str(area[1] + 28 + top)], check=True)  # 28 is the title bar.
 
     def picture(self, path):
         subprocess.run(["screencapture", "-x", path], check=True)
@@ -302,12 +353,16 @@ def main():
 
     # Without a profile the app opens no connection. This holds even if that changes.
     clean = {"LALIA_V2_LOCAL_ONLY": "1", "HOME": str(data), "XDG_DATA_HOME": str(data / "share"), "LOCALAPPDATA": native(data)}
+    home = data
     if wine or sys.platform == "win32":
         del clean["HOME"], clean["XDG_DATA_HOME"]
+        clean["USERPROFILE"] = native(data)
         plain = data / "lalia-profiles/default"
-        if wine:  # It always sets this folder itself.
-            path = subprocess.check_output(["wine", "cmd", "/c", "echo %LOCALAPPDATA%"], text=True).strip()
-            plain = Path(subprocess.check_output(["winepath", "-u", path], text=True).strip()) / "lalia-profiles/default"
+        if wine:  # It always sets these folders itself.
+            def folder(name):
+                path = subprocess.check_output(["wine", "cmd", "/c", f"echo %{name}%"], text=True).strip()
+                return Path(subprocess.check_output(["winepath", "-u", path], text=True).strip())
+            home, plain = folder("USERPROFILE"), folder("LOCALAPPDATA") / "lalia-profiles/default"
     elif sys.platform == "darwin":
         (data / "Library/Application Support").mkdir(parents=True)
         plain = data / "Library/Application Support/lalia-profiles/default"
@@ -350,6 +405,35 @@ def main():
             copies.append(Copy(desk, [*wine, str(args.app)], args.out, path.name, env, path))
         pair = copies[1:]
         said = {"anna": "hello from the first copy", "ben": "hello from the second copy"}
+        written = list(said.values())
+        names = []
+
+        def exchange_files(run):
+            """Each copy pastes a file into its message field, and the other one downloads it."""
+            files = {}
+            # Both first: a copy that has once received a file could offer files only because of that.
+            for giver in pair:
+                files[giver] = file = data / f"{giver.name} {run}.bin"
+                file.write_bytes(bytes(range(256)) * 2000 + file.name.encode())
+                desk.copy_file(file)
+                desk.paste(giver.window)
+                time.sleep(3)  # Nothing outside the window says when the file waits in the field.
+                desk.picture(args.out / f"files{run}-{giver.name}.png")
+            for giver, taker in (pair, pair[::-1]):
+                file = files[giver]
+                names.append(file.name)
+                written.append(f"{('first', 'second')[run - 1]} file from {giver.name}")
+                desk.type(giver.window, written[-1])
+                until(f"{written[-1]!r} at {taker.name}, only {taker.texts()}",
+                      lambda: taker.texts() == sorted(written))
+                time.sleep(2)
+                # The button of the last message. It is found by its place, so a new layout moves it.
+                desk.click(taker.window, taker.process, 49, 145 + 95 * len(names))
+                saved = home / "Downloads/Lalia" / file.name
+                until(f"{file.name!r} in the downloads of {taker.name}",
+                      lambda: saved.exists() and saved.read_bytes() == file.read_bytes())
+                print(f"{taker.name}: downloaded {file.name!r}", flush=True)
+
         for run in (1, 2):
             for copy in pair:
                 copy.start()
@@ -361,8 +445,9 @@ def main():
                     wanted = sorted(text for name, text in said.items() if name <= copy.name)
                     for side in pair:
                         until(f"{wanted} at {side.name}, only {side.texts()}", lambda: side.texts() == wanted)
+            exchange_files(run)
             for copy in pair:
-                if copy.texts() != sorted(said.values()):
+                if copy.texts() != sorted(written):
                     raise SystemExit(f"FAILED: {copy.name} has {copy.texts()} in run {run}")
                 desk.show(copy.window)
                 time.sleep(2)
@@ -398,12 +483,12 @@ def main():
         stays.stop()
         for copy in copies:
             text = copy.log()
-            if any(words in text for words in (*said.values(), "Anna", "Ben", str(anna), str(ben))):
+            if any(words in text for words in (*written, *names, "Anna", "Ben", str(anna), str(ben))):
                 raise SystemExit(f"FAILED: the log of {copy.name} holds a text, a name or a path")
             if broken := [line for line in text.splitlines() if not re.match(r"\d{13} (app|rust) ", line)]:
                 raise SystemExit(f"FAILED: the log of {copy.name} has a damaged line: {broken[0]!r}")
         (args.out / "result.json").write_text(json.dumps({"texts": pair[0].texts(), "result": "GREEN"}))
-        print("GREEN: two copies exchanged messages, and both kept them over a restart")
+        print("GREEN: two copies exchanged messages and files, and both kept the messages over a restart")
     except BaseException:
         # First the screen as it is, then every window that is still there.
         with contextlib.suppress(Exception, SystemExit):

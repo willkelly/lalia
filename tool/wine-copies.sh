@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs tool/two-copies.py with a Windows build under Wine:
 #     tool/wine-copies.sh APP_FOLDER PROFILE_TOOL OUT
-# Needs wine, Xvfb, xdotool, wmctrl, ImageMagick, openbox and PulseAudio. Everything it starts
+# Needs wine, Xvfb, xdotool, xclip, wmctrl, ImageMagick, openbox and PulseAudio. Everything it starts
 # ends with it, and its Wine prefix is removed.
 set -euo pipefail
 app=$(realpath "$1/lalia.exe") tool=$(realpath "$2") out=$(realpath -m "$3")

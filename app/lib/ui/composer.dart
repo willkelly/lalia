@@ -158,7 +158,7 @@ class ComposerBar extends StatelessWidget {
                             ),
                           ),
                         ),
-                    for (final file in s.notTaken.values)
+                    for (final file in s.notTaken)
                       if (file.chat == chat)
                         Semantics(
                           liveRegion: true,

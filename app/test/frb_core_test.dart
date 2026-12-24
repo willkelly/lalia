@@ -201,6 +201,7 @@ void main() {
             return SessionFrameReceived(
               SessionFrameDto(
                 number: BigInt.one,
+                files: const [],
                 showNumber: currentShow,
                 stateRev: BigInt.from(i + 1),
                 channels: _channelsDto(
@@ -225,6 +226,7 @@ void main() {
             return SessionFrameReceived(
               SessionFrameDto(
                 number: BigInt.one,
+                files: const [],
                 showNumber: staleShow,
                 stateRev: BigInt.from(i + 1),
                 channels: _channelsDto(defHex, i + 1),
@@ -369,6 +371,7 @@ void main() {
           stateRev: sRev,
           channels: _channelsDto(chatA, sRev.toInt()),
           windows: wins,
+          files: const [],
         );
       }
 
@@ -649,6 +652,7 @@ void main() {
         SessionFrameReceived(
           SessionFrameDto(
             number: BigInt.one,
+            files: const [],
             showNumber: BigInt.one,
             stateRev: BigInt.one,
             channels: _channelsDto(defHex, 1),
@@ -1055,10 +1059,9 @@ void main() {
     addTearDown(() => tmp.delete(recursive: true));
     final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
     addTearDown(alice.close);
-    final waits = <String>[];
-    var seq = 0;
+    var seq = 0, before = 0;
     await checkProperty((tc) async {
-      final chosen = <String>[];
+      final chosen = <String>[], waits = <String>[];
       // A large file takes much longer, and a folder is refused.
       final kinds = tc.draw(
         lists(sampled(const [30 << 20, 1, null]), minSize: 2, maxSize: 4),
@@ -1074,16 +1077,19 @@ void main() {
         chosen.add(path);
         if (size != null) waits.add('$seq');
       }
-      final last = alice.snapshots.firstWhere((s) => s.seq == seq);
+      final answers = [
+        for (final (i, _) in chosen.indexed)
+          alice.snapshots.firstWhere((s) => s.seq == first + i),
+      ];
       for (final (i, path) in chosen.indexed) {
         alice.send(Command.addFile(generalChannel.id, path), first + i);
       }
-      await last;
-      final shown = alice.snapshots.firstWhere(
-        (s) => s.fileUses?.length == waits.length,
-      );
-      alice.send(Command.snapshot(), ++seq);
-      expect([for (final use in (await shown).fileUses!) use.file.name], waits);
+      await Future.wait(answers);
+      final earlier = before;
+      before += waits.length;
+      await sees(alice, (s) => s.fileUses?.length == before);
+      final uses = alice.adapterState.lastSnapshot.fileUses!;
+      expect(uses.skip(earlier).map((use) => use.file.name), waits);
     }, testCases: 8);
   });
 
@@ -1801,6 +1807,7 @@ void main() {
       SessionFrameReceived(
         SessionFrameDto(
           number: BigInt.one,
+          files: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.one,
           channels: _channelsDto(defHex, 1),

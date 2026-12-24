@@ -173,7 +173,7 @@ jobs:
               sudo apt-get update
               sudo apt-get install -y --no-install-recommends \
                 imagemagick libegl1 libgl1-mesa-dri libgles2 libgtk-3-0 openbox wmctrl \
-                xdotool xvfb
+                xclip xdotool xvfb
               chmod +x "$tool"
               xvfb-run -a -s "-screen 0 1280x800x24" \
                 python3 tool/two-copies.py unpacked/lalia/lalia "$tool" result ;;

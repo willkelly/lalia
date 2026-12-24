@@ -187,7 +187,8 @@ void main() {
         for (var n = draw(integers(min: 1, max: 12)); n > 0; n--) {
           final step = draw(
             sampled([
-              'type', 'type bad', 'browse', 'press', 'elsewhere', //
+              'type', 'type bad', 'press', 'elsewhere', //
+              if (asked == null) ...['browse', 'browse'] else 'browse',
               if (asked != null) ...['good', 'cancel', 'fault', 'no dialog'],
             ]),
           );
@@ -270,6 +271,13 @@ void main() {
           );
           // Whoever cannot press the button reads why.
           final able = asked == null && field.contains(RegExp(r'^(/|D:)'));
+          expect(
+            tester
+                .widget<TextButton>(find.widgetWithText(TextButton, 'Take it'))
+                .enabled,
+            able,
+            reason: after,
+          );
           if (!able) {
             expect(
               find.bySemanticsIdentifier('ask-problem'),

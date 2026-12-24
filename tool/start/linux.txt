@@ -11,6 +11,7 @@ anything newer. If GTK 3 or OpenGL is missing, Lalia says so and names the
 command for your system:
   Ubuntu, Debian, Mint  sudo apt install libgtk-3-0 libgl1 libegl1 libgles2 libgl1-mesa-dri
   Fedora                sudo dnf install gtk3 mesa-libGL mesa-libEGL mesa-libGLES mesa-dri-drivers
+  Fedora Silverblue     nothing: it already has all of this
   Arch                  sudo pacman -S --needed gtk3 mesa
   openSUSE              sudo zypper install libgtk-3-0 Mesa-libGL1 Mesa-libEGL1 Mesa-libGLESv2-2 Mesa-dri
 

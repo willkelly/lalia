@@ -698,13 +698,13 @@ class UiState {
 
   /// Why files were not taken, each with its name, until the next file or
   /// message of the chat. The answer for another file must not wipe it out.
-  final Map<int, ({String chat, String text})> notTaken = {};
+  final List<({String chat, String text})> notTaken = [];
 
   void _forgetRefusals(String chat) =>
-      notTaken.removeWhere((_, file) => file.chat == chat);
+      notTaken.removeWhere((file) => file.chat == chat);
 
-  void _refuse(int seq, String chat, String name, String reason) =>
-      notTaken[seq] = (chat: chat, text: '$name: $reason');
+  void _refuse(String chat, String name, String reason) =>
+      notTaken.add((chat: chat, text: '$name: $reason'));
 
   /// Waiting files that are being removed, by the `seq` of the request.
   final Map<int, FileUse> removing = {};
@@ -2888,6 +2888,12 @@ class AttachFile extends UiEvent {
   final List<String>? paths;
 }
 
+/// Nothing was taken for [chat], and why.
+class FilesRefused extends UiEvent {
+  const FilesRefused(this.chat, this.reason);
+  final String chat, reason;
+}
+
 /// The buttons of a file of a message, or of one that waits.
 class SaveFile extends UiEvent {
   const SaveFile(this.row, this.part);
@@ -3986,7 +3992,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   final waiting = s.removing.remove(seq);
   if (message != null && seq != null) {
     if (file != null) {
-      s._refuse(seq, file.chat, splitPath(file.path).$2, message);
+      s._refuse(file.chat, splitPath(file.path).$2, message);
       message = null;
     } else if (waiting != null) {
       // Nothing is said of a file that has left with its message.
@@ -3994,7 +4000,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
             (use) => use.item.isEmpty && use.part == waiting.part,
           ) ??
           false) {
-        s._refuse(seq, waiting.chat, waiting.file.name, message);
+        s._refuse(waiting.chat, waiting.file.name, message);
       }
       message = null;
     }
@@ -4973,6 +4979,10 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           : paths == null
           ? FileOfferDialog(chat)
           : FileOfferDialog._files(chat, paths.toSet().toList());
+    case FilesRefused(:final chat, :final reason):
+      _focus(s, chat);
+      s._forgetRefusals(chat);
+      s.notTaken.add((chat: chat, text: reason));
     case SaveFile(:final row, :final part):
       final item = row.eventId;
       if (s.coreStopped != null || item == null) return;

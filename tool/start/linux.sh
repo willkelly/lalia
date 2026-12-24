@@ -9,7 +9,14 @@ case $said in
   *GLIBC_*"not found"*) why="This Linux is too old for Lalia. It needs glibc 2.35 or newer." ;;
   *"not found"* | *"cannot be preloaded"*)
     [ -r /etc/os-release ] && . /etc/os-release
+    after="then start Lalia again"
+    # Silverblue, Kinoite, Bluefin: dnf cannot change such a system, and
+    # what rpm-ostree adds is there after the next start of the computer.
+    if [ -e /run/ostree-booted ] && [ -x /usr/bin/rpm-ostree ]; then
+      ID=ostree ID_LIKE= after="then restart the computer and start Lalia again"
+    fi
     case " $ID $ID_LIKE " in
+      *" ostree "*) how="rpm-ostree install --idempotent --allow-inactive gtk3 mesa-libGL mesa-libEGL libglvnd-gles mesa-dri-drivers" ;;
       *" debian "* | *" ubuntu "*) how="sudo apt install libgtk-3-0 libgl1 libegl1 libgles2 libgl1-mesa-dri" ;;
       *" fedora "* | *" rhel "*) how="sudo dnf install gtk3 mesa-libGL mesa-libEGL mesa-libGLES mesa-dri-drivers" ;;
       *" arch "*) how="sudo pacman -S --needed gtk3 mesa" ;;
@@ -18,7 +25,7 @@ case $said in
     esac
     why="Lalia needs GTK 3 and OpenGL, and this system does not have all of it."
     [ -z "$how" ] || why="$why
-Enter this in a terminal, then start Lalia again:
+Enter this in a terminal, $after:
 
 $how" ;;
   *"=>"*) exec "$here/lalia-app" "$@" ;;
