@@ -5,13 +5,18 @@ import FlutterMacOS
 /// channel that the Linux runner has too (lib/ui/desktop_files.dart). It lies
 /// over the view of Flutter and only takes what is dragged.
 class DesktopFiles: NSView {
-  private static let pictures: [NSPasteboard.PasteboardType] = [
+  private static let pictureTypes: [NSPasteboard.PasteboardType] = [
     .png, NSPasteboard.PasteboardType("public.jpeg"),
     NSPasteboard.PasteboardType("org.webmproject.webp"),
     NSPasteboard.PasteboardType("com.compuserve.gif"),
   ]
-  /// What is no file goes through memory, so all of it has a limit.
+  private static let promised = NSFilePromiseReceiver.readableDraggedTypes.map {
+    NSPasteboard.PasteboardType($0)
+  }
+  /// What is no file goes through memory, so all of it together has a limit.
   private static let limit = 64 * 1024 * 1024
+  /// Converts a picture and takes its size from the room that is left.
+  private typealias Picture = (inout Int) -> [Any]
   private let channel: FlutterMethodChannel
   /// Reads and converts one after the other, beside the window.
   private let reading: OperationQueue = {
@@ -24,10 +29,8 @@ class DesktopFiles: NSView {
     channel = FlutterMethodChannel(name: "lalia/path", binaryMessenger: messenger)
     super.init(frame: view.bounds)
     autoresizingMask = [.width, .height]
-    let promised = NSFilePromiseReceiver.readableDraggedTypes.map {
-      NSPasteboard.PasteboardType($0)
-    }
-    registerForDraggedTypes([.fileURL, .tiff] + DesktopFiles.pictures + promised)
+    registerForDraggedTypes(
+      [.fileURL, .tiff] + DesktopFiles.pictureTypes + DesktopFiles.promised)
     channel.setMethodCallHandler { [reading] call, result in
       let board = NSPasteboard.general
       switch call.method {
@@ -35,12 +38,14 @@ class DesktopFiles: NSView {
         let paths = DesktopFiles.files(on: board)
         result(paths.isEmpty ? nil : paths)
       case "clipboardPicture":
-        guard let picture = DesktopFiles.picture(on: board) else {
+        let pictures = DesktopFiles.pictures(in: board.pasteboardItems ?? [])
+        if pictures.isEmpty {
           result(nil)
           return
         }
         reading.addOperation {
-          let files = [picture()]
+          var room = DesktopFiles.limit
+          let files = pictures.map { $0(&room) }
           DispatchQueue.main.async { result(files) }
         }
       default:
@@ -63,25 +68,31 @@ class DesktopFiles: NSView {
     return (urls ?? []).map { $0.path }
   }
 
-  /// Reads a picture without a name, or nil if there is none. One that is only
-  /// there as TIFF, like every screenshot, becomes a PNG.
-  private static func picture(on board: NSPasteboard) -> (() -> [Any])? {
-    for type in pictures {
-      if let data = board.data(forType: type) {
-        return { DesktopFiles.loose("", data) }
+  /// The pictures without a name, one for each item that has any. One that is
+  /// only there as TIFF, like every screenshot, becomes a PNG.
+  private static func pictures(in items: [NSPasteboardItem]) -> [Picture] {
+    var found: [Picture] = []
+    // The app refuses more than 32 and needs only one more to see that.
+    for item in items where found.count <= 32 {
+      if let type = item.availableType(from: pictureTypes) {
+        let data = item.data(forType: type)
+        found.append { room in loose("", data, &room) }
+      } else if item.availableType(from: [.tiff]) != nil {
+        let tiff = item.data(forType: .tiff)
+        found.append { room in
+          let picture = tiff.flatMap { NSBitmapImageRep(data: $0) }
+          return loose("", picture?.representation(using: .png, properties: [:]), &room)
+        }
       }
     }
-    guard let tiff = board.data(forType: .tiff) else { return nil }
-    return {
-      let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-      return DesktopFiles.loose("", png)
-    }
+    return found
   }
 
   /// A name with the bytes, or with the reason why there are none.
-  private static func loose(_ name: String, _ data: Data?, room: Int = limit) -> [Any] {
+  private static func loose(_ name: String, _ data: Data?, _ room: inout Int) -> [Any] {
     guard let data = data else { return [name, "read"] }
     if data.count > room { return [name, "size"] }
+    room -= data.count
     return [name, FlutterStandardTypedData(bytes: data)]
   }
 
@@ -96,17 +107,27 @@ class DesktopFiles: NSView {
     let paths = DesktopFiles.files(on: board)
     if !paths.isEmpty {
       drop(at, paths)
-    } else if let picture = DesktopFiles.picture(on: board) {
+      return true
+    }
+    let items = board.pasteboardItems ?? []
+    let promises =
+      board.readObjects(forClasses: [NSFilePromiseReceiver.self])
+      as? [NSFilePromiseReceiver] ?? []
+    // A single thing is taken as the picture that it brings along, which is
+    // there at once. Several are taken as files, so that they keep their names.
+    let several = items.count > 1 && !promises.isEmpty
+    let pictures = DesktopFiles.pictures(
+      in: several
+        ? items.filter { $0.availableType(from: DesktopFiles.promised) == nil }
+        : items)
+    if promises.isEmpty || !several && !pictures.isEmpty {
       reading.addOperation {
-        let files = [picture()]
+        var room = DesktopFiles.limit
+        let files = pictures.map { $0(&room) }
         DispatchQueue.main.async { self.drop(at, files) }
       }
-    } else if let promises = board.readObjects(forClasses: [NSFilePromiseReceiver.self])
-      as? [NSFilePromiseReceiver], !promises.isEmpty
-    {
-      receive(promises, at)
     } else {
-      drop(at, [])
+      receive(promises, and: pictures, at)
     }
     return true
   }
@@ -116,8 +137,11 @@ class DesktopFiles: NSView {
   }
 
   /// A program that only promises files, such as Photos, writes them into a
-  /// folder of ours. Only their bytes are kept, in the order of the promises.
-  private func receive(_ promises: [NSFilePromiseReceiver], _ at: [Double]) {
+  /// folder of ours. Only their bytes are kept, in the order of the promises,
+  /// and then the pictures that nobody promised.
+  private func receive(
+    _ promises: [NSFilePromiseReceiver], and pictures: [Picture], _ at: [Double]
+  ) {
     let files = FileManager.default
     let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     // The app refuses more than 32 and needs only one more to see that.
@@ -151,14 +175,13 @@ class DesktopFiles: NSView {
         } else if let size = size, size > room {
           came[i] = [name, "size"]
         } else {
-          let data = try? Data(contentsOf: url)
-          came[i] = DesktopFiles.loose(name, data, room: room)
-          room -= min(room, data?.count ?? 0)
+          came[i] = DesktopFiles.loose(name, try? Data(contentsOf: url), &room)
         }
         let all = came.compactMap { $0 }
         guard all.count == promises.count else { return }
         try? files.removeItem(at: folder)
-        DispatchQueue.main.async { self.drop(at, all) }
+        let what = all + pictures.map { $0(&room) }
+        DispatchQueue.main.async { self.drop(at, what) }
       }
     }
   }

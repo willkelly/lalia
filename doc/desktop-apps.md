@@ -29,6 +29,22 @@ the app for macOS is built on an Intel one, for both processors, and
 If no Apple processor is free for the check, the run says "NOT CHECKED on an
 Apple processor", and the other checks count as usual.
 
+## What GitHub's machines have shown
+
+The number is the last run in which the row was green on that machine. A change
+to the code of a row makes it NOT CHECKED again. State of 2026-12-24; the app has
+no voice yet, so that row is only about its libraries.
+
+| | Windows | Mac, Intel | Mac, Apple |
+| --- | --- | --- | --- |
+| Two copies: start, messages, files, restart | 51547037557 | 51547037557 | 51537094145 |
+| Log off with a sent message and unsent words | 51547037557 | 51547037557 | NOT CHECKED |
+| A second Cmd+Q while Lalia closes | - | NOT CHECKED | NOT CHECKED |
+| Files and pictures: paste, drop, choose | 51547037557 | 51537094145 | 51547037557 |
+| Several pictures at once without a file | NOT CHECKED | NOT CHECKED | NOT CHECKED |
+| Edits of a shared file | 51547037557 | 51547037557 | 51537094145 |
+| Voice libraries: Opus, echo, noise | 51530887248 | 51530887248 | 51530887248 |
+
 ## Licenses and source
 
 Each download holds `LICENSE.txt` for Lalia, `THIRD-PARTY.txt` from
@@ -171,10 +187,7 @@ Intel and with an Apple processor.
 
 The workflow also pastes, drops and chooses files and pictures in the real
 window (`tool/desktop-files.py`), with a core that only writes down what comes.
-All of it came as it should on Windows and on the Mac with an Intel processor. On
-the one with an Apple processor all drops, all pictures and the paperclip did.
-NOT CHECKED there: pasting a file in this check. The two copies did paste files
-there.
+All of it came as it should on Windows and on the Macs with both processors.
 
 NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and
 on a real Mac, with files made for the test:
@@ -186,4 +199,7 @@ on a real Mac, with files made for the test:
 - Copy a file in Explorer or Finder and paste it with Ctrl+V or Cmd+V. It waits.
 - Paste a screenshot, and drag a picture out of a browser. Each waits as a
   picture.
+- Drag an attachment out of a mail program, and a file out of an opened archive.
+  Such files exist only inside the other program. On Windows they were tried only
+  with the test's own source, never with a real program.
 - Enter a full path where one is asked for: `C:\…`, `\\server\…` or `/Users/…`.

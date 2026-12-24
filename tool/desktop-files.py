@@ -140,11 +140,12 @@ def main(app, source, out):
         return path
 
     one = made("ein Bild #1 été.png", png(3, 2))
+    named = made("second.png", png(4, 2))
     big = made("big", png(3, 2, bytes(range(256)) * 30000))
     plain = made("plain file.txt", b"words")
     text = made("text", b"words")
     # Without a name a picture is only known by its bytes.
-    bytes_of = {p: f"{p.stat().st_size} {hashlib.sha256(p.read_bytes()).hexdigest()}" for p in (one, big)}
+    bytes_of = {p: f"{p.stat().st_size} {hashlib.sha256(p.read_bytes()).hexdigest()}" for p in (one, named, big)}
     file = f"file {one}"
     both = [
         ("a file", [f"file={one}"], file),
@@ -160,7 +161,13 @@ def main(app, source, out):
         subprocess.run(["sips", "-s", "format", "tiff", str(one), "--out", str(data / "tiff")], check=True,
                        stdout=subprocess.DEVNULL)
         both.append(("a picture that is only there as TIFF", [f"tiff={data / 'tiff'}"], (3, 2)))
+        both.append(("two pictures without files", [f"png={one}", "next", f"png={big}"],
+                     [bytes_of[one], bytes_of[big]]))
         dragged.append(("a file that is only promised", [f"promise={one}"], f"{one.name} {bytes_of[one]}"))
+        # Each brings a picture along. With several the promised files count, since they have names.
+        dragged.append(("two files that are only promised",
+                        [f"promise={one}", f"png={one}", "next", f"promise={named}", f"png={one}"],
+                        [f"{one.name} {bytes_of[one]}", f"{named.name} {bytes_of[named]}"]))
     else:
         rows = (b"\0\0\xff" * 3 + b"\0" * 3) * 2
         dib = made("dib", struct.pack("<IiiHHIIiiII", 40, 3, 2, 1, 24, 0, len(rows), 0, 0, 0, 0) + rows)
@@ -259,6 +266,9 @@ def main(app, source, out):
                 if expected is None:
                     judge(f"{way} {what}, which is not taken", took(3), "nothing came")
                 else:
+                    *before, expected = expected if isinstance(expected, list) else [expected]
+                    for each in before:
+                        judge(f"{way} {what}", took(), each)
                     line = took()
                     judge(f"{way} {what}", line, expected)
                     if line == "nothing came" and way == "paste":

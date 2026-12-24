@@ -5,6 +5,8 @@ import FlutterMacOS
 class AppDelegate: FlutterAppDelegate {
   /// The window is gone and the process only says goodbye to the network.
   var leaving = false
+  /// Dart has said that all is saved and the goodbye is over.
+  private var mayEnd = false
 
   // macOS would only wake this ending process. A new one waits for the
   // profile and cuts the goodbye short.
@@ -20,16 +22,28 @@ class AppDelegate: FlutterAppDelegate {
     return false
   }
 
-  // Flutter answers "cancel" and asks Dart, which would stop a log off. What
-  // counts is on the disk by then, so it may end like this. See app-layer.md.
+  // Not Flutter's own way: that takes a second Cmd+Q for the yes of Dart, and
+  // stops a log off. See app-layer.md. The words are those of close_question.h.
   override func applicationShouldTerminate(_ sender: NSApplication)
     -> NSApplication.TerminateReply
   {
     let event = NSAppleEventManager.shared().currentAppleEvent
     let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
     let ends = [OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShutDown)]
+    // What counts is on the disk by then.
     if let reason, ends.contains(reason) { return .terminateNow }
-    return super.applicationShouldTerminate(sender)
+    guard !mayEnd, let view = mainFlutterWindow?.contentViewController as? FlutterViewController
+    else { return .terminateNow }
+    let question = #"{"method":"System.requestAppExit","args":[{"type":"cancelable"}]}"#
+    view.engine.binaryMessenger.send(
+      onChannel: "flutter/platform", message: Data(question.utf8)
+    ) { reply in
+      // Anything but a clear yes may mean that something is not saved.
+      if reply != Data(#"[{"response":"exit"}]"#.utf8) { return }
+      self.mayEnd = true
+      sender.terminate(nil)
+    }
+    return .terminateCancel
   }
 
   // Hiding the window for the goodbye is not the end. Dart ends the process.

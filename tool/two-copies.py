@@ -265,22 +265,25 @@ class Mac:
         self._do(window, "set frontmost to true")
 
     def end_session(self, window, ends):
-        """Sends the quit event that macOS sends when somebody logs off."""
+        self.quit(window, "rlgo")
+
+    def quit(self, window, *reason):
+        """Sends the quit event of Cmd+Q, or with a reason the one of a log off."""
         done = subprocess.run(["osascript", "-l", "JavaScript", "-e", """
             ObjC.import("Foundation");
             const code = word => [...word].reduce((sum, c) => sum * 256 + c.charCodeAt(0), 0);
-            function run(pid) {
+            function run([pid, reason]) {
               const make = $.NSAppleEventDescriptor;
               const quit = make.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
-                code("aevt"), code("quit"), make.descriptorWithProcessIdentifier(+pid[0]), -1, 0);
-              quit.setAttributeDescriptorForKeyword(make.descriptorWithTypeCode(code("rlgo")), code("why?"));
+                code("aevt"), code("quit"), make.descriptorWithProcessIdentifier(+pid), -1, 0);
+              if (reason) quit.setAttributeDescriptorForKeyword(make.descriptorWithTypeCode(code(reason)), code("why?"));
               const error = Ref();
               const reply = quit.sendEventWithOptionsTimeoutError(3, 5, error);  // 3 waits for the reply.
               return reply.isNil() ? "error " + error[0].code : "reply " + ObjC.unwrap(reply.description);
-            }""", str(window.pid)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(f"The quit event of a log off: {done.stdout.strip()}", flush=True)
+            }""", str(window.pid), *reason], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(f"The quit event {reason}: {done.stdout.strip()}", flush=True)
         if done.returncode or "-1743" in done.stdout:
-            raise SystemExit("FAILED: this machine did not let the check send the event, so the log off is NOT CHECKED")
+            raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
 
     def type(self, window, text, end="\r"):
         self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', *["key code 36"] * bool(end))
@@ -378,8 +381,13 @@ class Copy:
         if process.returncode:
             raise SystemExit(f"FAILED: {self.name} closed with {process.returncode}")
 
-    def stop(self):
-        self.end(self.leave())
+    def stop(self, twice=False):
+        process = self.leave()
+        if twice:
+            if "app closed" in self.log()[self.seen:]:
+                raise SystemExit("FAILED: the goodbye was too short, so a second Cmd+Q is NOT CHECKED")
+            self.desk.quit(process)
+        self.end(process)
         self.process = None
         # Without a new start nothing may cut the goodbye short.
         if "app open" in self.log()[self.seen:] and not self.log().endswith("app closed\n"):
@@ -583,7 +591,8 @@ def main():
             for copy in pair:
                 copy.logged("connected 1 direct 1")
             log_off(stays, written)
-            vanishes.stop()
+            # The other copy went without a goodbye, so this one waits for it.
+            vanishes.stop(twice=sys.platform == "darwin")
         else:
             stays.stop()
         for copy in copies:
