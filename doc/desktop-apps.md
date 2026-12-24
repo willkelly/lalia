@@ -171,14 +171,13 @@ Intel and with an Apple processor.
 
 The workflow also pastes, drops and chooses files and pictures in the real
 window (`tool/desktop-files.py`), with a core that only writes down what comes.
-On Windows all of it came as it should. On the Mac with an Apple processor all
-drops, all pictures and the paperclip did, on the Intel one all drops and all
-pictures. Pasting a file is open on both: the program that copied it for the
-check had ended, and the file was gone from the clipboard. The check was changed
-for this and has not run since.
+All of it came as it should on Windows and on the Mac with an Intel processor. On
+the one with an Apple processor all drops, all pictures and the paperclip did.
+NOT CHECKED there: pasting a file in this check. The two copies did paste files
+there.
 
-NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and on a real
-Mac, with files made for the test:
+NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and
+on a real Mac, with files made for the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
   at once: both wait above the message field.

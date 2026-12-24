@@ -99,6 +99,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
 
+  // Windows ends the session now and may end this process too, so nothing waits
+  // here. Lalia closes as far as Windows lets it (doc/design/app-layer.md 2).
+  if (message == WM_ENDSESSION && wparam) {
+    PostMessage(hwnd, WM_CLOSE, 0, 0);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -27,7 +27,8 @@ class CloseRule {
   }
 
  private:
-  // A start that fails must not leave a window that nobody can close.
+  // The window is not visible before the first picture, so nobody has typed yet.
+  // Another program must be able to close it then, also after a failed start.
   bool may_close_ = true;
 };
 

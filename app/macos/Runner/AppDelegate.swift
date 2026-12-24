@@ -20,6 +20,18 @@ class AppDelegate: FlutterAppDelegate {
     return false
   }
 
+  // Flutter answers "cancel" and asks Dart, which would stop a log off. What
+  // counts is on the disk by then, so it may end like this. See app-layer.md.
+  override func applicationShouldTerminate(_ sender: NSApplication)
+    -> NSApplication.TerminateReply
+  {
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
+    let ends = [OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShutDown)]
+    if let reason, ends.contains(reason) { return .terminateNow }
+    return super.applicationShouldTerminate(sender)
+  }
+
   // Hiding the window for the goodbye is not the end. Dart ends the process.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return !leaving

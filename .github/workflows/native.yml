@@ -167,6 +167,9 @@ jobs:
           - {system: macos, runner: macos-15}
           - {system: macos, runner: macos-15-intel}
     runs-on: ${{ matrix.runner }}
+    # Only a job that got a machine says something here.
+    outputs:
+      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,8 +297,8 @@ jobs:
 
   unchecked:
     name: Say so if no Apple processor was free
-    needs: check
-    if: ${{ !cancelled() && needs.check.outputs.apple == '' }}
+    needs: [check, pictures]
+    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
-      - run: echo "::warning::NOT CHECKED on an Apple processor. GitHub had no machine for it."
+      - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."

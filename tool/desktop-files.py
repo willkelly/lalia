@@ -153,6 +153,7 @@ def main(app, source, out):
         ("a small picture without a file", [f"png={one}"], bytes_of[one]),
         ("a picture file with its picture", [f"png={big}", f"file={one}"], file),
     ]
+    # That the text itself was pasted is only seen in end.png: "words" in the message field.
     copied = [("text with its picture", [f"text={text}", f"png={one}"], None)]
     dragged = []
     if mac:
@@ -226,7 +227,10 @@ def main(app, source, out):
                     owner = subprocess.Popen([source, "COPY", *offers], stdout=subprocess.PIPE, text=True)
                     said = owner.stdout.readline()
                     if said.strip() != "offered":
-                        print(f"  the source says: {said}", flush=True)
+                        owner.kill()
+                        owner.wait()
+                        # What was copied before would be pasted, or nothing, and could pass for the case.
+                        raise SystemExit(f"FAILED: this check could not copy {offers}: {said}")
                 desk.show(window)
                 desk.mouse(("move", left + 520, bottom - 36), ("down", left + 520, bottom - 36),
                            ("up", left + 520, bottom - 36))

@@ -167,10 +167,21 @@ class Windows:
         self.u.SetForegroundWindow(self.w.HWND(window))
         until("foreground window", lambda: self.u.GetForegroundWindow() == window)
 
-    def type(self, window, text):
+    def end_session(self, window, ends):
+        """Sends what Windows sends when somebody logs off, and what follows if another program says no."""
+        for message, value, wanted in ((0x11, 0, 1), (0x16, ends, 0)):  # WM_QUERYENDSESSION, WM_ENDSESSION
+            answer = self.c.c_size_t()
+            # The window has the five seconds that Windows gives. The last value says "log off".
+            if not self.u.SendMessageTimeoutW(self.w.HWND(window), message, self.w.WPARAM(value),
+                                              self.w.LPARAM(-0x80000000), 0, 5000, self.c.byref(answer)):
+                raise SystemExit(f"FAILED: no answer to the message {message:#x}")
+            if answer.value != wanted:
+                raise SystemExit(f"FAILED: {answer.value} is the answer to the message {message:#x}")
+
+    def type(self, window, text, end="\r"):
         self.show(window)
         time.sleep(1)  # The text field takes the focus after the window has it.
-        for char in text.upper() + "\r":
+        for char in text.upper() + end:
             # Letters and space have the same number as key and as character.
             scan = self.u.MapVirtualKeyW(ord(char), 0)
             self._send(ord(char), scan, 0)
@@ -253,8 +264,26 @@ class Mac:
     def show(self, window):
         self._do(window, "set frontmost to true")
 
-    def type(self, window, text):
-        self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', "key code 36")
+    def end_session(self, window, ends):
+        """Sends the quit event that macOS sends when somebody logs off."""
+        done = subprocess.run(["osascript", "-l", "JavaScript", "-e", """
+            ObjC.import("Foundation");
+            const code = word => [...word].reduce((sum, c) => sum * 256 + c.charCodeAt(0), 0);
+            function run(pid) {
+              const make = $.NSAppleEventDescriptor;
+              const quit = make.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+                code("aevt"), code("quit"), make.descriptorWithProcessIdentifier(+pid[0]), -1, 0);
+              quit.setAttributeDescriptorForKeyword(make.descriptorWithTypeCode(code("rlgo")), code("why?"));
+              const error = Ref();
+              const reply = quit.sendEventWithOptionsTimeoutError(3, 5, error);  // 3 waits for the reply.
+              return reply.isNil() ? "error " + error[0].code : "reply " + ObjC.unwrap(reply.description);
+            }""", str(window.pid)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(f"The quit event of a log off: {done.stdout.strip()}", flush=True)
+        if done.returncode or "-1743" in done.stdout:
+            raise SystemExit("FAILED: this machine did not let the check send the event, so the log off is NOT CHECKED")
+
+    def type(self, window, text, end="\r"):
+        self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', *["key code 36"] * bool(end))
 
     def copy_file(self, path):
         # A file can be gone from the clipboard when the program that copied it has
@@ -355,6 +384,53 @@ class Copy:
         # Without a new start nothing may cut the goodbye short.
         if "app open" in self.log()[self.seen:] and not self.log().endswith("app closed\n"):
             raise SystemExit(f"FAILED: {self.name} ended before its goodbye was over")
+
+
+def log_off(copy, written):
+    """Somebody logs off with a message sent and a text in the field, while the other copy is connected."""
+    windows = sys.platform == "win32"
+
+    def has_all():
+        until(f"{sorted(written)} at {copy.name}, only {copy.texts()}", lambda: copy.texts() == sorted(written))
+
+    def ends():
+        asked = time.monotonic()
+        copy.desk.end_session(copy.window, 1)
+        copy.end(copy.process)  # A crash would show in the exit code.
+        if windows:
+            return
+        if (took := time.monotonic() - asked) > 5:
+            raise SystemExit(f"FAILED: Lalia held up the log off for {took:.1f} s")
+        # Flutter's "cancel" stops the log off and closes the app only then, with a goodbye.
+        if "app closed" in copy.log()[copy.seen:]:
+            raise SystemExit("FAILED: Lalia stopped the log off and closed after it")
+
+    if windows:
+        copy.desk.end_session(copy.window, 0)
+        time.sleep(2)
+        if not copy._alive() or not copy.desk.shown(copy.window, copy.process):
+            raise SystemExit("FAILED: another program stopped the log off, but Lalia closes")
+    written.append("sent before the end")
+    copy.desk.type(copy.window, written[-1])
+    has_all()
+    copy.desk.type(copy.window, "words before the end", end="")
+    time.sleep(2)  # Nothing outside the window says when the text is saved.
+    if windows:
+        copy.desk.end_session(copy.window, 1)
+        copy.process.kill()  # Windows may do that now.
+        copy.process.wait()
+    else:
+        ends()
+    copy.start()
+    copy.logged("connected 1 direct 1")
+    time.sleep(2)
+    copy.desk.type(copy.window, "")
+    written.append("words before the end")
+    has_all()
+    # An update of a program ends no process on Windows, so this one has to end by itself.
+    ends()
+    copy.process = None
+    print("The log off kept the message and the words", flush=True)
 
 
 def main():
@@ -502,7 +578,14 @@ def main():
             if leaving.poll() is None:
                 leaving.kill()
                 leaving.wait()
-        stays.stop()
+        if sys.platform in ("win32", "darwin"):
+            vanishes.start()
+            for copy in pair:
+                copy.logged("connected 1 direct 1")
+            log_off(stays, written)
+            vanishes.stop()
+        else:
+            stays.stop()
         for copy in copies:
             text = copy.log()
             if any(words in text for words in (*written, *names, "Anna", "Ben", str(anna), str(ben))):
