@@ -76,8 +76,8 @@ class _ImagePostState extends State<_ImagePost> {
   }
 
   Future<void> _menu(Offset point, int seq) async {
+    final _ImagePost(:store, :row) = widget;
     final s = store.state;
-    final row = widget.row;
     final msg = s.messageId(row);
     final canSave =
         !s.fileBusy(file) && !s.diskBusy && file.controls.contains('export');
@@ -90,7 +90,7 @@ class _ImagePostState extends State<_ImagePost> {
         overlay.size,
       ),
       items: [
-        if (s.canReact(row)) const _Palette(),
+        if (msg != null && s.canReact(row)) _Palette(store, row.chat, msg),
         if (canSave &&
             file.controls.contains('open') &&
             s.savedPath(file) != null)
@@ -105,8 +105,11 @@ class _ImagePostState extends State<_ImagePost> {
           const PopupMenuItem(value: 'copy', child: Text('Copy image'))
         else
           const PopupMenuItem(value: 'name', child: Text('Copy filename')),
-        if (s.canReply(row))
-          const PopupMenuItem(value: 'reply', child: Text('Reply')),
+        if (msg != null && s.canReply(row))
+          PopupMenuItem(
+            onTap: () => store.dispatch(Reply(row.chat, msg)),
+            child: const Text('Reply'),
+          ),
         const PopupMenuItem(value: 'hide', child: Text('Hide image')),
       ],
     );
@@ -124,12 +127,8 @@ class _ImagePostState extends State<_ImagePost> {
         await _copy(seq);
       case 'name':
         await Clipboard.setData(ClipboardData(text: file.filename));
-      case 'reply':
-        if (msg != null) store.dispatch(Reply(row.chat, msg));
       case 'hide':
         store.dispatch(HideFileImage(seq));
-      default:
-        if (msg != null) store.dispatch(ToggleReaction(row.chat, msg, choice));
     }
   }
 

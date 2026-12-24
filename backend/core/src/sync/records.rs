@@ -47,6 +47,7 @@ impl Record {
 
     /// Recheck the original against the saved commitment without imposing
     /// the current listing on historical data. Do not repair during a read.
+    /// The commitment also covers the signature, which arrival has checked.
     pub(super) fn checked(
         &self,
         trust: &Trust,
@@ -63,7 +64,7 @@ impl Record {
         ensure!(env.signer == self.signer, "inconsistent saved signer");
         let facts = if self.kind == Kind::Entry {
             let e = trust
-                .entry(a, &env)
+                .saved_entry(a, &env)
                 .map_err(|e| anyhow::anyhow!("invalid saved entry: {e:?}"))?;
             ensure!(
                 self.event == Some(e.event())
@@ -76,7 +77,7 @@ impl Record {
             Facts::Entry(e)
         } else {
             let c = trust
-                .verify_control(a, &env, body)
+                .saved_control(a, &env, body)
                 .map_err(|e| anyhow::anyhow!("invalid saved control: {e:?}"))?;
             let valid = match c.body() {
                 Control::Attestation => self.kind == Kind::Attestation,
@@ -142,6 +143,28 @@ impl Read<'_> {
         }
         let (env, _) = row.checked(self.trust(), a, id, self.trust().body(a))?;
         Ok(Some(env))
+    }
+
+    /// What the view folds for this entry. Only the exact winner has it. Its
+    /// author was fixed at admission, even if the signer changed roles.
+    pub fn projected(
+        &self,
+        a: AudienceId,
+        device: DeviceId,
+        event: EventId,
+        id: EntryHash,
+    ) -> Result<Option<(lalia_proto::chat::AuthorId, Vec<u8>)>> {
+        self.db
+            .query_row(
+                "SELECT e.author,e.payload FROM sync_winners w
+                 LEFT JOIN entries e ON e.chat=w.a AND e.device=w.signer AND e.event=w.event AND e.mark=0
+                 WHERE w.a=? AND w.signer=? AND w.event=? AND w.id=?",
+                params![a.as_bytes(), device.as_bytes(), event.as_bytes(), id.as_bytes()],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .map(|(author, payload)| Ok((decode(&author)?, payload)))
+            .transpose()
     }
 
     pub fn record(&self, a: AudienceId, id: EntryHash) -> Result<Option<Record>> {
@@ -392,6 +415,15 @@ impl Batch<'_, '_> {
             && row.damage.is_none()
         {
             row.checked(trust, a, id, trust.body(a))?;
+            // The payload was saved apart from its original, so it alone can
+            // be wrong.
+            if let (Some(e), Some(right @ Plaintext::Opened(bytes))) = (entry, plain)
+                && row.status == Status::Admitted
+                && let Some((author, payload)) = self.read().projected(a, signer, e.event(), id)?
+                && payload != *bytes
+            {
+                self.project(e, right, row.received_ms, Some(author))?;
+            }
             return Ok(Outcome::Stored);
         }
         let charge = if charged { size } else { 0 };
@@ -412,7 +444,7 @@ impl Batch<'_, '_> {
         if let (Some(d), Some(s), Some(k)) = (recipient, sender, key_id)
             && self.state.trust.wrap_roles(a, signer, s, d)
         {
-            self.coverage_added(a, (d, s, k))?;
+            self.wrap_added(a, signer, (d, s, k))?;
         }
         self.tx.execute("INSERT INTO sync_records(a,id,signer,kind,received,event,author_seq,hour,sender,key_id,recipient,status,unavailable,size,charge,own,raw)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(a,id) DO UPDATE SET damage=NULL,raw=excluded.raw,
@@ -451,29 +483,17 @@ impl Batch<'_, '_> {
                 let receipt = old.as_ref().map_or(received, |r| r.received_ms);
                 let plain = plain.context("missing plaintext")?;
                 if old.as_ref().is_some_and(|r| r.status == Status::Admitted) {
-                    // Only the exact winner has a projection. Its author was
-                    // fixed at admission, even if the signer changed roles.
-                    let saved = self.tx.query_row(
-                        "SELECT e.author,CASE WHEN ?5 THEN e.payload END FROM sync_winners w
-                         LEFT JOIN entries e ON e.chat=w.a AND e.device=w.signer AND e.event=w.event AND e.mark=0
-                         WHERE w.a=?1 AND w.signer=?2 AND w.event=?3 AND w.id=?4",
-                        params![a.as_bytes(),signer.as_bytes(),e.event().as_bytes(),id.as_bytes(),preserve],
-                        |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)),
-                    ).optional()?;
-                    if let Some((author, payload)) = saved {
-                        let prior = payload.map(|bytes| {
+                    if let Some((author, payload)) =
+                        self.read().projected(a, signer, e.event(), id)?
+                    {
+                        let prior = preserve.then_some({
                             if unavailable {
                                 Plaintext::Unavailable
                             } else {
-                                Plaintext::Opened(bytes)
+                                Plaintext::Opened(payload)
                             }
                         });
-                        self.project(
-                            e,
-                            prior.as_ref().unwrap_or(plain),
-                            receipt,
-                            Some(decode(&author)?),
-                        )?;
+                        self.project(e, prior.as_ref().unwrap_or(plain), receipt, Some(author))?;
                     }
                 } else {
                     self.project(e, plain, receipt, None)?;

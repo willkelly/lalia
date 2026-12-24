@@ -22,6 +22,8 @@ pub struct Seen {
     pub stored: BTreeMap<Room, Readers>,
     pub roles: BTreeMap<EntryHash, bool>,
     pub signers: BTreeMap<EntryHash, DeviceId>,
+    /// The effective wraps of each tuple, and those of them that cover it.
+    pub reaches: BTreeMap<(Room, Need), BTreeSet<EntryHash>>,
     pub covers: BTreeMap<(Room, Need), BTreeSet<EntryHash>>,
     pub book: PersistedKeyBook,
     pub shares: BTreeMap<Room, Position>,
@@ -110,6 +112,7 @@ impl Seen {
             stored: BTreeMap::new(),
             roles: BTreeMap::new(),
             signers: BTreeMap::new(),
+            reaches: BTreeMap::new(),
             covers: BTreeMap::new(),
             book,
             shares: BTreeMap::new(),
@@ -124,12 +127,8 @@ impl Seen {
             let a = r.a();
             let expected = m.readers(r);
             let owed = m.owed(r);
-            assert_eq!(
-                pure.body(a),
-                (m.established(r) && !m.dormant.contains(&r))
-                    .then(|| r.body())
-                    .as_ref()
-            );
+            let began = m.established(r) && !m.dormant.contains(&r);
+            assert_eq!(pure.body(a), began.then(|| r.body()).as_ref());
             for d in DEVICES {
                 let rights = pure.rights(id(d), a);
                 assert_eq!(
@@ -140,13 +139,13 @@ impl Seen {
             }
             let first: BTreeSet<_> = DEVICES
                 .into_iter()
-                .filter(|&d| r.dm() && m.reads(r, d) && m.head.sole(d))
+                .filter(|&d| began && r.dm() && m.first(r, d))
                 .map(id)
                 .collect();
-            assert_eq!(pure.first_devices(a).collect::<BTreeSet<_>>(), first);
+            assert_eq!(pure.first_devices(a), first);
             let edges: BTreeSet<_> = m.effective(r).map(|(_, w)| (id(w.by), id(w.to))).collect();
             let answer = pure
-                .readers(a, &m.confirmed(), &m.revoked(), |e, d| {
+                .readers(a, &m.witnessed(), |e, d| {
                     Ok::<_, ()>(edges.contains(&(e, d)))
                 })
                 .unwrap();
@@ -218,6 +217,27 @@ impl Seen {
             }
             assert_eq!(db.high_water(a).unwrap(), m.high[&r]);
             assert_eq!(db.unconfirmed(a).unwrap(), 0);
+            for by in DEVICES {
+                assert_eq!(
+                    db.job(JobKind::Recount, Some(a), Some(id(by)))
+                        .unwrap()
+                        .is_some(),
+                    m.recounts.contains(&(r, by)),
+                    "recount of {by} in {r:?}"
+                );
+            }
+            let waiting = db.waiting(a, None).unwrap();
+            assert_eq!(
+                waiting
+                    .iter()
+                    .map(|w| (w.signer, w.peer))
+                    .collect::<BTreeSet<_>>(),
+                m.refused
+                    .iter()
+                    .filter(|&&(room, ..)| room == r)
+                    .map(|&(_, by, peer)| (id(by), id(peer)))
+                    .collect()
+            );
             let mut included = Vec::new();
             for (&(room, i), s) in &m.saved {
                 if room != r {
@@ -290,11 +310,12 @@ impl Seen {
                 seen.signers.insert(i, row.signer);
                 let stored = trust.verify_control(a, &env, trust.body(a)).unwrap();
                 assert_eq!(trust.effective(&stored), role);
-                if trust.effective(&stored) {
-                    seen.covers
-                        .entry((r, w.key.need(w.to)))
-                        .or_default()
-                        .insert(i);
+                let tuple = (r, w.key.need(w.to));
+                if role {
+                    seen.reaches.entry(tuple).or_default().insert(i);
+                }
+                if m.covering(r).any(|(covering, _)| covering == i) {
+                    seen.covers.entry(tuple).or_default().insert(i);
                 }
             }
             included.sort_by_key(|item| item.0);
@@ -334,6 +355,10 @@ pub struct History<'a> {
     trace: &'a mut Trace,
     now: i64,
     starts: BTreeMap<Room, Boundary>,
+    /// The next Share here replaces a lost wrap. The room waits for it.
+    lost: BTreeSet<Room>,
+    /// What a peer offered in vain while a recount was pending.
+    refused: Vec<(Room, Wrap, u8)>,
     pub commit_rows: u64,
 }
 fn open(dir: &tempfile::TempDir) -> CoreStore {
@@ -366,6 +391,8 @@ impl<'a> History<'a> {
             trace,
             now: 0,
             starts,
+            lost: BTreeSet::new(),
+            refused: vec![],
             commit_rows: 0,
         }
     }
@@ -547,6 +574,15 @@ impl<'a> History<'a> {
         }
         for ((r, by), total) in charges {
             assert_eq!(db.charge(r.a(), id(by)).unwrap(), total);
+        }
+    }
+    /// After the recounts the peers offer what was refused meanwhile.
+    pub fn offer_again(&mut self) {
+        for (r, w, peer) in std::mem::take(&mut self.refused) {
+            assert!(!self.m.refuses(r, w));
+            self.step(Receive(r, vec![w], peer));
+            let saved = (r, entry_envelope_hash(&w.signed(r)));
+            assert!(self.m.saved.contains_key(&saved));
         }
     }
     pub fn drain(&mut self) {
@@ -820,6 +856,22 @@ impl<'a> History<'a> {
                     change,
                     count,
                     &self.seen,
+                    // The last page of such a job opens the room again.
+                    self.lost
+                        .iter()
+                        .filter(|&&r| matches!(input, Share(room) if room == r))
+                        .filter(|r| self.seen.pages[r].end.is_none())
+                        .map(|r| r.a())
+                        .filter(|&a| {
+                            self.store
+                                .as_ref()
+                                .unwrap()
+                                .sync()
+                                .unwrap()
+                                .ready(a)
+                                .unwrap()
+                        })
+                        .collect(),
                 ),
             }
         }
@@ -828,6 +880,20 @@ impl<'a> History<'a> {
             pure = self.pure.clone();
         }
         if finish == Finish::Apply {
+            if let Receive(r, ref batch, peer) = input {
+                let refused = batch.iter().filter(|&&w| self.m.refuses(r, w));
+                self.refused.extend(refused.map(|&w| (r, w, peer)));
+            }
+            if let Damage(r, _) = input
+                && cause(&input, r, &self.m, &next)
+            {
+                self.lost.insert(r);
+            }
+            if let Share(r) = input
+                && self.seen.pages[&r].end.is_none()
+            {
+                self.lost.remove(&r);
+            }
             for (&r, start) in &mut self.starts {
                 if matches!(input, Share(room) if room == r) {
                     // `end` was computed before staging, solely from the
@@ -840,7 +906,7 @@ impl<'a> History<'a> {
                     && let Boundary::Inside(need, _) = *start
                     && batch
                         .iter()
-                        .any(|w| w.key.need(w.to) == need && next.role(r, w.by, w.key, w.to))
+                        .any(|w| w.key.need(w.to) == need && next.covers(r, *w))
                 {
                     *start = Boundary::Passed(need);
                 }
@@ -854,6 +920,11 @@ impl<'a> History<'a> {
             assert_eq!(self.seen, seen, "{finish:?} {input:?}");
         }
         for r in SCOPES {
+            let db = self.store.as_ref().unwrap().sync().unwrap();
+            let job = db.job(JobKind::Share, Some(r.a()), None).unwrap();
+            let lost = self.lost.contains(&r);
+            assert_eq!(job.is_some_and(|j| j.partial.records == 1), lost);
+            assert!(!lost || !db.ready(r.a()).unwrap());
             let old = self.seen.shares.get(&r);
             let new = seen.shares.get(&r);
             if finish == Finish::Apply && matches!(input,Share(a) if a==r) {
@@ -922,9 +993,13 @@ fn cause(input: &Input, r: Room, m: &Model, n: &Model) -> bool {
             let roles_changed = m.saved.iter().any(|(&(room, _), s)| {
                 room == r
                     && s.wrap.is_some_and(|w| {
-                        let own = Key(W, 11);
-                        m.role(r, W, w.key, W) != n.role(r, W, w.key, W)
-                            || m.role(r, w.by, own, W) != n.role(r, w.by, own, W)
+                        let own = Wrap {
+                            key: Key(W, 11),
+                            to: W,
+                            ..w
+                        };
+                        let signs = |x: &Model| (x.role(r, w.by, own.key, W), x.covers(r, own));
+                        m.role(r, W, w.key, W) != n.role(r, W, w.key, W) || signs(m) != signs(n)
                     })
             });
             rights_changed || installed_changed || roles_changed || m.readers(r) != n.readers(r)
@@ -935,7 +1010,7 @@ fn cause(input: &Input, r: Room, m: &Model, n: &Model) -> bool {
             .keys()
             .any(|&(a, k)| r == a && !m.keys.contains_key(&(r, k))),
         Receive(a, ..) => r == a && m.readers(r) != n.readers(r),
-        Damage(a, w) => r == a && m.effective(r).any(|(_, x)| x == w),
+        Damage(a, w) => r == a && m.covering(r).any(|(_, x)| x == w),
         Share(_) | Metadata(_) | Reopen => false,
     }
 }
@@ -948,6 +1023,7 @@ fn check_result(
     change: Option<Change>,
     count: usize,
     before: &Seen,
+    opened: BTreeSet<AudienceId>,
 ) {
     assert!(result.assigned_nrs.is_empty());
     let effects = result.sync;
@@ -956,19 +1032,28 @@ fn check_result(
         _ => None,
     };
     assert_eq!(effects.confirmation, expected);
-    let outcomes = match input {
-        Join(..) | Depart(_) => 1,
-        Receive(_, batch, _) => batch.len(),
-        _ => 0,
+    let outcomes: Vec<_> = if let Receive(r, ref batch, _) = *input {
+        batch
+            .iter()
+            .map(|&w| match m.refuses(r, w) {
+                true => Outcome::RefusedCap,
+                false => Outcome::Stored,
+            })
+            .collect()
+    } else if matches!(input, Join(..) | Depart(_)) {
+        vec![Outcome::Stored]
+    } else {
+        vec![]
     };
-    assert_eq!(effects.outcomes, vec![Outcome::Stored; outcomes]);
+    assert_eq!(effects.outcomes, outcomes);
     let included = SCOPES
         .into_iter()
         .filter(|r| m.high[r] < n.high[r])
         .map(Room::a)
         .collect::<BTreeSet<_>>();
     assert_eq!(effects.included, included);
-    assert!(effects.leave_receipt.is_none() && effects.restart.is_empty());
+    assert!(effects.leave_receipt.is_none());
+    assert_eq!(effects.restart, m.asks_again(input, n), "{input:?}");
     let damage = if let LoseBody(r) = *input {
         BTreeSet::from([r.a()])
     } else if let Damage(r, w) = *input
@@ -1009,8 +1094,10 @@ fn check_result(
                 .collect()
         );
         for d in DEVICES {
-            let warn = n.head.claim(d) == Downgraded
-                || (matches!(n.head.claim(d), Reader(_)) && !n.head.listed(d));
+            // Every approval that is claimed and does not hold is said.
+            let warn = matches!(n.head.claim(d), Approved(..) | ApprovedLater | Reader(_))
+                && n.head.approver(d).is_none()
+                && !n.head.over(d);
             assert_eq!(
                 effects.contains(&RosterEffect::Warning(
                     RosterError::InvalidPrincipalApproval(id(d))
@@ -1035,7 +1122,8 @@ fn check_result(
         assert_eq!(count, 1);
         let page = &before.pages[&r];
         assert_eq!(effects.work, page.end.is_some() || !page.missing.is_empty());
-        assert!(result.visible_changed_chats.is_empty() && effects.ready.is_empty());
+        assert!(result.visible_changed_chats.is_empty());
+        assert_eq!(effects.ready, opened);
     }
     if SCOPES.into_iter().any(|r| cause(input, r, m, n)) {
         assert!(effects.work);

@@ -16,11 +16,12 @@ mod refusal;
 pub use bridge::{Mirror, Mirrored, MirroredRow, MirroredState, admit_bridge, found_trial};
 #[cfg(feature = "test-support")]
 pub use observe::{
-    App, administer_session, cached_windows, connect_sessions, read_window, rows, session_node,
+    App, administer_session, cached_windows, connect_sessions, read_files, read_window, rows,
+    session_node,
 };
 use profile::Profile;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,11 +31,14 @@ use flutter_rust_bridge::frb;
 use lalia_node::DmError;
 use lalia_node::fido2::{Fido2Provider, ProviderError};
 use lalia_node::link_io::Route;
+use lalia_node::roster::{DeviceProvenance, device_code};
 use lalia_node::sync::app::{Channels, Directory, TimelineToken};
 use lalia_node::sync::files::FileState;
-use lalia_node::sync::profile::{Admin, ChannelChange, Newcomer, Wish};
-use lalia_node::sync::{Confirmation, Node, Recovery};
-use lalia_node::{Asked, AttachmentRef, BlobHash, FileKey, FileRow, clean_name};
+use lalia_node::sync::profile::{Admin, Ask, ChannelChange, NetworkChange, Newcomer, Wish};
+use lalia_node::sync::{Confirmation, Ended, Node, Recovery};
+use lalia_node::{
+    AlertLevel, Asked, AttachmentRef, BlobHash, FileKey, FileRef, FileRow, PlaceData, clean_name,
+};
 use lalia_node::{
     AudienceId, ChatCommand, ChatFeature, ChatStatus, CommandOutcome, CommandRefusal,
     CommandRequest, DEFAULT_FIDO2_RP_ID, DeviceEnrollmentProof, DeviceId, DmRecoveryError,
@@ -46,8 +50,11 @@ use lalia_node::{
 };
 use lalia_node::{Change, DmBody, TrustError};
 use lalia_node::{UnreadCount, WindowReadError};
+use lalia_pictures::Shape;
 use tokio::runtime::Runtime;
 
+use crate::alerts::{Alert, Alerts, Now, level};
+use crate::mentions::mentions;
 use crate::view::{View, item_row};
 
 pub use crate::error::ApiError;
@@ -173,6 +180,8 @@ type Parsed = (AudienceId, Option<Vec<u8>>);
 struct ShowSpec {
     number: u64,
     windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, String>)>,
+    /// The chats that somebody can see now.
+    looking_at: BTreeSet<AudienceId>,
 }
 
 struct SessionRuntime {
@@ -200,6 +209,7 @@ impl SessionRuntime {
         store_error: Option<String>,
     ) -> ChannelsViewDto {
         let directory = &snapshot.directory;
+        let channel_alert = snapshot.list.channel_alert;
         let channels = snapshot
             .list
             .channels
@@ -215,7 +225,9 @@ impl SessionRuntime {
                     UnreadCount::Unknown | UnreadCount::None => None,
                 },
                 status: c.status.into(),
-                muted: c.summary.muted,
+                own_alert: channel_alert.and(c.summary.alert).map(Into::into),
+                alert: channel_alert
+                    .map(|channels| level(c.audience_id, c.summary.alert, channels).into()),
                 dimmed: c.summary.dimmed,
                 unconfirmed: c.unconfirmed,
                 unconfirmed_at_leave: c.unconfirmed_at_leave,
@@ -238,10 +250,24 @@ impl SessionRuntime {
             .into_iter()
             .map(named_device)
             .collect();
+        let own = DeviceId::from_bytes(*self.node.endpoint().id().as_bytes());
         let network_names = directory
             .devices()
             .map(|(dev, mem, active)| NetworkNameDto {
                 device_hex: hex::encode(dev.as_bytes()),
+                code: device_code(dev),
+                confirmed: directory.roster().is_confirmed(dev),
+                approved_by_hex: match directory.roster().device_provenance(dev) {
+                    Some(DeviceProvenance::PrincipalApproved { approver, .. }) => {
+                        Some(hex::encode(approver.as_bytes()))
+                    }
+                    _ => None,
+                },
+                member_active: directory.roster().is_member_active(mem),
+                founder: directory.roster().is_founder(mem),
+                manages: directory.roster().manages(dev),
+                admin: directory.roster().is_admin(mem) && !directory.roster().is_founder(mem),
+                can_remove: directory.roster().removes(own, mem),
                 member_id_hex: hex::encode(mem.as_bytes()),
                 display_name: directory.member_name(mem).map(str::to_owned),
                 active,
@@ -271,7 +297,9 @@ impl SessionRuntime {
                 derive_personal_replica_id(self.network_id, self.member_id).as_bytes(),
             ),
             channels,
+            channel_alert: channel_alert.map(Into::into),
             can_manage_channels: self.can_manage_channels(directory),
+            can_rename_channels: self.can_rename_channels(directory),
             pending_readers,
             waiting,
             network_names,
@@ -370,7 +398,11 @@ pub struct ChannelViewDto {
     pub archived: bool,
     pub unread_count: Option<u32>,
     pub status: StatusDto,
-    pub muted: bool,
+    /// The person's own choice for this chat. Absent like `alert`: what is
+    /// saved can be replaced while the settings are prepared.
+    pub own_alert: Option<AlertLevelDto>,
+    /// The level in force. Absent while the settings are prepared.
+    pub alert: Option<AlertLevelDto>,
     pub dimmed: bool,
     pub unconfirmed: u64,
     pub unconfirmed_at_leave: Option<u64>,
@@ -448,6 +480,32 @@ pub struct FileRefDto {
     pub size: u64,
     /// Without path signs, control and direction characters.
     pub name: String,
+    /// Of a picture, as its sender claims, within our limits. Both or none.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// A file that waits in the message field, by its number there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftFileDto {
+    pub number: u32,
+    pub file: FileRefDto,
+}
+
+/// What is known of the place and camera data of a waiting picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceDataDto {
+    Removed,
+    Kept,
+    Unknown,
+}
+
+/// Red, green, blue and alpha, one byte each, row by row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureDto {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// One use of a file: by an item, or waiting in the message field.
@@ -468,6 +526,8 @@ pub enum FileStateDto {
     Waiting,
     NobodyHasIt,
     NobodyOnline,
+    /// Every device of the chat is online, and none has it.
+    NobodyLeft,
     /// Those who have it have something else than the message says.
     Mismatch,
     /// Lalia's own store refuses the bytes, as `reason` says.
@@ -481,6 +541,10 @@ pub enum FileStateDto {
     NoAccess,
     /// The bytes are here, but reading them failed. It is tried again.
     Unreadable,
+    /// Other files are given up for it.
+    MakingRoom,
+    /// It does not fit, as `reason` says.
+    NoRoom,
 }
 
 /// A file that is kept, wanted or not sent yet. Without one, a file of a
@@ -495,13 +559,17 @@ pub struct FileDto {
     pub from: Option<String>,
     pub reason: Option<String>,
     pub saved_path: Option<String>,
+    pub place_data: Option<PlaceDataDto>,
+    /// A waiting picture and its original can change places.
+    pub original_known: bool,
 }
 
-/// A setting of one chat. One of the last three is set.
+/// A setting of one chat. At most one of the last three is set: a choice of
+/// `alert` that was taken back has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingBodyDto {
     pub chat_id_hex: String,
-    pub muted: Option<bool>,
+    pub alert: Option<AlertLevelDto>,
     pub dimmed: Option<bool>,
     /// How far one writer is read, by the count in their posts.
     pub read: Option<i64>,
@@ -582,12 +650,59 @@ pub struct SessionFrameDto {
     pub windows: Vec<WindowDto>,
     /// The files of the shown chats. Absent if they are as in the last frame.
     pub files: Option<Vec<FileDto>>,
+    pub alerts: AlertsDto,
+}
+
+/// All that is announced now. It is not a list of events: a frame that comes
+/// twice or never changes nothing (`notifications.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertsDto {
+    /// How often this session has rung.
+    pub rings: u64,
+    pub chats: Vec<AlertDto>,
+}
+
+/// The one notification of a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertDto {
+    pub chat_id_hex: String,
+    /// Grows with each new message in it.
+    pub number: i64,
+    pub count: u32,
+    /// The announced message that is last in the chat.
+    pub item: String,
+    // The device, as in the rows. The app knows its name.
+    pub author_device_hex: String,
+    /// Empty if it cannot be read now.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatFlagDto {
-    Muted,
-    Dimmed,
+pub enum AlertLevelDto {
+    Nothing,
+    /// What names the person or answers them.
+    Mentions,
+    Everything,
+}
+
+impl From<AlertLevel> for AlertLevelDto {
+    fn from(level: AlertLevel) -> Self {
+        match level {
+            AlertLevel::Nothing => Self::Nothing,
+            AlertLevel::Mentions => Self::Mentions,
+            AlertLevel::Everything => Self::Everything,
+        }
+    }
+}
+
+impl From<AlertLevelDto> for AlertLevel {
+    fn from(level: AlertLevelDto) -> Self {
+        match level {
+            AlertLevelDto::Nothing => Self::Nothing,
+            AlertLevelDto::Mentions => Self::Mentions,
+            AlertLevelDto::Everything => Self::Everything,
+        }
+    }
 }
 
 /// Why nothing new was saved. Only `Later` can succeed without any other change.
@@ -692,9 +807,50 @@ pub struct DmRecoveryReportDto {
     pub stopped: Option<RecoveryStopDto>,
 }
 
+/// What the app asks of the network. Whoever holds the key of the roster
+/// decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkAskDto {
+    /// The newest roster. It has no target.
+    Read,
+    ApproveDevice,
+    RemoveDevice,
+    RemoveMember,
+    LetIn,
+}
+
+#[derive(Debug, Clone)]
+pub struct AskedDto {
+    /// To be sent to the service. Absent if this device has answered itself.
+    pub request: Option<Vec<u8>>,
+    /// The word of the refusal, or nothing if it holds now.
+    pub refused: Option<String>,
+}
+
+/// A change of a channel: done, refused, or to be asked of the service.
+#[derive(Debug, Clone)]
+pub struct ChannelAskDto {
+    /// To be sent to the service. Absent if the answer is final.
+    pub request: Option<Vec<u8>>,
+    /// With a request, what this device expects by its own roster.
+    pub answer: AnswerDto,
+}
+
 #[derive(Debug, Clone)]
 pub struct NetworkNameDto {
     pub device_hex: String,
+    /// What two people compare to know that they mean the same device.
+    pub code: String,
+    /// The first device of the person, or approved by a confirmed one.
+    pub confirmed: bool,
+    pub approved_by_hex: Option<String>,
+    pub member_active: bool,
+    pub founder: bool,
+    /// May change channels and members.
+    pub manages: bool,
+    /// The person is an admin, and this computer may remove them.
+    pub admin: bool,
+    pub can_remove: bool,
     pub member_id_hex: String,
     pub display_name: Option<String>,
     pub active: bool,
@@ -716,8 +872,12 @@ pub struct ChannelsViewDto {
     /// Holds the member's settings.
     pub personal_chat_id_hex: String,
     pub channels: Vec<ChannelViewDto>,
-    /// Make, rename and archive them, on this device.
+    /// The person's choice for channels without one of their own. Absent
+    /// while the settings are prepared.
+    pub channel_alert: Option<AlertLevelDto>,
+    /// Make and archive them, on this device.
     pub can_manage_channels: bool,
+    pub can_rename_channels: bool,
     pub pending_readers: Vec<AudienceDeviceDto>,
     pub waiting: Vec<AudienceDeviceDto>,
     pub network_names: Vec<NetworkNameDto>,
@@ -746,14 +906,20 @@ pub fn open_local_session(data_dir: String, local_only: bool) -> Result<SessionO
     Profile::inspect(data_dir.into())?.reopen(local_only)
 }
 
+/// Whether an error says that another Lalia has the profile open. Then the app
+/// waits with [`wait_for_profile`] and tries again. The app has every error as
+/// its sentence, so only this side knows which one it is.
+#[frb(sync)]
+pub fn is_profile_in_use(message: String) -> bool {
+    message == ApiError::ProfileInUse.to_string()
+}
+
 /// What a start of the app finds in a profile folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartStateDto {
     Open,
     /// The app offers to join a network.
     NotJoined,
-    /// Another Lalia has it open: the app waits with [`wait_for_profile`].
-    InUse,
     /// The keys are here, the database is not. The sign-in brings both back
     /// together with the newest roster.
     DatabaseLost,
@@ -770,7 +936,6 @@ pub fn start_session(data_dir: String, local_only: bool) -> Result<StartDto, Api
     let (state, session) = match open_local_session(data_dir, local_only) {
         Ok(session) => (StartStateDto::Open, Some(session)),
         Err(ApiError::ProfileNotJoined) => (StartStateDto::NotJoined, None),
-        Err(ApiError::ProfileInUse) => (StartStateDto::InUse, None),
         Err(ApiError::DatabaseLost) => (StartStateDto::DatabaseLost, None),
         Err(e) => return Err(e),
     };
@@ -834,13 +999,13 @@ pub fn admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join
         },
     });
     let admit = rt.administer(Admin::Wish(Box::new(admit)));
-    Ok(rt.join_offer(runtime().block_on(admit)?))
+    Ok(rt.join_offer(runtime().block_on(admit)?)?)
 }
 
 /// Export the exact committed signed envelope, including additive fields.
 pub fn export_join(session_id: u64) -> Result<Join, ApiError> {
     let rt = get_session(session_id)?;
-    Ok(rt.join_offer(rt.node.export_roster()?))
+    Ok(rt.join_offer(rt.node.export_roster()?)?)
 }
 
 /// Bind a prepared device to its network, or offer a joined one a newer roster.
@@ -871,6 +1036,7 @@ struct Reader {
     covers: (u64, u64, u64),
     files: Vec<FileDto>,
     windows: BTreeMap<Address, WatchedWindow>,
+    alerts: Alerts,
 }
 
 #[frb(ignore)]
@@ -885,20 +1051,25 @@ struct WatchedWindow {
 
 impl SessionRuntime {
     /// The newest state, if the app does not have it yet.
-    fn frame(&self, reader: &mut Reader, last_number: u64) -> Option<SessionFrameDto> {
+    fn frame(
+        &self,
+        reader: &mut Reader,
+        last_number: u64,
+    ) -> Result<Option<SessionFrameDto>, Ended> {
         let show = self.show_tx.borrow().clone();
         // Any other number: a new program, or one that lost the last answer.
         let taken = last_number != 0 && last_number == reader.number;
         let files_number = *self.node.watch_files().borrow();
         let state_number = *self.node.watch_state().borrow();
         if taken && reader.covers == (show.number, state_number, files_number) {
-            return None;
+            return Ok(None);
         }
         let chats = show.windows.values();
         let shown: Vec<_> = chats
             .filter_map(|(_, parsed)| Some(parsed.as_ref().ok()?.0))
             .collect();
-        let channels = self.node.channels(&shown);
+        let mut channels = (self.node).channels(&shown, |chat| reader.alerts.ask(chat))?;
+        let alerts = self.alerts(&mut reader.alerts, &mut channels, &show.looking_at);
         let files = self.node.files(&shown).into_iter();
         let files: Vec<_> = files
             .map(|(row, state)| file(row, state, &channels.directory))
@@ -909,7 +1080,7 @@ impl SessionRuntime {
             // Something moved that the app does not see, in another chat or
             // on the way to a device.
             reader.covers = covers;
-            return None;
+            return Ok(None);
         }
         let mut store_error = None;
         let mut before = std::mem::take(&mut reader.windows);
@@ -940,14 +1111,61 @@ impl SessionRuntime {
         reader.files.clone_from(&files);
         reader.number += 1;
         reader.covers = covers;
-        Some(SessionFrameDto {
+        Ok(Some(SessionFrameDto {
             number: reader.number,
             show_number: show.number,
             state_rev: channels.revision,
             channels: self.build_channels_view(channels, store_error),
             windows,
             files: (!same_files).then_some(files),
-        })
+            alerts,
+        }))
+    }
+
+    /// Decided with the list of chats, so both say the same.
+    fn alerts(
+        &self,
+        alerts: &mut Alerts,
+        channels: &mut Channels,
+        looking_at: &BTreeSet<AudienceId>,
+    ) -> AlertsDto {
+        // Without it there is no count either, and nothing is decided.
+        let of_channels = (channels.list.channel_alert).unwrap_or(AlertLevel::Mentions);
+        let now = channels.list.channels.iter_mut().map(|c| Now {
+            chat: c.audience_id,
+            gone: matches!(c.status, ChatStatus::Denied),
+            level: level(c.audience_id, c.summary.alert, of_channels),
+            looking: looking_at.contains(&c.audience_id),
+            unread: c.unread.take(),
+        });
+        let chats = alerts.step(now.collect());
+        let read = |alert: Alert| {
+            // The same checked read as for a window. It can fail, or the
+            // message can be gone since: then only the text is missing.
+            let window = (self.node)
+                .window_with_names::<ChatFeature>(alert.chat, Some(&alert.item), None, 1)
+                .ok();
+            let row = window.and_then(|mut window| {
+                let row = window.page.rows.pop()?;
+                Some(item_row::<ChatFeature>(row, &window, self.member_id))
+            });
+            let row = row.filter(|row| row.status == RowStatusDto::Shown);
+            let (author, body) = row
+                .map(|row| (row.author_device_hex, row.body))
+                .unwrap_or_default();
+            AlertDto {
+                chat_id_hex: hex::encode(alert.chat.as_bytes()),
+                number: alert.number,
+                count: u32::try_from(alert.count).unwrap_or(u32::MAX),
+                item: hex::encode(&alert.item),
+                author_device_hex: author,
+                text: body.chat.map(|chat| chat.text).unwrap_or_default(),
+            }
+        };
+        AlertsDto {
+            rings: alerts.rings,
+            chats: chats.into_iter().map(read).collect(),
+        }
     }
 
     fn watched(
@@ -984,11 +1202,23 @@ impl SessionRuntime {
     }
 }
 
+/// Why a session gives no more frames, although it was not closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEndDto {
+    /// The program has a fault. Nothing more can be read or saved.
+    MustRestart,
+}
+
 /// Wait until there is something newer than the frame `last_number`, 0 for
 /// none, and answer with the newest state. The answer is empty once the
 /// session has closed or a newer call has come. See the table in `app-layer.md`.
-pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFrameDto> {
-    let rt = get_session(session_id).ok()?;
+pub async fn next_frame(
+    session_id: u64,
+    last_number: u64,
+) -> Result<Option<SessionFrameDto>, SessionEndDto> {
+    let Ok(rt) = get_session(session_id) else {
+        return Ok(None);
+    };
     let mut call = 0;
     rt.calls.send_modify(|n| {
         *n += 1;
@@ -1000,16 +1230,21 @@ pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFram
     let mut show = rt.show_tx.subscribe();
     let mut state = rt.node.watch_state();
     let mut files = rt.node.watch_files();
+    let mut ended = rt.node.watch_ended();
     loop {
         {
             let mut reader = rt.reader.lock().unwrap();
             if *rt.closed_tx.borrow() || *rt.calls.borrow() != call {
-                return None;
+                return Ok(None);
+            }
+            if rt.node.has_ended() {
+                return Err(SessionEndDto::MustRestart);
             }
             let frame = AssertUnwindSafe(|| rt.frame(&mut reader, last_number));
             match std::panic::catch_unwind(frame) {
-                Ok(Some(frame)) => return Some(frame),
-                Ok(None) => {}
+                Ok(Ok(Some(frame))) => return Ok(Some(frame)),
+                Ok(Ok(None)) => {}
+                Ok(Err(Ended)) => return Err(SessionEndDto::MustRestart),
                 // The next change is read from scratch. Trying again at once
                 // could panic for ever.
                 Err(_) => reader.windows.clear(),
@@ -1021,18 +1256,24 @@ pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFram
             woken = show.changed() => woken,
             woken = state.changed() => woken,
             woken = files.changed() => woken,
+            woken = ended.changed() => woken,
         };
-        woken.ok()?;
+        if woken.is_err() {
+            return Ok(None);
+        }
     }
 }
 
 /// V1 / W2: Declare the session's entire set of open windows tagged with a
 /// monotonic `show_number`. Highest `show_number` wins atomically; late older calls are ignored.
 /// An address that cannot be parsed fails alone.
+/// `looking_at` has the chats that are visible in a focused window. Nothing in
+/// them is announced.
 pub fn show_windows(
     session_id: u64,
     show_number: u64,
     windows: Vec<WindowRequestDto>,
+    looking_at: Vec<String>,
 ) -> Result<(), String> {
     let rt = get_session(session_id)?;
     let mut parsed = BTreeMap::new();
@@ -1048,6 +1289,10 @@ pub fn show_windows(
     let next = ShowSpec {
         number: show_number,
         windows: parsed,
+        looking_at: (looking_at.iter())
+            .filter_map(|chat| parse_hex32("chat_id", chat).ok())
+            .map(AudienceId::from_bytes)
+            .collect(),
     };
     rt.show_tx.send_if_modified(|cur| {
         if next.number > cur.number {
@@ -1134,12 +1379,11 @@ pub fn do_send_post(
         let ready = runtime().block_on(rt.node.files_ready());
         ready.map_err(|e| e.to_string())?;
     }
-    run::<ChatFeature>(
-        session_id,
-        &chat_id_hex,
-        client_msg_id,
-        post_command(text, reply_to, attachments(files)?),
-    )
+    let attachments = attachments(files)?;
+    run::<ChatFeature>(session_id, &chat_id_hex, client_msg_id, {
+        let names = get_session(session_id)?.node.directory()?;
+        post_command(text, reply_to, attachments, Some(&names))
+    })
 }
 
 fn attachments(files: Vec<FileRefDto>) -> Result<Option<Vec<AttachmentRef>>, String> {
@@ -1150,6 +1394,8 @@ fn attachments(files: Vec<FileRefDto>) -> Result<Option<Vec<AttachmentRef>>, Str
             name: file.name,
             mime: None,
             blind_ref: None,
+            width: file.width,
+            height: file.height,
         })
     };
     let files: Vec<_> = files.into_iter().map(file).collect::<Result<_, _>>()?;
@@ -1173,6 +1419,7 @@ fn file(row: FileRow, state: FileState, names: &Directory) -> FileDto {
         S::Waiting => Dto::Waiting,
         S::NobodyHasIt => Dto::NobodyHasIt,
         S::NobodyOnline => Dto::NobodyOnline,
+        S::NobodyLeft => Dto::NobodyLeft,
         S::Mismatch => Dto::Mismatch,
         S::StoreFault(why) => {
             reason = Some(why);
@@ -1190,6 +1437,11 @@ fn file(row: FileRow, state: FileState, names: &Directory) -> FileDto {
         }
         S::NoAccess => Dto::NoAccess,
         S::Unreadable => Dto::Unreadable,
+        S::MakingRoom => Dto::MakingRoom,
+        S::NoRoom(why) => {
+            reason = Some(why.to_string());
+            Dto::NoRoom
+        }
     };
     FileDto {
         key: FileKeyDto {
@@ -1202,23 +1454,43 @@ fn file(row: FileRow, state: FileState, names: &Directory) -> FileDto {
             item: hex::encode(row.key.item),
             part: row.key.part,
         },
-        file: FileRefDto::new(row.file.hash, row.file.size, &row.file.name),
+        file: FileRefDto::of(&row.file),
         state,
         done,
         from,
         reason,
         saved_path,
+        place_data: row.place.map(|place| match place {
+            PlaceData::Removed => PlaceDataDto::Removed,
+            PlaceData::Kept => PlaceDataDto::Kept,
+            PlaceData::Unknown => PlaceDataDto::Unknown,
+        }),
+        original_known: row.original_known,
     }
 }
 
 impl FileRefDto {
     #[frb(ignore)]
-    pub(crate) fn new(hash: BlobHash, size: u64, name: &str) -> Self {
+    pub(crate) fn new(hash: BlobHash, size: u64, name: &str, shape: Option<(u32, u32)>) -> Self {
+        let shape = shape.and_then(|(width, height)| Shape::new(width, height));
         Self {
             hash_hex: hex::encode(hash.as_bytes()),
             size,
             name: clean_name(name),
+            width: shape.map(|s| s.width),
+            height: shape.map(|s| s.height),
         }
+    }
+
+    fn of(file: &FileRef) -> Self {
+        Self::new(file.hash, file.size, &file.name, file.shape)
+    }
+}
+
+impl From<(u32, FileRef)> for DraftFileDto {
+    fn from((number, file): (u32, FileRef)) -> Self {
+        let file = FileRefDto::of(&file);
+        Self { number, file }
     }
 }
 
@@ -1242,18 +1514,63 @@ fn file_key(session_id: u64, key: FileKeyDto) -> Result<(Arc<SessionRuntime>, Fi
 }
 
 /// Take a copy of a file, to be sent with the next message of this chat. It
-/// answers once the copy is complete and safe.
+/// answers once the copy is complete and safe. Place and camera data of a
+/// picture stay out unless `original`. None, and nothing waits, if they cannot
+/// be removed.
 pub fn do_add_draft_file(
     session_id: u64,
     chat_id_hex: String,
     path: String,
-) -> Result<FileRefDto, ApiError> {
+    original: bool,
+) -> Result<Option<DraftFileDto>, ApiError> {
     let (rt, chat) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
     let add = rt
         .node
-        .add_draft_file(chat, FeatureLabel::Chat, path.into());
-    let (_, file) = runtime().block_on(add).map_err(|e| format!("{e:#}"))?;
-    Ok(FileRefDto::new(file.hash, file.size, &file.name))
+        .add_draft_file(chat, FeatureLabel::Chat, path.into(), original);
+    let added = runtime().block_on(add).map_err(|e| format!("{e:#}"))?;
+    Ok(added.map(DraftFileDto::from))
+}
+
+/// The same for a picture from the clipboard: JPEG, PNG, WebP, GIF, or BMP,
+/// which becomes a PNG. The name gets the ending of what is sent.
+pub fn do_add_draft_picture(
+    session_id: u64,
+    chat_id_hex: String,
+    name: String,
+    bytes: Vec<u8>,
+) -> Result<DraftFileDto, ApiError> {
+    let (rt, chat) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    let add = rt
+        .node
+        .add_draft_picture(chat, FeatureLabel::Chat, name, bytes);
+    let added = runtime().block_on(add).map_err(|e| format!("{e:#}"))?;
+    Ok(added.into())
+}
+
+/// The pixels of a file, at most `side` wide and high. None if it is no
+/// picture that we show, or if this device does not have it.
+pub fn do_picture(
+    session_id: u64,
+    file: FileRefDto,
+    side: u32,
+) -> Result<Option<PictureDto>, ApiError> {
+    let rt = get_session(session_id)?;
+    let hash = BlobHash::from_bytes(parse_hex32("file", &file.hash_hex)?);
+    let pixels = runtime().block_on(rt.node.picture(hash, file.size, side));
+    let pixels = pixels.map_err(|e| format!("{e:#}"))?;
+    Ok(pixels.map(|p| PictureDto {
+        width: p.shape.width,
+        height: p.shape.height,
+        rgba: p.rgba,
+    }))
+}
+
+/// The waiting picture `number` shall be its original, with place and camera
+/// data, or the cleaned one. Asking again changes nothing.
+pub fn do_use_original(session_id: u64, number: u32, original: bool) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let used = runtime().block_on(rt.node.use_original(number, original));
+    Ok(used.map_err(|e| e.to_string())?)
 }
 
 pub fn do_remove_draft_file(session_id: u64, number: u32) -> Result<(), ApiError> {
@@ -1274,6 +1591,28 @@ pub fn do_want_file(
     Ok(asked.map_err(|e| e.to_string())? == Asked::Done)
 }
 
+/// What files may take on this device, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRoomDto {
+    /// For files of others. None: no limit.
+    pub limit: Option<u64>,
+    /// What this device sent takes so much beside it, and always stays.
+    pub own: u64,
+}
+
+pub fn do_file_room(session_id: u64) -> Result<FileRoomDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let room = runtime().block_on(rt.node.file_room());
+    let (limit, own) = room.map_err(|e| e.to_string())?;
+    Ok(FileRoomDto { limit, own })
+}
+
+pub fn do_set_file_limit(session_id: u64, limit: Option<u64>) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let set = runtime().block_on(rt.node.set_file_limit(limit));
+    Ok(set.map_err(|e| e.to_string())?)
+}
+
 /// Stop fetching and saving it. What is here stays.
 pub fn do_cancel_file(session_id: u64, key: FileKeyDto) -> Result<(), ApiError> {
     let (rt, key) = file_key(session_id, key)?;
@@ -1281,18 +1620,29 @@ pub fn do_cancel_file(session_id: u64, key: FileKeyDto) -> Result<(), ApiError> 
     Ok(cancelled.map_err(|e| e.to_string())?)
 }
 
+/// Without the names it is only good for comparing, which leaves them out.
 fn post_command(
     text: String,
     reply_to: Option<MessageRef>,
     attachments: Option<Vec<AttachmentRef>>,
+    names: Option<&Directory>,
 ) -> ChatCommand {
+    let members = names.map(|names| {
+        let mut members: Vec<_> = (names.devices())
+            .filter(|(.., active)| *active)
+            .filter_map(|(_, m, _)| Some((m, names.member_name(m)?)))
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        mentions(&text, &members)
+    });
     ChatCommand::Post {
         text,
         reply_to,
         requested_ms: None,
         attachments,
         link_preview: None,
-        mentioned_member_ids: None,
+        mentioned_member_ids: members.filter(|m| !m.is_empty()),
         bridge_author: None,
     }
 }
@@ -1377,7 +1727,7 @@ pub fn do_mark_read(
         feature: FeatureLabel::Chat,
         item: chat_item_key(parse_message(&target_ui_id_hex)?),
     };
-    let risen = match rt.node.read_marks(chat, &item, arrival) {
+    let risen = match rt.node.read_marks(chat, &item, arrival)? {
         Ok(risen) => risen,
         Err(refusal) => return Ok(refused(&rt, refusal)),
     };
@@ -1401,19 +1751,30 @@ pub fn do_mark_read(
     Ok(answer)
 }
 
-pub fn do_set_flag(
+pub fn do_set_dim(
     session_id: u64,
     personal_chat_id_hex: String,
     chat_id_hex: String,
     op_id: String,
-    flag: ChatFlagDto,
     on: bool,
 ) -> Result<AnswerDto, ApiError> {
     let chat = AudienceId::from_bytes(parse_hex32("chat_id", &chat_id_hex)?);
-    let command = match flag {
-        ChatFlagDto::Muted => PersonalCommand::SetMute(chat, on),
-        ChatFlagDto::Dimmed => PersonalCommand::SetDim(chat, on),
-    };
+    let command = PersonalCommand::SetDim(chat, on);
+    run::<PersonalFeature>(session_id, &personal_chat_id_hex, op_id, command)
+}
+
+/// The person's own choice for a chat, or none any more. Without a chat it
+/// is the one for channels that have none.
+pub fn do_set_alert(
+    session_id: u64,
+    personal_chat_id_hex: String,
+    chat_id_hex: Option<String>,
+    op_id: String,
+    level: Option<AlertLevelDto>,
+) -> Result<AnswerDto, ApiError> {
+    let chat = chat_id_hex.as_ref().unwrap_or(&personal_chat_id_hex);
+    let chat = AudienceId::from_bytes(parse_hex32("chat_id", chat)?);
+    let command = PersonalCommand::SetAlert(chat, level.map(Into::into));
     run::<PersonalFeature>(session_id, &personal_chat_id_hex, op_id, command)
 }
 
@@ -1434,7 +1795,7 @@ pub fn do_save_drafts(
             let base_fp = hex::decode(&d.base_fp_hex).map_err(|e| format!("base_fp_hex: {e}"))?;
             let command = match item {
                 Some(target) if !base_fp.is_empty() => edit_command(target, d.text.clone()),
-                reply_to => post_command(d.text.clone(), reply_to, attachments(d.files)?),
+                reply_to => post_command(d.text.clone(), reply_to, attachments(d.files)?, None),
             };
             let draft = DraftRecord {
                 feature: FeatureLabel::Chat,
@@ -1471,13 +1832,53 @@ pub fn do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String> {
         .collect())
 }
 
-/// The answer names the new channel, also when asked again. If the same
+/// Ask again after a newer roster: the question is about the one that this
+/// device has. The target is a device or a member.
+pub fn ask_network(
+    session_id: u64,
+    ask: NetworkAskDto,
+    target_hex: String,
+) -> Result<AskedDto, ApiError> {
+    let target = || parse_hex32("target", &target_hex);
+    let device = || target().map(DeviceId::from_bytes);
+    let member = || target().map(MemberId::from_bytes);
+    let ask = match ask {
+        NetworkAskDto::Read => Ask::Read,
+        NetworkAskDto::ApproveDevice => Ask::Approve(device()?),
+        NetworkAskDto::RemoveDevice => {
+            Ask::Change(NetworkChange::RemoveDevice { device: device()? })
+        }
+        NetworkAskDto::RemoveMember => Ask::Change(NetworkChange::Remove { member: member()? }),
+        NetworkAskDto::LetIn => Ask::Change(NetworkChange::LetIn { member: member()? }),
+    };
+    get_session(session_id)?.ask(ask)
+}
+
+/// The roster that the service answered with. An older one changes nothing.
+pub fn take_roster(session_id: u64, roster_cbor: Vec<u8>) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let envelope = SignedEnvelope::from_bytes(&roster_cbor)?;
+    let change = runtime()
+        .block_on(rt.node.apply_roster(envelope))
+        .map_err(|e| ApiError::Other(e.to_string()))?;
+    if let Change::Roster { effects, .. } = change {
+        for effect in effects {
+            if let RosterEffect::Rejected(reason) = effect {
+                return Err(reason.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// After the service has answered and its roster is taken, ask again: the answer
+/// is then about that roster. It names the new channel, also when asked again. If the same
 /// action made a channel of another name before, a refusal names that one.
 pub fn do_create_channel(
     session_id: u64,
     action_id: String,
     name: String,
-) -> Result<AnswerDto, ApiError> {
+) -> Result<ChannelAskDto, ApiError> {
     let rt = get_session(session_id)?;
     let id = rt.channel_id(&action_id);
     rt.change_channel(id, ChannelChange::Create { id, name })
@@ -1489,7 +1890,7 @@ pub fn do_rename_channel(
     chat_id_hex: String,
     from: String,
     to: String,
-) -> Result<AnswerDto, ApiError> {
+) -> Result<ChannelAskDto, ApiError> {
     let (rt, id) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
     rt.change_channel(id, ChannelChange::Rename { id, from, to })
 }
@@ -1499,7 +1900,7 @@ pub fn do_archive_channel(
     session_id: u64,
     chat_id_hex: String,
     archived: bool,
-) -> Result<AnswerDto, ApiError> {
+) -> Result<ChannelAskDto, ApiError> {
     let (rt, id) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
     rt.change_channel(id, ChannelChange::Archive { id, archived })
 }

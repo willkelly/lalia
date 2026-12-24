@@ -17,8 +17,18 @@ use lalia_proto::link::Frame;
 use lalia_proto::note::{self, Kind};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
+use std::path::Path;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::runtime::Runtime;
+
+/// Only a broken build takes this long.
+const LIMIT: Duration = Duration::from_secs(60);
+
+async fn in_time<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let done = tokio::time::timeout(LIMIT, work).await;
+    done.unwrap_or_else(|_| panic!("waited in vain for {what}"))
+}
 
 struct Peer {
     endpoint: Endpoint,
@@ -88,7 +98,8 @@ impl Peer {
 
     async fn hear(&mut self) -> Note {
         let mut prefix = [0; 4];
-        self.recv.read_exact(&mut prefix).await.unwrap();
+        let note = self.recv.read_exact(&mut prefix);
+        in_time("a note", note).await.unwrap();
         let mut body = vec![0; note::body_length(prefix).unwrap()];
         self.recv.read_exact(&mut body).await.unwrap();
         Note::decode(&body).unwrap().unwrap()
@@ -100,7 +111,8 @@ impl Peer {
 }
 
 async fn accept(endpoint: &Endpoint, alpn: &[u8]) -> Connection {
-    let conn = endpoint.accept().await.unwrap().await.unwrap();
+    let conn = in_time("a connection", endpoint.accept()).await;
+    let conn = conn.unwrap().await.unwrap();
     assert_eq!(conn.alpn(), alpn);
     conn
 }
@@ -167,15 +179,26 @@ fn window(chat: &str) -> Vec<WindowRequestDto> {
     }]
 }
 
+/// After the start there is no row until the store was asked about it.
+fn first_is(files: &[FileDto], state: FileStateDto) -> bool {
+    files.first().is_some_and(|file| file.state == state)
+}
+
 /// The next frame in which this holds for the files.
 async fn files(session: u64, from: &mut u64, done: impl Fn(&[FileDto]) -> bool) {
-    loop {
-        let frame = next_frame(session, *from).await.unwrap();
-        *from = frame.number;
-        if frame.files.as_deref().is_some_and(&done) {
-            return;
+    let mut last = None;
+    let found = tokio::time::timeout(LIMIT, async {
+        loop {
+            let frame = next_frame(session, *from).await.unwrap().unwrap();
+            *from = frame.number;
+            if frame.files.as_deref().is_some_and(&done) {
+                return;
+            }
+            last = frame.files.or(last.take());
         }
-    }
+    });
+    let found = found.await;
+    assert!(found.is_ok(), "the files stay like this: {last:?}");
 }
 
 #[test]
@@ -192,7 +215,10 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         .session_id;
     connect_sessions(a, b).unwrap();
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
-    let file = do_add_draft_file(a, chat.clone(), sub("file.bin")).unwrap();
+    let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     let hash = BlobHash::from_bytes(
         *file
             .hash_hex
@@ -207,12 +233,12 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         item: sent.unwrap().item.unwrap(),
         part: 0,
     };
-    show_windows(b, 1, window(&chat)).unwrap();
+    show_windows(b, 1, window(&chat), vec![]).unwrap();
     let run = Runtime::new().unwrap();
     let mut seen = 0;
     run.block_on(async {
         loop {
-            let frame = next_frame(b, seen).await.unwrap();
+            let frame = next_frame(b, seen).await.unwrap().unwrap();
             seen = frame.number;
             let mut rows = frame.windows.iter().filter_map(|w| w.rows.as_ref());
             if rows.any(|rows| !rows.is_empty()) {
@@ -238,12 +264,12 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         // Left alone now, until this device says something new.
         peer.say(Note::Answer(wanted, true)).await;
         let held = peer.dialled().await;
-        files(b, &mut seen, |f| f[0].state == FileStateDto::Fetching).await;
+        files(b, &mut seen, |f| first_is(f, FileStateDto::Fetching)).await;
         held
     });
     do_cancel_file(b, key.clone()).unwrap();
     run.block_on(async {
-        let end = held.closed().await;
+        let end = in_time("the end of the fetch", held.closed()).await;
         assert!(
             matches!(end, ConnectionError::ApplicationClosed(_)),
             "the fetch went on: {end}"
@@ -271,7 +297,10 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     let mut session = founder.session_id;
     std::fs::write(sub("sent.txt"), "one").unwrap();
     std::fs::write(sub("waiting.txt"), "two").unwrap();
-    let sent = do_add_draft_file(session, chat.clone(), sub("sent.txt")).unwrap();
+    let sent = do_add_draft_file(session, chat.clone(), sub("sent.txt"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     let send = |session, action: &str, file| {
         do_send_post(
             session,
@@ -283,7 +312,10 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
         )
     };
     let item = send(session, "x", sent).unwrap().item.unwrap();
-    let waiting = do_add_draft_file(session, chat.clone(), sub("waiting.txt")).unwrap();
+    let waiting = do_add_draft_file(session, chat.clone(), sub("waiting.txt"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     close_session(session).unwrap();
 
     // The files are gone, and something else is in their place.
@@ -291,7 +323,7 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     std::fs::remove_dir_all(&store).unwrap();
     std::fs::write(&store, "not a folder").unwrap();
     session = open_local_session(sub("a"), true).unwrap().session_id;
-    show_windows(session, 1, window(&chat)).unwrap();
+    show_windows(session, 1, window(&chat), vec![]).unwrap();
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
         feature: FeatureDto::Chat,
@@ -312,22 +344,21 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     let refused = send(session, "y", waiting.clone()).unwrap_err();
     assert!(format!("{refused:?}").contains("cannot be opened"));
 
-    // Nobody clicks. The next try finds that both files are lost.
+    // Nobody clicks. The next try finds that both files are lost, and there is
+    // no other device.
     std::fs::remove_file(&store).unwrap();
     run.block_on(files(session, &mut seen, |files| {
-        files.len() == 1 && of(files, FileStateDto::NobodyOnline)
+        files.len() == 1 && of(files, FileStateDto::NobodyLeft)
     }));
     let refused = send(session, "z", waiting).unwrap();
     assert!(refused.item.is_none() && refused.refusal.is_some());
     close_session(session).unwrap();
 }
 
-/// Somebody deletes Lalia's copy while it runs. The message still names the
-/// file, and whoever asks must hear "no" and not wait.
-#[test]
-fn a_giver_whose_copy_vanished_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let sub = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+/// A device that sent a file of 1 MiB and has closed Lalia since, and another
+/// one of its owner. Then the message.
+fn sent_and_closed(dir: &Path) -> (u64, FileKeyDto) {
+    let sub = |name: &str| dir.join(name).to_str().unwrap().to_owned();
     let founder = create_profile(sub("a"), "one".into(), true).unwrap();
     let a = founder.session_id;
     let chat = founder.default_chat_id_hex;
@@ -337,22 +368,34 @@ fn a_giver_whose_copy_vanished_says_so() {
         .unwrap()
         .session_id;
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
-    let file = do_add_draft_file(a, chat.clone(), sub("file.bin")).unwrap();
+    let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, vec![file]);
     let item = sent.unwrap().item.unwrap();
     // The store keeps a file open for a while after its use.
     close_session(a).unwrap();
-    let a = open_local_session(sub("a"), true).unwrap().session_id;
-    show_windows(a, 1, window(&chat)).unwrap();
-    let run = Runtime::new().unwrap();
-    let mut seen = 0;
-    run.block_on(async {
-        files(a, &mut seen, |f| f.len() == 1).await;
-        session_node(a).unwrap().files_ready().await.unwrap();
-    });
-    let data = dir.path().join("a/lalia.sqlite3-files/data");
+    show_windows(b, 1, window(&chat), vec![]).unwrap();
+    let key = FileKeyDto {
+        chat_id_hex: chat,
+        feature: FeatureDto::Chat,
+        item,
+        part: 0,
+    };
+    (b, key)
+}
+
+fn open_again(dir: &Path, key: &FileKeyDto) -> u64 {
+    let a = dir.join("a").to_str().unwrap().to_owned();
+    let a = open_local_session(a, true).unwrap().session_id;
+    show_windows(a, 1, window(&key.chat_id_hex), vec![]).unwrap();
+    a
+}
+
+fn delete_the_copy(dir: &Path) {
     let mut removed = 0;
-    for entry in std::fs::read_dir(data).unwrap() {
+    for entry in std::fs::read_dir(dir.join("a/lalia.sqlite3-files/data")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "data") {
             std::fs::remove_file(path).unwrap();
@@ -360,23 +403,71 @@ fn a_giver_whose_copy_vanished_says_so() {
         }
     }
     assert_eq!(removed, 1);
-    connect_sessions(a, b).unwrap();
-    show_windows(b, 1, window(&chat)).unwrap();
-    let key = FileKeyDto {
-        chat_id_hex: chat,
-        feature: FeatureDto::Chat,
-        item,
-        part: 0,
-    };
-    let mut from_b = 0;
-    while !do_want_file(b, key.clone(), None).unwrap() {
-        from_b = run.block_on(next_frame(b, from_b)).unwrap().number;
+}
+
+/// The row can be made as soon as the message has come.
+fn want(run: &Runtime, session: u64, key: &FileKeyDto, from: &mut u64) {
+    while !do_want_file(session, key.clone(), None).unwrap() {
+        *from = run
+            .block_on(next_frame(session, *from))
+            .unwrap()
+            .unwrap()
+            .number;
     }
+}
+
+/// Somebody deletes Lalia's copy while it runs. The message still names the
+/// file, and whoever asks must hear "no" and not wait.
+#[test]
+fn a_giver_whose_copy_vanished_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, key) = sent_and_closed(dir.path());
+    let a = open_again(dir.path(), &key);
+    let run = Runtime::new().unwrap();
+    let mut seen = 0;
     run.block_on(async {
-        files(b, &mut from_b, |f| f[0].state == FileStateDto::NobodyHasIt).await;
-        // It asks for its own copy back.
-        files(a, &mut seen, |f| f[0].state == FileStateDto::NobodyHasIt).await;
+        files(a, &mut seen, |f| f.len() == 1).await;
+        session_node(a).unwrap().files_ready().await.unwrap();
     });
+    delete_the_copy(dir.path());
+    connect_sessions(a, b).unwrap();
+    let mut from_b = 0;
+    want(&run, b, &key, &mut from_b);
+    run.block_on(async {
+        // The chat has no other device, so nobody has it any more.
+        files(b, &mut from_b, |f| first_is(f, FileStateDto::NobodyLeft)).await;
+        // It asks for its own copy back.
+        files(a, &mut seen, |f| first_is(f, FileStateDto::NobodyLeft)).await;
+    });
+    close_session(a).unwrap();
+    close_session(b).unwrap();
+}
+
+/// The store still calls such a file complete, so a fetch would move no byte.
+#[test]
+fn a_vanished_copy_comes_back_from_another_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, key) = sent_and_closed(dir.path());
+    let a = open_again(dir.path(), &key);
+    connect_sessions(a, b).unwrap();
+    let run = Runtime::new().unwrap();
+    let mut seen = 0;
+    want(&run, b, &key, &mut seen);
+    run.block_on(files(b, &mut seen, |f| first_is(f, FileStateDto::Here)));
+    close_session(a).unwrap();
+    delete_the_copy(dir.path());
+    let a = open_again(dir.path(), &key);
+    let mut seen = 0;
+    // It has noticed the loss before anybody can give the file.
+    run.block_on(files(a, &mut seen, |f| {
+        first_is(f, FileStateDto::NobodyOnline)
+    }));
+    connect_sessions(a, b).unwrap();
+    run.block_on(files(a, &mut seen, |f| first_is(f, FileStateDto::Here)));
+    // The bytes are really there again.
+    let data = std::fs::read_dir(dir.path().join("a/lalia.sqlite3-files/data")).unwrap();
+    let sizes = data.map(|entry| entry.unwrap().metadata().unwrap().len());
+    assert!(sizes.into_iter().any(|size| size == 1 << 20));
     close_session(a).unwrap();
     close_session(b).unwrap();
 }
@@ -407,9 +498,10 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
         .collect();
     std::fs::write(sub("file.bin"), &content).unwrap();
     let windows: Vec<_> = chats.iter().flat_map(|chat| window(chat)).collect();
-    show_windows(b, 1, windows).unwrap();
+    show_windows(b, 1, windows, vec![]).unwrap();
     let keys = chats.map(|chat| {
-        let file = do_add_draft_file(a, chat.clone(), sub("file.bin")).unwrap();
+        let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false);
+        let file = file.unwrap().unwrap().file;
         let id = format!("to {chat}");
         let sent = do_send_post(a, chat.clone(), id, String::new(), None, vec![file]);
         FileKeyDto {
@@ -423,7 +515,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     let mut seen = 0;
     let mut there = BTreeSet::new();
     while there.len() < 2 {
-        let frame = run.block_on(next_frame(b, seen)).unwrap();
+        let frame = run.block_on(next_frame(b, seen)).unwrap().unwrap();
         seen = frame.number;
         for window in frame.windows {
             if window.rows.is_some_and(|rows| !rows.is_empty()) {
@@ -442,41 +534,55 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
 
     let [first, second] = keys;
     let mut from = Vec::new();
+    assert!(do_want_file(b, first.clone(), None).unwrap());
+    let Note::Want(mut wanted) = run.block_on(peer.hear()) else {
+        panic!("no question");
+    };
     // Each connection that brings something is followed by the next at once.
-    for (key, cuts) in [
-        (&first, &[6 * MIB, 3 * MIB][..]),
-        (&second, &[4 * MIB, 2 * MIB]),
+    for (key, next, cuts) in [
+        (&first, &second, &[6 * MIB, 3 * MIB][..]),
+        (&second, &first, &[4 * MIB, 2 * MIB]),
     ] {
-        assert!(do_want_file(b, key.clone(), None).unwrap());
         run.block_on(async {
-            let Note::Want(wanted) = peer.hear().await else {
-                panic!("no question");
-            };
             peer.say(Note::Answer(wanted, true)).await;
             for &cut in cuts {
                 let conn = peer.dialled().await;
                 from.push(give(&store, conn, cut).await);
             }
             let held = peer.dialled().await;
-            tokio::task::block_in_place(|| do_cancel_file(b, key.clone())).unwrap();
+            // One of the two is always wanted, so the device keeps what came.
+            tokio::task::block_in_place(|| {
+                assert!(do_want_file(b, next.clone(), None).unwrap());
+                do_cancel_file(b, key.clone()).unwrap();
+            });
             held.closed().await;
-            assert!(matches!(peer.hear().await, Note::Enough(file) if file == wanted));
+            let mut asked = None;
+            let mut ended = false;
+            while asked.is_none() || !ended {
+                match peer.hear().await {
+                    Note::Want(file) if file != wanted => asked = Some(file),
+                    Note::Enough(file) if file == wanted => ended = true,
+                    note @ (Note::Want(_) | Note::Answer(..) | Note::Enough(_)) => {
+                        panic!("{note:?}")
+                    }
+                }
+            }
+            wanted = asked.unwrap();
         });
     }
     // The bytes come, but the note of it fails. Nobody gives them again.
     let node = session_node(b).unwrap();
     node.set_store_fault(StoreFault::FailNextFile("no room".into()));
-    assert!(do_want_file(b, first.clone(), None).unwrap());
     run.block_on(async {
-        let Note::Want(wanted) = peer.hear().await else {
-            panic!("no question");
-        };
         peer.say(Note::Answer(wanted, true)).await;
         let conn = peer.dialled().await;
         from.push(give(&store, conn, size).await);
-        let failed = |f: &[FileDto]| f[0].reason.as_deref() == Some("no room");
+        let failed = |f: &[FileDto]| {
+            f.first()
+                .is_some_and(|f| f.reason.as_deref() == Some("no room"))
+        };
         files(b, &mut seen, failed).await;
-        files(b, &mut seen, |f| f[0].state == FileStateDto::Here).await;
+        files(b, &mut seen, |f| first_is(f, FileStateDto::Here)).await;
     });
     let rows = node.file_table().unwrap();
     assert_eq!(rows[0].bytes, Bytes::Here, "it came through this chat");
@@ -489,7 +595,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     assert!(two < last && last <= two + 3 * MIB + PIECE, "{from:?}");
     let stored = sub("b/copy");
     do_want_file(b, first, Some(stored.clone())).unwrap();
-    run.block_on(files(b, &mut seen, |f| f[0].state == FileStateDto::Saved));
+    run.block_on(files(b, &mut seen, |f| first_is(f, FileStateDto::Saved)));
     let saved = std::path::Path::new(&stored).join("file.bin");
     assert!(std::fs::read(saved).unwrap() == content);
     close_session(b).unwrap();

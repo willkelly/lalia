@@ -1966,11 +1966,7 @@ void main() {
       final store = await _open(driver);
       await store.flushChannelPreferences();
       store.dispatch(
-        ToggleChannelOption(
-          store.state.channelScope,
-          _chat,
-          ChannelOption.mute,
-        ),
+        ToggleChannelOption(store.state.channelScope, _chat, ChannelOption.dim),
       );
       expect(store.channelPreferencesBusy, isTrue);
       driver
@@ -2004,11 +2000,7 @@ void main() {
     store.dispatch(
       ChannelPreferencesReceived(
         store.state.channelScope,
-        const ChannelPreferences(
-          lastChat: _chat,
-          dimmed: {_chat},
-          muted: {_chat},
-        ),
+        const ChannelPreferences(lastChat: _chat, dimmed: {_chat}),
       ),
     );
     driver
@@ -3316,7 +3308,7 @@ void main() {
     store.dispatch(
       ChannelPreferencesReceived(
         store.state.channelScope,
-        const ChannelPreferences(lastChat: '#dev', muted: {'#dev'}),
+        const ChannelPreferences(lastChat: '#dev', dimmed: {'#dev'}),
       ),
     );
     await tester.pumpAndSettle();
@@ -4613,7 +4605,6 @@ void main() {
           expect(store.state.activeChat, isNull);
           expect(store.state.conv(_chat).draft, saved ? 'private draft' : '');
           expect(driver.ops('submit'), isEmpty);
-          expect(store.state.muted(_chat), saved);
           expect(store.state.dimmed(_chat), saved);
           expect(store.state.channelPrefs.lastChat, saved ? _chat : null);
           if (network != null) {

@@ -1,24 +1,39 @@
+  pub field lalia_api::api::AlertDto.author_device_hex: String
+  pub field lalia_api::api::AlertDto.chat_id_hex: String
+  pub field lalia_api::api::AlertDto.count: u32
+  pub field lalia_api::api::AlertDto.item: String
+  pub field lalia_api::api::AlertDto.number: i64
+  pub field lalia_api::api::AlertDto.text: String
+  pub field lalia_api::api::AlertsDto.chats: Vec<AlertDto>
+  pub field lalia_api::api::AlertsDto.rings: u64
   pub field lalia_api::api::AnswerDto.item: Option<String>
   pub field lalia_api::api::AnswerDto.reason: String
   pub field lalia_api::api::AnswerDto.refusal: Option<RefusalKindDto>
   pub field lalia_api::api::AnswerDto.state_rev: u64
+  pub field lalia_api::api::AskedDto.refused: Option<String>
+  pub field lalia_api::api::AskedDto.request: Option<Vec<u8>>
   pub field lalia_api::api::AudienceDeviceDto.audience_id_hex: String
   pub field lalia_api::api::AudienceDeviceDto.device_hex: String
   pub field lalia_api::api::AudienceDeviceDto.name: String
   pub field lalia_api::api::BodyDto.chat: Option<ChatBodyDto>
   pub field lalia_api::api::BodyDto.setting: Option<SettingBodyDto>
+  pub field lalia_api::api::ChannelAskDto.answer: AnswerDto
+  pub field lalia_api::api::ChannelAskDto.request: Option<Vec<u8>>
+  pub field lalia_api::api::ChannelViewDto.alert: Option<AlertLevelDto>
   pub field lalia_api::api::ChannelViewDto.archived: bool
   pub field lalia_api::api::ChannelViewDto.dimmed: bool
   pub field lalia_api::api::ChannelViewDto.id_hex: String
   pub field lalia_api::api::ChannelViewDto.kind: String
-  pub field lalia_api::api::ChannelViewDto.muted: bool
   pub field lalia_api::api::ChannelViewDto.name: String
+  pub field lalia_api::api::ChannelViewDto.own_alert: Option<AlertLevelDto>
   pub field lalia_api::api::ChannelViewDto.person_hex: Option<String>
   pub field lalia_api::api::ChannelViewDto.status: StatusDto
   pub field lalia_api::api::ChannelViewDto.unconfirmed: u64
   pub field lalia_api::api::ChannelViewDto.unconfirmed_at_leave: Option<u64>
   pub field lalia_api::api::ChannelViewDto.unread_count: Option<u32>
   pub field lalia_api::api::ChannelsViewDto.can_manage_channels: bool
+  pub field lalia_api::api::ChannelsViewDto.can_rename_channels: bool
+  pub field lalia_api::api::ChannelsViewDto.channel_alert: Option<AlertLevelDto>
   pub field lalia_api::api::ChannelsViewDto.channels: Vec<ChannelViewDto>
   pub field lalia_api::api::ChannelsViewDto.default_chat_id_hex: String
   pub field lalia_api::api::ChannelsViewDto.last_error: Option<String>
@@ -82,8 +97,16 @@
   pub field lalia_api::api::MirroredRow.text: String
   pub field lalia_api::api::MirroredRow.time_ms: i64
   pub field lalia_api::api::NetworkNameDto.active: bool
+  pub field lalia_api::api::NetworkNameDto.admin: bool
+  pub field lalia_api::api::NetworkNameDto.approved_by_hex: Option<String>
+  pub field lalia_api::api::NetworkNameDto.can_remove: bool
+  pub field lalia_api::api::NetworkNameDto.code: String
+  pub field lalia_api::api::NetworkNameDto.confirmed: bool
   pub field lalia_api::api::NetworkNameDto.device_hex: String
   pub field lalia_api::api::NetworkNameDto.display_name: Option<String>
+  pub field lalia_api::api::NetworkNameDto.founder: bool
+  pub field lalia_api::api::NetworkNameDto.manages: bool
+  pub field lalia_api::api::NetworkNameDto.member_active: bool
   pub field lalia_api::api::NetworkNameDto.member_id_hex: String
   pub field lalia_api::api::PeerRouteDto.device_hex: String
   pub field lalia_api::api::PeerRouteDto.path: String
@@ -95,6 +118,7 @@
   pub field lalia_api::api::RecoveredDmDto.dm_id_hex: String
   pub field lalia_api::api::RecoveredDmDto.installed: u64
   pub field lalia_api::api::RecoveredDmDto.unreadable_wrap: bool
+  pub field lalia_api::api::SessionFrameDto.alerts: AlertsDto
   pub field lalia_api::api::SessionFrameDto.channels: ChannelsViewDto
   pub field lalia_api::api::SessionFrameDto.number: u64
   pub field lalia_api::api::SessionFrameDto.show_number: u64
@@ -107,9 +131,9 @@
   pub field lalia_api::api::SessionOpenDto.network_id_hex: String
   pub field lalia_api::api::SessionOpenDto.service_signer_hex: String
   pub field lalia_api::api::SessionOpenDto.session_id: u64
+  pub field lalia_api::api::SettingBodyDto.alert: Option<AlertLevelDto>
   pub field lalia_api::api::SettingBodyDto.chat_id_hex: String
   pub field lalia_api::api::SettingBodyDto.dimmed: Option<bool>
-  pub field lalia_api::api::SettingBodyDto.muted: Option<bool>
   pub field lalia_api::api::SettingBodyDto.read: Option<i64>
   pub field lalia_api::api::StartDto.session: Option<SessionOpenDto>
   pub field lalia_api::api::StartDto.state: StartStateDto
@@ -129,6 +153,9 @@
   pub field lalia_api::api::WindowRequestDto.feature: FeatureDto
   pub field lalia_api::api::WindowRequestDto.item: Option<String>
   pub field lalia_api::api::WindowRequestDto.limit: u32
+  variant lalia_api::api::AlertLevelDto::Everything
+  variant lalia_api::api::AlertLevelDto::Mentions
+  variant lalia_api::api::AlertLevelDto::Nothing
   variant lalia_api::api::ApiError::AudienceRejected(lalia_node::AudienceId, lalia_node::roster::RosterError)
   variant lalia_api::api::ApiError::Channel(lalia_node::sync::profile::ChannelRefusal)
   variant lalia_api::api::ApiError::DatabaseLost
@@ -152,12 +179,15 @@
   variant lalia_api::api::ApiError::Rejected(lalia_node::roster::RosterError)
   variant lalia_api::api::ApiError::RosterUnavailable
   variant lalia_api::api::ApiError::Wire(lalia_node::WireError)
-  variant lalia_api::api::ChatFlagDto::Dimmed
-  variant lalia_api::api::ChatFlagDto::Muted
   variant lalia_api::api::FeatureDto::Chat
   variant lalia_api::api::FeatureDto::Personal
   variant lalia_api::api::MirroredState::Gone
   variant lalia_api::api::MirroredState::There { author: String, text: String, reply_to: Option<u64>, edited_ms: Option<i64> }
+  variant lalia_api::api::NetworkAskDto::ApproveDevice
+  variant lalia_api::api::NetworkAskDto::LetIn
+  variant lalia_api::api::NetworkAskDto::Read
+  variant lalia_api::api::NetworkAskDto::RemoveDevice
+  variant lalia_api::api::NetworkAskDto::RemoveMember
   variant lalia_api::api::RecoveryStatusDto::Complete
   variant lalia_api::api::RecoveryStatusDto::Incomplete
   variant lalia_api::api::RecoveryStatusDto::NoHolder
@@ -173,8 +203,8 @@
   variant lalia_api::api::RowStatusDto::Damaged
   variant lalia_api::api::RowStatusDto::Deleted
   variant lalia_api::api::RowStatusDto::Shown
+  variant lalia_api::api::SessionEndDto::MustRestart
   variant lalia_api::api::StartStateDto::DatabaseLost
-  variant lalia_api::api::StartStateDto::InUse
   variant lalia_api::api::StartStateDto::NotJoined
   variant lalia_api::api::StartStateDto::Open
   variant lalia_api::api::StateDto::Failed
@@ -182,13 +212,17 @@
   variant lalia_api::api::StateDto::Preparing
   variant lalia_api::api::StateDto::Ready
   variant lalia_api::api::StateDto::Stalled
+impl Clone for lalia_api::api::AlertDto
+impl Clone for lalia_api::api::AlertLevelDto
+impl Clone for lalia_api::api::AlertsDto
 impl Clone for lalia_api::api::AnswerDto
+impl Clone for lalia_api::api::AskedDto
 impl Clone for lalia_api::api::AudienceDeviceDto
 impl Clone for lalia_api::api::BodyDto
+impl Clone for lalia_api::api::ChannelAskDto
 impl Clone for lalia_api::api::ChannelViewDto
 impl Clone for lalia_api::api::ChannelsViewDto
 impl Clone for lalia_api::api::ChatBodyDto
-impl Clone for lalia_api::api::ChatFlagDto
 impl Clone for lalia_api::api::DmCreatedDto
 impl Clone for lalia_api::api::DmLeftDto
 impl Clone for lalia_api::api::DmRecoveryReportDto
@@ -201,6 +235,7 @@ impl Clone for lalia_api::api::JoinRequest
 impl Clone for lalia_api::api::Mirrored
 impl Clone for lalia_api::api::MirroredRow
 impl Clone for lalia_api::api::MirroredState
+impl Clone for lalia_api::api::NetworkAskDto
 impl Clone for lalia_api::api::NetworkNameDto
 impl Clone for lalia_api::api::PeerRouteDto
 impl Clone for lalia_api::api::ReactionViewDto
@@ -209,6 +244,7 @@ impl Clone for lalia_api::api::RecoveryStatusDto
 impl Clone for lalia_api::api::RecoveryStopDto
 impl Clone for lalia_api::api::RefusalKindDto
 impl Clone for lalia_api::api::RowStatusDto
+impl Clone for lalia_api::api::SessionEndDto
 impl Clone for lalia_api::api::SessionFrameDto
 impl Clone for lalia_api::api::SessionOpenDto
 impl Clone for lalia_api::api::SettingBodyDto
@@ -217,22 +253,28 @@ impl Clone for lalia_api::api::StateDto
 impl Clone for lalia_api::api::StatusDto
 impl Clone for lalia_api::api::WindowDto
 impl Clone for lalia_api::api::WindowRequestDto
-impl Copy for lalia_api::api::ChatFlagDto
+impl Copy for lalia_api::api::AlertLevelDto
 impl Copy for lalia_api::api::FeatureDto
+impl Copy for lalia_api::api::NetworkAskDto
 impl Copy for lalia_api::api::RecoveryStatusDto
 impl Copy for lalia_api::api::RecoveryStopDto
 impl Copy for lalia_api::api::RefusalKindDto
 impl Copy for lalia_api::api::RowStatusDto
+impl Copy for lalia_api::api::SessionEndDto
 impl Copy for lalia_api::api::StartStateDto
 impl Copy for lalia_api::api::StateDto
+impl Debug for lalia_api::api::AlertDto
+impl Debug for lalia_api::api::AlertLevelDto
+impl Debug for lalia_api::api::AlertsDto
 impl Debug for lalia_api::api::AnswerDto
 impl Debug for lalia_api::api::ApiError
+impl Debug for lalia_api::api::AskedDto
 impl Debug for lalia_api::api::AudienceDeviceDto
 impl Debug for lalia_api::api::BodyDto
+impl Debug for lalia_api::api::ChannelAskDto
 impl Debug for lalia_api::api::ChannelViewDto
 impl Debug for lalia_api::api::ChannelsViewDto
 impl Debug for lalia_api::api::ChatBodyDto
-impl Debug for lalia_api::api::ChatFlagDto
 impl Debug for lalia_api::api::DmCreatedDto
 impl Debug for lalia_api::api::DmLeftDto
 impl Debug for lalia_api::api::DmRecoveryReportDto
@@ -245,6 +287,7 @@ impl Debug for lalia_api::api::JoinRequest
 impl Debug for lalia_api::api::Mirrored
 impl Debug for lalia_api::api::MirroredRow
 impl Debug for lalia_api::api::MirroredState
+impl Debug for lalia_api::api::NetworkAskDto
 impl Debug for lalia_api::api::NetworkNameDto
 impl Debug for lalia_api::api::PeerRouteDto
 impl Debug for lalia_api::api::ReactionViewDto
@@ -253,6 +296,7 @@ impl Debug for lalia_api::api::RecoveryStatusDto
 impl Debug for lalia_api::api::RecoveryStopDto
 impl Debug for lalia_api::api::RefusalKindDto
 impl Debug for lalia_api::api::RowStatusDto
+impl Debug for lalia_api::api::SessionEndDto
 impl Debug for lalia_api::api::SessionFrameDto
 impl Debug for lalia_api::api::SessionOpenDto
 impl Debug for lalia_api::api::SettingBodyDto
@@ -267,41 +311,52 @@ impl Default for lalia_api::api::BodyDto
 impl Display for lalia_api::api::ApiError
 impl Encode<Ctx> for lalia_api::api::Join
 impl Encode<Ctx> for lalia_api::api::JoinRequest
+impl Eq for lalia_api::api::AlertDto
+impl Eq for lalia_api::api::AlertLevelDto
+impl Eq for lalia_api::api::AlertsDto
 impl Eq for lalia_api::api::AnswerDto
 impl Eq for lalia_api::api::ApiError
 impl Eq for lalia_api::api::BodyDto
 impl Eq for lalia_api::api::ChatBodyDto
-impl Eq for lalia_api::api::ChatFlagDto
 impl Eq for lalia_api::api::DmLeftDto
 impl Eq for lalia_api::api::DmRecoveryReportDto
 impl Eq for lalia_api::api::FeatureDto
 impl Eq for lalia_api::api::ItemRowDto
 impl Eq for lalia_api::api::MirroredRow
+impl Eq for lalia_api::api::NetworkAskDto
 impl Eq for lalia_api::api::ReactionViewDto
 impl Eq for lalia_api::api::RecoveredDmDto
 impl Eq for lalia_api::api::RecoveryStatusDto
 impl Eq for lalia_api::api::RecoveryStopDto
 impl Eq for lalia_api::api::RefusalKindDto
 impl Eq for lalia_api::api::RowStatusDto
+impl Eq for lalia_api::api::SessionEndDto
 impl Eq for lalia_api::api::SettingBodyDto
 impl Eq for lalia_api::api::StartStateDto
 impl Eq for lalia_api::api::StateDto
 impl Eq for lalia_api::api::StatusDto
 impl Eq for lalia_api::api::WindowRequestDto
 impl Error for lalia_api::api::ApiError
+impl From<AlertLevel> for lalia_api::api::AlertLevelDto
+impl From<AlertLevelDto> for lalia_api::api::AlertLevelDto
 impl From<ApiError> for lalia_api::api::ApiError
 impl From<ChatStatus> for lalia_api::api::StatusDto
+impl From<Ended> for lalia_api::api::ApiError
 impl From<Refusal> for lalia_api::api::ApiError
 impl From<RosterError> for lalia_api::api::ApiError
 impl From<String> for lalia_api::api::ApiError
 impl From<WireError> for lalia_api::api::ApiError
+impl IntoDart for lalia_api::api::AlertDto
+impl IntoDart for lalia_api::api::AlertLevelDto
+impl IntoDart for lalia_api::api::AlertsDto
 impl IntoDart for lalia_api::api::AnswerDto
+impl IntoDart for lalia_api::api::AskedDto
 impl IntoDart for lalia_api::api::AudienceDeviceDto
 impl IntoDart for lalia_api::api::BodyDto
+impl IntoDart for lalia_api::api::ChannelAskDto
 impl IntoDart for lalia_api::api::ChannelViewDto
 impl IntoDart for lalia_api::api::ChannelsViewDto
 impl IntoDart for lalia_api::api::ChatBodyDto
-impl IntoDart for lalia_api::api::ChatFlagDto
 impl IntoDart for lalia_api::api::DmCreatedDto
 impl IntoDart for lalia_api::api::DmLeftDto
 impl IntoDart for lalia_api::api::DmRecoveryReportDto
@@ -311,6 +366,7 @@ impl IntoDart for lalia_api::api::Fido2EnrolledDto
 impl IntoDart for lalia_api::api::ItemRowDto
 impl IntoDart for lalia_api::api::Join
 impl IntoDart for lalia_api::api::JoinRequest
+impl IntoDart for lalia_api::api::NetworkAskDto
 impl IntoDart for lalia_api::api::NetworkNameDto
 impl IntoDart for lalia_api::api::PeerRouteDto
 impl IntoDart for lalia_api::api::ReactionViewDto
@@ -319,6 +375,7 @@ impl IntoDart for lalia_api::api::RecoveryStatusDto
 impl IntoDart for lalia_api::api::RecoveryStopDto
 impl IntoDart for lalia_api::api::RefusalKindDto
 impl IntoDart for lalia_api::api::RowStatusDto
+impl IntoDart for lalia_api::api::SessionEndDto
 impl IntoDart for lalia_api::api::SessionFrameDto
 impl IntoDart for lalia_api::api::SessionOpenDto
 impl IntoDart for lalia_api::api::SettingBodyDto
@@ -328,13 +385,17 @@ impl IntoDart for lalia_api::api::StateDto
 impl IntoDart for lalia_api::api::StatusDto
 impl IntoDart for lalia_api::api::WindowDto
 impl IntoDart for lalia_api::api::WindowRequestDto
+impl IntoDartExceptPrimitive for lalia_api::api::AlertDto
+impl IntoDartExceptPrimitive for lalia_api::api::AlertLevelDto
+impl IntoDartExceptPrimitive for lalia_api::api::AlertsDto
 impl IntoDartExceptPrimitive for lalia_api::api::AnswerDto
+impl IntoDartExceptPrimitive for lalia_api::api::AskedDto
 impl IntoDartExceptPrimitive for lalia_api::api::AudienceDeviceDto
 impl IntoDartExceptPrimitive for lalia_api::api::BodyDto
+impl IntoDartExceptPrimitive for lalia_api::api::ChannelAskDto
 impl IntoDartExceptPrimitive for lalia_api::api::ChannelViewDto
 impl IntoDartExceptPrimitive for lalia_api::api::ChannelsViewDto
 impl IntoDartExceptPrimitive for lalia_api::api::ChatBodyDto
-impl IntoDartExceptPrimitive for lalia_api::api::ChatFlagDto
 impl IntoDartExceptPrimitive for lalia_api::api::DmCreatedDto
 impl IntoDartExceptPrimitive for lalia_api::api::DmLeftDto
 impl IntoDartExceptPrimitive for lalia_api::api::DmRecoveryReportDto
@@ -344,6 +405,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::Fido2EnrolledDto
 impl IntoDartExceptPrimitive for lalia_api::api::ItemRowDto
 impl IntoDartExceptPrimitive for lalia_api::api::Join
 impl IntoDartExceptPrimitive for lalia_api::api::JoinRequest
+impl IntoDartExceptPrimitive for lalia_api::api::NetworkAskDto
 impl IntoDartExceptPrimitive for lalia_api::api::NetworkNameDto
 impl IntoDartExceptPrimitive for lalia_api::api::PeerRouteDto
 impl IntoDartExceptPrimitive for lalia_api::api::ReactionViewDto
@@ -352,6 +414,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::RecoveryStatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::RecoveryStopDto
 impl IntoDartExceptPrimitive for lalia_api::api::RefusalKindDto
 impl IntoDartExceptPrimitive for lalia_api::api::RowStatusDto
+impl IntoDartExceptPrimitive for lalia_api::api::SessionEndDto
 impl IntoDartExceptPrimitive for lalia_api::api::SessionFrameDto
 impl IntoDartExceptPrimitive for lalia_api::api::SessionOpenDto
 impl IntoDartExceptPrimitive for lalia_api::api::SettingBodyDto
@@ -361,13 +424,17 @@ impl IntoDartExceptPrimitive for lalia_api::api::StateDto
 impl IntoDartExceptPrimitive for lalia_api::api::StatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowRequestDto
+impl IntoIntoDart<AlertDto> for lalia_api::api::AlertDto
+impl IntoIntoDart<AlertLevelDto> for lalia_api::api::AlertLevelDto
+impl IntoIntoDart<AlertsDto> for lalia_api::api::AlertsDto
 impl IntoIntoDart<AnswerDto> for lalia_api::api::AnswerDto
+impl IntoIntoDart<AskedDto> for lalia_api::api::AskedDto
 impl IntoIntoDart<AudienceDeviceDto> for lalia_api::api::AudienceDeviceDto
 impl IntoIntoDart<BodyDto> for lalia_api::api::BodyDto
+impl IntoIntoDart<ChannelAskDto> for lalia_api::api::ChannelAskDto
 impl IntoIntoDart<ChannelViewDto> for lalia_api::api::ChannelViewDto
 impl IntoIntoDart<ChannelsViewDto> for lalia_api::api::ChannelsViewDto
 impl IntoIntoDart<ChatBodyDto> for lalia_api::api::ChatBodyDto
-impl IntoIntoDart<ChatFlagDto> for lalia_api::api::ChatFlagDto
 impl IntoIntoDart<DmCreatedDto> for lalia_api::api::DmCreatedDto
 impl IntoIntoDart<DmLeftDto> for lalia_api::api::DmLeftDto
 impl IntoIntoDart<DmRecoveryReportDto> for lalia_api::api::DmRecoveryReportDto
@@ -377,6 +444,7 @@ impl IntoIntoDart<Fido2EnrolledDto> for lalia_api::api::Fido2EnrolledDto
 impl IntoIntoDart<ItemRowDto> for lalia_api::api::ItemRowDto
 impl IntoIntoDart<Join> for lalia_api::api::Join
 impl IntoIntoDart<JoinRequest> for lalia_api::api::JoinRequest
+impl IntoIntoDart<NetworkAskDto> for lalia_api::api::NetworkAskDto
 impl IntoIntoDart<NetworkNameDto> for lalia_api::api::NetworkNameDto
 impl IntoIntoDart<PeerRouteDto> for lalia_api::api::PeerRouteDto
 impl IntoIntoDart<ReactionViewDto> for lalia_api::api::ReactionViewDto
@@ -385,6 +453,7 @@ impl IntoIntoDart<RecoveryStatusDto> for lalia_api::api::RecoveryStatusDto
 impl IntoIntoDart<RecoveryStopDto> for lalia_api::api::RecoveryStopDto
 impl IntoIntoDart<RefusalKindDto> for lalia_api::api::RefusalKindDto
 impl IntoIntoDart<RowStatusDto> for lalia_api::api::RowStatusDto
+impl IntoIntoDart<SessionEndDto> for lalia_api::api::SessionEndDto
 impl IntoIntoDart<SessionFrameDto> for lalia_api::api::SessionFrameDto
 impl IntoIntoDart<SessionOpenDto> for lalia_api::api::SessionOpenDto
 impl IntoIntoDart<SettingBodyDto> for lalia_api::api::SettingBodyDto
@@ -395,67 +464,78 @@ impl IntoIntoDart<StatusDto> for lalia_api::api::StatusDto
 impl IntoIntoDart<WindowDto> for lalia_api::api::WindowDto
 impl IntoIntoDart<WindowRequestDto> for lalia_api::api::WindowRequestDto
 impl Ord for lalia_api::api::FeatureDto
+impl PartialEq for lalia_api::api::AlertDto
+impl PartialEq for lalia_api::api::AlertLevelDto
+impl PartialEq for lalia_api::api::AlertsDto
 impl PartialEq for lalia_api::api::AnswerDto
 impl PartialEq for lalia_api::api::ApiError
 impl PartialEq for lalia_api::api::BodyDto
 impl PartialEq for lalia_api::api::ChatBodyDto
-impl PartialEq for lalia_api::api::ChatFlagDto
 impl PartialEq for lalia_api::api::DmLeftDto
 impl PartialEq for lalia_api::api::DmRecoveryReportDto
 impl PartialEq for lalia_api::api::FeatureDto
 impl PartialEq for lalia_api::api::ItemRowDto
 impl PartialEq for lalia_api::api::MirroredRow
+impl PartialEq for lalia_api::api::NetworkAskDto
 impl PartialEq for lalia_api::api::ReactionViewDto
 impl PartialEq for lalia_api::api::RecoveredDmDto
 impl PartialEq for lalia_api::api::RecoveryStatusDto
 impl PartialEq for lalia_api::api::RecoveryStopDto
 impl PartialEq for lalia_api::api::RefusalKindDto
 impl PartialEq for lalia_api::api::RowStatusDto
+impl PartialEq for lalia_api::api::SessionEndDto
 impl PartialEq for lalia_api::api::SettingBodyDto
 impl PartialEq for lalia_api::api::StartStateDto
 impl PartialEq for lalia_api::api::StateDto
 impl PartialEq for lalia_api::api::StatusDto
 impl PartialEq for lalia_api::api::WindowRequestDto
 impl PartialOrd for lalia_api::api::FeatureDto
+impl StructuralPartialEq for lalia_api::api::AlertDto
+impl StructuralPartialEq for lalia_api::api::AlertLevelDto
+impl StructuralPartialEq for lalia_api::api::AlertsDto
 impl StructuralPartialEq for lalia_api::api::AnswerDto
 impl StructuralPartialEq for lalia_api::api::ApiError
 impl StructuralPartialEq for lalia_api::api::BodyDto
 impl StructuralPartialEq for lalia_api::api::ChatBodyDto
-impl StructuralPartialEq for lalia_api::api::ChatFlagDto
 impl StructuralPartialEq for lalia_api::api::DmLeftDto
 impl StructuralPartialEq for lalia_api::api::DmRecoveryReportDto
 impl StructuralPartialEq for lalia_api::api::FeatureDto
 impl StructuralPartialEq for lalia_api::api::ItemRowDto
 impl StructuralPartialEq for lalia_api::api::MirroredRow
+impl StructuralPartialEq for lalia_api::api::NetworkAskDto
 impl StructuralPartialEq for lalia_api::api::ReactionViewDto
 impl StructuralPartialEq for lalia_api::api::RecoveredDmDto
 impl StructuralPartialEq for lalia_api::api::RecoveryStatusDto
 impl StructuralPartialEq for lalia_api::api::RecoveryStopDto
 impl StructuralPartialEq for lalia_api::api::RefusalKindDto
 impl StructuralPartialEq for lalia_api::api::RowStatusDto
+impl StructuralPartialEq for lalia_api::api::SessionEndDto
 impl StructuralPartialEq for lalia_api::api::SettingBodyDto
 impl StructuralPartialEq for lalia_api::api::StartStateDto
 impl StructuralPartialEq for lalia_api::api::StateDto
 impl StructuralPartialEq for lalia_api::api::StatusDto
 impl StructuralPartialEq for lalia_api::api::WindowRequestDto
-pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Option<SessionFrameDto>
+pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Result<Option<SessionFrameDto>, SessionEndDto>
+pub enum lalia_api::api::AlertLevelDto
 pub enum lalia_api::api::ApiError
-pub enum lalia_api::api::ChatFlagDto
 pub enum lalia_api::api::FeatureDto
 pub enum lalia_api::api::MirroredState
+pub enum lalia_api::api::NetworkAskDto
 pub enum lalia_api::api::RecoveryStatusDto
 pub enum lalia_api::api::RecoveryStopDto
 pub enum lalia_api::api::RefusalKindDto
 pub enum lalia_api::api::RowStatusDto
+pub enum lalia_api::api::SessionEndDto
 pub enum lalia_api::api::StartStateDto
 pub enum lalia_api::api::StateDto
 pub fn lalia_api::api::admit_bridge(session_id: u64, request: &JoinRequest) -> Result<Join, ApiError>
 pub fn lalia_api::api::admit_member_device(session_id: u64, request: JoinRequest) -> Result<Join, ApiError>
+pub fn lalia_api::api::ask_network(session_id: u64, ask: NetworkAskDto, target_hex: String) -> Result<AskedDto, ApiError>
 pub fn lalia_api::api::close_session(session_id: u64) -> Result<(), String>
 pub fn lalia_api::api::create_profile(data_dir: String, member_name: String, local_only: bool) -> Result<SessionOpenDto, ApiError>
-pub fn lalia_api::api::do_archive_channel(session_id: u64, chat_id_hex: String, archived: bool) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_archive_channel(session_id: u64, chat_id_hex: String, archived: bool) -> Result<ChannelAskDto, ApiError>
 pub fn lalia_api::api::do_confirm_reader(session_id: u64, audience_id_hex: String, target_device_hex: String) -> Result<(), ApiError>
-pub fn lalia_api::api::do_create_channel(session_id: u64, action_id: String, name: String) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_create_channel(session_id: u64, action_id: String, name: String) -> Result<ChannelAskDto, ApiError>
 pub fn lalia_api::api::do_create_dm(session_id: u64, member_ids_hex: Vec<String>) -> Result<DmCreatedDto, ApiError>
 pub fn lalia_api::api::do_edit_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, text: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_enroll_fido2_reader(session_id: u64, rp_id: Option<String>, pin: String) -> Result<Fido2EnrolledDto, ApiError>
@@ -466,40 +546,47 @@ pub fn lalia_api::api::do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, 
 pub fn lalia_api::api::do_mark_read(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, target_ui_id_hex: String, arrival: i64) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_recover_dms(session_id: u64, rp_id: Option<String>, pin: String) -> Result<DmRecoveryReportDto, ApiError>
 pub fn lalia_api::api::do_recover_dms_with_provider(session_id: u64, rp_id: Option<String>, pin: String, provider: &dyn Fido2Provider) -> Result<DmRecoveryReportDto, ApiError>
-pub fn lalia_api::api::do_rename_channel(session_id: u64, chat_id_hex: String, from: String, to: String) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_rename_channel(session_id: u64, chat_id_hex: String, from: String, to: String) -> Result<ChannelAskDto, ApiError>
 pub fn lalia_api::api::do_save_app_settings(session_id: u64, settings: Vec<u8>, keep_old: bool) -> Result<(), String>
 pub fn lalia_api::api::do_save_drafts(session_id: u64, chat_id_hex: String, drafts: Vec<DraftDto>) -> Result<(), String>
 pub fn lalia_api::api::do_send_post(session_id: u64, chat_id_hex: String, client_msg_id: String, text: String, reply_to_ui_id_hex: Option<String>) -> Result<AnswerDto, ApiError>
-pub fn lalia_api::api::do_set_flag(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, flag: ChatFlagDto, on: bool) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_set_alert(session_id: u64, personal_chat_id_hex: String, chat_id_hex: Option<String>, op_id: String, level: Option<AlertLevelDto>) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_set_dim(session_id: u64, personal_chat_id_hex: String, chat_id_hex: String, op_id: String, on: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, emoji: String, present: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::error_message(error: ApiError) -> String
 pub fn lalia_api::api::export_join(session_id: u64) -> Result<Join, ApiError>
 pub fn lalia_api::api::found_trial(dir: &str, name: &str) -> Result<(), ApiError>
 pub fn lalia_api::api::handshake_ping(message: String) -> String
+pub fn lalia_api::api::is_profile_in_use(message: String) -> bool
 pub fn lalia_api::api::log_line(text: String)
 pub fn lalia_api::api::message_error(message: String) -> ApiError
 pub fn lalia_api::api::open_joined_session(data_dir: String, join: Join, local_only: bool) -> Result<SessionOpenDto, ApiError>
 pub fn lalia_api::api::open_local_session(data_dir: String, local_only: bool) -> Result<SessionOpenDto, ApiError>
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
 pub fn lalia_api::api::prepare_sign_in(data_dir: String, member_name: String, member_id_hex: String, network_id_hex: String, service_signer_hex: String) -> Result<Option<Vec<u8>>, ApiError>
-pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>) -> Result<(), String>
+pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>, looking_at: Vec<String>) -> Result<(), String>
 pub fn lalia_api::api::start_log(path: String) -> Result<(), String>
 pub fn lalia_api::api::start_session(data_dir: String, local_only: bool) -> Result<StartDto, ApiError>
 pub fn lalia_api::api::stop_session(session_id: u64) -> Result<(), String>
+pub fn lalia_api::api::take_roster(session_id: u64, roster_cbor: Vec<u8>) -> Result<(), ApiError>
 pub fn lalia_api::api::wait_for_profile(data_dir: String) -> Result<(), ApiError>
 pub lalia_api::api::Mirror::fn channel(self: &Self, channel: u64, name: &str) -> Result<(), ApiError>
 pub lalia_api::api::Mirror::fn close(self: Self) -> Result<(), String>
-pub lalia_api::api::Mirror::fn names(self: &Self) -> Vec<String>
+pub lalia_api::api::Mirror::fn names(self: &Self) -> Result<Vec<String>, ApiError>
 pub lalia_api::api::Mirror::fn open(dir: &str) -> Result<Self, ApiError>
 pub lalia_api::api::Mirror::fn rows(self: &Self, channel: u64) -> Result<Vec<MirroredRow>, String>
 pub lalia_api::api::Mirror::fn session_id(self: &Self) -> u64
 pub lalia_api::api::Mirror::fn write(self: &Self, m: &Mirrored, now_ms: i64) -> Result<(), String>
 pub mod lalia_api
 pub mod lalia_api::api
+pub struct lalia_api::api::AlertDto
+pub struct lalia_api::api::AlertsDto
 pub struct lalia_api::api::AnswerDto
+pub struct lalia_api::api::AskedDto
 pub struct lalia_api::api::AudienceDeviceDto
 pub struct lalia_api::api::BodyDto
+pub struct lalia_api::api::ChannelAskDto
 pub struct lalia_api::api::ChannelViewDto
 pub struct lalia_api::api::ChannelsViewDto
 pub struct lalia_api::api::ChatBodyDto

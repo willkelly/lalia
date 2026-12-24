@@ -2,7 +2,7 @@
 //! bytes, never through the registered feature.
 use super::personal::{self, Field, Setting, Value};
 use super::*;
-use lalia_node::{PersonalCommand, PersonalPayload};
+use lalia_node::{AlertLevel, PersonalCommand, PersonalPayload};
 use lalia_proto::personal::Setting as Wire;
 use lalia_proto::wire::decode;
 use submit::profile;
@@ -26,10 +26,20 @@ pub fn mark(chat: AudienceId, (device, count): personal::Seen, action: &str) -> 
     }
 }
 
+const LEVELS: [AlertLevel; 3] = [
+    AlertLevel::Nothing,
+    AlertLevel::Mentions,
+    AlertLevel::Everything,
+];
+
+fn level(number: Option<u8>) -> Option<AlertLevel> {
+    number.map(|n| LEVELS[usize::from(n)])
+}
+
 fn expected(setting: Setting) -> PersonalPayload {
     let c = setting.chat;
     let value = match setting.value {
-        Value::Mute(b) => Wire::Mute(c, b),
+        Value::Alert(n) => Wire::Alert(c, level(n)),
         Value::Dim(b) => Wire::Dim(c, b),
         Value::Read(device, count) => Wire::Read(c, device, count),
     };
@@ -56,7 +66,12 @@ pub fn fact(audience: AudienceId, id: MessageRef, setting: Setting) -> Fact<Payl
 pub fn meaning(bytes: &[u8]) -> Setting {
     let PersonalPayload { stamp_ms, setting } = decode(bytes).unwrap();
     let (chat, value) = match &setting {
-        Wire::Mute(chat, on) => (*chat, Value::Mute(*on)),
+        Wire::Alert(chat, level) => {
+            let number = |l| LEVELS.iter().position(|x| *x == l).unwrap();
+            let number = level.map(|l| u8::try_from(number(l)).unwrap());
+            (*chat, Value::Alert(number))
+        }
+        Wire::Mute(..) => unreachable!("nobody writes this any more"),
         Wire::Dim(chat, on) => (*chat, Value::Dim(*on)),
         Wire::Read(chat, device, count) => (*chat, Value::Read(*device, *count)),
         Wire::Unknown(_) => unreachable!("an unknown setting has no slot"),
@@ -68,6 +83,32 @@ pub fn meaning(bytes: &[u8]) -> Setting {
     };
     assert_eq!(setting.bytes(), bytes);
     setting
+}
+
+/// Does this entry silence a chat?
+pub fn silences(payload: &[u8]) -> bool {
+    matches!(
+        decode::<PersonalPayload>(payload).map(|p| p.setting),
+        Ok(Wire::Alert(_, Some(AlertLevel::Nothing)))
+    )
+}
+
+/// End what the first entry did.
+pub fn unsilencing(id: Id, first: &Fact<Payload>) -> Fact<Payload> {
+    let setting = Setting {
+        value: Value::Alert(None),
+        ..meaning(&first.value)
+    };
+    fact(id.0, id.1, setting)
+}
+
+pub fn silencing(id: Id, chat: AudienceId) -> Fact<Payload> {
+    let setting = Setting {
+        chat,
+        value: Value::Alert(Some(0)),
+        stamp: 0,
+    };
+    fact(id.0, id.1, setting)
 }
 
 /// The marks of the person whose own chat this is.
@@ -88,12 +129,25 @@ fn slots(tape: &Inputs, audience: AudienceId) -> personal::Slots {
     )
 }
 
+const LATER: [u8; 42] = {
+    let mut bytes = [7; 42];
+    let head = [0xa2, 0, 1, 1, 0x82, 5, 0x82, 0x58, 32];
+    let mut at = 0;
+    while at < head.len() {
+        bytes[at] = head[at];
+        at += 1;
+    }
+    bytes[41] = 3;
+    bytes
+};
+
 impl DecodeRow for PersonalFeature {
     type Row = Payload;
     type Request = Request;
     const FUTURE_STAMP: Option<i64> = Some(1);
     const UNASSIGNED: Unassigned = Unassigned {
-        future: &[0xa2, 0, 1, 1, 0x82, 0x18, 99, 0x80],
+        // An alert level of a later version.
+        future: &LATER,
         absent: &[0xff],
         zero: &[0xa2, 0, 0, 1, 0x82, 0, 0x80],
         zero_source: ZeroSource::Payload,
@@ -103,7 +157,7 @@ impl DecodeRow for PersonalFeature {
     }
     fn action(request: &Request) -> Action {
         let operation = match request.value.field() {
-            Field::Mute => "mute",
+            Field::Alert => "alert",
             Field::Dim => "dim",
             Field::Read(_) => "read",
         };
@@ -112,7 +166,7 @@ impl DecodeRow for PersonalFeature {
     fn request(request: &Request) -> CommandRequest<PersonalCommand> {
         let c = request.chat;
         let command = match request.value {
-            Value::Mute(b) => PersonalCommand::SetMute(c, b),
+            Value::Alert(n) => PersonalCommand::SetAlert(c, level(n)),
             Value::Dim(b) => PersonalCommand::SetDim(c, b),
             Value::Read(device, count) => PersonalCommand::MarkRead(c, device, count),
         };
@@ -148,11 +202,12 @@ impl DecodeRow for PersonalFeature {
 }
 
 names!(COMMANDS, name_command, PersonalCommand, {
-    PersonalCommand::SetMute(..) => "mute",
+    PersonalCommand::SetAlert(..) => "alert",
     PersonalCommand::SetDim(..) => "dim",
     PersonalCommand::MarkRead(..) => "read",
 });
 names!(PAYLOADS, name_payload, Wire, {
+    Wire::Alert(..) => "alert",
     Wire::Mute(..) => "mute",
     Wire::Dim(..) => "dim",
     Wire::Read(..) => "read",
@@ -174,6 +229,7 @@ impl Exchange for PersonalFeature {
         ),
         ("command:deleted", "a setting cannot be deleted"),
         ("command:missing", "a setting has no target"),
+        ("mute", "retired, see the fixture of the view version"),
         ("ready:mark", "a read position is marked in another chat"),
         (
             "preparing:mark",
@@ -202,7 +258,8 @@ impl Exchange for PersonalFeature {
         let old = pick.of(&old).filter(|_| pick.next(2) == 0);
         let kind = pick.next(4);
         let on = pick.next(2) == 1;
-        let chat = old.map_or_else(|| pick.of(rooms).unwrap(), |s| s.chat);
+        let level = [None, Some(0), Some(1), Some(2)][pick.next(4)];
+        let mut chat = old.map_or_else(|| pick.of(rooms).unwrap(), |s| s.chat);
         // What can be unread there, and one count beyond it.
         let posts = ChatFeature::project(seen, None).unread;
         let posts: Vec<_> = posts
@@ -215,11 +272,15 @@ impl Exchange for PersonalFeature {
         let value = match (old.map(|s| s.value), kind, read) {
             (Some(Value::Read(device, count)), ..) => Value::Read(device, count + more),
             (Some(Value::Dim(_)), ..) => Value::Dim(on),
-            (Some(Value::Mute(_)), ..) => Value::Mute(on),
+            (Some(Value::Alert(_)), ..) => Value::Alert(level),
             (None, 2 | 3, Some((device, count))) => Value::Read(device, count + more),
             (None, 1, _) => Value::Dim(on),
-            (None, ..) => Value::Mute(on),
+            (None, ..) => Value::Alert(level),
         };
+        // The one for all channels.
+        if old.is_none() && matches!(value, Value::Alert(_)) && pick.next(3) == 0 {
+            chat = audience;
+        }
         Request {
             audience,
             action: hex::encode(by.id.unwrap().event_id.as_bytes()),
@@ -271,7 +332,7 @@ impl Exchange for PersonalFeature {
             content: setting(req.value, 0).bytes(),
             write,
             stamp,
-            overflow: next.is_none(),
+            write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
     fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
@@ -308,8 +369,8 @@ pub fn effects(tape: &Inputs, audience: AudienceId) -> sql::Settings {
     let mut settings = sql::Settings::default();
     for ((chat, _), setting) in slots(tape, audience) {
         match setting.value {
-            Value::Mute(on) => {
-                settings.muted.insert(chat, on);
+            Value::Alert(number) => {
+                settings.alerts.extend(level(number).map(|l| (chat, l)));
             }
             Value::Dim(on) => {
                 settings.dimmed.insert(chat, on);

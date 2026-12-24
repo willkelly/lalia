@@ -7,7 +7,7 @@
     - name: Require the two named hosts and explicit operator inputs
       ansible.builtin.assert:
         that:
-          - ansible_play_hosts_all | sort == ['relay1.wilk.dev', 'relay2.wilk.dev']
+          - groups['relays'] | sort == ['relay1.wilk.dev', 'relay2.wilk.dev']
           - relay_binary is string and relay_binary.startswith('/')
           - relay_sha256 is string and relay_sha256 is match('^[0-9a-f]{64}\Z')
           - relay_qad | default(true) is boolean
@@ -150,6 +150,27 @@
         state: started
       when: not ansible_check_mode
 
+    # What ran before the first run of this version, for back.yml. Never again
+    # after that: a repeated run would keep the new files in its place.
+    - name: Keep the relay that ran before
+      ansible.builtin.command:
+        creates: /etc/iroh-relay.before
+        argv:
+          - /bin/sh
+          - -ec
+          - |
+            umask 077
+            new=/etc/iroh-relay.before.new
+            rm -rf "$new"
+            mkdir "$new"
+            for file in /usr/local/bin/iroh-relay /etc/iroh-relay.toml \
+                /etc/iroh-relay.env /etc/iroh-relay.applied \
+                /etc/systemd/system/iroh-relay.service; do
+                [ ! -e "$file" ] || cp -p --parents "$file" "$new"
+            done
+            sync
+            mv "$new" /etc/iroh-relay.before
+
     - name: Install the verified binary
       ansible.builtin.copy:
         src: "{{ relay_binary }}"
@@ -211,37 +232,14 @@
       when: not ansible_check_mode
 
     - name: Require a healthy relay before advancing
+      ansible.builtin.include_tasks: tasks/healthy.yml
       when: not ansible_check_mode
-      block:
-        # Type=exec confirms execve, not that the HTTPS socket is listening.
-        - name: Wait for the local HTTPS listener
-          ansible.builtin.wait_for:
-            host: "::1"
-            port: 443
-            state: started
 
-        - name: Check the public HTTPS endpoint from the controller
-          ansible.builtin.uri:
-            url: "https://{{ inventory_hostname }}/healthz"
-            validate_certs: true
-            follow_redirects: none
-            use_proxy: false
-            use_netrc: false
-            status_code: 200
-          delegate_to: localhost
-          become: false
-          register: relay_health
-
-        - name: Require the expected relay status and version
-          ansible.builtin.assert:
-            that:
-              - relay_health.json.status == 'ok'
-              - relay_health.json.version == '1.7.0'
-
-        - name: Record the applied revision
-          ansible.builtin.copy:
-            content: "{{ unit.checksum }}"
-            dest: /etc/iroh-relay.applied
-            owner: root
-            group: root
-            mode: "0600"
+    - name: Record the applied revision
+      when: not ansible_check_mode
+      ansible.builtin.copy:
+        content: "{{ unit.checksum }}"
+        dest: /etc/iroh-relay.applied
+        owner: root
+        group: root
+        mode: "0600"

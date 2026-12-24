@@ -153,9 +153,11 @@ fn snapshot(node: &Node) -> CoreSnapshot {
     saved
 }
 
-fn included(node: &Node, a: AudienceId) -> (i64, Vec<Inclusion>) {
-    let (cut, ready, rows) = node.inclusion_page(a, 0, K).unwrap();
-    assert!(ready && rows.len() < K);
+/// What the chat offers its peers, and whether a session of it may open now.
+fn included(node: &Node, a: AudienceId, ready: bool) -> (i64, Vec<Inclusion>) {
+    let (cut, now, rows) = node.inclusion_page(a, 0, K).unwrap();
+    assert_eq!(now, ready, "is {a:?} open for sessions?");
+    assert!(rows.len() < K);
     (cut, rows)
 }
 
@@ -186,13 +188,18 @@ fn queues(node: &Node) -> Queues {
 type Inclusions = BTreeMap<AudienceId, (i64, Vec<Inclusion>)>;
 
 fn saved(node: &Node) -> (Trust, CoreSnapshot, Inclusions) {
+    saved_while(node, None)
+}
+
+/// `lost` has lost a wrap that is not signed again yet.
+fn saved_while(node: &Node, lost: Option<AudienceId>) -> (Trust, CoreSnapshot, Inclusions) {
     let trust = node.trust().unwrap();
     let all = trust
         .roster()
         .audience_ids()
         .into_iter()
         .chain(trust.dm_ids())
-        .map(|a| (a, included(node, a)))
+        .map(|a| (a, included(node, a, lost != Some(a))))
         .collect();
     (trust, snapshot(node), all)
 }
@@ -609,7 +616,7 @@ async fn resume(cause: Cause, attest: bool, trace: &mut Trace) {
         assert!(p.cursor.is_empty());
         item(&due.jobs[0])
     };
-    let original = included(&node, a);
+    let original = included(&node, a, true);
     assert_eq!(original.1.len(), usize::from(attest));
     let own = attest.then(|| sign_attestation(&seed_sk(1), a).unwrap());
     if let Some(env) = &own {
@@ -677,15 +684,15 @@ async fn resume(cause: Cause, attest: bool, trace: &mut Trace) {
         assert!(new.position.signer.is_none() && new.position.cursor.is_empty());
         assert!(node.step_due(Some(Class::Job)).await.unwrap());
         assert_eq!(counter.load(Ordering::SeqCst), 2);
-        assert_eq!(included(&node, home(4)), (0, vec![]));
+        assert_eq!(included(&node, home(4), true), (0, vec![]));
     }
     assert_eq!(queues(&node), due);
-    assert_eq!(included(&node, a), original);
+    assert_eq!(included(&node, a, true), original);
     let counter = commits(&node, None);
     let class = if attest { Class::Attest } else { Class::Job };
     assert!(node.step_due(Some(class)).await.unwrap());
     assert_eq!(counter.load(Ordering::SeqCst), 1);
-    let (cut, rows) = included(&node, a);
+    let (cut, rows) = included(&node, a, true);
     assert_eq!(&rows[..original.1.len()], original.1);
     let new = &rows[original.1.len()..];
     assert_eq!(cut, original.0 + i64::try_from(new.len()).unwrap());

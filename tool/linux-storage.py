@@ -1,14 +1,15 @@
-"""Measure fresh Linux app launches against disposable synthetic profiles."""
+"""Measure what a person waits for in the Linux app, on copies of a made-up profile."""
 
 import argparse
-from contextlib import ExitStack
-from hashlib import sha256
+from contextlib import ExitStack, closing
+from datetime import date
 from importlib import import_module
 import json
 import mmap
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from time import monotonic_ns
@@ -49,129 +50,61 @@ def memory(pid):
     return dict(rss_kib=fields["VmRSS"], peak_kib=fields["VmHWM"])
 
 
-def peer_pid(parent, binary):
-    children = set()
-    for path in Path(f"/proc/{parent}/task").glob("*/children"):
-        try:
-            children.update(path.read_text().split())
-        except FileNotFoundError:
-            pass
-    peer, = [pid for pid in children if Path(f"/proc/{pid}/exe").resolve() == binary]
-    return peer
-
-
-def measure(bundle, env, source, count, cold, run):
+def measure(bundle, env, source, rebuild):
     with tempfile.TemporaryDirectory(dir=env["TMPDIR"]) as folder:
         profile = Path(folder) / "copy"
         shutil.copytree(source, profile)
-        prepare(profile, cold)
-        settings = dict(env, LALIA_STORAGE_COPY=str(profile), LALIA_STORAGE_ROWS=str(count))
-        result = dict(profile=source.name, cache="dropped" if cold else "warm", run=run)
+        if rebuild:
+            # As after an update that shows entries in another way.
+            with closing(sqlite3.connect(profile / "lalia.sqlite3")) as db, db:
+                db.execute("UPDATE chats SET version=1")
+        prepare(profile, cold=True)
         start = monotonic_ns()
-        with child([bundle / "lalia"], stdin=subprocess.PIPE, env=settings) as app:
-            stages = iter(["chat", "usable", "window", "older", "latest"])
-            previous = start
+        with child([bundle / "lalia"], env=dict(env, LALIA_STORAGE_COPY=str(profile))) as app:
             for line in app.stdout:
-                if not line.startswith("storage: "):
-                    continue
-                now = monotonic_ns()
-                stage = line.split()[1]
-                if stage != next(stages):
-                    raise RuntimeError("unexpected app progress")
-                origin = start if stage in ("chat", "usable", "window") else previous
-                result[stage + "_ms"] = round((now - origin) / 1e6, 3)
-                previous = now
-                if stage == "latest":
-                    result["peer"] = memory(peer_pid(app.pid, bundle / "lalia-peer"))
-                    result["flutter"] = memory(app.pid)
-                    app.stdin.write("sampled\n")
-                    app.stdin.flush()
-            if app.wait() or "peer" not in result:
-                raise RuntimeError("incomplete app measurement")
-        print(json.dumps(result), flush=True)
+                if line.startswith("storage: lines"):
+                    lines = (monotonic_ns() - start) // 1000
+                elif line.startswith("storage: {"):
+                    result = json.loads(line.removeprefix("storage: "))
+                    result["memory"] = memory(app.pid)
+                else:
+                    print(line, end="", flush=True)
+            if app.wait():
+                raise RuntimeError("the measurement failed")
+    if result["preparing"] and not rebuild:
+        raise RuntimeError("the chats were prepared without being asked for")
+    result["waits"]["start"] = [lines]
+    return result
 
 
-def search(bundle, env, source, count, run, oracle):
-    chat = "#discord-987654321-123"
-    prefix = "discord:987654321:123:"
-    with tempfile.TemporaryDirectory(dir=env["TMPDIR"]) as folder:
-        profile = shutil.copytree(source, Path(folder) / "copy")
-        prepare(profile, cold=False)
-        with child([bundle / "lalia-peer", profile], stdin=subprocess.PIPE, env=env) as peer:
-            def receive():
-                view = json.loads(peer.stdout.readline())
-                if view.get("error") or view.get("network_read_only"):
-                    raise RuntimeError("synthetic history unavailable")
-                return view
-
-            seq = 0
-
-            def request(op, **fields):
-                nonlocal seq
-                seq += 1
-                print(json.dumps(dict(op=op, seq=seq, **fields)), file=peer.stdin, flush=True)
-                while (view := receive()).get("seq") != seq:
-                    pass
-                return view
-
-            view = request("snapshot", discord_channels=[])
-            while view.get("discord_preparing"):
-                view = receive()
-            if view["discord_channels"][chat]["count"] != count:
-                raise RuntimeError("wrong synthetic directory")
-            for query, literal in (("hit", "the"), ("miss", "!")):
-                digest = sha256()
-                hits = checked = 0
-                start = monotonic_ns()
-                page = request("history-search", chat=chat, literal=literal)["history_search"]
-                first = monotonic_ns()
-                generation = page["generation"]
-                while True:
-                    if page["chat"] != chat or page["generation"] != generation or page["unavailable"]:
-                        raise RuntimeError("search changed or lost coverage")
-                    for key in page["hits"]:
-                        if not key.startswith(prefix):
-                            raise RuntimeError("hit in another channel")
-                        digest.update(int(key[len(prefix):]).to_bytes(8, "big"))
-                        hits += 1
-                    if page["coverage"] == "complete":
-                        break
-                    if page["coverage"] != "more" or page["checked"] <= checked:
-                        raise RuntimeError("search stopped advancing")
-                    checked = page["checked"]
-                    page = request("history-search", more=page["next"])["history_search"]
-                elapsed = monotonic_ns() - start
-                if page["checked"] != count or [digest.hexdigest(), hits] != oracle[query]:
-                    raise RuntimeError("search diverged from synthetic generator")
-                print(json.dumps(dict(profile=source.name, query=query, run=run,
-                                      first_page_ms=round((first - start) / 1e6, 3),
-                                      complete_ms=round(elapsed / 1e6, 3),
-                                      peer=memory(peer.pid))), flush=True)
-            peer.stdin.close()
-            for line in peer.stdout:
-                if json.loads(line).get("error"):
-                    raise RuntimeError("peer failed on close")
-            if peer.wait():
-                raise RuntimeError("search failed")
+def summary(times):
+    """Median, worst hundredth and worst, in milliseconds."""
+    times = sorted(times)
+    at = lambda part: round(times[min(int(len(times) * part), len(times) - 1)] / 1000, 1)
+    return dict(n=len(times), median=at(0.5), p99=at(0.99), worst=at(1))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
-    parser.add_argument("fixtures", type=Path)
-    parser.add_argument("--oracle", type=Path,
-                        help="also measure peer search against synthetic_search_oracle output")
+    parser.add_argument("profile", type=Path, help="the reader that long_history made")
+    parser.add_argument("results", type=Path, help="gets one line more")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--busy", action="store_true", help="measure although other work runs")
     args = parser.parse_args()
-    oracle = json.loads(args.oracle.read_bytes()) if args.oracle else None
+    load = os.getloadavg()[0]
+    if load > 1 and not args.busy:
+        parser.error(f"the computer is not quiet: load {load}")
     bundle = args.bundle.resolve()
-    # Warm only this private benchmark bundle. Library and OS caches
-    # outside it are left to the host.
+    # Warm only this bundle. Other libraries are left to the host.
     prepare(bundle, cold=False)
-    targets = {"million": 1_000_000}
-    if "LALIA_STORAGE_SMOKE" in os.environ:
-        targets = {"smoke": 1000}
-    elif "LALIA_STORAGE_INTERMEDIATE" in os.environ:
-        targets["intermediate"] = int(os.environ["LALIA_STORAGE_INTERMEDIATE"])
+    with closing(sqlite3.connect(args.profile / "lalia.sqlite3")) as db:
+        entries, = db.execute("SELECT count(*) FROM entries").fetchone()
+    cpu = next(line.partition(": ")[2].strip() for line in open("/proc/cpuinfo")
+               if line.startswith("model name"))
+    row = dict(date=date.today().isoformat(), commit=args.commit, cpu=cpu,
+               load=load, entries=entries)
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as root:
         env = dict(os.environ, TMPDIR=root, HOME=root, XDG_RUNTIME_DIR=root,
                    GSETTINGS_BACKEND="memory", GDK_BACKEND="x11", GDK_SCALE="1",
@@ -187,14 +120,19 @@ def main():
                 "dbus-send", "--session", "--print-reply=literal", "--dest=org.a11y.Bus",
                 "/org/a11y/bus", "org.a11y.Bus.GetAddress",
             ], env=env, text=True).strip()
-            for name, count in targets.items():
-                source = args.fixtures / name
-                for run in range(1, 4):
-                    for cold in (True, False):
-                        measure(bundle, env, source, count, cold, run)
-                if oracle is not None:
-                    for run in range(1, 4):
-                        search(bundle, env, source, count, run, oracle[name])
+            for name, rebuild in ("rest", False), ("rebuild", True):
+                runs = [measure(bundle, env, args.profile, rebuild) for _ in range(args.runs)]
+                waits = {what: summary([t for run in runs for t in run["waits"][what]])
+                         for what in runs[0]["waits"]}
+                row[name] = dict(waits=waits, memory=[run["memory"] for run in runs])
+                if rebuild:
+                    row[name]["all_ready_s"] = [round(run["ready_us"] / 1e6, 1) for run in runs]
+                    # If not, part of the waits belongs to a quiet app.
+                    row[name]["outlasted_the_rest"] = [run["preparing"] for run in runs]
+    line = json.dumps(row, ensure_ascii=False)
+    print(line)
+    with args.results.open("a") as results:
+        print(line, file=results)
 
 
 if __name__ == "__main__":

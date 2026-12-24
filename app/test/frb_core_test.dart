@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -131,6 +132,7 @@ ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
       defaultChatIdHex: defHex,
       personalChatIdHex: '09' * 32,
       canManageChannels: true,
+      canRenameChannels: true,
       channels: [
         ChannelViewDto(
           idHex: defHex,
@@ -139,7 +141,6 @@ ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
           archived: false,
           unreadCount: 0,
           status: _status(null),
-          muted: false,
           dimmed: false,
           unconfirmed: BigInt.zero,
         ),
@@ -149,6 +150,72 @@ ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
       networkNames: const [],
       routes: const [],
     );
+
+/// A chosen picture and what the core must say of it.
+class _Waits {
+  _Waits(
+    this.path, {
+    required int secret,
+    required int filler,
+    required this.folder,
+  }) : clean = _png(filler, 0),
+       original = _png(filler, secret) {
+    known = clean.length != original.length;
+  }
+
+  final String path;
+  final bool folder;
+  final Uint8List clean, original;
+  int? number;
+  late bool known;
+  var kept = false;
+
+  /// Why the original cannot be read now.
+  String? fault;
+
+  String get said =>
+      '$number ${path.split('/').last} '
+      '${kept ? original.length : clean.length} '
+      '${clean.length == original.length
+          ? null
+          : kept
+          ? 'kept'
+          : 'removed'} $known';
+
+  @override
+  String toString() =>
+      '$path ${folder ? 'folder' : '${original.length}/${clean.length}'}';
+}
+
+/// One grey pixel, [filler] bytes that every reader skips, and a comment of
+/// [secret] bytes that must not go out.
+Uint8List _png(int filler, int secret) {
+  Uint8List number(int n) =>
+      (ByteData(4)..setUint32(0, n)).buffer.asUint8List();
+  List<int> chunk(String type, List<int> data) {
+    final body = [...type.codeUnits, ...data];
+    var crc = 0xffffffff;
+    for (final byte in body) {
+      crc ^= byte;
+      for (var i = 0; i < 8; i++) {
+        crc = crc.isOdd ? (crc >> 1) ^ 0xedb88320 : crc >> 1;
+      }
+    }
+    return [...number(data.length), ...body, ...number(crc ^ 0xffffffff)];
+  }
+
+  return Uint8List.fromList([
+    ...[137, 80, 78, 71, 13, 10, 26, 10],
+    ...chunk('IHDR', [...number(1), ...number(1), 8, 0, 0, 0, 0]),
+    if (secret > 0)
+      ...chunk('tEXt', [...'Comment'.codeUnits, 0, ...List.filled(secret, 65)]),
+    ...chunk('IDAT', [
+      ...ZLibEncoder().convert([0, 128]),
+      ...List.filled(filler, 0),
+    ]),
+    ...chunk('IEND', const []),
+  ]);
+}
 
 void main() {
   setUpAll(() async {
@@ -215,6 +282,7 @@ void main() {
                   for (final row in rows.take(1))
                     _window(defHex, 1, [row], item: row.id),
                 ],
+                alerts: AlertsDto(rings: BigInt.zero, chats: const []),
               ),
             );
           }(),
@@ -242,6 +310,7 @@ void main() {
                     ),
                   ], hasMore: true),
                 ],
+                alerts: AlertsDto(rings: BigInt.zero, chats: const []),
               ),
             );
           }(),
@@ -372,6 +441,7 @@ void main() {
           channels: _channelsDto(chatA, sRev.toInt()),
           windows: wins,
           files: const [],
+          alerts: AlertsDto(rings: BigInt.zero, chats: const []),
         );
       }
 
@@ -668,6 +738,7 @@ void main() {
                 ),
               ]),
             ],
+            alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           ),
         ),
       );
@@ -945,6 +1016,224 @@ void main() {
     },
   );
 
+  test('Files wait in the order in which they were chosen', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_order_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
+    addTearDown(alice.close);
+    final large = '${tmp.path}/large.bin';
+    await File(large).writeAsBytes(List.filled(40 << 20, 1));
+    final chat = generalChannel.id;
+    final all = alice.snapshots.firstWhere((s) => s.fileUses?.length == 2);
+    // The first is much slower, and a folder between them is refused.
+    alice.send(Command.addFile(chat, large), 1);
+    alice.send(Command.addFile(chat, tmp.path), 2);
+    final bytes = Uint8List.fromList([37, 80, 68, 70, 1, 255]);
+    alice.send(Command.addPicture(chat, 'bill.pdf', bytes), 3);
+    expect((await all).fileUses!.map((f) => f.file.name), [
+      'large.bin',
+      'bill.pdf',
+    ]);
+  });
+
+  // What the simulated core of the picture and choose histories promises
+  // (doc/design/files.md 7) is asked of the real one.
+  test('Chosen files wait in order, and a cleaned picture changes places with '
+      'its original', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_original_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final core = await foundCore('${tmp.path}/alice', memberName: 'alice');
+    addTearDown(core.close);
+    final chat = generalChannel.id;
+    var uses = <FileUse>[], seq = 0, made = 0;
+    final heard = core.snapshots.listen((s) => uses = s.fileUses ?? uses);
+    addTearDown(heard.cancel);
+    Future<Snapshot> answer(Command command) {
+      final mine = ++seq;
+      final answered = core.snapshots.firstWhere((s) => s.seq == mine);
+      core.send(command, mine);
+      return answered;
+    }
+
+    await checkProperty((tc) async {
+      T draw<T>(Generator<T> g) => tc.draw(g);
+      final waits = <_Waits>[];
+      final trail = <String>[];
+      // The files of the core come beside the answer, before or after it.
+      Future<void> check() async {
+        List<Object?> seen() => [
+          for (final use in uses)
+            if (use.item.isEmpty)
+              '${use.part} ${use.file.name} ${use.file.size} '
+                  '${use.placeData?.name} ${use.originalKnown}',
+        ];
+        final wanted = [for (final file in waits) file.said];
+        printOnFailure('$trail: $wanted, last seen ${seen()}');
+        if (listEquals(seen(), wanted)) return;
+        await core.snapshots.firstWhere((_) => listEquals(seen(), wanted));
+      }
+
+      Future<void> choose() async {
+        final chosen = [
+          for (var i = draw(integers(min: 1, max: 4)); i > 0; i--)
+            _Waits(
+              '${tmp.path}/${++made}.png',
+              secret: draw(booleans()) ? draw(integers(min: 1, max: 900)) : 0,
+              // The first may be much slower than those behind it.
+              filler: draw(sampled(const [0, 10, 3000000])),
+              folder: draw(integers(min: 0, max: 5)) == 0,
+            ),
+        ];
+        trail.add('choose $chosen');
+        for (final file in chosen) {
+          file.folder
+              ? Directory(file.path).createSync()
+              : File(file.path).writeAsBytesSync(file.original);
+        }
+        final answers = [
+          for (final file in chosen) answer(Command.addFile(chat, file.path)),
+        ];
+        for (final (i, answered) in answers.indexed) {
+          final Snapshot(:error, :waitingFile) = await answered;
+          expect(error == null, !chosen[i].folder, reason: '$trail $error');
+          expect(waitingFile == null, chosen[i].folder, reason: '$trail');
+          if (waitingFile == null) continue;
+          expect(waits.any((file) => file.number == waitingFile), isFalse);
+          waits.add(chosen[i]..number = waitingFile);
+        }
+      }
+
+      await choose();
+      await check();
+      for (var i = draw(integers(min: 1, max: 8)); i > 0; i--) {
+        if (waits.isEmpty) await choose();
+        if (waits.isEmpty) break;
+        final file = draw(sampled(waits));
+        final step = draw(
+          sampled(const [
+            'original', 'original', 'cleaned', 'cleaned', //
+            'change', 'delete', 'put back', 'remove', 'choose',
+          ]),
+        );
+        trail.add('$step ${file.number}');
+        switch (step) {
+          case 'original' || 'cleaned':
+            final original = step == 'original';
+            final Snapshot(:error) = await answer(
+              Command.useOriginal(file.number!, original: original),
+            );
+            expect(
+              error,
+              original && file.known && !file.kept ? file.fault : null,
+              reason: '$trail',
+            );
+            if (error != null) {
+              file.known = false;
+            } else if (file.known) {
+              file.kept = original;
+            }
+          case 'change':
+            // As long as before, so only the content tells.
+            final bytes = Uint8List.fromList(file.original);
+            bytes[bytes.length - 1] ^= 1;
+            File(file.path).writeAsBytesSync(bytes);
+            file.fault =
+                'This file has changed. To send the original, choose it again.';
+          case 'delete':
+            if (File(file.path).existsSync()) File(file.path).deleteSync();
+            file.fault = 'This file is no longer there.';
+          case 'put back':
+            File(file.path).writeAsBytesSync(file.original);
+            file.fault = null;
+          case 'remove':
+            expect(
+              (await answer(Command.removeFile(file.number!))).error,
+              null,
+            );
+            waits.remove(file);
+          case 'choose':
+            await choose();
+        }
+        await check();
+      }
+      for (final file in waits.toList()) {
+        await answer(Command.removeFile(file.number!));
+        waits.remove(file);
+      }
+      await check();
+    }, testCases: 40);
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('A picture is pasted, sent and shown on the other device', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_picture_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
+    addTearDown(alice.close);
+    final bob = await joinCore(alice, '${tmp.path}/bob', memberName: 'bob');
+    addTearDown(bob.close);
+    Future<Snapshot> answer(Command command, int seq) {
+      final answered = alice.snapshots.firstWhere((s) => s.seq == seq);
+      alice.send(command, seq);
+      return answered;
+    }
+
+    // Bare pixels, as Windows has them: red, green, blue.
+    final bmp = Uint8List.fromList([
+      ...[0x42, 0x4d, 66, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0],
+      ...[3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, ...List.filled(24, 0)],
+      ...[0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0],
+    ]);
+    final chat = generalChannel.id;
+    FileUse waiting(Snapshot s) =>
+        s.fileUses!.firstWhere((f) => f.item.isEmpty);
+    final waits = alice.snapshots.firstWhere(
+      (s) => s.fileUses?.isNotEmpty ?? false,
+    );
+    final pasted = await answer(Command.addPicture(chat, 'Paste', bmp), 1);
+    final draft = waiting(await waits);
+    expect(pasted.waitingFile, draft.part);
+    expect(
+      (draft.file.name, draft.file.width, draft.file.height, draft.placeData),
+      ('Paste.png', 3, 1, null),
+    );
+
+    // Half a picture: its place data cannot be removed.
+    final half = '${tmp.path}/half.png';
+    await File(half).writeAsBytes([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+    final stays = await answer(Command.addFile(chat, half), 2);
+    expect(
+      (stays.placeDataStays, stays.waitingFile, stays.error),
+      (true, null, null),
+    );
+    final kept = alice.snapshots.firstWhere((s) => s.fileUses?.length == 2);
+    final original = await answer(
+      Command.addFile(chat, half, original: true),
+      3,
+    );
+    expect((original.placeDataStays, original.error), (false, null));
+    final waitsToo = (await kept).fileUses!.firstWhere(
+      (f) => f.part == original.waitingFile,
+    );
+    expect(waitsToo.placeData, PlaceData.kept);
+
+    final arrived = bob.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+    await answer(
+      Command.submit(chat: chat, id: 'picture', text: '', files: [draft.file]),
+      4,
+    );
+    final row = (await arrived).rows.single;
+    final file = row.files.single;
+    expect((file.width, file.height), (3, 1));
+    final here = bob.snapshots.firstWhere(
+      (s) => s.fileUses?.firstOrNull?.state == FileUseState.here,
+    );
+    bob.send(Command.showFile(chat, row.eventId!, 0), 1);
+    expect((await here).fileUses!.single.savedPath, isNull);
+    final shown = await bob.picture(file, side: 100);
+    expect((shown!.width, shown.height), (3, 1));
+    expect(shown.rgba, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
+  });
+
   for (final founderName in const ['will', 'alice']) {
     test(
       'Frozen UiState two-window demo (G1/G2/G3) with founder="$founderName": drafts clear, names resolve (no Unknown), sidebar routes online',
@@ -1093,36 +1382,47 @@ void main() {
     }, testCases: 8);
   });
 
-  test('muting and dimming a chat is kept by the core alone', () async {
+  test('the choices for a chat are kept by the core alone', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_flags_');
     addTearDown(() => tmp.delete(recursive: true));
     final profile = '${tmp.path}/alice';
     var core = await foundCore(profile, memberName: 'alice');
     var store = Store(core, clientId: 'a');
     const id = '#general';
-    (bool, bool) flags() => (store.state.muted(id), store.state.dimmed(id));
-    Future<void> shown((bool, bool) wanted) =>
+    // The own choice, the level in force, the one for channels, and dimmed.
+    (AlertLevel?, AlertLevel?, AlertLevel?, bool) flags() {
+      final chat = store.state.chat(id)!;
+      final ofChannels = store.state.core.channelAlert;
+      return (chat.ownAlert, chat.alert, ofChannels, store.state.dimmed(id));
+    }
+
+    Future<void> shown((AlertLevel?, AlertLevel?, AlertLevel?, bool) wanted) =>
         until(store, (s) => s.baseline && s.listed(id) && flags() == wanted);
 
-    void set(ChannelOption option, {required bool on}) => store.dispatch(
-      SetChatFlag(store.state.channelScope, id, option, on: on),
-    );
-    await shown((false, false));
-    set(ChannelOption.mute, on: true);
-    await shown((true, false));
-    set(ChannelOption.dim, on: true);
-    await shown((true, true));
-    set(ChannelOption.mute, on: false);
-    await shown((false, true));
+    void set(String? chat, AlertLevel? level) =>
+        store.dispatch(SetAlertLevel(store.state.channelScope, chat, level));
+    const nothing = AlertLevel.nothing, mentions = AlertLevel.mentions;
+    const everything = AlertLevel.everything;
+    await shown((null, mentions, mentions, false));
+    set(null, everything);
+    await shown((null, everything, everything, false));
+    set(id, nothing);
+    await shown((nothing, nothing, everything, false));
+    store.dispatch(SetChatDim(store.state.channelScope, id, on: true));
+    await shown((nothing, nothing, everything, true));
+    set(id, null);
+    await shown((null, everything, everything, true));
+    set(id, mentions);
+    const last = (mentions, mentions, everything, true);
+    await shown(last);
     expect(store.state.lastError, isNull);
     // Nothing of it is left in the app, so only the core can bring it back.
-    expect(store.state.channelPrefs.muted, isEmpty);
     expect(store.state.channelPrefs.dimmed, isEmpty);
     store.dispose();
     await core.close();
     core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
     store = Store(core, clientId: 'b');
-    await shown((false, true));
+    await shown(last);
     store.dispose();
     await core.close();
   });
@@ -1453,11 +1753,21 @@ void main() {
         // The goodbye takes a while, so the window goes first.
         var hidden = false;
         await closeWindow(core, () async {
-          final (state, _) = await FrbCore.start(
+          final again = FrbCore.start(
             dataDir: '${tmp.path}/alice',
             localOnly: true,
           );
-          hidden = state == StartStateDto.inUse;
+          await expectLater(
+            again,
+            throwsA(
+              isA<String>().having(
+                (reason) => isProfileInUse(message: reason),
+                'in use',
+                isTrue,
+              ),
+            ),
+          );
+          hidden = true;
         });
         expect(hidden, isTrue);
         // Reopen with fresh FrbCore(limit: 2) -> only [msg-4, msg-5] start in RAM!
@@ -1824,6 +2134,7 @@ void main() {
               ),
             ]),
           ],
+          alerts: AlertsDto(rings: BigInt.zero, chats: const []),
         ),
       ),
     );

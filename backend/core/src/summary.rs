@@ -1,11 +1,12 @@
 //! Cross-audience effects are fields of projected items.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::Connection;
 use anyhow::Result;
-use lalia_contract::{ChatStatus, SummaryEffect, SummaryFlag, UnreadCount};
+use lalia_contract::{ChatStatus, SummaryEffect, UnreadCount};
 use lalia_proto::ids::{AudienceId, DeviceId};
-use lalia_proto::personal::ItemRef;
+use lalia_proto::personal::{AlertLevel, ItemRef};
+use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::decode;
 use rusqlite::{OptionalExtension, params};
 
@@ -18,7 +19,8 @@ pub(crate) const UNREAD_LIMIT: u32 = 1000;
 /// setting a flag to its default leaves this view unchanged.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Summary {
-    pub muted: bool,
+    /// The member's own choice.
+    pub alert: Option<AlertLevel>,
     pub dimmed: bool,
     pub unread: UnreadCount,
 }
@@ -39,7 +41,7 @@ impl Summary {
             ChatStatus::Ready { .. } => UnreadCount::Known(settings.unread(db, chat, limit)?),
         };
         Ok(Self {
-            muted: settings.muted.unwrap_or_default(),
+            alert: settings.alert,
             dimmed: settings.dimmed.unwrap_or_default(),
             unread,
         })
@@ -48,7 +50,7 @@ impl Summary {
 
 #[derive(Default)]
 pub(crate) struct Settings {
-    pub muted: Option<bool>,
+    pub alert: Option<AlertLevel>,
     pub dimmed: Option<bool>,
     /// Per writing device, the count up to which the member has seen its items.
     pub seen: BTreeMap<DeviceId, i64>,
@@ -57,6 +59,19 @@ pub(crate) struct Settings {
 impl CoreStore {
     pub fn personal_audience(&self) -> Option<AudienceId> {
         self.wakes.personal
+    }
+
+    /// What the member chose for channels without a choice of their own.
+    /// Absent while the settings are prepared.
+    pub fn alert_of_channels(&self) -> Result<Option<AlertLevel>> {
+        let Some(home) = self.wakes.personal else {
+            return Ok(Some(AlertLevel::Mentions));
+        };
+        if !marks_ready(&self.conn)? {
+            return Ok(None);
+        }
+        let own = Settings::read(&self.conn, home)?.alert;
+        Ok(Some(own.unwrap_or(AlertLevel::Mentions)))
     }
 
     pub fn listed_chats(&self) -> &std::collections::BTreeSet<AudienceId> {
@@ -220,8 +235,8 @@ impl Settings {
             let effect = decode::<SummaryEffect>(row.get_ref(0)?.as_blob()?)?;
             anyhow::ensure!(effect.target() == chat, "inconsistent summary target");
             match effect {
-                SummaryEffect::Flag(_, SummaryFlag::Muted, value) => settings.muted = Some(value),
-                SummaryEffect::Flag(_, SummaryFlag::Dimmed, value) => settings.dimmed = Some(value),
+                SummaryEffect::Alert(_, level) => settings.alert = level,
+                SummaryEffect::Dim(_, value) => settings.dimmed = Some(value),
                 SummaryEffect::ReadUpTo(_, device, count) => {
                     settings.seen.insert(device, count);
                 }
@@ -249,5 +264,80 @@ impl Settings {
             )?;
         }
         Ok(u64::try_from(total)?)
+    }
+}
+
+/// Where an item stands in its chat, and its key.
+pub type Place = (i64, Vec<u8>);
+
+/// One item that counts as unread, as it is saved.
+pub struct UnreadRow<'a> {
+    pub nr: i64,
+    pub at: Place,
+    /// The item that it answers.
+    pub after: Option<&'a [u8]>,
+    pub data: &'a [u8],
+}
+
+impl CoreStore {
+    /// The number of the latest entry.
+    pub fn arrival(&self) -> Result<i64> {
+        crate::meta::ENTRY.read(&self.conn)
+    }
+
+    /// Every unread item of one feature that came after entry `above`, however
+    /// many. The limit of the count is only for what is shown.
+    pub fn unread_above(
+        &self,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        above: i64,
+        mut each: impl FnMut(UnreadRow<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let seen = Settings::read(&self.conn, chat)?.seen;
+        let mut stmt = self.conn.prepare(
+            "SELECT unread, primary_device, count, after, data, place, item
+             FROM items INDEXED BY idx_items_unread
+             WHERE chat=?1 AND unread>?2 AND unread>0 AND feature=?3 ORDER BY unread",
+        )?;
+        let mut rows = stmt.query(params![chat.as_bytes(), above, feature.to_tag()])?;
+        while let Some(row) = rows.next()? {
+            let device = DeviceId::from_bytes(row.get(1)?);
+            if row.get::<_, i64>(2)? > seen.get(&device).copied().unwrap_or(0) {
+                each(UnreadRow {
+                    nr: row.get(0)?,
+                    at: (row.get(5)?, row.get(6)?),
+                    after: row.get_ref(3)?.as_blob_or_null()?,
+                    data: row.get_ref(4)?.as_blob()?,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Those of the numbers whose items still count as unread.
+    pub fn still_unread(
+        &self,
+        chat: AudienceId,
+        numbers: &BTreeSet<i64>,
+    ) -> Result<BTreeMap<i64, Place>> {
+        let seen = Settings::read(&self.conn, chat)?.seen;
+        let mut stmt = self.conn.prepare(
+            "SELECT primary_device, count, place, item FROM items INDEXED BY idx_items_unread
+             WHERE chat=?1 AND unread=?2 AND unread>0",
+        )?;
+        let mut still = BTreeMap::new();
+        for &nr in numbers {
+            let row = stmt.query_row(params![chat.as_bytes(), nr], |r| {
+                let device = DeviceId::from_bytes(r.get(0)?);
+                Ok((device, r.get::<_, i64>(1)?, (r.get(2)?, r.get(3)?)))
+            });
+            if let Some((device, count, at)) = row.optional()?
+                && count > seen.get(&device).copied().unwrap_or(0)
+            {
+                still.insert(nr, at);
+            }
+        }
+        Ok(still)
     }
 }

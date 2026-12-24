@@ -361,6 +361,10 @@ class Store extends ChangeNotifier {
     } else if (event is SetChatFont &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingFont = event.variableWidth;
+    } else if (event is SetMessageAlerts) {
+      final history = _channelHistory;
+      history?.pendingSound = event.sound ?? history.pendingSound;
+      history?.pendingText = event.text ?? history.pendingText;
     } else if (event is ToggleChannelOption &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pending[(event.chat, event.option)] = _state.channelPrefs
@@ -1123,11 +1127,15 @@ class _ChannelHistory {
   String? pendingChat;
   bool? pendingFont;
   bool? pendingMedia;
+  bool? pendingSound;
+  bool? pendingText;
   bool get hasPending =>
       pending.isNotEmpty ||
       pendingChat != null ||
       pendingFont != null ||
-      pendingMedia != null;
+      pendingMedia != null ||
+      pendingSound != null ||
+      pendingText != null;
   bool busy = false;
   bool saved(String chat) => !busy && _choices?.lastChat == chat;
   late final _opened = _open();
@@ -1160,6 +1168,10 @@ class _ChannelHistory {
     pendingFont = null;
     final media = pendingMedia;
     pendingMedia = null;
+    final sound = pendingSound;
+    pendingSound = null;
+    final text = pendingText;
+    pendingText = null;
     if (loaded == null) {
       pending.clear();
       return ChannelPreferencesReceived(
@@ -1173,11 +1185,15 @@ class _ChannelHistory {
     if (pending.isNotEmpty ||
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
-        media != null && media != loaded.externalMedia) {
+        media != null && media != loaded.externalMedia ||
+        sound != null && sound != loaded.messageSound ||
+        text != null && text != loaded.messageText) {
       choices = choices.copyWith(
         lastChat: chat,
         variableWidth: font,
         externalMedia: media,
+        messageSound: sound,
+        messageText: text,
       );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);

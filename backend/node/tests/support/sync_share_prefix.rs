@@ -53,7 +53,7 @@ impl Prefix {
             sources
                 .entry(w.key.need(w.to))
                 .or_default()
-                .insert(id(w.by), m.role(r, w.by, w.key, w.to));
+                .insert(id(w.by), m.covers(r, w));
         }
         let readers = m.readers(r).eligible;
         let from = match start {
@@ -77,12 +77,12 @@ impl Prefix {
                 let resume = start.partial().filter(|&(n, _)| n == need).map(|(_, e)| e);
                 page.examined += usize::from(resume.is_none());
                 if m.head.listed(key.0) && m.role(r, W, key, to) {
-                    for (&e, &effective) in sources.get(&need).into_iter().flatten() {
+                    for (&e, &covers) in sources.get(&need).into_iter().flatten() {
                         if resume.is_some_and(|prev| e <= prev) {
                             continue;
                         }
                         page.examined += 1;
-                        if effective {
+                        if covers {
                             break;
                         }
                         if page.examined == 1000 {

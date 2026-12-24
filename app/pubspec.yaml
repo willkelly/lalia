@@ -78,6 +78,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - sounds/message.wav
     - fonts/DejaVu-LICENSE.txt
     - fonts/MaterialIcons-LICENSE.txt
     - fonts/NotoColorEmoji-LICENSE.txt

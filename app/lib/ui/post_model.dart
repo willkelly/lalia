@@ -77,6 +77,17 @@ extension SavedEdits on UiState {
   Row? _held(String chat, String msg) =>
       core.rows.where((r) => r.chat == chat && r.eventId == msg).firstOrNull;
 
+  bool _deleted(String chat, String msg) => _held(chat, msg)?.gap == 'deleted';
+
+  /// Why a choice for a message can do nothing now. A menu stays open while
+  /// its message changes, so the person can choose what was possible before.
+  String? _refuses(String chat, String msg, bool Function(Row) can) {
+    if (_message(chat, msg) case final row? when can(row)) return null;
+    return _deleted(chat, msg)
+        ? 'This message was deleted.'
+        : 'This is no longer possible for this message.';
+  }
+
   Map<EditKey, EditDraft> get unsavedEdits => {
     ...edits,
     if (dialog case final PostDialog d when d.changed)
@@ -159,15 +170,13 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
   final d = s.dialog;
   switch (event) {
     case OpenPost(:final chat, :final msg, :final delete):
-      final row = s._message(chat, msg);
-      if (d != null || row == null || !s.canChange(row)) return;
-      s.dialog = PostDialog(
-        chat,
-        msg,
-        delete: delete,
-        text: row.text,
-        base: row.text,
-      );
+      if (d != null || delete && s._deleted(chat, msg)) return;
+      if (s._refuses(chat, msg, s.canChange) case final reason?) {
+        s.lastError = reason;
+        return;
+      }
+      final text = s._message(chat, msg)!.text;
+      s.dialog = PostDialog(chat, msg, delete: delete, text: text, base: text);
     case PostTextChanged(:final text):
       if (d is! PostDialog || d.sent != null || text == d.text) return;
       s.dialog = d._next(text: text, action: d.action);
@@ -175,16 +184,16 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
       if (d is PostDialog && d.sent == null) s.dialog = null;
     case SavePost():
       if (d is! PostDialog || d.sent != null) return;
-      final row = s._message(d.chat, d.msg);
-      if (d.delete && s._held(d.chat, d.msg)?.gap == 'deleted') {
+      if (d.delete && s._deleted(d.chat, d.msg)) {
         // Done before, for example by a request whose answer was lost.
         s.dialog = null;
         return;
       }
-      if (row == null || !s.canChange(row)) {
-        s.dialog = d._refused('This message can no longer be changed.');
+      if (s._refuses(d.chat, d.msg, s.canChange) case final reason?) {
+        s.dialog = d._refused(reason);
         return;
       }
+      final row = s._message(d.chat, d.msg)!;
       // Like a new message, an edit goes out as it was typed.
       final text = d.text;
       if (!d.delete && text.trim().isEmpty) {

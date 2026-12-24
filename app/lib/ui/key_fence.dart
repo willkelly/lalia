@@ -28,7 +28,7 @@ class _Reset {
   final TextEditingValue preview;
 }
 
-/// The three systems whose runner hands over files.
+/// The three systems whose runner hands over files and pictures.
 bool get onDesktop =>
     !kIsWeb &&
     const {

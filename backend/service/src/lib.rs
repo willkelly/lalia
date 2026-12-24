@@ -1,7 +1,9 @@
-//! `lalia_proto::service` for `cloudflare/network.mjs`. The host writes an
+//! `lalia_proto::service` for `cloudflare/network.mjs`, and for the command
+//! `cloudflare/founder.mjs`. The host writes an
 //! input into memory, calls, and reads the output. It has the clock, the key
 //! and the storage; nothing here is imported.
 use lalia_proto::ids::{DeviceId, MemberId, NetworkId};
+use lalia_proto::roster::device_code;
 use lalia_proto::service::{Access, Answer, Input, Login, Refusal, Request, Service, Unsigned};
 use lalia_proto::wire::{self, SignedEnvelope};
 use std::cell::RefCell;
@@ -76,6 +78,32 @@ impl Rules {
             8 => {
                 let request: Request = wire::decode(input)?;
                 return Ok(Output::Holds(request.device.as_bytes().to_vec()));
+            }
+            // For the command: a question, sealed by 10, and what is there.
+            9 => {
+                let device = (!input.is_empty()).then(|| id(&mut input)).transpose()?;
+                let next = service.by_key(device.map(DeviceId::from_bytes))?;
+                let message = next.message();
+                self.unsigned = Some(next);
+                return Ok(Output::Sign(message));
+            }
+            10 => {
+                let next = self.unsigned.take().ok_or(Refusal::Wrong)?;
+                let signature = input.try_into().map_err(|_| Refusal::Wrong)?;
+                let sealed = service.sealed(next, signature)?;
+                return Ok(Output::Holds(sealed.as_bytes().to_vec()));
+            }
+            11 => {
+                let line = |(device, confirmed): (DeviceId, bool)| {
+                    let id: String = device
+                        .as_bytes()
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    format!("{id} {} {confirmed}", device_code(device))
+                };
+                let lines: Vec<_> = service.of_founder().into_iter().map(line).collect();
+                return Ok(Output::Holds(lines.join("\n").into_bytes()));
             }
             _ => return Err(Refusal::Wrong),
         };

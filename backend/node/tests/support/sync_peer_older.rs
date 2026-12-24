@@ -167,6 +167,76 @@ impl Kit {
         saved
     }
 
+    /// A device can learn the feature while it has only some of the records.
+    /// It then reads changes again whose Create is not here.
+    async fn part(
+        &mut self,
+        dir: &std::path::Path,
+        source: &Peer,
+        (head, keys): (&SignedEnvelope, &PersistedKeyBook),
+        records: &[Record],
+        label: FeatureLabel,
+    ) {
+        let len = self.older.next(records.len() + 1);
+        // The device could have the loser of two entries with one event.
+        let records = records[..len].iter().filter(|r| !self.sent_twice(r.0));
+        let records: Vec<_> = records.cloned().collect();
+        let mut core = CoreConfig::persistent(dir.join("part.sqlite"), ops());
+        core.features.retain(|f| f.label != label);
+        let mut store = begin(&core, head.clone(), keys);
+        for record in &records {
+            self.receive(&mut store, record, source.now);
+        }
+        drain(&mut store);
+        let saved = sql::read(sql::pages(
+            lalia_core::snapshot(&store, None).unwrap(),
+            1000,
+            None,
+        ));
+        drop(store);
+        core.features = ops();
+        core.view_version += 1;
+        core.chunk_size = self.chunk();
+        let chunk = core.chunk_size;
+        let mut part = Self {
+            facts: (records.iter())
+                .map(|(id, ..)| (*id, self.facts[id].clone()))
+                .collect(),
+            before: BTreeMap::from([(id(1), Before::of(&saved, |e| e.feature != label))]),
+            ..Self::default()
+        };
+        let p = Peer::open(1, core, source.now).await;
+        while p.node.step_due(None).await.unwrap() {}
+        let rooms = ROOMS.map(Room::a);
+        part.check(&p, Personal.a(), &rooms);
+        let mut asked = 0;
+        for f in (self.features.iter()).filter(|f| f.ops().shows_without_create) {
+            let mut items = BTreeMap::<&Key, Vec<_>>::new();
+            for fact in part.facts.values() {
+                if let Some(key) = (fact.item.as_ref()).filter(|k| k.1 == f.ops().label) {
+                    items.entry(key).or_default().push((0, fact));
+                }
+            }
+            items.retain(|_, entries| !entries.iter().any(|(_, fact)| makes_item(fact)));
+            let shown = |entries: &&Vec<_>| entries.len() > chunk && f.primary(entries).is_some();
+            let paged = items.values().filter(shown).count();
+            let items: Vec<_> = items.into_keys().cloned().collect();
+            for item in items {
+                for _ in 0..2 {
+                    asked += 1;
+                    part.orphan(&p, &rooms, &item, asked).await;
+                }
+            }
+            let mut orphans = part.seen.orphans.borrow_mut();
+            *orphans.entry((f.name(), PAGED)).or_default() += paged;
+        }
+        part.check(&p, Personal.a(), &rooms);
+        p.node.shutdown().await.unwrap();
+        for (cell, n) in part.seen.orphans.borrow().iter() {
+            *self.seen.orphans.get_mut().entry(*cell).or_default() += n;
+        }
+    }
+
     /// Set up device 1 again on a version without one feature, and give it
     /// every record of the history in a drawn order. A second device
     /// receives them from there. Then both must show the same as the model.
@@ -199,9 +269,12 @@ impl Kit {
         }
         drain(&mut older);
         let saved = self.check_older(&older, label, &records);
-        let before = Before::of(id(1), &saved, |e| e.feature != label);
+        let before = Before::of(&saved, |e| e.feature != label);
         let unknown = saved.entries.iter().filter(|e| e.feature == label);
         *self.seen.older.entry(name).or_default() += unknown.count();
+
+        self.part(dir, source, (&head, &keys), &records, label)
+            .await;
 
         let current = CoreConfig::persistent(dir.join("current.sqlite"), ops());
         let mut store = begin(&current, head, &keys);
@@ -211,12 +284,13 @@ impl Kit {
         drop((older, store));
         core.features = ops();
         core.view_version += 1;
+        core.chunk_size = self.chunk();
         let rooms = ROOMS.map(Room::a);
         let mut fresh = Self {
             facts: self.facts.clone(),
             losers: self.losers.clone(),
             contests: self.contests.clone(),
-            before: Some(before),
+            before: BTreeMap::from([(id(1), before)]),
             ..Self::default()
         };
         for core in [core, current] {
@@ -225,7 +299,7 @@ impl Kit {
             fresh.check(&p, Personal.a(), &rooms);
             p.node.shutdown().await.unwrap();
             // The second device had every feature from the start.
-            fresh.before = None;
+            fresh.before.clear();
         }
     }
 }

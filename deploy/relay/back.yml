@@ -1,0 +1,43 @@
+---
+# Puts back what ran before the first install.yml of this version.
+- name: Bring back the relay that ran before
+  hosts: relays
+  order: sorted
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Look for the relay that ran before
+      ansible.builtin.stat:
+        path: "/etc/iroh-relay.before/{{ item }}"
+      loop:
+        - usr/local/bin/iroh-relay
+        - etc/iroh-relay.toml
+        - etc/systemd/system/iroh-relay.service
+      register: before
+      failed_when: not before.stat.exists
+
+    - name: Put its files back
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -ec
+          - |
+            systemctl stop iroh-relay.service
+            for file in /usr/local/bin/iroh-relay /etc/iroh-relay.toml \
+                /etc/iroh-relay.env /etc/iroh-relay.applied \
+                /etc/systemd/system/iroh-relay.service; do
+                rm -f "$file"
+                [ ! -e "/etc/iroh-relay.before$file" ] ||
+                    cp -p "/etc/iroh-relay.before$file" "$file"
+            done
+            sync
+            systemctl daemon-reload
+            systemctl reset-failed iroh-relay.service || true
+            systemctl enable --now iroh-relay.service
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Require a healthy relay before advancing
+      ansible.builtin.include_tasks: tasks/healthy.yml
+      when: not ansible_check_mode

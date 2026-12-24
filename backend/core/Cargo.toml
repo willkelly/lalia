@@ -24,6 +24,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 ed25519-dalek = { version = "3", features = ["zeroize"] }
+hegeltest = "0.54.5"
 hex = "0.4"
 lalia-test-fixtures = { path = "../test-fixtures" }
 lalia-core = { path = ".", features = ["test-support"] }

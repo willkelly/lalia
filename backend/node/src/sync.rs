@@ -1,4 +1,5 @@
 //! Audience sync. One writer owns the store, authority and all handoffs.
+pub mod alerts;
 pub mod app;
 mod commands;
 mod commit;
@@ -24,6 +25,7 @@ mod pairs;
 pub mod profile;
 mod recovery;
 mod relays;
+mod shared;
 mod stream;
 mod work;
 
@@ -52,10 +54,16 @@ use lalia_proto::wire::SignedEnvelope;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::device_links::{Driver, Links};
-use crate::tasks::{NodeLock, NodeTasks};
+use crate::tasks::{self, NodeTasks};
 use crate::{LinkClock, RouterShutdown, SigningKey, builtin_features, link_io, os_bytes};
 pub use recovery::{ReaderReport, RecoveredDm, RecoveryRun};
+pub use shared::Ended;
+use shared::Shared;
+use work::Again;
 pub use work::{Class, WorkItem};
+
+/// Up to which count the member has now seen each writer.
+pub type RisenMarks = Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>;
 
 pub struct Setup {
     pub store: CoreConfig,
@@ -73,7 +81,9 @@ pub struct Setup {
 type Input = Box<dyn FnOnce(&mut State) + Send>;
 
 pub struct Node {
-    pub(crate) state: NodeLock<State>,
+    pub(crate) state: Shared,
+    local: DeviceId,
+    watch_state: watch::Receiver<u64>,
     pub(crate) tasks: Arc<NodeTasks>,
     pub(crate) driver: Driver,
     endpoint: Endpoint,
@@ -105,6 +115,7 @@ pub(crate) struct State {
     link_wake: Arc<Notify>,
     files: Arc<files::Files>,
     stopped: bool,
+    catch_up: alerts::CatchUp,
 }
 
 impl Node {
@@ -160,6 +171,7 @@ impl Node {
             let relays = relays.map(Arc::new);
             let trust = store.sync()?.shared_trust();
             let files = Arc::new(files::Files::new(path.as_deref(), local, trust));
+            let catch_up = alerts::CatchUp::new(store.arrival()?);
             let mut state = State {
                 observer: Default::default(),
                 devices: Links::new(local, store.sync()?.trust().roster(), relays.clone())?,
@@ -181,6 +193,7 @@ impl Node {
                 link_wake: driver.wake.clone(),
                 files: files.clone(),
                 stopped: false,
+                catch_up,
             };
             state.authority_changed(true);
             state.cached_keys = state.keys()?;
@@ -196,7 +209,9 @@ impl Node {
                     .spawn()
             };
             let node = Arc::new(Self {
-                state: NodeLock::new(state),
+                local,
+                watch_state: state.store.watch_state(),
+                state: Shared::new(state, tasks.clone()),
                 tasks,
                 driver,
                 endpoint: setup.endpoint,
@@ -209,10 +224,10 @@ impl Node {
             // Once enqueued, cancellation of a caller only drops its answer.
             // Run SQLite off the node executor; join each input before the next.
             let weak = Arc::downgrade(&node);
-            node.state.lock().unwrap().pairs.owner = weak.clone();
+            node.state.lock()?.pairs.owner = weak.clone();
             handler.0.set(weak.clone()).expect("fresh link handler");
             Driver::start(&node);
-            node.start_files();
+            node.start_files()?;
             if let Some(relays) = relays {
                 node.tasks.spawn(relays::track(
                     weak.clone(),
@@ -221,14 +236,18 @@ impl Node {
                     relays,
                 ));
             }
+            // `tasks::answer` relies on this: an input that runs has answered
+            // before this task is dropped. The tasks end only after the stop
+            // input, or once a panic has poisoned the lock.
             node.tasks.spawn(async move {
                 while let Some(input) = rx.recv().await {
                     let Some(node) = weak.upgrade() else { return };
                     let tasks = node.tasks.clone();
                     if let Err(error) = tasks
                         .blocking(move || {
-                            let mut state = node.state.lock().unwrap();
-                            if !state.stopped {
+                            if let Ok(mut state) = node.state.lock()
+                                && !state.stopped
+                            {
                                 input(&mut state);
                             }
                         })
@@ -248,14 +267,44 @@ impl Node {
         &self,
         run: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let place = self.inputs.reserve().await;
+        let place = place.map_err(|_| self.refused("writer closed"))?;
+        self.input_at(place, run).await
+    }
+
+    /// The writer can end between taking the place and this.
+    async fn input_at<T: Send + 'static>(
+        &self,
+        place: mpsc::Permit<'_, Input>,
+        run: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let (answer, rx) = oneshot::channel();
-        self.inputs
-            .send(Box::new(move |state| {
-                drop(answer.send(run(state)));
-            }))
-            .await
-            .map_err(|_| anyhow::anyhow!("writer closed"))?;
-        rx.await.context("writer stopped")?
+        place.send(Box::new(move |state| {
+            drop(answer.send(run(state)));
+        }));
+        // The writer ends after the stop input, or once the lock is poisoned.
+        // What ran before that has its answer, and what comes later never runs.
+        let answer = tasks::answer(rx, self.inputs.closed()).await;
+        answer.ok_or_else(|| self.refused("writer stopped"))?
+    }
+
+    /// A panic drops the answer first and lets go of the state after that.
+    /// Only the lock tells for certain which of the two ends this was. It can
+    /// wait here for a commit, so not for a thread that must never wait.
+    fn refused(&self, why: &'static str) -> anyhow::Error {
+        match self.state.lock() {
+            Ok(_) => anyhow::anyhow!(why),
+            Err(ended) => ended.into(),
+        }
+    }
+
+    /// Every other call answers with an error then. Only closing still works.
+    pub fn has_ended(&self) -> bool {
+        self.state.has_ended()
+    }
+
+    pub fn watch_ended(&self) -> watch::Receiver<()> {
+        self.state.watch_ended()
     }
 
     pub async fn barrier(&self) -> Result<()> {
@@ -270,16 +319,19 @@ impl Node {
     }
 
     async fn stop_inputs(&self) -> Result<()> {
-        if self.state.lock().unwrap().stopped {
+        if self.state.lock().map_or(true, |s| s.stopped) {
             return Ok(());
         }
-        self.input(|s| {
-            s.stopped = true;
-            s.devices.stop();
-            s.pairs.stop();
-            Ok(())
-        })
-        .await
+        let stopped = self
+            .input(|s| {
+                s.stopped = true;
+                s.devices.stop();
+                s.pairs.stop();
+                Ok(())
+            })
+            .await;
+        // It can end while this waits. Then nothing is left to stop.
+        if self.has_ended() { Ok(()) } else { stopped }
     }
 
     pub async fn shutdown(&self) -> Result<()> {
@@ -288,7 +340,9 @@ impl Node {
             RouterShutdown::Running => {
                 self.stop_inputs().await?;
                 self.tasks.shutdown().await;
-                self.state.lock().unwrap().devices.drained();
+                if let Ok(mut state) = self.state.lock() {
+                    state.devices.drained();
+                }
                 *shutdown = RouterShutdown::Interrupted;
                 if let Err(error) = self.router.shutdown().await {
                     let error = Arc::new(error);
@@ -301,7 +355,7 @@ impl Node {
             RouterShutdown::Failed(error) => return Err(error.clone().into()),
             RouterShutdown::Stopped => {}
         }
-        self.state.lock().unwrap().store.release_writer()
+        self.state.release_writer()
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -313,22 +367,19 @@ impl Node {
     }
 
     pub fn device_id(&self) -> DeviceId {
-        self.state.lock().unwrap().local
+        self.local
     }
 
     pub fn trust(&self) -> Result<Trust> {
-        Ok(self.state.lock().unwrap().store.sync()?.trust().clone())
+        Ok(self.state.lock()?.store.sync()?.trust().clone())
     }
 
     pub fn readers(&self, a: AudienceId) -> Result<Readers> {
-        self.state
-            .lock()
-            .unwrap()
-            .restage(|s| s.store.sync()?.readers(a))
+        self.state.lock()?.restage(|s| s.store.sync()?.readers(a))
     }
 
     pub fn unconfirmed(&self, a: AudienceId) -> Result<u64> {
-        self.state.lock().unwrap().store.sync()?.unconfirmed(a)
+        self.state.lock()?.store.sync()?.unconfirmed(a)
     }
 
     pub fn waiting(
@@ -336,15 +387,17 @@ impl Node {
         a: AudienceId,
         after: Option<(DeviceId, DeviceId)>,
     ) -> Result<Vec<Waiting>> {
-        self.state.lock().unwrap().store.sync()?.waiting(a, after)
+        self.state.lock()?.store.sync()?.waiting(a, after)
     }
 
     pub fn recovery(&self) -> Result<Recovery> {
-        self.state.lock().unwrap().recovery()
+        self.state.lock()?.recovery()
     }
 
     pub fn watch_state(&self) -> watch::Receiver<u64> {
-        self.state.lock().unwrap().store.watch_state()
+        let mut state = self.watch_state.clone();
+        state.mark_unchanged();
+        state
     }
 
     /// The read marks that rise when the member saw a window that ends at
@@ -354,13 +407,13 @@ impl Node {
         a: AudienceId,
         item: &ItemRef,
         arrival: i64,
-    ) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>> {
-        let s = self.state.lock().unwrap();
-        s.worker.read_marks(&s.store, a, item, arrival)
+    ) -> Result<RisenMarks, Ended> {
+        let s = self.state.lock()?;
+        Ok(s.worker.read_marks(&s.store, a, item, arrival))
     }
 
     pub fn timeline_token(&self, a: AudienceId) -> Result<app::TimelineToken> {
-        self.state.lock().unwrap().timeline_token(a)
+        self.state.lock()?.timeline_token(a)
     }
 
     pub fn window<F: FeatureDef>(
@@ -380,7 +433,10 @@ impl Node {
         before: Option<&WindowCursor>,
         limit: usize,
     ) -> Result<app::Window, WindowReadError> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self
+            .state
+            .lock()
+            .map_err(|ended| WindowReadError::Store(ended.to_string()))?;
         // Until this read has succeeded.
         let failed = std::mem::replace(&mut s.work.window_failed, true);
         let storage = |e: anyhow::Error| WindowReadError::Store(e.to_string());
@@ -396,11 +452,12 @@ impl Node {
         };
         let mut result = read(&s, false);
         let mut whole = true;
-        if let Err(WindowReadError::StoreIntegrity(rows)) = &result
-            && s.view_damaged(chat, rows).map_err(storage)?
+        // Each further round follows on a repaired payload.
+        while let Err(WindowReadError::StoreIntegrity(rows)) = &result
+            && let Some(again) = s.view_damaged(chat, rows).map_err(storage)?
         {
-            result = read(&s, true);
-            whole = false;
+            whole = again == Again::Whole;
+            result = read(&s, !whole);
         }
         let page = result?;
         s.work.window_failed = failed || !whole;
@@ -440,3 +497,7 @@ impl State {
         Ok(Some(Arc::new(keys)))
     }
 }
+
+#[cfg(test)]
+#[path = "sync/input_tests.rs"]
+mod input_tests;

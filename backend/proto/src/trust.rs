@@ -17,7 +17,7 @@ use crate::wire::{Signatures, SignedEnvelope, WireError};
 pub use membership::{DOMAIN_ATTESTATION, DOMAIN_LEFT, DmBody, Left, sign_attestation};
 pub use records::{Control, Eligibility, EntryFacts, Hold, Retain, VerifiedControl, VerifiedEntry};
 pub use rights::{Discovery, Rights, SyncScope};
-pub use sharing::Readers;
+pub use sharing::{Readers, Witnessed};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustError {

@@ -12,5 +12,8 @@ lalia-contract = { path = "../contract" }
 lalia-proto = { path = "../proto" }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
 
+[dev-dependencies]
+hegeltest = "0.54.5"
+
 [lints]
 workspace = true

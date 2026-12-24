@@ -424,16 +424,24 @@ class _MessageLineState extends State<MessageLine> {
                     if (!bare) _text(label, unsent, scale),
                     ?block,
                     for (final (part, named) in row.files.indexed)
-                      MessageFile(
-                        store: store,
-                        chat: row.chat,
-                        named: named,
-                        use: s.fileUse(row, part),
-                        // The core knows a message only by its signed id.
-                        onSave: row.eventId == null
-                            ? null
-                            : () => store.dispatch(SaveFile(row, part)),
-                      ),
+                      if (showsPicture(store, named))
+                        MessagePicture(
+                          store: store,
+                          row: row,
+                          part: part,
+                          named: named,
+                        )
+                      else
+                        MessageFile(
+                          store: store,
+                          chat: row.chat,
+                          named: named,
+                          use: s.fileUse(row, part),
+                          // The core knows a message only by its signed id.
+                          onSave: row.eventId == null
+                              ? null
+                              : () => store.dispatch(SaveFile(row, part)),
+                        ),
                     if (row.newer)
                       const Text(
                         'Unsupported message. Update Lalia.',
@@ -691,6 +699,7 @@ class _MessageLineState extends State<MessageLine> {
     required String time,
     required Widget child,
   }) {
+    final MessageLine(:store, :row) = widget;
     final react = s.canReact(row);
     final reply = s.canReply(row);
     final msg = s.messageId(row);
@@ -720,48 +729,30 @@ class _MessageLineState extends State<MessageLine> {
         tooltip: label,
         padding: EdgeInsets.zero,
         child: authorId == null ? child : ExcludeSemantics(child: child),
-        onSelected: (choice) {
-          if (choice == 'copy') {
-            Clipboard.setData(ClipboardData(text: row.text));
-            return;
-          }
-          if (choice == 'author' && authorId != null) {
-            Clipboard.setData(ClipboardData(text: authorId));
-            return;
-          }
-          if (choice == 'edit' || choice == 'delete') {
-            if (msg != null) {
-              store.dispatch(
-                OpenPost(row.chat, msg, delete: choice == 'delete'),
-              );
-            }
-            return;
-          }
-          if (choice == 'reply') {
-            if (msg != null) store.dispatch(Reply(row.chat, msg));
-          } else {
-            _react(choice);
-          }
-        },
+        // A choice belongs to the open menu. This line can be gone by then,
+        // and `onSelected` with it.
         itemBuilder: (context) => [
-          if (react) const _Palette(),
-          if (reply)
+          if (react && msg != null) _Palette(store, row.chat, msg),
+          if (reply && msg != null)
             PopupMenuItem<String>(
-              value: 'reply',
+              onTap: () => store.dispatch(Reply(row.chat, msg)),
               child: Text('Reply in ${s.labelName(row.chat)}'),
             ),
-          if (s.canChange(row)) ...const [
-            PopupMenuItem<String>(value: 'edit', child: Text('Edit message')),
-            PopupMenuItem<String>(
-              value: 'delete',
-              child: Text('Delete message'),
-            ),
-          ],
-          const PopupMenuItem<String>(value: 'copy', child: Text('Copy text')),
+          if (s.canChange(row) && msg != null)
+            for (final delete in [false, true])
+              PopupMenuItem<String>(
+                onTap: () =>
+                    store.dispatch(OpenPost(row.chat, msg, delete: delete)),
+                child: Text(delete ? 'Delete message' : 'Edit message'),
+              ),
+          PopupMenuItem<String>(
+            onTap: () => Clipboard.setData(ClipboardData(text: row.text)),
+            child: const Text('Copy text'),
+          ),
           if (authorId != null)
-            const PopupMenuItem<String>(
-              value: 'author',
-              child: Text('Copy author ID'),
+            PopupMenuItem<String>(
+              onTap: () => Clipboard.setData(ClipboardData(text: authorId)),
+              child: const Text('Copy author ID'),
             ),
           if (row.courier
               case CourierCopy(state: 'deposited', untilMs: final until?)
@@ -796,7 +787,10 @@ class _MessageLineState extends State<MessageLine> {
 /// The row of reaction choices at the top of a message's menu.  Each is
 /// a button of its own; a menu item would merge them into one.
 class _Palette extends PopupMenuEntry<String> {
-  const _Palette();
+  const _Palette(this.store, this.chat, this.msg);
+  final Store store;
+  final String chat;
+  final String msg;
 
   @override
   double get height => 36;
@@ -819,7 +813,12 @@ class _PaletteState extends State<_Palette> {
           Pressable(
             label: 'React $emoji',
             tooltip: true,
-            onTap: () => Navigator.pop(context, emoji),
+            onTap: () {
+              Navigator.pop(context);
+              widget.store.dispatch(
+                ToggleReaction(widget.chat, widget.msg, emoji),
+              );
+            },
             radius: 6,
             child: SizedBox(
               width: 30,

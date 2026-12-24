@@ -6,8 +6,8 @@
 use crate::ids::{AudienceId, DeviceId, MemberId, NetworkId, X25519Public, derive_channel_id};
 use crate::roster::{
     AudienceRecord, DOMAIN_ROSTER, DeviceEnrollmentProof, DeviceKind, DeviceProvenance,
-    DeviceRecord, MemberRecord, RosterBody, RosterEffect, RosterError, RosterEvent, RosterState,
-    TypedRosterRequest, create_initial_roster, step_mut,
+    DeviceRecord, MemberRecord, Role, RosterBody, RosterEffect, RosterError, RosterEvent,
+    RosterState, TypedRosterRequest, create_initial_roster, step_mut,
 };
 use crate::signer::{self, ChannelChange, ChannelRefusal, Newcomer, Wish};
 use crate::wire::{self, EnvelopeFields, SignedEnvelope, WireError};
@@ -102,6 +102,25 @@ pub enum Change {
         #[n(0)]
         device: DeviceId,
     },
+    /// "Yes, this new device is mine", by the device that signs the request.
+    #[n(6)]
+    Approve {
+        #[n(0)]
+        device: DeviceId,
+        /// From `sign_principal_approval`.
+        #[n(1)]
+        signature: ByteArray<64>,
+    },
+}
+
+impl From<ChannelChange> for Change {
+    fn from(change: ChannelChange) -> Self {
+        match change {
+            ChannelChange::Create { id, name } => Self::Create { id, name },
+            ChannelChange::Rename { id, from, to } => Self::Rename { id, from, to },
+            ChannelChange::Archive { id, archived } => Self::Archive { id, archived },
+        }
+    }
 }
 
 /// Signed by the device that asks, with the roster that it has.
@@ -114,19 +133,23 @@ pub struct ReadRequest {
     pub roster: Option<ByteVec>,
 }
 
+#[derive(Clone)]
 pub enum Input {
     Join(Login, Request),
     Change(SignedEnvelope),
     Read(SignedEnvelope),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The founder has not signed in yet.
     NotSetUp,
     NeedsRole,
     PersonRemoved,
+    /// This device was removed.
     DeviceRemoved,
+    /// The other one was removed, so nobody can confirm it.
+    RemovedAlready,
     /// The newest roster does not list this device.
     DeviceUnknown,
     /// The key belongs to another person already.
@@ -135,6 +158,8 @@ pub enum Refusal {
     Name,
     /// Only founder and admins may do this.
     NotAllowed,
+    /// This device has to be confirmed on another one of the person first.
+    Unconfirmed,
     UnknownMember,
     /// The roster has changed. Take the newest and ask again on that base.
     Stale,
@@ -154,14 +179,17 @@ impl Refusal {
             Self::NeedsRole => "needs_role",
             Self::PersonRemoved => "person_removed",
             Self::DeviceRemoved => "device_removed",
+            Self::RemovedAlready => "removed_already",
             Self::DeviceUnknown => "device_unknown",
             Self::DeviceTaken => "device_taken",
             Self::Name => "name",
             Self::NotAllowed => "not_allowed",
+            Self::Unconfirmed => "device_unconfirmed",
             Self::UnknownMember => "unknown_member",
             Self::Stale => "stale",
             Self::Channel(ChannelRefusal::Name) => "channel_name",
             Self::Channel(ChannelRefusal::NotFound) => "channel_not_found",
+            Self::Channel(ChannelRefusal::General) => "channel_general",
             Self::Channel(ChannelRefusal::Made(_)) => "channel_made",
             Self::Channel(ChannelRefusal::Renamed(_)) => "channel_renamed",
             Self::Full => "full",
@@ -175,6 +203,8 @@ impl From<RosterError> for Refusal {
     fn from(error: RosterError) -> Self {
         if error == RosterError::UnauthorizedActor {
             Self::NotAllowed
+        } else if error == RosterError::UnconfirmedDevice {
+            Self::Unconfirmed
         } else if error == RosterError::LimitExceeded {
             Self::Full
         } else if error == RosterError::UnknownVariant {
@@ -212,14 +242,17 @@ pub enum Answer {
     Sign(Unsigned),
 }
 
-/// A roster that waits for its signature.
+/// A roster that waits for its signature, or a question of the key's holder.
 #[derive(Debug)]
-pub struct Unsigned(Vec<u8>);
+pub struct Unsigned {
+    domain: &'static str,
+    payload: Vec<u8>,
+}
 
 impl Unsigned {
     /// The bytes to sign.
     pub fn message(&self) -> Vec<u8> {
-        wire::domain_message(DOMAIN_ROSTER, &self.0)
+        wire::domain_message(self.domain, &self.payload)
     }
 }
 
@@ -231,6 +264,11 @@ pub struct Service {
 /// General has a fixed ID, so the founder who signs in again finds it.
 pub fn general(network: NetworkId) -> AudienceId {
     derive_channel_id(network, *blake3::hash(b"lalia/general/v1").as_bytes())
+}
+
+/// Whether the service made this network. Otherwise a device has the key.
+pub fn made(roster: &RosterState) -> bool {
+    roster.audience_kind(general(roster.network_id())).is_some()
 }
 
 impl Service {
@@ -282,7 +320,9 @@ impl Service {
                 if let Some(roster) = request.roster {
                     self.take(SignedEnvelope::from_bytes(&roster)?)?;
                 }
-                self.sender(envelope.signer)?;
+                if !self.by_owner(&envelope) {
+                    self.sender(envelope.signer)?;
+                }
                 Ok(Answer::Holds)
             }
         }
@@ -290,17 +330,59 @@ impl Service {
 
     /// Nothing changes unless every device would take the signed roster.
     pub fn signed(&mut self, next: Unsigned, signature: [u8; 64]) -> Result<(), Refusal> {
-        let envelope = self.envelope(next.0, signature)?;
+        if next.domain != DOMAIN_ROSTER {
+            return Err(Refusal::Wrong);
+        }
+        let envelope = self.sealed(next, signature)?;
         self.take(envelope)
     }
 
-    fn envelope(&self, payload: Vec<u8>, signature: [u8; 64]) -> Result<SignedEnvelope, WireError> {
+    pub fn sealed(&self, next: Unsigned, signature: [u8; 64]) -> Result<SignedEnvelope, WireError> {
         SignedEnvelope::from_fields(EnvelopeFields {
-            domain: DOMAIN_ROSTER.into(),
+            domain: next.domain.into(),
             signer: self.state.service_signer(),
-            payload: ByteVec::from(payload),
+            payload: ByteVec::from(next.payload),
             signature: ByteArray::from(signature),
         })
+    }
+
+    /// What the holder of the key sends, as `founder.mjs` does: a question for
+    /// the newest roster, or the removal of a device of the founder.
+    pub fn by_key(&self, remove: Option<DeviceId>) -> Result<Unsigned, Refusal> {
+        let network = self.state.network_id();
+        let Some(device) = remove else {
+            let read = ReadRequest {
+                network,
+                roster: None,
+            };
+            return Ok(Unsigned {
+                domain: DOMAIN_READ,
+                payload: wire::encode(&read)?,
+            });
+        };
+        let (_, body) = self.newest.as_ref().ok_or(Refusal::NotSetUp)?;
+        let change = ChangeRequest {
+            network,
+            base: body.version,
+            change: Change::RemoveDevice { device },
+        };
+        Ok(Unsigned {
+            domain: DOMAIN_CHANGE,
+            payload: wire::encode(&change)?,
+        })
+    }
+
+    /// The active devices of the founder, and which of them are confirmed.
+    pub fn of_founder(&self) -> Vec<(DeviceId, bool)> {
+        let Some((_, body)) = &self.newest else {
+            return Vec::new();
+        };
+        let founder = body.members.iter().find(|m| m.role == Role::Founder);
+        let devices = body.devices.iter().map(|d| d.device_id);
+        devices
+            .filter(|&d| self.owner(d) == founder.map(|m| (m.member_id, true)))
+            .map(|d| (d, self.state.is_confirmed(d)))
+            .collect()
     }
 
     /// The ordinary step of a device. An older roster changes nothing.
@@ -342,9 +424,15 @@ impl Service {
         }
     }
 
+    fn record(&self, device: DeviceId) -> Result<&DeviceRecord, Refusal> {
+        let (_, body) = self.newest.as_ref().ok_or(Refusal::NotSetUp)?;
+        let mut devices = body.devices.iter();
+        let found = devices.find(|d| d.device_id == device);
+        found.ok_or(Refusal::DeviceUnknown)
+    }
+
     fn owner(&self, device: DeviceId) -> Option<(MemberId, bool)> {
-        let (_, body) = self.newest.as_ref()?;
-        let record = body.devices.iter().find(|d| d.device_id == device)?;
+        let record = self.record(device).ok()?;
         if let DeviceKind::MemberDevice { member_id, .. } = record.kind {
             Some((member_id, record.active))
         } else {
@@ -378,16 +466,29 @@ impl Service {
         }
     }
 
+    /// By the holder of the service's own key, who could sign any roster.
+    fn by_owner(&self, envelope: &SignedEnvelope) -> bool {
+        envelope.signer == self.state.service_signer()
+    }
+
     fn change(&self, envelope: &SignedEnvelope) -> Result<Answer, Refusal> {
         let request: ChangeRequest = envelope.verify_and_decode(DOMAIN_CHANGE)?;
         if request.network != self.state.network_id() {
             return Err(Refusal::Wrong);
         }
-        let actor = self.sender(envelope.signer)?;
         let (saved, body) = self.newest.as_ref().ok_or(Refusal::NotSetUp)?;
-        let next = self
-            .wish(request.change)
-            .and_then(|wish| Ok(signer::propose(saved, body, actor, wish)?));
+        let next = if self.by_owner(envelope) {
+            // Nobody in the network could remove a lost device of the founder.
+            let Change::RemoveDevice { device } = request.change else {
+                return Err(Refusal::NotAllowed);
+            };
+            self.record(device)
+                .and_then(|_| Ok(signer::founder_lost(saved, body, device)?))
+        } else {
+            self.sender(envelope.signer)?;
+            self.wish(request.change)
+                .and_then(|wish| Ok(signer::propose(saved, body, envelope.signer, wish)?))
+        };
         match next {
             Ok(None) => Ok(Answer::Holds),
             // Also a refusal may be about what the person could not see yet.
@@ -403,6 +504,9 @@ impl Service {
             Change::Rename { id, from, to } => {
                 Wish::Channel(ChannelChange::Rename { id, from, to })
             }
+            Change::Archive { id, .. } if id == general(self.state.network_id()) => {
+                return Err(Refusal::Channel(ChannelRefusal::General));
+            }
             Change::Archive { id, archived } => {
                 Wish::Channel(ChannelChange::Archive { id, archived })
             }
@@ -415,17 +519,31 @@ impl Service {
                 Wish::LetIn(member)
             }
             Change::RemoveDevice { device } => {
-                self.owner(device).ok_or(Refusal::DeviceUnknown)?;
+                self.record(device)?;
                 Wish::Request(TypedRosterRequest::RevokeDevice { device_id: device })
+            }
+            Change::Approve { device, signature } => {
+                if !self.record(device)?.active {
+                    return Err(Refusal::RemovedAlready);
+                }
+                Wish::Request(TypedRosterRequest::ApproveDevice {
+                    device_id: device,
+                    signature,
+                })
             }
         })
     }
 
     /// A signature has always the same length, so the size is known before.
     fn unsigned(&self, next: &RosterBody) -> Result<Answer, Refusal> {
+        let unsigned = |payload| Unsigned {
+            domain: DOMAIN_ROSTER,
+            payload,
+        };
         let payload = wire::encode(next)?;
-        self.envelope(payload.clone(), [0; 64])?.check_size()?;
-        Ok(Answer::Sign(Unsigned(payload)))
+        self.sealed(unsigned(payload.clone()), [0; 64])?
+            .check_size()?;
+        Ok(Answer::Sign(unsigned(payload)))
     }
 }
 

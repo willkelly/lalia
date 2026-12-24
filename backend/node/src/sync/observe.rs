@@ -31,13 +31,13 @@ impl Node {
         self.endpoint
             .address_lookup()?
             .add(MemoryLookup::from_endpoint_info([addr]));
-        self.with_links(|links, _| links.keeper.news(peer));
+        self.with_links(|links, _| links.keeper.news(peer))?;
         self.driver.wake.notify_one();
         Ok(())
     }
 
     pub fn file_table(&self) -> Result<Vec<lalia_core::FileRow>> {
-        self.state.lock().unwrap().store.files()
+        self.running().store.files()
     }
 
     /// Wait until requests are judged by all that is saved now.
@@ -63,14 +63,45 @@ impl Node {
         self.files.fail_next_read();
     }
 
+    /// Every content of the file store that is not empty, after it has let go
+    /// of what nobody needs. None if it was never opened.
+    pub async fn stored_files(&self) -> Result<Option<BTreeSet<lalia_proto::ids::BlobHash>>> {
+        self.files.stored_after_collection().await
+    }
+
+    /// Files may take so much more on the disk. None: what the system says.
+    pub fn set_free_room(&self, over: Option<i64>) {
+        self.files.set_free_room(over);
+        self.files.try_again();
+    }
+
+    /// The disk has so much beside the reserve, and the files lie on it.
+    pub fn set_disk_size(&self, size: u64) {
+        self.files.set_disk_size(size);
+        self.files.try_again();
+    }
+
+    /// Happens once, after the next file was judged and before it is copied.
+    pub fn before_next_copy(&self, change: impl FnOnce() + Send + 'static) {
+        self.files.before_next_copy(Box::new(change));
+    }
+
+    pub fn free_room(&self) -> Option<i64> {
+        self.files.set_room()
+    }
+
     /// When a waiting file is tried again.
     pub fn files_due(&self) -> Option<u64> {
         self.files.next_due(self.driver.clock.now())
     }
 
+    fn running(&self) -> shared::Held<'_> {
+        self.state.lock().expect("a test looks into a running node")
+    }
+
     /// Runs under the writer. The subscriber must not call back into this node.
     pub fn set_sync_observer(&self, sink: Option<Sink>) {
-        self.state.lock().unwrap().observer.0 = sink;
+        self.running().observer.0 = sink;
     }
 
     /// As a slow commit does.
@@ -81,11 +112,11 @@ impl Node {
 
     /// Announces every change of the jobs, of a pair and of its stream.
     pub fn watch_progress(&self) -> watch::Receiver<()> {
-        self.state.lock().unwrap().progress.subscribe()
+        self.running().progress.subscribe()
     }
 
     pub fn live_streams(&self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)> {
-        let s = self.state.lock().unwrap();
+        let s = self.running();
         s.pairs
             .live
             .iter()
@@ -102,22 +133,20 @@ impl Node {
         &self,
         inspect: impl FnOnce(&Keeper, &Trust, &Lists, &BTreeMap<(DeviceId, AudienceId), Pair>) -> T,
     ) -> T {
-        let s = self.state.lock().unwrap();
+        let s = self.running();
         let read = s.store.sync().expect("sync store");
         inspect(&s.devices.keeper, read.trust(), &s.lists, &s.pairs.map)
     }
 
     pub fn contact(&self, peer: DeviceId) -> lalia_proto::link::State {
-        self.state
-            .lock()
-            .unwrap()
+        self.running()
             .devices
             .keeper
             .state(peer, self.driver.clock.now())
     }
 
     pub fn chat_state(&self, a: AudienceId) -> Result<(ChatStatus, UnreadCount)> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock()?;
         s.worker.chat_state(&s.store, a)
     }
 

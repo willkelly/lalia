@@ -23,8 +23,8 @@ pub mod personal;
 pub use personal::{PersonalCommand, PersonalFeature, PersonalRefuse};
 
 pub use chat::{
-    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, chat_item_key,
-    decode_chat_item_key,
+    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, MENTION_LIMIT,
+    chat_item_key, decode_chat_item_key,
 };
 
 /// Where each known label is registered. Without an implementation its

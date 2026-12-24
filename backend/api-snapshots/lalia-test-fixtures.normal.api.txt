@@ -48,12 +48,12 @@ pub enum lalia_test_fixtures::DiskCorruption
 pub enum lalia_test_fixtures::IncompatibleSetting
 pub fn lalia_test_fixtures::apply_disk_corruption(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
 pub fn lalia_test_fixtures::corrupt_open_store(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
+pub fn lalia_test_fixtures::damage_open_text(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, feature: lalia_proto::sync_gate::FeatureLabel, item: &[u8]) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::import_legacy(path: &std::path::Path, expected: usize) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::incompatible_store(path: &std::path::Path, setting: IncompatibleSetting) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::lose_answers(path: &std::path::Path) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::old_reply_positions(path: &std::path::Path, positions: &[(lalia_proto::ids::AudienceId, i64)]) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::old_view(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, changes: &[(EntryChange, i64)]) -> anyhow::Result<()>
-pub fn lalia_test_fixtures::replace_unhashed(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, event: lalia_proto::ids::EventId, envelope: &[u8]) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::rewrite_posts(path: &std::path::Path, edits: impl IntoIterator<Item = PostChange>) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::seed_reader(source: &std::path::Path, reader: &std::path::Path, namespace: Option<lalia_proto::ids::AudienceId>) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::stale_item_data(path: &std::path::Path, expected: usize, reset_place: bool) -> anyhow::Result<()>

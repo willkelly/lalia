@@ -2,7 +2,7 @@
 use super::*;
 use lalia_proto::ids::KeyId;
 use lalia_proto::sender_keys::PersistedKeyBook;
-use lalia_proto::trust::{Control, Readers};
+use lalia_proto::trust::{Control, Readers, Witnessed};
 use lalia_proto::wire::{decode, encode};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -12,34 +12,30 @@ pub enum Confirmation {
     Refused,
 }
 
-/// Keep just these two fields of the committed book in memory. Reading a
-/// page must not decode the history of installed keys.
+/// Keep just this part of the committed book in memory. Reading a page must
+/// not decode the history of installed keys.
 #[derive(Clone, Default, Eq, PartialEq)]
-pub(super) struct Policy {
-    confirmed: BTreeSet<(AudienceId, DeviceId)>,
-    spent: BTreeSet<DeviceId>,
-}
+pub(super) struct Policy(Witnessed);
 
 impl From<PersistedKeyBook> for Policy {
     fn from(book: PersistedKeyBook) -> Self {
-        Self {
+        let devices = |saved: Option<Vec<_>>| saved.into_iter().flatten().collect();
+        Self(Witnessed {
             confirmed: book
                 .confirmed_private_devices
                 .into_iter()
                 .flatten()
                 .collect(),
-            spent: book.revoked_approvals.into_iter().flatten().collect(),
-        }
+            removed: devices(book.revoked_approvals),
+            refused: devices(book.refused_approvals),
+        })
     }
 }
 
 impl Read<'_> {
     pub fn readers(&self, a: AudienceId) -> Result<Readers> {
-        let policy = &self.state.policy;
         self.trust()
-            .readers(a, &policy.confirmed, &policy.spent, |from, to| {
-                self.edge(a, from, to)
-            })
+            .readers(a, &self.state.policy.0, |from, to| self.edge(a, from, to))
     }
 
     fn edge(&self, a: AudienceId, from: DeviceId, to: DeviceId) -> Result<bool> {
@@ -154,6 +150,12 @@ impl Batch<'_, '_> {
                     .prepare(sql)?
                     .exists(params![a.as_bytes(), d.as_bytes()])
             };
+            let signs = |t: &Trust| {
+                (
+                    t.wrap_roles(a, d, local, local),
+                    t.covers(a, d, local, local),
+                )
+            };
             let sender_changed =
                 before.wrap_roles(a, local, d, local) != after.wrap_roles(a, local, d, local);
             changed = ((sender_changed || old.is_known_device(d) != new.is_known_device(d))
@@ -162,7 +164,7 @@ impl Batch<'_, '_> {
                     && exists(
                         "SELECT 1 FROM sync_records WHERE a=? AND sender=? AND kind=1 LIMIT 1",
                     )?)
-                || (before.wrap_roles(a, d, local, local) != after.wrap_roles(a, d, local, local)
+                || (signs(before) != signs(after)
                     && exists(
                         "SELECT 1 FROM sync_records WHERE a=? AND signer=? AND kind=1 LIMIT 1",
                     )?);
@@ -173,19 +175,18 @@ impl Batch<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn revoke(&mut self, dropped: &BTreeSet<DeviceId>) {
-        let mut revoked = dropped.clone();
-        revoked.extend(self.state.trust.roster().revoked_devices());
+    pub(super) fn witness(&mut self, before: &Trust) {
+        let after = self.state.trust.roster();
         let policy = Arc::make_mut(&mut self.state.policy);
-        policy.confirmed.retain(|(_, d)| !revoked.contains(d));
-        policy.spent.extend(revoked);
+        policy.0.roster(before.roster(), after);
     }
 
     pub(super) fn seed(&mut self, trust: &Trust, a: AudienceId) {
-        let policy = Arc::make_mut(&mut self.state.policy);
+        let Policy(seen) = Arc::make_mut(&mut self.state.policy);
         for d in trust.first_devices(a) {
-            if !policy.spent.contains(&d) {
-                policy.confirmed.insert((a, d));
+            // One that was removed and is back needs a click.
+            if !seen.removed.contains(&d) || !trust.roster().is_device_active(d) {
+                seen.confirmed.insert((a, d));
             }
         }
     }
@@ -201,6 +202,7 @@ impl Batch<'_, '_> {
             Confirmation::AlreadyReached
         } else {
             Arc::make_mut(&mut self.state.policy)
+                .0
                 .confirmed
                 .insert((a, d));
             self.pending.share.insert(a);
@@ -225,11 +227,20 @@ impl Batch<'_, '_> {
         for a in std::mem::take(&mut self.pending.share) {
             self.queue(JobKind::Share, Some(a), None)?;
         }
-        let policy = &self.state.policy;
-        if staged.is_none() && self.pending.retire.is_empty() && *policy == before.policy {
+        // Until this job has signed the lost wraps again, a new session
+        // could send a post without its key.
+        for a in std::mem::take(&mut self.pending.lost) {
+            self.tx.execute(
+                "UPDATE sync_jobs SET n=1 WHERE kind=7 AND a=?",
+                [a.as_bytes()],
+            )?;
+        }
+        let Policy(seen) = &*self.state.policy;
+        if staged.is_none() && self.pending.retire.is_empty() && self.state.policy == before.policy
+        {
             return Ok(());
         }
-        // Stagers supply keys only. They cannot restore spent approvals or
+        // Stagers supply keys only. They cannot forget a removal or
         // turn a transient reachability decision into a permanent click.
         let mut book = match staged {
             Some(book) => book.clone(),
@@ -242,8 +253,9 @@ impl Batch<'_, '_> {
                 key.is_outbound = false;
             }
         }
-        book.confirmed_private_devices = Some(policy.confirmed.iter().copied().collect());
-        book.revoked_approvals = Some(policy.spent.iter().copied().collect());
+        book.confirmed_private_devices = Some(seen.confirmed.iter().copied().collect());
+        book.revoked_approvals = Some(seen.removed.iter().copied().collect());
+        book.refused_approvals = Some(seen.refused.iter().copied().collect());
         crate::tx::save_key_book(self.tx, &book)?;
         self.effects.key_book_changed = true;
         self.state.keys = KeyBase::of(&book);
@@ -416,7 +428,7 @@ impl Read<'_> {
                 break;
             };
             walk.examined += 1;
-            if self.trust().wrap_roles(a, wrapper, s, d) {
+            if self.trust().covers(a, wrapper, s, d) {
                 *signer = None;
                 break;
             }
@@ -427,11 +439,19 @@ impl Read<'_> {
 }
 
 impl Batch<'_, '_> {
-    pub(super) fn coverage_added(&mut self, a: AudienceId, (d, s, k): Need) -> Result<()> {
+    /// This wrap can reach a new reader. It covers its tuple only if others
+    /// need not sign it as well.
+    pub(super) fn wrap_added(
+        &mut self,
+        a: AudienceId,
+        signer: DeviceId,
+        (d, s, k): Need,
+    ) -> Result<()> {
         if a.is_dm_or_personal() && self.pending.waiting.is_none() {
             self.pending.waiting = Some((a, self.read().readers(a)?.waiting));
         }
-        if let Some(job) = self.read().job(JobKind::Share, Some(a), None)?
+        if self.state.trust.covers(a, signer, s, d)
+            && let Some(job) = self.read().job(JobKind::Share, Some(a), None)?
             && let Some(mut cursor) = job.position.share_cursor()?
             && cursor.signer.is_some()
             && cursor.reader == d

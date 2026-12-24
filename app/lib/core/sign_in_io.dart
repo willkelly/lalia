@@ -1,85 +1,71 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import '../ui/launch.dart';
 import 'core.dart';
+import 'devices.dart';
 import 'frb/api.dart';
 import 'frb_core.dart';
 import 'open_io.dart';
+import 'service.dart';
+import 'service_io.dart';
 import 'sign_in.dart';
-import 'trust_roots_io.dart';
 
 SignInPort signInPort() => SignInIo();
 
-class SignInIo implements SignInPort {
-  SignInIo({Map<String, String>? environment, this.service = signInService})
-    : _env = environment ?? Platform.environment;
+/// Null for a core without devices of its own, as after a failed start.
+DevicesPort? devicesPort(Core core) =>
+    core is FrbCore ? DevicesIo(core.opened.sessionId, SignInIo()) : null;
+
+/// The session signs, the service answers.
+class DevicesIo implements DevicesPort {
+  DevicesIo(this._session, this._service);
+
+  final BigInt _session;
+  final ServicePort _service;
 
   @override
-  final String service;
+  Future<Asked> ask(NetworkAsk ask) async {
+    final asked = await askNetwork(
+      sessionId: _session,
+      ask: switch (ask.act) {
+        null => NetworkAskDto.read,
+        DeviceAct.yes => NetworkAskDto.approveDevice,
+        DeviceAct.notMine ||
+        DeviceAct.remove ||
+        DeviceAct.leave => NetworkAskDto.removeDevice,
+        DeviceAct.removePerson => NetworkAskDto.removeMember,
+        DeviceAct.letIn => NetworkAskDto.letIn,
+      },
+      targetHex: ask.target ?? '',
+    );
+    return (request: asked.request, refused: asked.refused);
+  }
+
+  @override
+  Future<void> take(Uint8List roster) =>
+      takeRoster(sessionId: _session, rosterCbor: roster);
+
+  @override
+  Future<Map<String, Object?>> post(String what, Map<String, String> body) =>
+      _service.post(what, body);
+
+  @override
+  void abort() => _service.abort();
+}
+
+class SignInIo extends ServiceIo implements SignInPort {
+  SignInIo({Map<String, String>? environment, super.service})
+    : _env = environment ?? Platform.environment;
+
   final Map<String, String> _env;
-  Completer<void>? _stop;
-
-  /// Larger than any roster in base64.
-  static const _largest = 1 << 20;
-
   @override
   Future<BrowserAnswer> listen(String state) async =>
       Loopback(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), state);
 
   @override
   Future<bool> launch(Uri page) => launchExternal(page);
-
-  @override
-  void abort() {
-    if (_stop case final stop? when !stop.isCompleted) stop.complete();
-  }
-
-  @override
-  Future<Map<String, Object?>> post(
-    String what,
-    Map<String, String> body,
-  ) async {
-    final address = Uri.parse('$service/network/$what');
-    final host = address.host;
-    // Only this post is stopped by the next abort().
-    final stop = _stop = Completer<void>();
-    final client = HttpClient(context: await linuxTrustRoots());
-    unawaited(stop.future.then((_) => client.close(force: true)));
-    final int status;
-    final Object? reply;
-    try {
-      final request = await client.postUrl(address);
-      request
-        ..followRedirects = false
-        ..headers.contentType = ContentType('application', 'json')
-        ..add(utf8.encode(jsonEncode(body)));
-      final response = await request.close();
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in response) {
-        if (bytes.length + chunk.length > _largest) {
-          throw const FormatException('too long');
-        }
-        bytes.add(chunk);
-      }
-      status = response.statusCode;
-      reply = jsonDecode(utf8.decode(bytes.takeBytes()));
-    } on FormatException {
-      throw Unanswered('$host gave an unexpected answer.');
-    } on IOException {
-      throw Unanswered('Cannot reach $host. Check your connection.');
-    } finally {
-      client.close(force: true);
-    }
-    return switch ((status, reply)) {
-      (200, final Map<String, Object?> reply) => reply,
-      (429, _) => throw Unanswered('$host is busy. Wait a moment.'),
-      (503, _) => throw Unanswered('$host cannot answer now.'),
-      _ => throw Unanswered('$host gave an unexpected answer ($status).'),
-    };
-  }
 
   @override
   Iterable<String> folders(Account account) sync* {
@@ -101,32 +87,49 @@ class SignInIo implements SignInPort {
     String folder,
     String name,
     Account account,
+    void Function() waiting,
   ) async {
-    final fresh = !hasKeys(folder);
     await ensureFrbInitialized();
-    final request = await prepareSignIn(
-      dataDir: folder,
-      memberName: name,
-      memberIdHex: account.member,
-      networkIdHex: account.network,
-      serviceSignerHex: account.signer,
-    );
-    return (fresh: fresh, request: request);
+    return _whenFree(folder, waiting, () async {
+      final fresh = !hasKeys(folder);
+      final request = await prepareSignIn(
+        dataDir: folder,
+        memberName: name,
+        memberIdHex: account.member,
+        networkIdHex: account.network,
+        serviceSignerHex: account.signer,
+      );
+      return (fresh: fresh, request: request);
+    });
   }
 
+  Future<T> _whenFree<T>(
+    String folder,
+    void Function() waiting,
+    Future<T> Function() work,
+  ) => whenFree(folder, work, waiting: waiting, stop: stopped());
+
   @override
-  Future<Core> join(String folder, Account account, Uint8List roster) =>
-      FrbCore.join(
-        dataDir: folder,
-        join: Join(
-          networkIdHex: account.network,
-          serviceSignerHex: account.signer,
-          // Of this device's own: the first channel that it can read.
-          defaultChatIdHex: '',
-          rosterCbor: roster,
-        ),
-        localOnly: _env['LALIA_V2_LOCAL_ONLY'] == '1',
-      );
+  Future<Core> join(
+    String folder,
+    Account account,
+    Uint8List roster,
+    void Function() waiting,
+  ) => _whenFree(
+    folder,
+    waiting,
+    () => FrbCore.join(
+      dataDir: folder,
+      join: Join(
+        networkIdHex: account.network,
+        serviceSignerHex: account.signer,
+        // Of this device's own: the first channel that it can read.
+        defaultChatIdHex: '',
+        rosterCbor: roster,
+      ),
+      localOnly: _env['LALIA_V2_LOCAL_ONLY'] == '1',
+    ),
+  );
 
   @override
   Future<void> choose(String folder) => chooseProfile(_env, folder);

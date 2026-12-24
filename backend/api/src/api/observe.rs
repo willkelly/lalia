@@ -46,7 +46,7 @@ impl App {
         let mut state = rt.node.watch_state();
         let newest = (rt.show_tx.borrow().number, *state.borrow_and_update());
         let (number, before) = self.covers();
-        let mut call = pin!(next_frame(self.id, number));
+        let mut call = pin!(asked(self.id, number));
         let mut frame = match poll(call.as_mut()) {
             Some(frame) => frame,
             None => {
@@ -62,7 +62,7 @@ impl App {
                         frame = call.as_mut() => return frame,
                         _ = state.changed() => {}
                     }
-                    drop(rt.node.watch_state());
+                    rt.node.while_locked(|| {});
                     poll(call).expect("a change was lost")
                 })
             }
@@ -90,7 +90,7 @@ impl App {
 
     /// Ask once. An answer never arrives.
     pub fn lose(&mut self) -> bool {
-        let answer = poll(pin!(next_frame(self.id, self.covers().0)));
+        let answer = poll(pin!(asked(self.id, self.covers().0)));
         self.lost |= answer.is_some();
         answer.is_some()
     }
@@ -112,7 +112,7 @@ impl App {
     pub fn during(&mut self, act: impl FnOnce()) -> Option<Option<SessionFrameDto>> {
         loop {
             self.settle();
-            let mut call = pin!(next_frame(self.id, self.covers().0));
+            let mut call = pin!(asked(self.id, self.covers().0));
             if poll(call.as_mut()).is_none() {
                 act();
                 let answer = poll(call);
@@ -128,8 +128,8 @@ impl App {
         loop {
             self.settle();
             let number = self.covers().0;
-            let mut old = pin!(next_frame(self.id, number));
-            let mut new = pin!(next_frame(self.id, number));
+            let mut old = pin!(asked(self.id, number));
+            let mut new = pin!(asked(self.id, number));
             if poll(old.as_mut()).is_some() || poll(new.as_mut()).is_some() {
                 self.lost = true;
                 continue;
@@ -143,6 +143,11 @@ impl App {
             return Ok(());
         }
     }
+}
+
+/// A frame, or nothing once the session closed.
+async fn asked(id: u64, number: u64) -> Option<SessionFrameDto> {
+    next_frame(id, number).await.expect("the node has ended")
 }
 
 /// The rows of a window that the app holds.
@@ -251,6 +256,15 @@ pub fn read_window(id: u64, request: &WindowRequestDto) -> Result<WindowDto, Str
     let (rt, address) = (get_session(id)?, request.parse()?);
     let read = rt.read_window(request, &address);
     read.map_err(|e| e.to_string())
+}
+
+/// The files of one chat, as a frame has them.
+#[frb(ignore)]
+pub fn read_files(id: u64, chat_id_hex: &str) -> Result<Vec<FileDto>, String> {
+    let (rt, chat) = session_and_aud(id, "chat_id", chat_id_hex)?;
+    let names = rt.node.directory().map_err(|e| e.to_string())?;
+    let files = rt.node.files(&[chat]).into_iter();
+    Ok(files.map(|(row, state)| file(row, state, &names)).collect())
 }
 
 /// Change the roster from the founder's session.

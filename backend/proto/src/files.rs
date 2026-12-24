@@ -4,6 +4,6 @@ mod exchange;
 mod names;
 mod notes;
 
-pub use exchange::{Access, Exchange, Fetch, LinkId, MAX_OPEN, Moment, Outcome};
+pub use exchange::{Access, Exchange, Fetch, LinkId, MAX_OPEN, Moment, Outcome, SMALL};
 pub use names::{MAX_NAME_BYTES, clean_name, numbered_name};
 pub use notes::{FileId, Note, Outbox};

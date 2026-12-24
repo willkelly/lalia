@@ -127,6 +127,7 @@ struct Saved {
     files: Files,
     credit: credit::Saved,
     features: features::Copied,
+    holes: BTreeMap<(u8, Room), usize>,
 }
 
 /// One of several signed originals of the same event.
@@ -278,6 +279,7 @@ impl History {
                     files: copy.unwrap(),
                     credit: self.credit.saved(i),
                     features: self.features.copied(p.seed),
+                    holes: self.quiet.holes.clone(),
                 };
                 self.restored.copies.insert(p.seed, saved);
             }
@@ -365,6 +367,10 @@ impl History {
         old.for_each(|p| {
             p.replaced.get_or_insert_with(|| pages.clone());
         });
+        // The gaps in its local sequence are those of the copy.
+        self.quiet.holes.retain(|&(d, _), _| d != seed);
+        let holes = copy.holes.into_iter().filter(|((d, _), _)| *d == seed);
+        self.quiet.holes.extend(holes);
         let later = std::mem::replace(&mut self.peers[i].model, copy.model).keys;
         let row = |j: usize, r: Room, hash| self.peers[j].node.record(r.a(), hash).unwrap();
         // The copy itself can hold what had come back before it was made. What
@@ -448,9 +454,9 @@ impl History {
     }
 
     /// No entry goes ahead of its wraps. An older copy can therefore not take
-    /// a key from everybody and leave the entry that it sealed. sync-3c §12
-    /// leaves two cases open: a damaged wrap, and a wrap that a full pool
-    /// refused. This history restores no copy while it has either.
+    /// a key from everybody and leave the entry that it sealed. A sender with a
+    /// damaged wrap waits for Share first (sync-3c §11). A wrap that a full pool
+    /// refused is still open in §12, so no copy is restored while there is one.
     fn check_opened(&self) {
         assert!(self.tight.is_none(), "sync-3c §12 is open for a full pool");
         for (&(r, hash), original) in &self.originals {
@@ -458,7 +464,7 @@ impl History {
             let rows = nodes.filter_map(|n| n.record(r.a(), hash).unwrap());
             let rows: Vec<_> = rows.collect();
             let damaged = original.wrap.is_some() && rows.iter().any(|row| row.damage.is_some());
-            assert!(!damaged, "sync-3c §12 is open for a damaged wrap");
+            assert!(!damaged, "a damaged wrap outlived the restore");
             // Whatever nobody holds any more has left `originals`.
             let row = &rows[0];
             if row.kind == Kind::Entry {

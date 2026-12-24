@@ -93,13 +93,20 @@ struct Create {
 pub(super) struct Winners {
     id: i64,
     create: Option<Create>,
+    // The feature shows the item also without its Create.
+    alone: bool,
     slots: usize,
     remaining: usize,
     pub changed: i64,
 }
 
 impl Winners {
-    pub fn begin(tx: &Transaction<'_>, chat: AudienceId, key: &super::Key) -> Result<Self> {
+    pub fn begin(
+        tx: &Transaction<'_>,
+        chat: AudienceId,
+        key: &super::Key,
+        alone: bool,
+    ) -> Result<Self> {
         let id = tx.query_row(
             "INSERT INTO attempts(chat,feature,item) VALUES(?1,?2,?3) RETURNING id",
             params![chat.as_bytes(), key.0, key.1],
@@ -108,6 +115,7 @@ impl Winners {
         Ok(Self {
             id,
             create: None,
+            alone,
             slots: 0,
             remaining: 0,
             changed: 0,
@@ -115,7 +123,7 @@ impl Winners {
     }
 
     pub fn has_primary(&self) -> bool {
-        self.create.is_some() || self.slots != 0
+        self.create.is_some() || self.slots != 0 || self.alone
     }
 
     pub fn create(&self) -> Option<ItemEntry<'_>> {
@@ -199,7 +207,7 @@ impl Winners {
             let stamp_ms: i64 = r.get(0)?;
             let device = DeviceId::from_bytes(r.get(1)?);
             let event_id = EventId::from_bytes(r.get(2)?);
-            if self.create.is_some() || r.get::<_, bool>(6)? {
+            if self.create.is_some() || self.alone || r.get::<_, bool>(6)? {
                 apply(ItemEntry {
                     stamp_ms,
                     device,

@@ -1,0 +1,15 @@
+# The noise suppression of backend/voice/noise/deep.rs alone, for the check of
+# tool/voice-probe. Not in the workspace, so that no other build brings its crates.
+[package]
+name = "voice-probe-strong"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+realfft = "3.3"
+# Its parts must fit together.
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+
+[workspace]

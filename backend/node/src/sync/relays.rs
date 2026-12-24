@@ -313,7 +313,7 @@ pub(super) async fn track(
         }
         if moved || new_home {
             let Some(node) = weak.upgrade() else { return };
-            node.with_links(|links, _| {
+            let told = node.with_links(|links, _| {
                 if moved {
                     links.home_changed(plan.public);
                 }
@@ -321,6 +321,9 @@ pub(super) async fn track(
                     links.keeper.news_for_all();
                 }
             });
+            if told.is_err() {
+                return;
+            }
             node.driver.wake.notify_one();
         }
     }
@@ -328,4 +331,4 @@ pub(super) async fn track(
 
 #[cfg(test)]
 #[path = "relays_tests.rs"]
-mod tests;
+pub(super) mod tests;

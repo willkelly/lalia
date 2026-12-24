@@ -11,6 +11,7 @@ import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/main.dart' show LaliaStart, firstScreen;
 
@@ -197,7 +198,14 @@ void main() {
             expect(frames, isNotEmpty);
             expect(frames.map((f) => f.networkReadOnly), everyElement(isNull));
           case _Found.damaged:
-            expect((core! as FailedCore).reason, contains(reason));
+            final said = switch (core) {
+              // The way back is the sign-in.
+              LostCore(:final reason) => reason,
+              FailedCore(:final reason) => reason,
+              _ => null,
+            };
+            expect(said, contains(reason));
+            expect(core is LostCore, reason == 'missing or empty');
             final after = await _tree(folder);
             for (final MapEntry(:key, :value) in spoiled!.entries) {
               expect(after[key], value, reason: key);
@@ -287,6 +295,14 @@ void main() {
     await t.pumpWidget(firstScreen(null));
     expect(find.text('Sign in with Discord'), findsOneWidget);
     expect(find.byType(EditableText), findsOneWidget);
+    expect(find.text('Back to your chats'), findsNothing);
+  });
+
+  testWidgets('a lost database leads to the sign-in', (t) async {
+    await t.pumpWidget(firstScreen(LostCore('/home/a/default')));
+    expect(find.textContaining('backup-'), findsOneWidget);
+    expect(find.textContaining('/home/a/default'), findsOneWidget);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
     expect(find.text('Back to your chats'), findsNothing);
   });
 

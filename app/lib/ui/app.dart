@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -26,6 +26,7 @@ import '../core/protocol.dart'
         generalChannel,
         safeChannel;
 import 'calendar_time.dart' show restOfDay;
+import 'desktop_alerts.dart';
 import 'desktop_files.dart';
 import 'dialogs.dart';
 import 'file_browser.dart';
@@ -213,6 +214,7 @@ class ShellState extends State<Shell> {
   /// shows that. A field would take letters until the next frame.
   void _stopInput() {
     setState(() => _closing = true);
+    _announce();
     FocusManager.instance
       ..primaryFocus?.unfocus()
       ..applyFocusChangesIfNeeded();
@@ -250,6 +252,7 @@ class ShellState extends State<Shell> {
         _ => 'Could not close chat cleanly. Restart Lalia in Network setup.',
       };
     });
+    _announce();
   }
 
   Future<AppExitResponse> _requestExit() async {
@@ -272,6 +275,9 @@ class ShellState extends State<Shell> {
   void initState() {
     super.initState();
     desktopPaths.setMethodCallHandler(_desktopEvent);
+    if (usesGtk) {
+      _notify.setMethodCallHandler(_alertClicked);
+    }
     store.addListener(_onState);
     // An early handler, so that a key it takes never also reaches the
     // focused composer: Enter during a jump must not send.
@@ -288,6 +294,53 @@ class ShellState extends State<Shell> {
       store.dispatch(const WindowFocusChanged(false));
     }
     _onState();
+  }
+
+  static const _notify = OptionalMethodChannel('lalia/notify');
+  final _alerts = DesktopAlerts();
+  // Another profile can take this one's place in the same window.
+  bool _gone = false;
+
+  void _announce() {
+    final now = state.core.alerts;
+    if (!usesGtk || now == null) return;
+    final calls = _alerts.follow(
+      now,
+      open: !_closing && !_gone,
+      sound: state.channelPrefs.messageSound,
+      showText: state.channelPrefs.messageText,
+      title: state.alertTitle,
+    );
+    for (final call in calls) {
+      unawaited(switch (call) {
+        CloseAlert(:final chat) => _notify.invokeMethod<void>('close', {
+          'chat': chat,
+        }),
+        ShowAlert(
+          :final chat,
+          :final title,
+          :final body,
+          :final fresh,
+          :final ring,
+        ) =>
+          _notify.invokeMethod<void>('show', {
+            'chat': chat,
+            'title': title,
+            'body': body,
+            'fresh': fresh,
+            'ring': ring,
+          }),
+      });
+    }
+  }
+
+  Future<void> _alertClicked(MethodCall call) async {
+    if (_closing) return;
+    if (call.method != 'opened') throw MissingPluginException();
+    if (call.arguments case final String chat) {
+      final about = state.core.alerts?.chats.where((a) => a.chat == chat);
+      store.dispatch(OpenMessage(chat, about?.firstOrNull?.item));
+    }
   }
 
   Future<void> _window(String method) async {
@@ -314,6 +367,11 @@ class ShellState extends State<Shell> {
   void deactivate() {
     // A profile switch mounts the next shell before disposing this one.
     // Release the window channel before the new shell registers its handler.
+    if (usesGtk) {
+      _gone = true;
+      _announce();
+      _notify.setMethodCallHandler(null);
+    }
     desktopPaths.setMethodCallHandler(null);
     super.deactivate();
   }
@@ -322,6 +380,11 @@ class ShellState extends State<Shell> {
   void activate() {
     super.activate();
     desktopPaths.setMethodCallHandler(_desktopEvent);
+    if (usesGtk) {
+      _gone = false;
+      _announce();
+      _notify.setMethodCallHandler(_alertClicked);
+    }
   }
 
   @override
@@ -577,6 +640,7 @@ class ShellState extends State<Shell> {
   }
 
   void _onState() {
+    _announce();
     _awaitMidnight();
     // No button has the keyboard when a dialog or the drawer comes to
     // cover it.  One that loses it while covered goes on telling the
@@ -886,6 +950,8 @@ class ShellState extends State<Shell> {
                   child: Column(
                     children: [
                       TitleBar(store: store, friends: friends),
+                      if (state.coreStopped case final reason?)
+                        _stopped(reason),
                       Expanded(
                         child: Stack(
                           fit: StackFit.expand,
@@ -1194,6 +1260,25 @@ class ShellState extends State<Shell> {
     return store.initialNetworkChat;
   }
 
+  /// What is on the screen stays, so that its text can be copied.
+  Widget _stopped(String reason) => Semantics(
+    identifier: 'core-stopped',
+    container: true,
+    liveRegion: true,
+    child: Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(reason, style: const TextStyle(color: Lalia.amber)),
+        TextButton(
+          onPressed: () =>
+              ServicesBinding.instance.exitApplication(AppExitType.cancelable),
+          child: const Text('Close'),
+        ),
+      ],
+    ),
+  );
+
   Widget _openingStrip(PaneLayout layout, int fit) {
     final focus = layout.panes.singleWhere((pane) => pane.chat == layout.focus);
     final first = max(0, focus.column - fit + 1);
@@ -1287,13 +1372,13 @@ class ShellState extends State<Shell> {
         }
       });
     }
-    if (state.coreStopped != null || state.chats.isEmpty) {
+    if (state.coreStopped != null) return const SizedBox.shrink();
+    if (state.chats.isEmpty) {
       return Center(
         child: Text(
-          state.coreStopped ??
-              (state.core.networkId == null
-                  ? 'Starting…'
-                  : 'No conversations available.'),
+          state.core.networkId == null
+              ? 'Starting…'
+              : 'No conversations available.',
           style: const TextStyle(color: Lalia.soft),
         ),
       );

@@ -11,13 +11,16 @@ import 'dart:convert';
 import 'dart:math' show Random;
 import 'dart:typed_data' show Uint8List;
 
+import 'alerts.dart';
 import 'calendar.dart';
 import 'catalog.dart';
+import 'devices.dart';
 import 'library.dart';
 import 'notes.dart';
 import 'setup.dart' show validAccountName;
 import 'watch.dart';
 
+export 'alerts.dart';
 export 'calendar.dart';
 export 'catalog.dart';
 export 'library.dart';
@@ -81,7 +84,8 @@ class Chat {
     this.searchKey,
     this.creationKey,
     this.person,
-    this.muted = false,
+    this.ownAlert,
+    this.alert,
     this.dimmed = false,
     this.archived = false,
     this.unread,
@@ -94,9 +98,13 @@ class Chat {
   /// say. See [Snapshot.opensWindows].
   final int? unread;
 
-  /// The person's own settings, the same on all their devices. See
+  /// The person's own choice of what is announced, and the level in force.
+  /// That one is null while the settings are prepared, or if the core has none.
+  final AlertLevel? ownAlert;
+  final AlertLevel? alert;
+
+  /// The person's own setting, the same on all their devices. See
   /// [Snapshot.keepsFlags].
-  final bool muted;
   final bool dimmed;
 
   /// `channel` or `dm`; other values are kept so they survive display.
@@ -136,9 +144,10 @@ class Chat {
       final bool value => value,
       _ => null,
     },
-    person: _opt<String>(j, 'person'),
     unread: _opt<int>(j, 'unread'),
-    muted: j['muted'] == true,
+    person: _opt<String>(j, 'person'),
+    ownAlert: alertLevelFrom(j['own_alert']),
+    alert: alertLevelFrom(j['alert']),
     dimmed: j['dimmed'] == true,
     archived: j['archived'] == true,
   );
@@ -147,7 +156,8 @@ class Chat {
     'id': id,
     'name': name,
     'kind': kind,
-    if (muted) 'muted': true,
+    'own_alert': ?ownAlert?.name,
+    'alert': ?alert?.name,
     if (dimmed) 'dimmed': true,
     if (archived) 'archived': true,
     'encrypted': ?encrypted,
@@ -289,6 +299,15 @@ enum FileUseState {
 
   /// The bytes are here, but reading them failed. It is tried again.
   unreadable,
+
+  /// Every device of the chat is online, and none has it.
+  nobodyLeft,
+
+  /// It does not fit. Other files are given up for it.
+  makingRoom,
+
+  /// It does not fit, as [FileUse.reason] says.
+  noRoom,
 }
 
 /// What this device does with one file of a message now. A file without
@@ -305,6 +324,7 @@ class FileUse {
     this.reason,
     this.savedPath,
     this.placeData,
+    this.originalKnown = false,
   });
   final String chat;
 
@@ -323,6 +343,9 @@ class FileUse {
 
   /// Null if there is nothing to say.
   final PlaceData? placeData;
+
+  /// A waiting picture and its original can still change places.
+  final bool originalKnown;
 }
 
 class Row {
@@ -1624,6 +1647,7 @@ class Snapshot {
     this.networkWarning,
     this.networkNames = const {},
     this.networkMembers,
+    this.devices = const [],
     this.discordChannels,
     this.routes = const {},
     this.fileUses,
@@ -1687,6 +1711,9 @@ class Snapshot {
   };
 
   bool get safePendingError => _extensions['safe_pending_error'] == true;
+
+  /// Null for a core that announces no messages.
+  Alerts? get alerts => alertsFrom(_extensions['alerts']);
 
   // Never retain the enclosing wire object: account answers, paths and
   // private folder pages have shorter lifetimes than the snapshot.
@@ -1780,6 +1807,13 @@ class Snapshot {
   /// nothing. The person sends the original or leaves it out.
   bool get placeDataStays => _extensions['place_data_stays'] == true;
 
+  /// The [FileUse.part] of the file that [Command.addFile] or
+  /// [Command.addPicture] has put into the message field.
+  int? get waitingFile => switch (_extensions['waiting_file']) {
+    final int number => number,
+    _ => null,
+  };
+
   /// Devices and recovery are managed by the service of the old network.
   bool get accountSetup =>
       networkId != null && _extensions['account_setup'] != false;
@@ -1788,8 +1822,12 @@ class Snapshot {
   bool get nativeChannels =>
       networkId != null && _extensions['native_channels'] == true;
 
-  /// Whether the core keeps [Chat.muted] and [Chat.dimmed]. Else the app has
-  /// them in a file of its own.
+  /// The person's choice for channels without one of their own. Null while
+  /// the settings are prepared.
+  AlertLevel? get channelAlert => alertLevelFrom(_extensions['channel_alert']);
+
+  /// Whether the core keeps [Chat.alert] and [Chat.dimmed]. Else nothing is
+  /// announced, and the app has the other one in a file of its own.
   bool get keepsFlags => _extensions['chat_flags'] == true;
 
   /// Whether the core reads only the messages of the chats it was asked for,
@@ -1804,12 +1842,14 @@ class Snapshot {
     _ => null,
   };
 
-  /// Whether this device may make, rename and archive channels. A core that
-  /// says nothing about it can only make them.
+  /// Whether this device may make and archive channels. A core that says
+  /// nothing about it can only make them.
   bool get createsChannels =>
       nativeChannels && _extensions['manages_channels'] != false;
   bool get changesChannels =>
       nativeChannels && _extensions['manages_channels'] == true;
+  bool get renamesChannels =>
+      nativeChannels && _extensions['renames_channels'] == true;
 
   bool get directMessages =>
       networkId != null && _extensions['direct_messages'] == true;
@@ -2180,6 +2220,10 @@ class Snapshot {
   /// Active endpoint → stable account. Historical names outlive membership.
   /// Older drivers only report a count; don't infer a roster from routes.
   final Map<String, String>? networkMembers;
+
+  /// Every device of the roster, also removed ones. Only the native core
+  /// has them.
+  final List<NetworkDevice> devices;
 
   /// An invitation's suggested starting conversation, not a selection.
   final String? defaultChat;
@@ -2890,6 +2934,7 @@ class Snapshot {
     networkWarning: networkWarning,
     networkNames: networkNames,
     networkMembers: networkMembers,
+    devices: devices,
     discordChannels: discordChannels,
     routes: routes,
     fileUses: fileUses,
@@ -3022,6 +3067,10 @@ class Command {
   /// in every one after it.
   Command.subscribe({required int limit}) : this('snapshot', {'limit': limit});
 
+  /// The chats on screen in a focused window. The core announces nothing
+  /// that arrives in them.
+  Command.looking(List<String> chats) : this('looking', {'chats': chats});
+
   /// Asks for the latest rows of [chat] in this answer and in every one
   /// after it.
   Command.openWindow(String chat) : this('snapshot', {'chat': chat});
@@ -3070,14 +3119,25 @@ class Command {
   Command.addFile(String chat, String path, {bool original = false})
     : this('add_file', {'chat': chat, 'path': path, 'original': original});
 
-  /// A picture from the clipboard, as PNG, JPEG, WebP or GIF.
+  /// The waiting picture [number] shall be the one with its place and camera
+  /// data, or the one without.
+  Command.useOriginal(int number, {required bool original})
+    : this('use_original', {'number': number, 'original': original});
+
+  /// What is no file, from the clipboard or another window.
   Command.addPicture(String chat, String name, Uint8List bytes)
     : this('add_picture', {'chat': chat, 'name': name, 'bytes': bytes});
   Command.removeFile(int number) : this('remove_file', {'number': number});
 
-  /// Fetch a file of the message [item] and save it for the person.
-  Command.saveFile(String chat, String item, int part)
-    : this('save_file', {'chat': chat, 'item': item, 'part': part});
+  /// Fetch a file of the message [item] and save it for the person, in
+  /// [folder] if the usual one cannot be used.
+  Command.saveFile(String chat, String item, int part, {String? folder})
+    : this('save_file', {
+        'chat': chat,
+        'item': item,
+        'part': part,
+        'folder': ?folder,
+      });
 
   /// Fetch it to be shown. Nothing is saved for the person.
   Command.showFile(String chat, String item, int part)
@@ -3097,9 +3157,14 @@ class Command {
         'arrival': ?arrival,
       });
 
-  /// See [Chat.muted]. [flag] is `muted` or `dimmed`.
-  Command.setFlag(String chat, String flag, {required bool on})
-    : this('set_flag', {'chat': chat, 'flag': flag, 'on': on});
+  /// See [Chat.dimmed].
+  Command.setDim(String chat, {required bool on})
+    : this('set_dim', {'chat': chat, 'on': on});
+
+  /// See [Chat.ownAlert]. Without a [chat] it is [Snapshot.channelAlert].
+  /// Without a [level] the choice is taken back.
+  Command.setAlert(String? chat, AlertLevel? level)
+    : this('set_alert', {'chat': ?chat, 'level': ?level?.name});
 
   /// Two people have one private chat. Asking again gives the same one.
   Command.startPrivateChat(String account)
@@ -3116,6 +3181,10 @@ class Command {
 
   Command.archiveChannel(String chat, {required bool archived})
     : this('archive_channel', {'chat': chat, 'archived': archived});
+
+  /// Ends the wait of command [seq], one of the three above. The network may
+  /// have made the change already.
+  Command.stopChannel(int seq) : this('stop_channel', {'seq': seq});
 
   Command.createNote(String title, String token)
     : this('create_note', {

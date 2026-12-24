@@ -28,7 +28,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AlertDto dco_decode_alert_dto(dynamic raw);
+
+  @protected
+  AlertLevelDto dco_decode_alert_level_dto(dynamic raw);
+
+  @protected
+  AlertsDto dco_decode_alerts_dto(dynamic raw);
+
+  @protected
   AnswerDto dco_decode_answer_dto(dynamic raw);
+
+  @protected
+  AskedDto dco_decode_asked_dto(dynamic raw);
 
   @protected
   AudienceDeviceDto dco_decode_audience_device_dto(dynamic raw);
@@ -40,13 +52,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  AlertLevelDto dco_decode_box_autoadd_alert_level_dto(dynamic raw);
+
+  @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
   ChatBodyDto dco_decode_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
+  DraftFileDto dco_decode_box_autoadd_draft_file_dto(dynamic raw);
+
+  @protected
   FileKeyDto dco_decode_box_autoadd_file_key_dto(dynamic raw);
+
+  @protected
+  FileRefDto dco_decode_box_autoadd_file_ref_dto(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -56,6 +77,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   JoinRequest dco_decode_box_autoadd_join_request(dynamic raw);
+
+  @protected
+  PictureDto dco_decode_box_autoadd_picture_dto(dynamic raw);
+
+  @protected
+  PlaceDataDto dco_decode_box_autoadd_place_data_dto(dynamic raw);
 
   @protected
   RecoveryStopDto dco_decode_box_autoadd_recovery_stop_dto(dynamic raw);
@@ -79,6 +106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  ChannelAskDto dco_decode_channel_ask_dto(dynamic raw);
+
+  @protected
   ChannelViewDto dco_decode_channel_view_dto(dynamic raw);
 
   @protected
@@ -86,9 +116,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatBodyDto dco_decode_chat_body_dto(dynamic raw);
-
-  @protected
-  ChatFlagDto dco_decode_chat_flag_dto(dynamic raw);
 
   @protected
   DmCreatedDto dco_decode_dm_created_dto(dynamic raw);
@@ -101,6 +128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DraftDto dco_decode_draft_dto(dynamic raw);
+
+  @protected
+  DraftFileDto dco_decode_draft_file_dto(dynamic raw);
 
   @protected
   FeatureDto dco_decode_feature_dto(dynamic raw);
@@ -116,6 +146,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileRefDto dco_decode_file_ref_dto(dynamic raw);
+
+  @protected
+  FileRoomDto dco_decode_file_room_dto(dynamic raw);
 
   @protected
   FileStateDto dco_decode_file_state_dto(dynamic raw);
@@ -137,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AlertDto> dco_decode_list_alert_dto(dynamic raw);
 
   @protected
   List<AudienceDeviceDto> dco_decode_list_audience_device_dto(dynamic raw);
@@ -181,10 +217,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<WindowRequestDto> dco_decode_list_window_request_dto(dynamic raw);
 
   @protected
+  NetworkAskDto dco_decode_network_ask_dto(dynamic raw);
+
+  @protected
   NetworkNameDto dco_decode_network_name_dto(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  AlertLevelDto? dco_decode_opt_box_autoadd_alert_level_dto(dynamic raw);
 
   @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
@@ -193,7 +235,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto? dco_decode_opt_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
+  DraftFileDto? dco_decode_opt_box_autoadd_draft_file_dto(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  PictureDto? dco_decode_opt_box_autoadd_picture_dto(dynamic raw);
+
+  @protected
+  PlaceDataDto? dco_decode_opt_box_autoadd_place_data_dto(dynamic raw);
 
   @protected
   RecoveryStopDto? dco_decode_opt_box_autoadd_recovery_stop_dto(dynamic raw);
@@ -229,6 +280,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PeerRouteDto dco_decode_peer_route_dto(dynamic raw);
 
   @protected
+  PictureDto dco_decode_picture_dto(dynamic raw);
+
+  @protected
+  PlaceDataDto dco_decode_place_data_dto(dynamic raw);
+
+  @protected
   ReactionViewDto dco_decode_reaction_view_dto(dynamic raw);
 
   @protected
@@ -245,6 +302,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RowStatusDto dco_decode_row_status_dto(dynamic raw);
+
+  @protected
+  SessionEndDto dco_decode_session_end_dto(dynamic raw);
 
   @protected
   SessionFrameDto dco_decode_session_frame_dto(dynamic raw);
@@ -295,7 +355,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AlertDto sse_decode_alert_dto(SseDeserializer deserializer);
+
+  @protected
+  AlertLevelDto sse_decode_alert_level_dto(SseDeserializer deserializer);
+
+  @protected
+  AlertsDto sse_decode_alerts_dto(SseDeserializer deserializer);
+
+  @protected
   AnswerDto sse_decode_answer_dto(SseDeserializer deserializer);
+
+  @protected
+  AskedDto sse_decode_asked_dto(SseDeserializer deserializer);
 
   @protected
   AudienceDeviceDto sse_decode_audience_device_dto(
@@ -309,6 +381,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  AlertLevelDto sse_decode_box_autoadd_alert_level_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
@@ -317,7 +394,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DraftFileDto sse_decode_box_autoadd_draft_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FileKeyDto sse_decode_box_autoadd_file_key_dto(SseDeserializer deserializer);
+
+  @protected
+  FileRefDto sse_decode_box_autoadd_file_ref_dto(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
@@ -327,6 +412,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   JoinRequest sse_decode_box_autoadd_join_request(SseDeserializer deserializer);
+
+  @protected
+  PictureDto sse_decode_box_autoadd_picture_dto(SseDeserializer deserializer);
+
+  @protected
+  PlaceDataDto sse_decode_box_autoadd_place_data_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RecoveryStopDto sse_decode_box_autoadd_recovery_stop_dto(
@@ -360,6 +453,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  ChannelAskDto sse_decode_channel_ask_dto(SseDeserializer deserializer);
+
+  @protected
   ChannelViewDto sse_decode_channel_view_dto(SseDeserializer deserializer);
 
   @protected
@@ -367,9 +463,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatBodyDto sse_decode_chat_body_dto(SseDeserializer deserializer);
-
-  @protected
-  ChatFlagDto sse_decode_chat_flag_dto(SseDeserializer deserializer);
 
   @protected
   DmCreatedDto sse_decode_dm_created_dto(SseDeserializer deserializer);
@@ -386,6 +479,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftDto sse_decode_draft_dto(SseDeserializer deserializer);
 
   @protected
+  DraftFileDto sse_decode_draft_file_dto(SseDeserializer deserializer);
+
+  @protected
   FeatureDto sse_decode_feature_dto(SseDeserializer deserializer);
 
   @protected
@@ -399,6 +495,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FileRefDto sse_decode_file_ref_dto(SseDeserializer deserializer);
+
+  @protected
+  FileRoomDto sse_decode_file_room_dto(SseDeserializer deserializer);
 
   @protected
   FileStateDto sse_decode_file_state_dto(SseDeserializer deserializer);
@@ -420,6 +519,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AlertDto> sse_decode_list_alert_dto(SseDeserializer deserializer);
 
   @protected
   List<AudienceDeviceDto> sse_decode_list_audience_device_dto(
@@ -478,10 +580,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  NetworkAskDto sse_decode_network_ask_dto(SseDeserializer deserializer);
+
+  @protected
   NetworkNameDto sse_decode_network_name_dto(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  AlertLevelDto? sse_decode_opt_box_autoadd_alert_level_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
@@ -492,7 +602,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DraftFileDto? sse_decode_opt_box_autoadd_draft_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  PictureDto? sse_decode_opt_box_autoadd_picture_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PlaceDataDto? sse_decode_opt_box_autoadd_place_data_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RecoveryStopDto? sse_decode_opt_box_autoadd_recovery_stop_dto(
@@ -540,6 +665,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PeerRouteDto sse_decode_peer_route_dto(SseDeserializer deserializer);
 
   @protected
+  PictureDto sse_decode_picture_dto(SseDeserializer deserializer);
+
+  @protected
+  PlaceDataDto sse_decode_place_data_dto(SseDeserializer deserializer);
+
+  @protected
   ReactionViewDto sse_decode_reaction_view_dto(SseDeserializer deserializer);
 
   @protected
@@ -558,6 +689,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RowStatusDto sse_decode_row_status_dto(SseDeserializer deserializer);
+
+  @protected
+  SessionEndDto sse_decode_session_end_dto(SseDeserializer deserializer);
 
   @protected
   SessionFrameDto sse_decode_session_frame_dto(SseDeserializer deserializer);
@@ -609,7 +743,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_alert_dto(AlertDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_alert_level_dto(AlertLevelDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_alerts_dto(AlertsDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_answer_dto(AnswerDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_asked_dto(AskedDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_audience_device_dto(
@@ -624,6 +770,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_alert_level_dto(
+    AlertLevelDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -633,8 +785,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_draft_file_dto(
+    DraftFileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_file_key_dto(
     FileKeyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_file_ref_dto(
+    FileRefDto self,
     SseSerializer serializer,
   );
 
@@ -650,6 +814,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_join_request(
     JoinRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_picture_dto(
+    PictureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_place_data_dto(
+    PlaceDataDto self,
     SseSerializer serializer,
   );
 
@@ -690,6 +866,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_channel_ask_dto(ChannelAskDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_channel_view_dto(
     ChannelViewDto self,
     SseSerializer serializer,
@@ -705,9 +884,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chat_body_dto(ChatBodyDto self, SseSerializer serializer);
 
   @protected
-  void sse_encode_chat_flag_dto(ChatFlagDto self, SseSerializer serializer);
-
-  @protected
   void sse_encode_dm_created_dto(DmCreatedDto self, SseSerializer serializer);
 
   @protected
@@ -721,6 +897,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_draft_dto(DraftDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_draft_file_dto(DraftFileDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_feature_dto(FeatureDto self, SseSerializer serializer);
@@ -739,6 +918,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_file_ref_dto(FileRefDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_room_dto(FileRoomDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_file_state_dto(FileStateDto self, SseSerializer serializer);
@@ -760,6 +942,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_alert_dto(List<AlertDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_audience_device_dto(
@@ -837,6 +1022,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_network_ask_dto(NetworkAskDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_network_name_dto(
     NetworkNameDto self,
     SseSerializer serializer,
@@ -844,6 +1032,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_alert_level_dto(
+    AlertLevelDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
@@ -855,8 +1049,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_draft_file_dto(
+    DraftFileDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_picture_dto(
+    PictureDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_place_data_dto(
+    PlaceDataDto? self,
     SseSerializer serializer,
   );
 
@@ -918,6 +1130,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_peer_route_dto(PeerRouteDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_picture_dto(PictureDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_place_data_dto(PlaceDataDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_reaction_view_dto(
     ReactionViewDto self,
     SseSerializer serializer,
@@ -949,6 +1167,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_row_status_dto(RowStatusDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_end_dto(SessionEndDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_session_frame_dto(

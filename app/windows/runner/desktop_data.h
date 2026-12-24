@@ -1,18 +1,44 @@
 #ifndef RUNNER_DESKTOP_DATA_H_
 #define RUNNER_DESKTOP_DATA_H_
 
-#include <windows.h>
 #include <objidl.h>
+#include <windows.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
-// Whether |data| offers files, or a picture or something else that is no
-// file. Asks for the kind only, never for the content.
+// Something from the clipboard or another window that is no file.
+struct LooseFile {
+  std::wstring name;  // Empty if it has none.
+  std::vector<uint8_t> bytes;
+  // Why there are no bytes, in the words of the channel: "size" or "read".
+  const char* problem = nullptr;
+  // What is still to be read, ready to be used by another thread.
+  IStream* stream = nullptr;
+  uint64_t size = 0;  // As far as it is known before that.
+};
+
+// All that was taken at once, and how many more bytes there is room for.
+struct LooseFiles {
+  std::vector<LooseFile> files;
+  uint64_t left = 0;
+};
+
+// Whether |data| offers files or a picture, without asking for them.
 bool HasFiles(IDataObject* data);
 bool HasPicture(IDataObject* data);
 
 // The full paths of all files, or nothing.
 std::vector<std::wstring> ReadFiles(IDataObject* data);
+
+// Takes hold of what |data| has that is no file: files that only exist there,
+// a PNG, or a bitmap. What the bytes are is found out by the core. A drop is
+// over when this returns, but streams are still to be read with ReadStreams.
+// All together get |limit| bytes.
+LooseFiles TakeLoose(IDataObject* data, uint64_t limit = 64 * 1024 * 1024);
+
+// Reads what is left, on any thread. It may wait for the other program.
+void ReadStreams(LooseFiles* loose);
 
 #endif  // RUNNER_DESKTOP_DATA_H_

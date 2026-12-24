@@ -7,23 +7,24 @@ use crate::AudienceId;
 
 impl crate::sync::Node {
     pub fn start_wal_measurement(&self) -> Result<()> {
-        self.state.lock().unwrap().store.start_wal_measurement()
+        self.state.lock()?.store.start_wal_measurement()
     }
 
     pub fn finish_wal_measurement(&self) -> Result<lalia_core::observe::WalMeasurement> {
-        self.state.lock().unwrap().store.finish_wal_measurement()
+        self.state.lock()?.store.finish_wal_measurement()
     }
 
     pub fn rebuild_work(&self, chat: AudienceId) -> Result<lalia_core::RebuildWork> {
-        self.state.lock().unwrap().store.rebuild_work(chat)
+        self.state.lock()?.store.rebuild_work(chat)
     }
 
     pub fn set_store_fault(&self, fault: StoreFault) {
-        self.state.lock().unwrap().store.set_fault(fault);
+        let mut state = self.state.lock().expect("the node runs");
+        state.store.set_fault(fault);
     }
 
     pub fn observe_snapshot(&self) -> Result<SnapshotCursor> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock()?;
         let worker = state.worker.observation(&state.store)?;
         lalia_core::snapshot(&state.store, Some(worker))
     }
@@ -43,7 +44,7 @@ impl crate::sync::Node {
         after: i64,
         limit: usize,
     ) -> Result<(i64, bool, Vec<lalia_core::sync::Inclusion>)> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock()?;
         let read = state.store.sync()?;
         Ok((
             read.high_water(a)?,
@@ -57,6 +58,6 @@ impl crate::sync::Node {
         a: AudienceId,
         id: crate::EntryHash,
     ) -> Result<Option<lalia_core::sync::Record>> {
-        self.state.lock().unwrap().store.sync()?.record(a, id)
+        self.state.lock()?.store.sync()?.record(a, id)
     }
 }

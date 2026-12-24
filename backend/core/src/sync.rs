@@ -18,7 +18,7 @@ use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, NetworkId};
 use lalia_proto::sync::{Hour, Key, Outcome, Session, Set};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::trust::{self, Trust};
-use lalia_proto::wire::{Signatures, SignedEnvelope};
+use lalia_proto::wire::SignedEnvelope;
 use minicbor::{Decode, Encode};
 use rusqlite::{OptionalExtension, params};
 
@@ -473,6 +473,7 @@ pub(crate) struct Pending {
     pub access: Vec<(AudienceId, bool)>,
     pub skip: bool,
     share: BTreeSet<AudienceId>,
+    lost: BTreeSet<AudienceId>,
     retire: BTreeSet<AudienceId>,
     waiting: Option<(AudienceId, BTreeSet<DeviceId>)>,
     channels_changed: bool,
@@ -510,10 +511,6 @@ impl State {
 
     pub(crate) fn can_write(&self, a: AudienceId, signer: DeviceId) -> bool {
         signer == self.config.local && self.trust.rights(signer, a).writes
-    }
-
-    pub(crate) fn signatures(&self) -> &Signatures {
-        self.trust.signatures()
     }
 
     pub(crate) fn key_base(&self) -> KeyBase {

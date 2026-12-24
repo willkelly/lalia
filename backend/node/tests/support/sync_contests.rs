@@ -109,9 +109,10 @@ impl Focus {
         if !m.listed(d) {
             return authority(true, false);
         }
-        if !h.seen.ready.contains(&a) {
-            let work: Vec<_> = h
-                .seen
+        let work: Vec<_> = if h.seen.ready.contains(&a) {
+            vec![]
+        } else {
+            h.seen
                 .jobs
                 .keys()
                 .copied()
@@ -119,7 +120,10 @@ impl Focus {
                     matches!(job, Due::Enumerate(_))
                         || matches!(job, Due::Inclusion(chat, _) if *chat == a)
                 })
-                .collect();
+                .collect()
+        };
+        // A chat that waits only for Share still takes records.
+        if !work.is_empty() {
             return Step::Page(work[pick(tc, &work)]);
         }
         if (choice <= 2 || m.roles.blind && choice < 10) && !rows.is_empty() {

@@ -29,9 +29,11 @@ void property(
 Future<void> checkProperty(
   FutureOr<void> Function(TestCase tc) body, {
   int? testCases,
+  int? seed,
 }) => HegelRunner().run(
   body,
   testCases: testCases,
+  seed: seed,
   suppressHealthChecks: _suppressed,
 );
 

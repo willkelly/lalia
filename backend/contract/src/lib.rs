@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use lalia_proto::chat::{AuthorId, Count, MAX_ORDER_TIMESTAMP_MS};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId};
+use lalia_proto::personal::AlertLevel;
 use lalia_proto::sender_keys::CryptoError;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{RecordTooLarge, WireError};
@@ -45,8 +46,16 @@ pub enum ItemAim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AimOutcome {
     Item(Vec<u8>),
-    ForwardUnknown { signed_time_ms: Option<i64> },
-    Damaged { signed_time_ms: Option<i64> },
+    ForwardUnknown {
+        signed_time_ms: Option<i64>,
+    },
+    Damaged {
+        signed_time_ms: Option<i64>,
+    },
+    /// The feature panicked while it read the payload.
+    Failed {
+        signed_time_ms: Option<i64>,
+    },
 }
 
 /// Compact CBOR metadata stored in `items.data` for an independent T3 damage row.
@@ -158,6 +167,8 @@ pub enum CommandRefusal<R> {
     RecordTooLarge(RecordTooLarge),
     Staging(StageError),
     StoreError(String),
+    /// The feature panicked. Nothing was signed or saved.
+    Failed,
 }
 
 impl<R: std::fmt::Display> std::fmt::Display for CommandRefusal<R> {
@@ -179,6 +190,7 @@ impl<R: std::fmt::Display> std::fmt::Display for CommandRefusal<R> {
             Self::RecordTooLarge(size) => size.fmt(f),
             Self::Staging(why) => write!(f, "cannot prepare command: {why}"),
             Self::StoreError(err) => write!(f, "store error: {err}"),
+            Self::Failed => write!(f, "the feature failed on this command"),
         }
     }
 }
@@ -334,6 +346,8 @@ pub enum WindowRow {
         nr: i64,
         /// Absent only if the store was altered.
         entry: Option<(DeviceId, EventId)>,
+        /// Empty for an entry that names no item.
+        item_key: Vec<u8>,
         place: i64,
         why: NotShown,
         /// For the log and the details. Nothing may depend on this text.
@@ -345,6 +359,17 @@ pub enum WindowRow {
 pub enum NotShown {
     /// This device has wrong bytes.
     Damaged,
+    /// The feature panicked. A newer version of it can show the row.
+    Failed,
+}
+
+impl NotShown {
+    pub const fn status(self) -> ItemStatus {
+        match self {
+            Self::Damaged => ItemStatus::Damaged,
+            Self::Failed => ItemStatus::Failed,
+        }
+    }
 }
 
 /// Bounded page returned by the ONE shared `window<F>` route (`limit <= 50`).
@@ -510,6 +535,8 @@ pub enum ItemStatus {
     Shown = 0,
     Deleted = 2,
     Damaged = 3,
+    // 4 is taken by a branch that lands before this one.
+    Failed = 5,
 }
 
 impl ItemStatus {
@@ -518,6 +545,7 @@ impl ItemStatus {
             0 => Some(Self::Shown),
             2 => Some(Self::Deleted),
             3 => Some(Self::Damaged),
+            5 => Some(Self::Failed),
             _ => None,
         }
     }
@@ -553,12 +581,14 @@ pub struct RawEntryRow<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemRowView {
     pub status: ItemStatus,
-    /// The signed stamp of the winning Create or Slot, which places the item.
+    /// Places the item: the signed stamp of the entry that the row names.
+    /// The core sets it, whatever `show` says.
     pub stamp: i64,
     /// The time shown to people. Order never depends on it.
     pub time: i64,
     pub after: Option<Vec<u8>>,
     /// `0` if this item can never be unread; otherwise the `nr` of its Create.
+    /// The core sets it to `0` while no Create is here.
     pub unread: i64,
     /// The checked count of the Create's device. Read marks compare it, so
     /// it is present exactly when `unread` is not 0.
@@ -591,15 +621,6 @@ pub struct CommandContext<'a> {
     pub count: Option<Count>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
-#[cbor(index_only)]
-pub enum SummaryFlag {
-    #[n(0)]
-    Muted,
-    #[n(1)]
-    Dimmed,
-}
-
 /// An item's contribution to a different chat's summary.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum SummaryEffect {
@@ -607,13 +628,15 @@ pub enum SummaryEffect {
     /// The member has seen what the device made up to this count.
     ReadUpTo(#[n(0)] AudienceId, #[n(1)] DeviceId, #[n(2)] i64),
     #[n(1)]
-    Flag(#[n(0)] AudienceId, #[n(1)] SummaryFlag, #[n(2)] bool),
+    Dim(#[n(0)] AudienceId, #[n(1)] bool),
+    #[n(2)]
+    Alert(#[n(0)] AudienceId, #[n(1)] Option<AlertLevel>),
 }
 
 impl SummaryEffect {
     pub fn target(&self) -> AudienceId {
         match self {
-            Self::ReadUpTo(chat, ..) | Self::Flag(chat, ..) => *chat,
+            Self::ReadUpTo(chat, ..) | Self::Dim(chat, _) | Self::Alert(chat, _) => *chat,
         }
     }
 }
@@ -642,6 +665,10 @@ pub trait FeatureDef: 'static {
     const VIEW_VERSION: u32;
     /// Absent for features where every historical contribution matters.
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = None;
+    /// Show an item from its other entries while its Create is not here. A
+    /// change that only the creator may make still waits, and the core
+    /// refuses a command for one.
+    const SHOWS_WITHOUT_CREATE: bool = false;
 
     /// Declaring this capability confines commands to the member's personal audience.
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = None;
@@ -691,6 +718,16 @@ pub struct Primary {
     pub create_nr: Option<i64>,
 }
 
+impl Primary {
+    fn of<T>(entry: &ItemEntry<'_, T>, create_nr: Option<i64>) -> Self {
+        Self {
+            device: entry.device,
+            event: entry.event_id,
+            create_nr,
+        }
+    }
+}
+
 pub struct Projection {
     pub view: ItemRowView,
     pub primary: Primary,
@@ -704,6 +741,8 @@ pub struct FileRef {
     pub hash: BlobHash,
     pub size: u64,
     pub name: String,
+    /// Width and height that the item claims for a picture.
+    pub shape: Option<(u32, u32)>,
 }
 
 /// Type-erased row fold function stored in `FeatureOps`.
@@ -732,6 +771,7 @@ pub type AimFn = fn(DeviceId, EventId, &[u8]) -> (AimOutcome, i64, Option<Rank>)
 pub struct FeatureOps {
     pub label: FeatureLabel,
     pub view_version: u32,
+    pub shows_without_create: bool,
     roles: &'static [Reduction],
     pub aim: AimFn,
     pub readable_signed_time: fn(&[u8]) -> Option<i64>,
@@ -814,9 +854,14 @@ impl FeatureOps {
         Self {
             label: F::LABEL,
             view_version: F::VIEW_VERSION,
+            shows_without_create: F::SHOWS_WITHOUT_CREATE,
             roles: const {
                 match F::REDUCTION {
                     Some(plan) => {
+                        assert!(
+                            !F::SHOWS_WITHOUT_CREATE,
+                            "nothing reduces a history without its Create yet"
+                        );
                         plan.validate();
                         plan.roles
                     }
@@ -1009,7 +1054,8 @@ pub fn command_identity<F: FeatureDef>(
 /// - Filtering `Slot` entries to the single newest winner per `(slot_name, author)` BEFORE `F::add`
 /// - Running `Create` first, then remaining allowed entries in signed order
 ///   `(stamp_ms, device, event_id)`, checking `WriteWho::Creator` against `Create.author`
-/// - Returning `None` when only `On` entries exist without a `Create` (waiting)
+/// - Returning `None` when only `On` entries exist without a `Create` (waiting),
+///   unless the feature declares `SHOWS_WITHOUT_CREATE`
 pub fn fold_feature_state<F: FeatureDef>(
     item_key: &[u8],
     rows: &[RawEntryRow<'_>],
@@ -1018,10 +1064,16 @@ pub fn fold_feature_state<F: FeatureDef>(
     (state.map(|item| item.state), changed, damaged)
 }
 
-struct Folded<F: FeatureDef> {
-    state: F::State,
+/// One item as a command sees it, if its entries make a row.
+pub fn fold_feature<F: FeatureDef>(item_key: &[u8], rows: &[RawEntryRow<'_>]) -> Option<Folded<F>> {
+    fold::<F>(item_key, rows).0
+}
+
+pub struct Folded<F: FeatureDef> {
+    pub state: F::State,
     creator: Option<AuthorId>,
-    primary: Option<Primary>,
+    // The entry that the row names, and its stamp.
+    primary: Option<(Primary, i64)>,
 }
 
 /// T2: the stamp of the latest write that this new one competes with. The
@@ -1046,10 +1098,15 @@ pub fn stamp_to_beat<F: FeatureDef>(
     if matches!(aim, ItemAim::Slot(_)) {
         return slots.get(&author).map(|e| e.stamp_ms);
     }
-    let create = create?;
+    if create.is_none() && !F::SHOWS_WITHOUT_CREATE {
+        return None;
+    }
+    // `who` wants an entry, and the new one is not signed yet. Its device and
+    // event are those of any other here, and mean nothing.
+    let near = create.as_ref().or(on.first())?;
     let mine = ItemEntry {
-        device: create.device,
-        event_id: create.event_id,
+        device: near.device,
+        event_id: near.event_id,
         author,
         stamp_ms: 0,
         nr: 0,
@@ -1057,13 +1114,16 @@ pub fn stamp_to_beat<F: FeatureDef>(
         decoded,
     };
     match F::who(&mine) {
-        WriteWho::Creator => on
-            .iter()
-            .filter(|e| e.author == create.author && matches!(F::who(e), WriteWho::Creator))
-            .map(|e| e.stamp_ms)
-            .chain([create.stamp_ms])
-            .chain(chain)
-            .max(),
+        WriteWho::Creator => {
+            // Without the Create nobody knows which writes are the creator's.
+            let create = create?;
+            on.iter()
+                .filter(|e| e.author == create.author && matches!(F::who(e), WriteWho::Creator))
+                .map(|e| e.stamp_ms)
+                .chain([create.stamp_ms])
+                .chain(chain)
+                .max()
+        }
         WriteWho::Anyone => on
             .iter()
             .filter(|e| e.author == author && same_group::<F>(e, &mine))
@@ -1188,33 +1248,56 @@ impl<F: FeatureDef> Folded<F> {
         Some(Self {
             state: F::start(create)?,
             creator: create.map(|e| e.author),
-            primary: create.map(|e| Primary {
-                device: e.device,
-                event: e.event_id,
-                create_nr: Some(e.nr),
-            }),
+            primary: create.map(|e| (Primary::of(e, Some(e.nr)), e.stamp_ms)),
         })
     }
 
-    fn apply(&mut self, e: &ItemEntry<'_, F::Decoded>) {
-        if self.creator.is_none() {
-            self.primary = Some(Primary {
-                device: e.device,
-                event: e.event_id,
-                create_nr: None,
-            });
-        }
-        if self.creator.is_none_or(|author| e.author == author)
-            || matches!(F::who(e), WriteWho::Anyone)
-        {
-            F::add(&mut self.state, e);
-        }
+    /// Only the creator may make this change, and nobody can say yet who
+    /// that is, because the Create is not here.
+    pub fn waits_for_creator(&self, author: AuthorId, payload: &[u8]) -> bool {
+        let (None, Some((near, _))) = (self.creator, self.primary) else {
+            return false;
+        };
+        let (aim, stamp_ms, decoded) = classify::<F>(payload);
+        let entry = ItemEntry {
+            device: near.device,
+            event_id: near.event,
+            author,
+            stamp_ms,
+            nr: 0,
+            payload,
+            decoded,
+        };
+        matches!(aim, ItemAim::On(_)) && matches!(F::who(&entry), WriteWho::Creator)
     }
 
-    fn projection(&self, changed: i64, local_author: Option<AuthorId>) -> Option<Projection> {
-        let primary = self.primary?;
+    fn apply(&mut self, e: &ItemEntry<'_, F::Decoded>) {
+        let allowed = match self.creator {
+            Some(creator) => creator == e.author,
+            None => !F::SHOWS_WITHOUT_CREATE,
+        };
+        if !allowed && matches!(F::who(e), WriteWho::Creator) {
+            return;
+        }
+        // Without a Create the row names its last entry, as in a Slot. An
+        // item that waits for its Create names the first one, so that it
+        // keeps its place while more arrive.
+        if self.creator.is_none() && !(F::SHOWS_WITHOUT_CREATE && self.primary.is_some()) {
+            self.primary = Some((Primary::of(e, None), e.stamp_ms));
+        }
+        F::add(&mut self.state, e);
+    }
+
+    /// The row, with everything in it that the core decides.
+    pub fn projection(&self, changed: i64, local_author: Option<AuthorId>) -> Option<Projection> {
+        let (primary, stamp) = self.primary?;
         let mut view = F::show(&self.state, local_author);
         view.changed = changed;
+        view.stamp = stamp;
+        if primary.create_nr.is_none() {
+            view.unread = 0;
+            view.count = None;
+        }
         Some(Projection {
             view,
             primary,
@@ -1257,7 +1340,7 @@ fn fold<F: FeatureDef>(
         changed,
         damaged,
     } = select::<F>(item_key, rows);
-    if create.is_none() {
+    if create.is_none() && !F::SHOWS_WITHOUT_CREATE {
         // On entries wait for their Create. Independent slots can start now.
         on.clear();
     }
@@ -1272,7 +1355,8 @@ fn fold<F: FeatureDef>(
     for entry in &on {
         folded.apply(entry);
     }
-    (Some(folded), changed, damaged)
+    let shown = folded.primary.is_some().then_some(folded);
+    (shown, changed, damaged)
 }
 
 /// Core-driven fold + `show` (`core-tables.md` T3 & T4): damaged rows are NEVER folded into

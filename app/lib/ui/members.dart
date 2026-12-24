@@ -6,6 +6,7 @@ import '../core/core.dart'
     show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
 import '../core/network_pairing.dart' show FriendProfile, sameFolder;
 import 'desktop_files.dart' show PathChoice, choosePath;
+import 'devices.dart' show PersonActs, RemovedPeople;
 import 'friend_networks.dart';
 import 'ident.dart';
 import 'model.dart'
@@ -410,6 +411,8 @@ class _MemberListState extends State<MemberList> {
                         itemCount: entries.length,
                         itemBuilder: (context, i) => _row(entries[i]),
                       ),
+                      if (!friends && query.isEmpty)
+                        const SliverToBoxAdapter(child: RemovedPeople()),
                       for (final profile
                           in widget.networks?.listed ??
                               const <FriendProfile>{}) ...[
@@ -857,14 +860,18 @@ class _MemberListState extends State<MemberList> {
           if (showIds) ...[
             if (entry.account case final id? when directory.friends)
               _identifier('Account ID', id),
-            for (final endpoint in entry.devices)
+            for (final endpoint in entry.devices) ...[
               _identifier(
                 profile == null
                     ? 'Device ID · ${Presence.device(state, endpoint).detail}'
                     : 'Device ID',
                 endpoint,
               ),
+              if (entry.account case final id? when profile == null)
+                PersonActs(id, device: endpoint),
+            ],
           ],
+          if (entry.account case final id? when profile == null) PersonActs(id),
           const Divider(),
         ],
       ],

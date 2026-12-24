@@ -128,7 +128,7 @@ fn the_version_is_the_digest_of_the_saved_view() {
     saved::grant(&mut store, 1, &[chat, personal]);
     let setting = encode(&PersonalPayload {
         stamp_ms: 6_000,
-        setting: Setting::Mute(chat, true),
+        setting: Setting::Alert(chat, None),
     });
     let messages = messages()
         .into_iter()

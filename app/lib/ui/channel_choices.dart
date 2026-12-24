@@ -55,13 +55,14 @@ SavedChoices readChoices(String? saved) {
   final lastChat = json['lastChat'];
   return (
     choices: ChannelPreferences(
-      muted: ids('muted'),
       dimmed: ids('dimmed'),
       hiddenNotes: ids('hiddenNotes'),
       lastChat: lastChat is String ? lastChat : null,
       variableWidth: json['variableWidth'] == true,
       externalMedia:
           !json.containsKey('externalMedia') || json['externalMedia'] == true,
+      messageSound: json['messageSound'] != false,
+      messageText: json['messageText'] != false,
     ),
     fields: json,
   );
@@ -77,7 +78,10 @@ Iterable<String>? _ids(Object? value) =>
 String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   bool known(String key, Object? value) => switch (key) {
     'lastChat' => value is String?,
-    'variableWidth' || 'externalMedia' => value is bool,
+    'variableWidth' ||
+    'externalMedia' ||
+    'messageSound' ||
+    'messageText' => value is bool,
     _ => _ids(value) != null,
   };
   final all = {
@@ -89,6 +93,9 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
       'variableWidth': choices.variableWidth,
     if (fields.containsKey('externalMedia'))
       'externalMedia': choices.externalMedia,
+    if (fields.containsKey('messageSound'))
+      'messageSound': choices.messageSound,
+    if (fields.containsKey('messageText')) 'messageText': choices.messageText,
   };
   return jsonEncode({
     ...fields,

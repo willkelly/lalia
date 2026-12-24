@@ -26,10 +26,15 @@ enum End {
     /// a position in the Done frame.
     Cut(usize),
     CutAndBack(usize),
+    /// The writer posts without a Link, and its disk then damages every wrap
+    /// of the new key. It meets the others and goes back to an older copy.
+    DamagedAndBack,
+    /// The same, but it stays and signs the wraps again.
+    DamagedAndShared,
 }
 
 /// Every device writes the new key, and every end follows.
-pub(super) const OWNED: [[&str; 5]; 9] = [
+pub(super) const OWNED: [[&str; 5]; 15] = [
     ["N", "overtake", "low", "entries", "whole"],
     ["N", "overtake", "low", "entries", "cut"],
     ["N", "overtake", "low", "entries", "back"],
@@ -39,6 +44,12 @@ pub(super) const OWNED: [[&str; 5]; 9] = [
     ["N", "overtake", "third", "entries", "whole"],
     ["N", "overtake", "third", "entries", "cut"],
     ["N", "overtake", "third", "entries", "back"],
+    ["N", "overtake", "low", "damaged", "back"],
+    ["N", "overtake", "low", "damaged", "shared"],
+    ["N", "overtake", "high", "damaged", "back"],
+    ["N", "overtake", "high", "damaged", "shared"],
+    ["N", "overtake", "third", "damaged", "back"],
+    ["N", "overtake", "third", "damaged", "shared"],
 ];
 
 pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
@@ -58,13 +69,23 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
         lost: [4, 5][below(2)],
         sender,
         hold,
-        end: match below(3) {
+        end: match below(5) {
             0 => End::Whole,
             1 => End::Cut(position),
-            _ => End::CutAndBack(position),
+            2 => End::CutAndBack(position),
+            3 => End::DamagedAndBack,
+            _ => End::DamagedAndShared,
         },
     };
-    let from = proof::after_blocks(changes);
+    let mut from = proof::after_blocks(changes);
+    // A third writer has to be there already, or another one takes its place.
+    if overtake.writer >= 2
+        && let Some(joins) = changes
+            .iter()
+            .position(|c| matches!(c, Change::AddPeer(..)))
+    {
+        from = from.max(joins + 1);
+    }
     let at = from + below(changes.len() - from + 1);
     changes.insert(at, Change::Overtake(overtake));
 }
@@ -155,10 +176,130 @@ impl History {
         for i in 0..self.peers.len() {
             while self.step(i).await {}
         }
-        if matches!(plan.end, End::CutAndBack(_)) {
+        let back = matches!(plan.end, End::CutAndBack(_) | End::DamagedAndBack);
+        if back {
             self.restore(Step::Copy(w), t, totals).await;
         }
+        let low = usize::from(id(2) < id(1));
+        let who = match w {
+            2 => "third",
+            _ if w == low => "low",
+            _ => "high",
+        };
+        if matches!(plan.end, End::DamagedAndBack | End::DamagedAndShared) {
+            self.post(w, r, totals).await;
+            assert_ne!(
+                self.last_post(w, r).2,
+                old,
+                "the lost reader must end the key"
+            );
+            self.damaged_wraps(w, r, back).await;
+            let end = if back { "back" } else { "shared" };
+            t.observed("N", "overtake", who, "damaged", end);
+        } else {
+            self.crossing(&plan, w, old, who, t, totals).await;
+        }
+        if back {
+            self.restore(Step::PutBack(w), t, totals).await;
+        }
+        if up != self.connected.is_some() {
+            if up {
+                self.connect().await;
+            } else {
+                self.disconnect(t).await;
+            }
+        }
+    }
 
+    /// No device may get the post of a key whose wraps the writer has lost.
+    /// Its chat waits until the writer has signed them again.
+    async fn damaged_wraps(&mut self, w: usize, r: Room, back: bool) {
+        let a = r.a();
+        let (post, _, key) = self.last_post(w, r);
+        let wraps: Vec<_> = self
+            .originals
+            .iter()
+            .filter(|((room, _), o)| *room == r && o.wrap.is_some_and(|x| x.key == key))
+            .map(|(&(_, hash), _)| hash)
+            .collect();
+        for &hash in &wraps {
+            self.peers[w].node.shutdown().await.unwrap();
+            let fault = DiskCorruption::CorruptSyncRecord {
+                audience_id: a,
+                id: hash,
+                bytes: vec![0xff],
+            };
+            self.reopen(w, Some(fault)).await;
+            self.quiet.unread.insert((self.peers[w].seed, r, hash));
+        }
+        self.connect().await;
+        let mut progress = Moves::new(self.peers.iter().map(|p| &p.node));
+        let mut lost = BTreeSet::new();
+        loop {
+            progress.seen();
+            for p in self.peers.iter().filter(|p| usize::from(p.seed) != w + 1) {
+                let opens = self.originals.iter().any(|((room, hash), o)| {
+                    let own = o.wrap.is_some_and(|x| (x.key, x.to) == (key, p.seed));
+                    *room == r && own && p.node.record(a, *hash).unwrap().is_some()
+                });
+                assert!(
+                    opens || p.node.record(a, post).unwrap().is_none(),
+                    "peer {} has {post:?} without its key",
+                    p.seed
+                );
+            }
+            let node = &self.peers[w].node;
+            let waits = !node.inclusion_page(a, 0, 1).unwrap().1;
+            if back && waits {
+                self.quiet.unread.clear();
+                return;
+            }
+            for &hash in &wraps {
+                let p = &mut self.peers[w];
+                let row = p.node.record(a, hash).unwrap().unwrap();
+                assert_eq!(row.damage.is_some(), row.sequence.is_none());
+                // The backup replaces the whole file, with all its gaps.
+                if !back && row.damage.is_some() && lost.insert(hash) {
+                    p.model.saved.remove(&(r, hash));
+                    let seed = p.seed;
+                    self.quiet.unread.remove(&(seed, r, hash));
+                    self.hole(seed, r, hash);
+                }
+            }
+            if waits {
+                // Only this job can open the chat again.
+                while self.shares(w, r) {
+                    assert!(self.step(w).await);
+                }
+                continue;
+            }
+            // Without the wait the post goes out and fails the check above.
+            if !back && lost.len() == wraps.len() && !self.shares(w, r) {
+                break;
+            }
+            progress.changed().await;
+        }
+        for hash in lost {
+            self.originals.remove(&(r, hash)).unwrap();
+        }
+    }
+
+    fn shares(&self, i: usize, r: Room) -> bool {
+        let jobs = self.peers[i].node.jobs(0).unwrap();
+        jobs.iter()
+            .any(|j| (j.position.kind, j.position.audience) == (JobKind::Share, Some(r.a())))
+    }
+
+    async fn crossing(
+        &mut self,
+        plan: &Overtake,
+        w: usize,
+        old: Key,
+        who: &'static str,
+        t: &mut Trace,
+        totals: &mut Totals,
+    ) {
+        let r = plan.room;
         let sender = self.peers[plan.sender].node.device_id();
         self.traffic.lock().unwrap().audience = Some(Gate::new(r.a(), sender, plan.hold, None));
         self.connect().await;
@@ -182,7 +323,7 @@ impl History {
         let end = match plan.end {
             End::Whole => "whole",
             End::Cut(_) => "cut",
-            End::CutAndBack(_) => "back",
+            _ => "back",
         };
         if let End::Cut(position) | End::CutAndBack(position) = plan.end {
             if !over {
@@ -205,22 +346,7 @@ impl History {
         if let Some(Message::Select(range, _)) = frame
             && range.set() == Set::Entries
         {
-            let who = match w {
-                2 => "third",
-                _ if w == low => "low",
-                _ => "high",
-            };
             t.observed("N", "overtake", who, "entries", end);
-        }
-        if matches!(plan.end, End::CutAndBack(_)) {
-            self.restore(Step::PutBack(w), t, totals).await;
-        }
-        if up != self.connected.is_some() {
-            if up {
-                self.connect().await;
-            } else {
-                self.disconnect(t).await;
-            }
         }
     }
 

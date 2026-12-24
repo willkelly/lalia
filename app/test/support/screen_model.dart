@@ -87,7 +87,8 @@ class ChatFeature extends Feature<Message> {
 /// Every kind of item. A new one is written here and is in every history.
 const features = <Feature>[ChatFeature()];
 
-typedef Muted = ({bool muted});
+/// What the person chose to be told of in a chat, or none any more.
+typedef Chose = ({String? level});
 
 /// The person has had these lines on the screen.
 class Looked {
@@ -123,9 +124,6 @@ class Held {
   final panes = <String>[];
   String chat = '';
 
-  /// The chat that the app opens after it was ended without being closed.
-  String lastChat = '#general';
-
   /// A chat that is on the screen already is only gone to. Another one takes
   /// the place of the one in use, or stands [beside] it, which stays in use.
   void open(String next, {bool beside = false}) {
@@ -137,6 +135,10 @@ class Held {
 
   /// Texts that were typed here and not sent, by chat.
   final drafts = <String, String>{};
+
+  /// The chat that was in use when the app was opened.
+  String firstChat = '';
+  bool get elsewhere => chat != firstChat;
 
   Edit? edit;
 
@@ -163,7 +165,7 @@ class Held {
 
   /// Each deed in a chat is saved exactly once.
   int saved(String chat) =>
-      _in(chat).where((d) => d.what is! Looked && d.what is! Muted).length;
+      _in(chat).where((d) => d.what is! Looked && d.what is! Chose).length;
 
   /// Lines whose first entry the disk of this device has spoiled. Their time
   /// is lost with them, only the hour is known: they stand at its beginning.
@@ -210,8 +212,7 @@ class Held {
           (first: d, words: words),
   ];
 
-  bool muted(String chat) =>
-      _own(chat).whereType<Muted>().lastOrNull?.muted ?? false;
+  String? level(String chat) => _own(chat).whereType<Chose>().lastOrNull?.level;
 
   bool reacted(Deed line, String emoji) =>
       _deeds

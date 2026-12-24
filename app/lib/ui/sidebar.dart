@@ -486,20 +486,27 @@ class Badge extends StatelessWidget {
     super.key,
     this.filled = false,
     this.direct = false,
+    this.quiet = false,
   });
   final int count;
   final bool filled;
+
+  /// Grey, as nothing is announced there.
+  final bool quiet;
   final bool direct;
   @override
   Widget build(BuildContext context) {
+    final filled = this.filled && !quiet;
     final style = _type(
       filled ? 13 : 15,
-      filled
+      quiet
+          ? Lalia.textDim
+          : filled
           ? Lalia.accentOn
           : direct
           ? Lalia.warning
           : Lalia.text,
-      weight: filled || direct ? FontWeight.w700 : FontWeight.w500,
+      weight: filled || direct && !quiet ? FontWeight.w700 : FontWeight.w500,
     ).copyWith(height: 1);
     final figure = Text(UiState.unreadLabel(count), style: style);
     if (direct) {
@@ -535,18 +542,18 @@ String markerLabel(UiState state, String chat) {
     if (state.flagged(chat)) ', send needs attention',
     if (conv.draft.isNotEmpty && state.activeChat != chat) ', draft',
     if (state.dimmed(chat)) ', dimmed in sidebar',
-    if (state.muted(chat)) ', notifications muted',
+    if (state.silenced(chat)) ', notifications off',
     if (count > 0) ', ${UiState.unreadLabel(count)} unread',
   ].join();
 }
 
-const mutedMark = Padding(
+const silencedMark = Padding(
   padding: EdgeInsets.only(left: 6),
   child: Glyph(
     Icons.notifications_off_outlined,
     size: 15,
     color: Lalia.textDim,
-    semanticLabel: 'notifications muted',
+    semanticLabel: 'notifications off',
   ),
 );
 
@@ -598,11 +605,16 @@ class Marker extends StatelessWidget {
               semanticLabel: 'draft',
             ),
           ),
-        if (state.muted(chat)) mutedMark,
+        if (state.silenced(chat)) silencedMark,
         if (count > 0)
           Padding(
             padding: const EdgeInsets.only(left: 6),
-            child: Badge(count, filled: filled, direct: direct),
+            child: Badge(
+              count,
+              filled: filled,
+              direct: direct,
+              quiet: state.quiet(chat),
+            ),
           ),
       ],
     );
@@ -791,44 +803,94 @@ class OffButton extends StatelessWidget {
   }
 }
 
+const alertLevelNames = {
+  AlertLevel.nothing: 'Nothing',
+  AlertLevel.mentions: 'Mentions and replies',
+  AlertLevel.everything: 'Everything',
+};
+
+/// The levels for [chat], or for all channels without a choice of their own.
+/// The one in force is marked.
+List<PopupMenuItem<void>> alertOptions(Store store, String? chat) {
+  final s = store.state;
+  final of = chat == null ? null : s.chat(chat);
+  final current = chat == null ? s.core.channelAlert : of?.alert;
+  final own = of?.ownAlert != null;
+  final channel = of?.kind == 'channel';
+  PopupMenuItem<void> item(AlertLevel? level) => PopupMenuItem<void>(
+    onTap: () => store.dispatch(SetAlertLevel(s.channelScope, chat, level)),
+    child: Semantics(
+      checked: level == current,
+      child: m.Row(
+        children: [
+          Opacity(
+            opacity: level == current ? 1 : 0,
+            child: const Glyph(Icons.check, size: 16),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(alertLevelNames[level] ?? 'As for all channels'),
+                if (level == AlertLevel.everything)
+                  const Text(
+                    'Rings for every message',
+                    style: TextStyle(fontSize: 13, color: Lalia.textDim),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+  return [
+    PopupMenuItem<void>(
+      enabled: false,
+      child: Text(switch (current) {
+        null => 'Notifications: loading…',
+        _ when channel && !own => 'Notifications, as for all channels',
+        _ => 'Notifications',
+      }),
+    ),
+    if (current != null) ...[
+      for (final level in AlertLevel.values) item(level),
+      if (channel && own) item(null),
+    ],
+  ];
+}
+
 /// A menu may outlive a preferences load. Keep the option it offered,
 /// including the profile and the desired value, until the tap.
 List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
   final s = store.state;
-  final muted = s.muted(chat);
   final dimmed = s.dimmed(chat);
-  PopupMenuItem<void> item(String label, ChannelOption option, bool target) =>
+  return [
+    if (s.core.keepsFlags) ...alertOptions(store, chat),
+    if (s.canCustomizeChannel(chat))
       PopupMenuItem<void>(
         onTap: () => store.dispatch(
           s.core.keepsFlags
-              ? SetChatFlag(s.channelScope, chat, option, on: target)
+              ? SetChatDim(s.channelScope, chat, on: !dimmed)
               : ToggleChannelOption(
                   s.channelScope,
                   chat,
-                  option,
-                  target: target,
+                  ChannelOption.dim,
+                  target: !dimmed,
                 ),
         ),
-        child: Text(label),
-      );
-  return [
-    item(
-      muted ? 'Unmute notifications' : 'Mute notifications',
-      ChannelOption.mute,
-      !muted,
-    ),
-    item(
-      dimmed ? 'Restore brightness in sidebar' : 'Dim in sidebar',
-      ChannelOption.dim,
-      !dimmed,
-    ),
-    if (s.canChangeChannel(chat))
-      for (final (label, change) in [
-        ('Rename channel', ChannelChange.rename),
-        s.archived(chat)
-            ? ('Restore channel', ChannelChange.restore)
-            : ('Archive channel', ChannelChange.archive),
-      ])
+        child: Text(
+          dimmed ? 'Restore brightness in sidebar' : 'Dim in sidebar',
+        ),
+      ),
+    for (final (label, change) in [
+      ('Rename channel', ChannelChange.rename),
+      s.archived(chat)
+          ? ('Restore channel', ChannelChange.restore)
+          : ('Archive channel', ChannelChange.archive),
+    ])
+      if (s.mayDo(change, chat))
         PopupMenuItem<void>(
           onTap: () => store.dispatch(OpenChannel(chat, change)),
           child: Text(label),
@@ -855,7 +917,7 @@ void _rowMenu(
       overlay.size,
     ),
     items: [
-      if (state.canCustomizeChannel(id)) ...channelOptions(store, id),
+      if (state.hasOptions(id)) ...channelOptions(store, id),
       if (!state.isOpen(id))
         PopupMenuItem<void>(
           onTap: () => store.dispatch(beside),
@@ -906,7 +968,7 @@ class _ChatRowState extends State<ChatRow> {
       });
     }
     _wasSelected = selected;
-    final menu = !s.isOpen(chat.id) || s.canCustomizeChannel(chat.id);
+    final menu = !s.isOpen(chat.id) || s.hasOptions(chat.id);
     return _RowBox(
       identifier: ident('chat', chat.id),
       onMenu: menu ? _menu : null,

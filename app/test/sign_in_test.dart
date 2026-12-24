@@ -12,6 +12,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
+import 'package:lalia/core/service.dart';
 import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/ui/sign_in_screen.dart';
@@ -58,6 +59,9 @@ class _Outside implements SignInPort {
 
   Completer<Never>? _silent;
   Completer<void>? _late;
+
+  /// The app waits for another Lalia.
+  bool other = false;
   Core? _core;
   Uri? page;
   _Browser? browser;
@@ -76,6 +80,7 @@ class _Outside implements SignInPort {
   bool get waiting =>
       _silent?.isCompleted == false ||
       _late?.isCompleted == false ||
+      other ||
       browser?.waited == true;
 
   void _wait() {
@@ -89,12 +94,16 @@ class _Outside implements SignInPort {
   }) async {
     if (ended) return Completer<T>().future;
     _Fault? fault;
-    if (plan case (final planned, final left)) {
+    // Only the service can be silent, so such a fault waits for a question.
+    if (plan case (
+      final planned,
+      final left,
+    ) when planned != _Fault.silent || error is Unanswered) {
       plan = left == 0 ? null : (planned, left - 1);
       if (left == 0) fault = planned;
     }
     if (fault == _Fault.before) throw error;
-    if (fault == _Fault.silent && error is Unanswered) {
+    if (fault == _Fault.silent) {
       _wait();
       return (_silent = Completer()).future;
     }
@@ -149,8 +158,26 @@ class _Outside implements SignInPort {
         return reply;
       }, lose: (_) async => refused = null);
 
+  /// The other Lalia is noticed where it matters, as [waiting] says it.
+  Future<T> _whenFree<T>(
+    void Function() waiting,
+    Future<T> Function(void Function()) work,
+  ) async {
+    try {
+      return await work(() {
+        other = true;
+        waiting();
+        _wait();
+      });
+    } finally {
+      other = false;
+    }
+  }
+
   @override
   void abort() {
+    real.abort();
+    other = false;
     if (_late case final late? when !late.isCompleted) late.complete();
     if (_silent case final silent? when !silent.isCompleted) {
       silent.completeError(const Unanswered('synthetic: stopped.'));
@@ -165,8 +192,12 @@ class _Outside implements SignInPort {
     String folder,
     String name,
     Account account,
+    void Function() waiting,
   ) => _step(_disk, () async {
-    final result = await real.prepare(folder, name, account);
+    final result = await _whenFree(
+      waiting,
+      (waiting) => real.prepare(folder, name, account, waiting),
+    );
     if (result.request case final request?) {
       final device = SignInService.device(request);
       expect(
@@ -181,13 +212,20 @@ class _Outside implements SignInPort {
   });
 
   @override
-  Future<Core> join(String folder, Account account, Uint8List roster) =>
-      _step(_disk, () async {
-        expect(folder, _folder);
-        final core = await real.join(folder, account, roster);
-        joined = folder;
-        return _core = core;
-      }, lose: (core) => core.close());
+  Future<Core> join(
+    String folder,
+    Account account,
+    Uint8List roster,
+    void Function() waiting,
+  ) => _step(_disk, () async {
+    expect(folder, _folder);
+    final core = await _whenFree(
+      waiting,
+      (waiting) => real.join(folder, account, roster, waiting),
+    );
+    joined = folder;
+    return _core = core;
+  }, lose: (core) => core.close());
 
   @override
   Future<void> choose(String folder) => _step(_disk, () async {
@@ -278,12 +316,48 @@ class _Device {
   SignIn? signIn;
   Core? core;
 
+  /// A second Lalia with the profile that opens at the start.
+  Core? other;
+
   /// The person of each folder that has joined, and the folder that opens.
   final Map<String, String> joined = {};
   final Map<String, String> devices = {};
   late String opens = '$folder/.local/share/lalia-profiles/default';
 
+  /// The folders whose database is gone, with what was left of each.
+  final Map<String, String?> lost = {};
+  String? _first;
+
+  /// Lost profiles that a sign-in brought back, in all histories.
+  static int found = 0;
+
   final Map<String, List<String>> _foreign = {};
+
+  /// The database of the profile that opens is gone. A crash leaves a WAL.
+  void lose({required bool wal}) {
+    File('$opens/lalia.sqlite3').deleteSync();
+    final left = wal ? 'left ${lost.length}' : null;
+    if (left != null) File('$opens/lalia.sqlite3-wal').writeAsStringSync(left);
+    lost[opens] = left;
+  }
+
+  /// Who has the chats open.
+  int get person {
+    final member = (core! as FrbCore).opened.memberIdHex;
+    return [1, 2].firstWhere((n) => SignInService.memberHex(n) == member);
+  }
+
+  /// Every byte that was left lies in the folder that the screen names.
+  void _kept(String folder) {
+    if (lost[folder] case final left?) {
+      final backups = [
+        for (final entry in Directory(folder).listSync())
+          if (entry is Directory && entry.path.contains('/backup-'))
+            for (final file in entry.listSync()) file as File,
+      ];
+      expect(backups.map((file) => file.readAsStringSync()), contains(left));
+    }
+  }
 
   void strange(String name, {required bool keys}) {
     final folder = Directory('${this.folder}/.local/share/lalia-profiles/$name')
@@ -296,12 +370,53 @@ class _Device {
   static List<String> _files(String folder) =>
       [for (final file in Directory(folder).listSync()) file.path]..sort();
 
+  /// Another window opens what a start opens.
+  Future<void> otherOpens() async {
+    if (other != null || core != null || !joined.containsKey(opens)) return;
+    // It opens nothing that this one is about to use.
+    if (outside.waiting && !outside.other) return;
+    other = await openCore(environment: environment);
+    expect(other, isA<FrbCore>());
+  }
+
+  /// It closes, and a sign-in that waits for it goes on.
+  Future<void> otherCloses() async {
+    final old = other;
+    other = null;
+    if (old == null) return;
+    if (signIn != null && outside.other) {
+      await run(() => unawaited(old.close()), goesOn: true);
+    } else {
+      await old.close();
+    }
+  }
+
+  /// Whoever stops a sign-in does not have to close the other Lalia first.
+  Future<void> _stopped(Future<void> closed) async {
+    final closes = other!.close();
+    other = null;
+    final first = await Future.any([
+      closed.then((_) => true),
+      closes.then((_) => false),
+    ]);
+    expect(first, isTrue, reason: 'it still waits for the other Lalia');
+    await closes;
+  }
+
   /// A start shows what was saved, and nothing else.
   Future<void> start() async {
+    await otherCloses();
     final opened = await openCore(environment: environment);
     if (opened case FailedCore(:final reason)) fail(reason);
-    core = opened;
+    final gone = opened is LostCore;
+    core = gone ? null : opened;
     expect(startProfile(environment), opens);
+    expect(gone, lost.containsKey(opens));
+    if (opened case LostCore(:final reason)) {
+      expect(reason, contains(opens));
+      _kept(opens);
+      return _screen(reason);
+    }
     expect(opened != null, joined.containsKey(opens));
     if (opened case FrbCore(opened: final session)) {
       expect(session.memberIdHex, joined[opens]);
@@ -314,7 +429,8 @@ class _Device {
     if (opened == null) _screen();
   }
 
-  void _screen() {
+  void _screen([String? first]) {
+    _first = first;
     outside = _Outside(SignInIo(environment: environment), online)
       ..devices.addAll(devices);
     signIn = SignIn(
@@ -322,6 +438,7 @@ class _Device {
       onJoined: (joined) {
         core = joined;
       },
+      first: first ?? 'Sign in with Discord to join your friends.',
     );
   }
 
@@ -331,8 +448,10 @@ class _Device {
     signIn = null;
     // A process that has ended keeps nothing open.
     if (old != null) {
+      final waited = outside.other;
       final closed = old.close();
       _nothingWaits();
+      if (waited) await _stopped(closed);
       await closed;
       _note();
     }
@@ -344,6 +463,9 @@ class _Device {
     devices.addAll(outside.devices);
     if (outside.joined case final folder?) {
       joined[folder] = _owner(folder);
+      _kept(folder);
+      if (lost.containsKey(folder)) found++;
+      lost.remove(folder);
       outside.joined = null;
     }
     if (outside.chosen case final folder?) opens = folder;
@@ -371,6 +493,7 @@ class _Device {
     }
     _note();
     _rules();
+    expect(signIn!.state.value.text == waitsForOther, outside.other);
     if (over) {
       _overRules();
       await _closed();
@@ -456,19 +579,25 @@ class _Device {
 
   Future<void> press(SignInAction action, {String? name}) async {
     if (name != null) signIn!.name = name;
-    await run(
-      () => signIn!.act(action),
-      goesOn: action == SignInAction.openAgain,
-    );
+    final waited = outside.other;
+    await run(() {
+      signIn!.act(action);
+      if (waited) unawaited(_stopped(signIn!.ended));
+    }, goesOn: action == SignInAction.openAgain);
     if (action == SignInAction.cancel) {
-      final untouched = SignIn(_Nothing(), onJoined: (_) {}).state.value;
-      expect(signIn!.state.value.step, untouched.step);
-      expect(signIn!.state.value.text, untouched.text);
+      final state = signIn!.state.value;
+      expect(state.step, SignInStep.idle);
+      expect(state.text, _first ?? startsWith('Sign in with Discord'));
     }
   }
 
   /// The ordinary way in, from the chats or from any state of a sign-in.
-  Future<void> signInAs(int person) async {
+  Future<void> signInAs(
+    int person, {
+    bool inUse = false,
+    bool silent = false,
+  }) async {
+    await otherCloses();
     if (signIn == null) {
       await end();
       _screen();
@@ -481,7 +610,20 @@ class _Device {
     expect(signIn!.state.value.step, SignInStep.browser);
     await browser(person);
     expect(signIn!.state.value.step, SignInStep.confirm);
+    if (inUse) await otherOpens();
     await press(SignInAction.join);
+    if (other != null) {
+      expect(signIn?.state.value.text, waitsForOther);
+      if (silent) outside.plan = (_Fault.silent, 0);
+      await otherCloses();
+      // It goes on, and must not say any more that it waits for the other.
+      if (silent) {
+        final now = signIn?.state.value;
+        expect(now?.step, SignInStep.joining, reason: 'no answer yet');
+        expect(now?.text, isNot(waitsForOther));
+        return signInAs(person);
+      }
+    }
     final opened = (core! as FrbCore).opened;
     expect(
       online.devices[opened.deviceIdHex],
@@ -578,7 +720,7 @@ void main() {
           sampled(const [
             'press', 'press', 'press', 'press', 'browser', 'browser', //
             'fault', 'fault', 'role', 'person', 'expire', 'restart', 'again',
-            'whole', 'whole', 'whole', 'strange', 'strange',
+            'whole', 'whole', 'whole', 'strange', 'strange', 'other', 'other',
           ]),
         );
         final signIn = device.signIn;
@@ -607,6 +749,17 @@ void main() {
             await device.press(next);
           } else if (state?.step == SignInStep.browser) {
             await device.browser(tc.draw(integers(min: 1, max: 2)));
+          } else if (device.core is FrbCore && tc.draw(booleans())) {
+            final person = device.person;
+            await device.end();
+            device.lose(wal: tc.draw(booleans()));
+            await device.start();
+            // Often the owner comes back at once. Random steps seldom do.
+            if (tc.draw(booleans()) &&
+                online.role.contains(person) &&
+                online.active(person) == true) {
+              await device.signInAs(person);
+            }
           } else {
             // The usual reason to sign in again.
             final opened = switch (device.core) {
@@ -663,8 +816,16 @@ void main() {
             if (online.roster.isNotEmpty &&
                 online.role.contains(person) &&
                 online.active(person) != false) {
-              await device.signInAs(person);
+              await device.signInAs(
+                person,
+                inUse: tc.draw(booleans()),
+                silent: tc.draw(booleans()),
+              );
             }
+          case 'other' when signIn != null:
+            await (device.other == null
+                ? device.otherOpens()
+                : device.otherCloses());
           case 'strange':
             final (name, keys) = tc.draw(sampled(_strange));
             device.strange(name, keys: keys);
@@ -690,9 +851,15 @@ void main() {
       expect(device.core, isA<FrbCore>());
     } finally {
       await device.end();
+      await device.other?.close();
       await tmp.delete(recursive: true);
     }
   }, testCases: 100);
+
+  test('the histories brought lost profiles back', () {
+    printOnFailure('${_Device.found}');
+    expect(_Device.found, greaterThan(5));
+  });
 
   testWidgets('every state shows its sentence and a button for each way out', (
     t,
@@ -802,14 +969,29 @@ void main() {
     }
     // It waits as long as nobody answers, until the person has enough.
     answer = null;
-    final waiting = expectLater(ask(), says('Cannot reach'));
+    final waiting = expectLater(
+      ask(),
+      throwsA(
+        allOf(
+          isA<Unanswered>().having(
+            (e) => e.reason,
+            'reason',
+            contains('Cannot reach'),
+          ),
+          isNot(_unreached),
+        ),
+      ),
+    );
     await asked.future;
     port.abort();
     await waiting;
     await server.close(force: true);
     await expectLater(ask(), says('Cannot reach 127.0.0.1'));
+    await expectLater(ask(), throwsA(_unreached), reason: 'nobody heard it');
   });
 }
+
+final _unreached = isA<Unreached>();
 
 class _Nothing implements SignInPort {
   @override

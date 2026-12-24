@@ -215,13 +215,13 @@ void checkInvariants(UiState s, String why) {
           i,
     ], reason: 'move targets of $chat: $why');
   }
-  // Activity elsewhere: unmuted unread conversations open in other spaces.
+  // Activity elsewhere: unread conversations that are not quiet, open in other spaces.
   final elsewhere = <String>[];
   for (var i = 0; i < s.spaces.length; i++) {
     var unread = 0;
     for (final column in s.spaces[i].columns) {
       for (final item in column.items) {
-        if (s.muted(item.chat)) continue;
+        if (s.quiet(item.chat)) continue;
         final n = s.conv(item.chat).unread;
         unread += n;
         if (i != s.space && n > 0) elsewhere.add(item.chat);
@@ -252,7 +252,7 @@ void checkInvariants(UiState s, String why) {
     }
     expect(s.readable(e.key), readable(s, e.key), reason: 'readable: $why');
     if (readable(s, e.key)) expect(c.unread, 0, reason: 'read: $why');
-    if (s.isMore(e.key) && !s.muted(e.key)) hidden += c.unread;
+    if (s.isMore(e.key) && !s.quiet(e.key)) hidden += c.unread;
   }
   expect(s.hiddenUnread, s.moreExpanded ? 0 : hidden, reason: why);
   if (s.dialog != null) expect(s.jump, isNull, reason: why);

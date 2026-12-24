@@ -1417,6 +1417,7 @@ void checkStep(
             (!a.core.simulated &&
                 (a.core.reactions != true || target.status == 'rejected'))) {
           expect(sends, isEmpty, reason: why);
+          expect(b.lastError, isNotNull, reason: why);
           break;
         }
         // A toggle flips this emoji from what the person last asked for,
@@ -1440,7 +1441,14 @@ void checkStep(
         expect(b.activeChat, chat, reason: why);
         expect(b.conv(chat).quote, msg, reason: why);
       } else {
-        expect(jsonEncode(b.toJson()), jsonEncode(a.toJson()), reason: why);
+        // It says why, and nothing else changes.
+        expect(b.lastError, isNotNull, reason: why);
+        String others(UiState s) => jsonEncode(
+          s.toJson()
+            ..remove('lastError')
+            ..remove('problemSource'),
+        );
+        expect(others(b), others(a), reason: why);
       }
     case JumpToLatest(:final chat):
       // The pill belongs to a pane: it makes that pane the one in use

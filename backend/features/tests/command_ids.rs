@@ -5,6 +5,7 @@ use lalia_contract::{CommandRequest, EventKey, FeatureDef, command_identity};
 use lalia_features::{ChatCommand, ChatFeature, PersonalCommand, PersonalFeature};
 use lalia_proto::chat::{AttachmentRef, LinkPreview, MessageRef, ReactionState};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
+use lalia_proto::personal::AlertLevel;
 
 fn check<F: FeatureDef>(chat: AudienceId, commands: Vec<(F::Command, &str)>)
 where
@@ -63,14 +64,17 @@ fn every_command_keeps_its_event_id_across_releases() {
             name: "a.png".into(),
             mime: Some("image/png".into()),
             blind_ref: None,
+            width: None,
+            height: None,
         }]),
         link_preview: preview.clone(),
+        // Not part of the ID, so these are the IDs of posts without it.
         mentioned_member_ids: Some(vec![MemberId::from_bytes([8; 32])]),
         bridge_author: Some("bridge".into()),
     };
     let chat_commands = vec![
-        (post(None), "52b98edaf2e2047ab3258fe580bc48b7"),
-        (post(Some(target)), "d72cb04081a637f005cdb70947ae3d5d"),
+        (post(None), "9972ef829435d9806d67ea32144bc7b8"),
+        (post(Some(target)), "ec97f5ad34e8f4e78da9c61be7d07c2a"),
         (
             ChatCommand::Edit {
                 target,
@@ -107,8 +111,8 @@ fn every_command_keeps_its_event_id_across_releases() {
 
     let settings = vec![
         (
-            PersonalCommand::SetMute(chat, true),
-            "c5dd1f8a1f35c76eee347ec8fac1fd1d",
+            PersonalCommand::SetAlert(chat, Some(AlertLevel::Nothing)),
+            "69998898005b9a8b0e9ef913779d9498",
         ),
         (
             PersonalCommand::SetDim(chat, true),
@@ -122,7 +126,7 @@ fn every_command_keeps_its_event_id_across_releases() {
     let mut kinds = [false; 3];
     for (command, _) in &settings {
         kinds[match command {
-            PersonalCommand::SetMute(..) => 0,
+            PersonalCommand::SetAlert(..) => 0,
             PersonalCommand::SetDim(..) => 1,
             PersonalCommand::MarkRead(..) => 2,
         }] = true;

@@ -1,0 +1,79 @@
+# Builds only the libraries for voice, with the compilers of Windows and macOS,
+# and lets each do its work once with invented sound. By hand only: Actions,
+# "Voice libraries", "Run workflow". It keeps nothing.
+name: Voice libraries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice
+  cancel-in-progress: true
+
+env:
+  RUST: "1.98.1"
+  MACOSX_DEPLOYMENT_TARGET: "10.15"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub often has no machine with an Apple processor, so the one with
+        # an Intel processor builds for that too.
+        runner: [windows-2025, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      LIBS: ${{ github.workspace }}/out/libs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the libraries
+        run: tool/voice-libs.sh "$LIBS"
+      - name: Build the checks
+        run: |
+          export PKG_CONFIG_PATH="$LIBS/lib/pkgconfig"
+          if [ "$RUNNER_OS" = Windows ]; then export PKG_CONFIG="$LIBS/bin/pkgconf.exe"; fi
+          cmake -S tool/voice-probe -B out/probe -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$GITHUB_WORKSPACE/out"
+          cmake --build out/probe --config Release
+      - name: Opus
+        run: out/codec
+      - name: WebRTC echo canceller
+        if: success() || failure()
+        run: out/echo
+      - name: RNNoise
+        if: success() || failure()
+        run: out/noise
+      # It needs none of the libraries above.
+      - name: DeepFilterNet
+        if: success() || failure()
+        run: |
+          curl -fsSLo out/model.tar.gz https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_ll_onnx.tar.gz
+          [[ $(cmake -E sha256sum out/model.tar.gz) == "5998e58e8ba0e09bb76986ef97b84afa065a571ef282d4a1222f341e3251cf3a "* ]]
+          tar xzf out/model.tar.gz -C out
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          cd tool/voice-probe/strong
+          cargo run --release --locked -- ../../../out/tmp/export
+      - name: Build for Apple processors too
+        if: (success() || failure()) && matrix.runner == 'macos-15-intel'
+        run: |
+          tool/voice-libs.sh "$PWD/out/arm64" arm64
+          PKG_CONFIG_PATH="$PWD/out/arm64/lib/pkgconfig" cmake -S tool/voice-probe -B out/probe-arm64 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build out/probe-arm64
+          lipo -archs out/probe-arm64/echo | grep -x arm64
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin \
+            --manifest-path tool/voice-probe/strong/Cargo.toml

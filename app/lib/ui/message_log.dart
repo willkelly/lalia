@@ -471,7 +471,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
     );
   }
 
-  (double, TextScaler, bool)? _geometry;
+  (double, TextScaler, bool, int)? _geometry;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: _buildLog);
@@ -502,6 +502,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
       box.maxWidth,
       MediaQuery.textScalerOf(context),
       s.channelPrefs.variableWidth,
+      s.notPictures.length,
     );
     if (changed || _geometry != geometry) {
       _geometry = geometry;

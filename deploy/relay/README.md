@@ -1,4 +1,4 @@
-# Two Iroh relays (deployment draft)
+# Two Iroh relays
 
 Use two dedicated Ubuntu 26.04 VPSes with systemd, Python 3, current apt
 indexes, working clocks and dual-stack sockets (`net.ipv6.bindv6only=0`).
@@ -16,60 +16,84 @@ Reserve the `iroh-relay` service name for systemd's dynamic user.
 * The play sets no bandwidth caps and changes no DNS, firewall or sysctl
   settings. Queue management is opt-in for rebuilds only.
 
-## Private inputs
+## The binary
 
-Use ansible-core 2.20+ (`guix shell ansible-core`).
-Supply the patched `iroh-relay` **1.7.0-lalia** executable, runnable
-on the controller and both hosts. The CLI suffix distinguishes the
-local HTTP access policy from stock; the server reports `1.7.0` on
-`/healthz`. Build from a clean directory outside the checkout using
-the published crate, its Cargo.lock and the files here. Set `RELAY`
-to this directory and `CRATE` to the absolute path of the
-`iroh-relay-1.7.0.crate` archive. With its dependencies cached:
+Both hosts run a patched `iroh-relay` **1.7.0-lalia**, which also has to run on
+the computer that sets them up. The suffix tells the local access policy from
+the stock relay; `/healthz` says `1.7.0`. `build` makes it from the published
+crate, its Cargo.lock and the files here, and tests the policy. It ends with
+the SHA-256 that `setup.mjs` wants. From the root of the repository:
 
 ```sh
-set -eu
-printf '%s  %s\n' 36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa "$CRATE" > SHA256SUMS
-sha256sum --check SHA256SUMS
-tar -xf "$CRATE"
-cd iroh-relay-1.7.0
-patch --fuzz=0 -p1 < "$RELAY/iroh-relay-1.7.0.patch"
-cp "$RELAY/access.rs" src/
-cargo test --frozen --features server --bin iroh-relay -- access::tests
-cargo build --frozen --release --features server --bin iroh-relay
-target/release/iroh-relay --version
+guix time-machine -C channels.scm -- shell -m manifest.scm -- deploy/relay/build /PATH/iroh-relay-1.7.0.crate /NEW/FOLDER
 ```
 
-Pin the resulting executable's independently verified
-binary SHA-256, not the crate checksum. Keep a mode-0600 YAML inventory
-outside the checkout; use existing SSH configuration and sudo access.
-Replace every placeholder:
+## Order of the first setup
 
-```yaml
-relays:
-  hosts:
-    relay1.wilk.dev: {}
-    relay2.wilk.dev: {}
-  vars:
-    relay_binary: "/absolute/path/to/iroh-relay"
-    relay_sha256: "<64 lowercase hex digits>"
-    relay_qad: true
-    relay_http_token: "<64 random lowercase hex digits>"
+The relays ask the service about every device, so the service comes first. The
+app knows public relays too and uses them while ours turn it away. So no state
+below cuts anybody off, unless the public relays are down as well.
+
+| After | relay1 | relay2 | The app meanwhile |
+|---|---|---|---|
+| (before) | its fixed list | its fixed list | a new network uses the public relays |
+| 1. the service is live ([cloudflare](../../cloudflare/README.md)) | its fixed list | its fixed list | same |
+| 2. `setup.mjs relay1.wilk.dev` | nobody: there is no network yet | its fixed list | same |
+| 3. the founder has signed in | every device of the network | its fixed list | uses relay1 |
+| 4. relay1 is checked, `setup.mjs relay2.wilk.dev` | every device of the network | every device of the network | uses both |
+
+The other order is worse: the service before this one does not know the question,
+so a relay that asks it lets nobody in. `setup.mjs` asks the service first and
+refuses to go on in that case. If the service is out of order later, a relay
+lets in every device that it has let in within the last seven days.
+
+## Setting up, and the way back
+
+`setup.mjs` takes the token of the relays from `pass`
+(`lalia/relay-token`, made by `node keys.mjs`). It writes it into an inventory
+with mode 0600 in a new folder of `$XDG_RUNTIME_DIR` and removes that folder when
+ansible ends, also if that was stopped with Ctrl-C. Only a kill or a power cut
+leaves it. The commands, in this folder, within
+`guix shell node ansible-core openssh`, with the existing SSH setup and sudo:
+
+```sh
+node setup.mjs relay1.wilk.dev --binary /NEW/FOLDER/iroh-relay --sha256 SUM --check
+node setup.mjs relay1.wilk.dev --binary /NEW/FOLDER/iroh-relay --sha256 SUM
+node setup.mjs relay1.wilk.dev --back
 ```
 
-Generate one independent 32-byte random bearer for the two relays. Keep
-its lowercase hex encoding in the private inventory. Configure the
-[Worker](../../cloudflare/README.md) with `RELAY_TOKEN_SHA256`, the lowercase
-SHA-256 of those 64 ASCII characters without a newline. Only the digest
-goes into the Worker build or unit. Systemd reads the bearer from a
-root-only environment file. Never use a client key or account token.
+| It says | Then |
+|---|---|
+| `relay1.wilk.dev asks the service now.` | done. The play has seen `/healthz` answer over trusted TLS |
+| `... does not answer` | nothing was changed. Run the same command again |
+| `... does not know this token` | nothing was changed. First the service |
+| `The check of relay1.wilk.dev stopped` | nothing was changed. The lines above say why |
+| `relay1.wilk.dev is not finished` | the connection was lost or a step failed. Run the same command again, or `--back`: both work from every point |
+
+Before the first change the play keeps the binary, configuration, unit and
+credential that ran before in `/etc/iroh-relay.before`, for root only, and never
+writes there again. `--back` puts exactly these files back and starts them. It
+needs neither the token nor the service. After it the old fixed list counts
+again.
+
+To see who is let in, from the root of the repository, in the build shell:
+
+```sh
+cargo run --locked -p lalia-node --example relay_probe https://relay1.wilk.dev
+```
+
+It asks with a new key that nobody has, so the answer must be `denied`. That a
+device of the network is let in shows in Lalia on the founder's computer.
+
+`tests/run IROH_RELAY RELAY_PROBE` goes through the whole table and the way back
+with the real playbooks, in containers without a way out.
 
 ## Optional fair queuing on rebuild
 
 `relay_fq` defaults to `false`. On a fresh VPS with `iproute2`, review the
 egress interface and its queue tree with `ip link` and `tc qdisc show dev ens3`
 (substitute the actual interface). To opt in, set the host's entry in the
-private inventory for the rebuild only:
+inventory (`inventory()` in `setup.mjs`) for the rebuild only:
 
 ```yaml
     relay1.wilk.dev:
@@ -93,20 +117,12 @@ as root. Remove `/etc/systemd/system/iroh-relay-fq.service` and
 Reboot during maintenance to restore the host's default queues and check
 `tc qdisc show dev ens3` again.
 
-## Operator run and refresh
+## What a run does
 
-From this directory, with `INVENTORY` set to the private file path:
-
-```sh
-ansible-playbook -i "$INVENTORY" install.yml --syntax-check
-ansible-playbook -i "$INVENTORY" install.yml
-```
-
-The second command deploys to relay1 then relay2. On each run the play
-waits for the local listener, then checks `https://<hostname>/healthz`
-directly from the controller. It requires trusted TLS, HTTP 200 without a
-redirect, `status: ok` and `version: 1.7.0` before recording the revision
-or advancing. A failure stops the rollout; correct it and rerun.
+The play waits for the local listener, then checks `https://<hostname>/healthz`
+from the controller. It requires trusted TLS, HTTP 200 without a redirect,
+`status: ok` and `version: 1.7.0` before recording the revision. A failure stops
+it; correct it and rerun.
 
 An unchanged run keeps a healthy process running. A changed unit, binary
 or config triggers a restart, disconnecting clients. Startup requires the
@@ -131,8 +147,9 @@ timestamps in the service's private `/var/lib/iroh-relay/confirmed.json`;
 never distribute it between hosts. A device revoked during an outage may
 still reach a relay until its next live decision or expiry.
 Registration or removal needs no inventory refresh.
-Rotation requires updating the Worker
-digest and both relays; expect a denial interval. An existing link is
+For a new token, remove `lalia/relay-token` from `pass`, run `node keys.mjs`, put
+the service live, then set up both relays again. Until a relay has the new token
+it lets in only whom it knows from the last seven days. An existing link is
 not rechecked. Peer membership checks apply separately to direct and
 relayed traffic. HTTP probes and QAD remain public.
 
@@ -141,13 +158,3 @@ on each host (metrics only on `127.0.0.1:9090`). Verify trusted HTTPS at
 `https://<hostname>/healthz` for each published address family, then test
 an allowed relay-only connection and rejection of an unregistered endpoint.
 An active unit or a successful health check alone does not prove admission.
-From a controller with outbound UDP and HTTPS, run the following from
-the repository root to verify QAD and explicit rejection at both hosts:
-
-```sh
-cargo test --frozen -p lalia --test operator_relays -- --ignored
-```
-
-For the positive check, run two authorized, connected profiles with
-`LALIA_RELAY=https://relay1.wilk.dev/ LALIA_RELAY_ONLY=1` and verify
-that each shows the other as relayed. Repeat with `relay2.wilk.dev`.

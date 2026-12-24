@@ -27,6 +27,32 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
+  /// The message waits for this answer: a file is never left out unsaid.
+  Widget _undecided(UiState s, int id, AddingFile file) {
+    final name = splitPath(file.path).$2;
+    Widget button(String label, {required bool send}) => TextButton(
+      onPressed: s.coreStopped == null
+          ? () => store.dispatch(DecideOriginal(id, send: send))
+          : null,
+      child: Text(label, semanticsLabel: '$label $name'),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            'Cannot remove place and camera data from $name',
+            strutStyle: logStrut,
+            style: const TextStyle(fontSize: 13, color: Lalia.amber),
+          ),
+          button('Send the original', send: true),
+          button('Leave out', send: false),
+        ],
+      ),
+    );
+  }
+
   /// The person says what the new text is; nothing is sent by itself.
   Widget _alreadySent(UiState s, String chat, String sent) {
     final row = s.messageRow(chat, sent);
@@ -143,12 +169,17 @@ class ComposerBar extends StatelessWidget {
                           use: use,
                         ),
                       ),
-                    for (final file in s.adding.values)
-                      if (file.chat == chat)
+                    for (final (at, name) in [
+                      for (final file in s.adding.values)
+                        (file.chat, splitPath(file.path).$2),
+                      for (final use in s.exchanging.values)
+                        (use.chat, use.file.name),
+                    ])
+                      if (at == chat)
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: Text(
-                            'Preparing ${splitPath(file.path).$2}…',
+                            'Preparing $name…',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             strutStyle: logStrut,
@@ -175,6 +206,9 @@ class ComposerBar extends StatelessWidget {
                             ),
                           ),
                         ),
+                    for (final MapEntry(:key, value: file)
+                        in s.undecided.entries)
+                      if (file.chat == chat) _undecided(s, key, file),
                     if (s.conv(chat).sentAs case final sent?)
                       _alreadySent(s, chat, sent),
                     if (above > 0) _quote(context, s, chat),
@@ -460,7 +494,7 @@ class Composer extends StatelessWidget {
     final at = items.indexWhere((i) => i.type == paste.type);
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editor.contextMenuAnchors,
-      // The field offers it for text only. Files can be pasted too.
+      // The field offers it for text only. A picture can be pasted too.
       buttonItems: at < 0
           ? [...items, if (onDesktop && store.state.canCompose(chat)) paste]
           : ([...items]..[at] = paste),
@@ -730,6 +764,8 @@ class Composer extends StatelessWidget {
         'Send to $name. Sending paused.',
       null when pause != null && s.core.networkId != null =>
         'Send to $name. Reply paused: ${pause.reason}.',
+      null when s.filesPause(chat) != null =>
+        'Send to $name. ${s.filesPause(chat)}',
       null when !canSend && s.overTextLimit(chat) =>
         'Send to $name. Shorten the message to $networkTextLimitLabel.',
       null => 'Send to $name',

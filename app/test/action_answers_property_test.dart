@@ -341,6 +341,7 @@ void main() {
     await start();
     addTearDown(() => store.dispose());
     var font = true, media = true, hidden = false;
+    var sound = true, words = true;
     String? chat;
     final damaged = <List<int>>[];
     int? wreckedAt;
@@ -356,16 +357,23 @@ void main() {
       store.dispose();
     }
 
-    for (var i = tc.draw(integers(min: 1, max: 12)); i > 0; i--) {
+    // The last step is always a restart.
+    for (var i = tc.draw(integers(min: 1, max: 20)); i >= 0; i--) {
       final scope = store.state.channelScope;
       final before = starts;
-      switch (tc.draw(integers(min: 0, max: 7))) {
+      switch (i == 0 ? 5 : tc.draw(integers(min: 0, max: 9))) {
         case 0:
           font = tc.draw(booleans());
           store.dispatch(SetChatFont(scope, variableWidth: font));
         case 1:
           media = tc.draw(booleans());
           store.dispatch(SetExternalMedia(scope, media));
+        case 8:
+          sound = !sound;
+          store.dispatch(SetMessageAlerts(scope, sound: sound));
+        case 9:
+          words = !words;
+          store.dispatch(SetMessageAlerts(scope, text: words));
         case 2:
           hidden = !hidden;
           store.dispatch(ToggleChannelOption(scope, 'notes', NoteOption.hide));
@@ -392,6 +400,7 @@ void main() {
           damaged.add(node.settings = [...text]);
           await start();
           (font, media, hidden, chat) = (true, true, false, null);
+          (sound, words) = (true, true);
           later = {};
         case _:
           if (wrecked()) continue;
@@ -407,7 +416,6 @@ void main() {
             if (tc.draw(booleans())) 'hiddenNotes': {'later': i},
           };
           saved
-            ..remove('muted')
             ..remove('dimmed')
             ..addAll(later);
           font = saved['variableWidth'] == true;
@@ -423,6 +431,7 @@ void main() {
       );
       final kept = store.state.channelPrefs;
       expect((kept.variableWidth, kept.externalMedia), (font, media));
+      expect((kept.messageSound, kept.messageText), (sound, words));
       expect(kept.hiddenNotes, hidden ? {'notes'} : isEmpty);
       if (starts > 1 && chat != null && store.state.activeChat == null) {
         expect(kept.lastChat, chat);

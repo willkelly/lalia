@@ -41,6 +41,7 @@ pub struct Message {
     pub files: Vec<AttachmentRef>,
     /// The post, and the text, have a part that is not shown.
     pub newer: [bool; 2],
+    pub mentions: Vec<AuthorId>,
 }
 
 impl From<&Message> for super::sql::Visible {
@@ -106,6 +107,11 @@ pub fn metadata(label: FeatureLabel, key: MessageRef, bytes: &[u8]) -> (Vec<u8>,
     }
 }
 
+/// A reaction has 1 to 128 bytes and is not blank. Any other is there and not shown.
+pub fn can_stand_below(emoji: &str) -> bool {
+    (1..=128).contains(&emoji.len()) && emoji.chars().any(|c| !c.is_whitespace())
+}
+
 pub fn view(facts: &Facts) -> View {
     let mut rows = View::new();
     let mut inputs = BTreeMap::new();
@@ -154,7 +160,7 @@ pub fn view(facts: &Facts) -> View {
 
     // A reply link is display data. Even a self-link or cycle leaves
     // placement entirely determined by the Create's own stamp.
-    for (chat, key, f, payload) in ordered(inputs) {
+    for (chat, key, f, payload) in ordered(inputs, false) {
         match payload {
             ChatPayload::Post {
                 posted_time_ms: stamp,
@@ -162,7 +168,7 @@ pub fn view(facts: &Facts) -> View {
                 reply_to: parent,
                 attachments,
                 link_preview,
-                mentioned_member_ids: _,
+                mentioned_member_ids,
                 bridge_author,
                 sent_ms,
                 count,
@@ -191,6 +197,9 @@ pub fn view(facts: &Facts) -> View {
                             bridge_author.is_some() || f.payload_cbor.ends_with(MUST_KNOW),
                             link_preview.is_some(),
                         ],
+                        mentions: (mentioned_member_ids.into_iter().flatten())
+                            .map(AuthorId::Member)
+                            .collect(),
                     }),
                 );
             }
@@ -224,12 +233,13 @@ pub fn view(facts: &Facts) -> View {
                 let last = m.reacted.entry((author, emoji.clone())).or_insert(i64::MIN);
                 *last = f.stamp_ms.max(*last);
                 match desired {
-                    ReactionState::Present => {
+                    ReactionState::Present if can_stand_below(&emoji) => {
                         m.reactions.insert((author, emoji));
                     }
                     ReactionState::Absent => {
                         m.reactions.remove(&(author, emoji));
                     }
+                    ReactionState::Present => {}
                 }
             }
             ChatPayload::Unknown(_) => unreachable!(),

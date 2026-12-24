@@ -394,6 +394,8 @@ pub(super) async fn release(h: &History, rooms: &[Room]) {
     gate(h, |g| g.opens.cancel());
 }
 
+type Posts = BTreeSet<(DeviceId, EventId)>;
+
 struct Held<'a> {
     h: &'a mut History,
     plan: &'a Plan,
@@ -401,6 +403,8 @@ struct Held<'a> {
     facts: [Arc<Mutex<Facts>>; 2],
     /// The post whose Ack is held.
     acked: Option<EntryHash>,
+    /// The departure, and what each device showed before it.
+    left: Option<(EntryHash, [Posts; 2])>,
 }
 
 impl Held<'_> {
@@ -524,8 +528,10 @@ impl Held<'_> {
         let ids = [0, 1].map(|i| self.node(i).device_id());
         let bound = bound(self.h, by, self.plan.room).is_some();
         let cause = if let End::Depart(_) = self.plan.end {
+            let before = [0, 1].map(|i| self.accepted(i));
             let receipt = self.node(by).leave(a, request()).await.unwrap();
             assert_eq!(receipt.unconfirmed, unconfirmed[by]);
+            self.left = Some((receipt.id, before));
             "departure"
         } else {
             self.h.update(by, self.h.head.next()).await;
@@ -657,18 +663,41 @@ impl Held<'_> {
         })
     }
 
-    /// The two devices now share only the membership of this group. The
-    /// general check of the history expects both people in it.
+    fn accepted(&self, i: usize) -> Posts {
+        let snap = self.node(i).observe_snapshot().unwrap();
+        let ids = snap.accepted_ids(self.plan.room.a(), 1000).unwrap();
+        ids.into_iter().collect()
+    }
+
+    /// The two devices now share only the membership of this group. Posts
+    /// that had not arrived by then stay where they are.
     async fn departed(&mut self, by: usize) {
         let a = self.plan.room.a();
-        settle(self.h, |h| {
-            [0, 1].into_iter().all(|i| {
-                SHARED
-                    .into_iter()
-                    .all(|r| r.a() == a || h.peers[i].node.unconfirmed(r.a()).unwrap() == 0)
-            })
-        })
-        .await;
+        let (hash, before) = self.left.take().unwrap();
+        self.h.departed(by, hash).await;
+        let mut progress = Moves::new(self.h.peers.iter().map(|p| &p.node));
+        loop {
+            progress.seen();
+            let first = self.plan.drain;
+            if self.h.step(first).await | self.h.step(1 - first).await {
+                continue;
+            }
+            let sent = [0, 1].into_iter().all(|i| {
+                let mut others = SHARED.into_iter().filter(|r| r.a() != a);
+                others.all(|r| self.node(i).unconfirmed(r.a()).unwrap() == 0)
+            });
+            if quiet(self.h) && sent {
+                break;
+            }
+            progress.changed().await;
+        }
+        self.h.check(false);
+        for (i, before) in before.iter().enumerate().filter(|(i, _)| *i != by) {
+            assert!(
+                before.is_subset(&self.accepted(i)),
+                "device {i} lost a post"
+            );
+        }
         left(self.h, by, self.plan.room);
         for r in SHARED.into_iter().filter(|r| r.a() != a) {
             let [x, y] = [0, 1].map(|i| ids(self.node(i), r));
@@ -826,30 +855,34 @@ pub(super) async fn settle(h: &History, done: impl Fn(&History) -> bool) {
         if ran {
             continue;
         }
-        let quiet = h.peers.iter().enumerate().all(|(i, p)| {
-            assert!(p.node.stalled_work().is_empty());
-            p.node.live_streams().values().all(|&(_, dirty)| !dirty)
-                && p.node.inspect_sync(|keeper, trust, _, pairs| {
-                    // The first device is the hub of all Links.
-                    let others = h
-                        .peers
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| (*j == 0) != (i == 0));
-                    others.into_iter().all(|(_, other)| {
-                        SHARED.into_iter().all(|r| {
-                            pairs
-                                .get(&(id(other.seed), r.a()))
-                                .is_some_and(|pair| pair.in_sync(keeper, trust))
-                        })
-                    })
-                })
-        });
-        if quiet && done(h) {
+        if quiet(h) && done(h) {
             return;
         }
         progress.changed().await;
     }
+}
+
+/// Both ends of every session finished what they have.
+fn quiet(h: &History) -> bool {
+    h.peers.iter().enumerate().all(|(i, p)| {
+        assert!(p.node.stalled_work().is_empty());
+        p.node.live_streams().values().all(|&(_, dirty)| !dirty)
+            && p.node.inspect_sync(|keeper, trust, _, pairs| {
+                // The first device is the hub of all Links.
+                let others = h
+                    .peers
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| (*j == 0) != (i == 0));
+                others.into_iter().all(|(_, other)| {
+                    SHARED.into_iter().all(|r| {
+                        pairs
+                            .get(&(id(other.seed), r.a()))
+                            .is_some_and(|pair| pair.in_sync(keeper, trust))
+                    })
+                })
+            })
+    })
 }
 
 /// Both devices hold the same signed departure and agree on its effect.
@@ -986,6 +1019,7 @@ fn one_audience_under_backpressure() {
                 totals: Totals::default(),
                 facts,
                 acked: None,
+                left: None,
             }
             .run(t)
             .await;

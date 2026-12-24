@@ -399,9 +399,9 @@ impl World {
     /// Run saved work in the given order until every device is idle and
     /// holds the same records. The test adds no other event.
     async fn settle(&self, devices: &[&Device], links: &[(&Device, &Device, &Edge)]) {
-        let mut changes = self.log.subscribe();
+        let mut progress = Moves::new(devices.iter().map(|d| &d.node));
         loop {
-            changes.borrow_and_update();
+            progress.seen();
             self.honest(devices);
             for &(a, b, edge) in links {
                 self.pushed(a, b, edge);
@@ -424,10 +424,10 @@ impl World {
             let synced = links
                 .iter()
                 .all(|&(a, b, _)| a.synced(b) && b.synced(a) && self.common(a, b).is_some());
-            if idle && synced && !changes.has_changed().unwrap() {
+            if idle && synced && !progress.moved() {
                 return;
             }
-            changes.changed().await.unwrap();
+            progress.changed().await;
         }
     }
 
@@ -1117,6 +1117,165 @@ async fn refused(plan: &Room, t: &mut Trace) {
 }
 
 #[derive(Debug)]
+struct Late {
+    // A writer who leaves the channel, the device that counts again, the one
+    // that holds the writer's last records, and a person who joined last.
+    seeds: [u8; 4],
+    held: usize,
+    late: usize,
+    // The count ends while the walk still waits to send the posts.
+    walking: bool,
+    order: [usize; 2],
+    gap: i64,
+}
+
+/// While a device counts the charges of a former member again, it refuses
+/// their new records. The end of the count alone has to bring them.
+async fn recounted(plan: &Late, t: &mut Trace) {
+    let [f, s, q, v] = plan.seeds;
+    let mut world = World::new(plan.gap);
+    let open = |seed, peers, at| world.open(seed, peers, at, Limits::default());
+    let leaver = open(f, vec![s, q], Stop::Reply).await;
+    let counter = open(s, vec![], Stop::Reply).await;
+    let source = open(q, vec![s], Stop::Records(Set::Entries)).await;
+    // Without an admin nobody seals the posts, so no seal can bring them.
+    let head = |n, members: &[u8]| roster(n, &PEOPLE, members, &[]);
+    let first = head(1, &[f, s, q]);
+    leaver.apply(&first).await;
+    counter.apply(&first).await;
+    for _ in 0..plan.held {
+        world.post(&leaver).await;
+    }
+    let edge = Edge::default();
+    let cut = leaver.connect(&counter, &edge);
+    world
+        .settle(&[&leaver, &counter], &[(&leaver, &counter, &edge)])
+        .await;
+    cut.cancel();
+    leaver.apart(&counter).await;
+    counter.apart(&leaver).await;
+    // The new person needs a wrap, and only the source gets it.
+    let second = head(2, &PEOPLE);
+    leaver.apply(&second).await;
+    source.apply(&second).await;
+    for _ in 0..plan.late {
+        world.post(&leaver).await;
+    }
+    let edge = Edge::default();
+    leaver.connect(&source, &edge);
+    world
+        .settle(&[&leaver, &source], &[(&leaver, &source, &edge)])
+        .await;
+    leaver.node.shutdown().await.unwrap();
+
+    let last = head(3, &[s, q, v]);
+    counter.apply(&last).await;
+    source.apply(&last).await;
+    let mut missing = source.signed(id(f));
+    missing.retain(|r| counter.record(entry_hash(r)).is_none());
+    let (wraps, posts): (Vec<_>, Vec<_>) = missing.iter().partition(|r| r.kind == Kind::Wrap);
+    assert!(!wraps.is_empty());
+    assert_eq!(posts.len(), plan.late);
+    assert!(counter.job(JobKind::Recount, id(f)));
+
+    if plan.walking {
+        source.gate.close();
+    }
+    let edge = Edge::default();
+    source.connect(&counter, &edge);
+    let waiting = || counter.node.waiting(channel(), None).unwrap();
+    let all_refused = || {
+        for r in &missing {
+            let got = counter.record(entry_hash(r));
+            assert!(got.is_none(), "saved during the count");
+        }
+    };
+    let ends = if plan.walking {
+        let (ends, _) = world.stopped(&source, &counter).await;
+        world
+            .until(|| {
+                all_refused();
+                (!waiting().is_empty()).then_some(())
+            })
+            .await;
+        ends
+    } else {
+        let refused = |d: &Device, other: &Device| {
+            let push = Stage::Push {
+                scope: SyncScope::Full,
+                complete: false,
+            };
+            d.pair(other).is_some_and(|p| p.1 == push)
+        };
+        world
+            .until(|| {
+                all_refused();
+                let ends = world.common(&source, &counter)?;
+                (refused(&source, &counter) && refused(&counter, &source)).then_some(ends)
+            })
+            .await
+    };
+    // From here on nobody writes, connects or runs work at the source.
+    while counter.job(JobKind::Recount, id(f)) {
+        let marks = waiting();
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].signer, marks[0].peer), (id(f), id(q)));
+        assert_eq!(marks[0].restart, None);
+        all_refused();
+        assert!(counter.node.step_due(Some(Class::Job)).await.unwrap());
+    }
+    let left = counter.pair(&source).is_none_or(|p| p.0 != ends[1]);
+    if plan.walking {
+        assert!(!left, "the walk goes on");
+        assert!(waiting()[0].restart.is_some(), "the count asks nobody");
+        source.gate.release();
+    } else {
+        assert!(left, "the count asks nobody");
+    }
+    world
+        .until(|| {
+            let here = |r: &Record| counter.record(entry_hash(r)).is_some();
+            missing.iter().all(here).then_some(())
+        })
+        .await;
+    for r in &missing {
+        let got = counter.record(entry_hash(r)).unwrap();
+        assert_eq!(got.raw, r.raw);
+        assert!(got.charge > 0 && got.damage.is_none());
+        let origin = got.origin.unwrap();
+        assert_eq!(origin.peer, id(q));
+        // A walk that goes on can still bring the posts itself.
+        if r.kind == Kind::Wrap || !plan.walking {
+            assert!(origin.counter > ends[1].binding.id.counter);
+        }
+    }
+    let now = world.until(|| world.common(&source, &counter)).await;
+    assert_eq!(now[1].binding.handle, ends[1].binding.handle);
+    let nodes = [&counter, &source];
+    let order = plan.order.map(|i| nodes[i]);
+    world.settle(&order, &[(&source, &counter, &edge)]).await;
+    assert!(waiting().is_empty());
+    let state = if plan.walking {
+        "walking"
+    } else {
+        "incomplete"
+    };
+    t.observed("N", "recount", state, "counted", "saved");
+    for d in nodes {
+        d.node.shutdown().await.unwrap();
+    }
+}
+
+fn entry_hash(r: &Record) -> EntryHash {
+    entry_envelope_hash(&SignedEnvelope::from_bytes(&r.raw).unwrap())
+}
+
+const COUNTS: [evidence::Observation; 2] = [
+    ["N", "recount", "walking", "counted", "saved"],
+    ["N", "recount", "incomplete", "counted", "saved"],
+];
+
+#[derive(Debug)]
 struct Burst {
     // The writer, and its peer. Only the first one dials.
     seeds: [u8; 2],
@@ -1258,6 +1417,23 @@ fn refused_post_waits_for_room() {
         };
         eprintln!("peer-room {plan:?}");
         worker::run(refused(&plan, t));
+    });
+}
+
+#[test]
+fn refused_records_return_after_a_recount() {
+    evidence::owning("peer-recount", 24, &COUNTS, |tc, t| {
+        let count = |max| tc.draw(gs::integers::<usize>().min_value(1).max_value(max));
+        let plan = Late {
+            seeds: permutation(&tc, [1, 2, 3, 4]).map(|n| u8::try_from(n).unwrap()),
+            held: count(4),
+            late: count(3),
+            walking: tc.draw(gs::booleans()),
+            order: permutation(&tc, [0, 1]),
+            gap: gap(&tc),
+        };
+        eprintln!("peer-recount {plan:?}");
+        worker::run(recounted(&plan, t));
     });
 }
 

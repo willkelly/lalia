@@ -1,0 +1,50 @@
+#!/bin/sh
+# Sets up both relays with the real playbooks, in containers on a network that
+# leads nowhere, and asks them for admission in every state of README.md's
+# table. The names of the real machines lead to the containers there.
+#   deploy/relay/tests/run IROH_RELAY RELAY_PROBE
+# Needs docker, ../../cloudflare with `npm ci`, and what tool/service-rules --test makes.
+set -eu
+binary=$(realpath "$1")
+probe=$(realpath "$2")
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+own=$(mktemp -d)
+name=lalia-relay-$$
+end() {
+    docker rm -f "$name-1" "$name-2" "$name-3" > /dev/null 2>&1 || true
+    docker network rm "$name" > /dev/null 2>&1 || true
+    docker image rm "$name" > /dev/null 2>&1 || true
+    rm -rf "$own"
+}
+trap end EXIT
+trap 'exit 1' INT TERM HUP
+
+cd "$own"
+key="-nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256"
+openssl req -x509 $key -subj "/CN=Relay test" -keyout ca.key -out ca.pem -days 1 \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2> /dev/null
+openssl x509 -in ca.pem -outform DER -out ca.der
+openssl req $key -subj "/CN=Relay test leaf" -keyout leaf.key -out leaf.csr \
+    -addext "subjectAltName=DNS:auth.wilk.dev,DNS:relay1.wilk.dev,DNS:relay2.wilk.dev" 2> /dev/null
+openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -copy_extensions copy -out leaf.pem 2> /dev/null
+ssh-keygen -q -t ed25519 -N "" -f ssh
+mkdir image
+cp ca.pem image/
+cp "$root/deploy/relay/tests/Dockerfile" image/
+docker build -q -t "$name" image > /dev/null
+
+docker network create --internal "$name" > /dev/null
+# systemd needs its own mounts and a writable tree of control groups.
+for n in 1 2; do
+    docker run -d --memory 1g --name "$name-$n" --hostname "relay$n" --network "$name" --network-alias "relay$n.wilk.dev" \
+        --cgroupns private --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt seccomp=unconfined \
+        --security-opt apparmor=unconfined --security-opt label=disable --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+        --tmpfs /run --tmpfs /tmp -v "$own:/test:ro" "$name" \
+        sh -ec "umount /sys/fs/cgroup; mount -t cgroup2 cgroup2 /sys/fs/cgroup
+            ssh-keygen -A; install -Dm600 /test/ssh.pub /root/.ssh/authorized_keys
+            d=/etc/letsencrypt/live/relay$n.wilk.dev; mkdir -p \$d
+            cp /test/leaf.pem \$d/fullchain.pem; cp /test/leaf.key \$d/privkey.pem; exec /sbin/init" > /dev/null
+done
+docker run --rm --memory 2g --name "$name-3" --network "$name" --network-alias auth.wilk.dev --security-opt label=disable \
+    -v "$own:/test:ro" -v "$root:/lalia:ro" -v "$binary:/iroh-relay:ro" -v "$probe:/relay_probe:ro" \
+    -v /gnu/store:/gnu/store:ro --workdir /lalia/cloudflare "$name" node ../deploy/relay/tests/states.mjs

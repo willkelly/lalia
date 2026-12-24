@@ -13,7 +13,8 @@ use lalia_proto::wire::encode;
 use rusqlite::{OptionalExtension, params};
 
 use crate::changes::Changes;
-use crate::registry::FeatureRegistry;
+use crate::effective::failed_item;
+use crate::registry::{Failed, FeatureRegistry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExistingItemRow {
@@ -92,7 +93,10 @@ impl<'a> FoldStmts<'a> {
         shown_opt: Option<Projection>,
         changes: &mut Changes,
     ) -> Result<()> {
-        if let Some(shown) = &shown_opt {
+        // An item that cannot be shown here is not deleted.
+        if let Some(shown) = &shown_opt
+            && shown.view.status != lalia_contract::ItemStatus::Failed
+        {
             changes.files |= crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
         }
         let feat_tag = i64::from(feature.to_tag());
@@ -306,7 +310,10 @@ pub(crate) fn refold_items_tx<'a>(
             continue;
         }
         let history = reader.load(registry, chat, feat, key, None)?;
-        let shown = history.project(registry, feat, key, local_author);
+        let shown = match history.project(registry, feat, key, local_author) {
+            Ok(shown) => shown,
+            Err(Failed) => failed_item(tx, registry, chat, feat, key)?,
+        };
         if let Some(shown) = &shown
             && created == Some(key)
         {

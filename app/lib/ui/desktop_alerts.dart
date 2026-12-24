@@ -1,0 +1,111 @@
+import 'package:flutter/widgets.dart';
+
+import '../core/alerts.dart';
+
+sealed class DesktopCall {
+  const DesktopCall(this.chat);
+  final String chat;
+}
+
+/// Without [fresh] it only changes a notification that is still there.
+class ShowAlert extends DesktopCall {
+  const ShowAlert(
+    super.chat,
+    this.title,
+    this.body, {
+    required this.fresh,
+    required this.ring,
+  });
+  final String title;
+  final String body;
+  final bool fresh;
+  final bool ring;
+}
+
+class CloseAlert extends DesktopCall {
+  const CloseAlert(super.chat);
+}
+
+final _breaks = RegExp(
+  r'[\s\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]+',
+  unicode: true,
+);
+// One that is not closed hides the rest.
+final _spoiler = RegExp(r'\|\|.+?(?:\|\||$)', dotAll: true);
+
+/// One line without anything that could disguise the rest of it.
+String alertLine(String text) => text.replaceAll(_breaks, ' ').trim();
+
+/// The words of a message as a notification may show them.
+String alertText(String text) {
+  final line = alertLine(text.replaceAll(_spoiler, '(spoiler)'));
+  final all = line.characters;
+  return all.length <= 200 ? line : '${all.take(199)}…';
+}
+
+/// Turns what the core announces into calls to the desktop. It remembers
+/// only what it asked for last, never what the desktop shows.
+class DesktopAlerts {
+  final _shown = <String, ({int number, String title, String body})>{};
+  int? _rings;
+  bool _open = true;
+
+  /// Once [open] is false, all of it goes. While it stays so, nothing is
+  /// announced. If Lalia stays open after all, only newer calls come back.
+  List<DesktopCall> follow(
+    Alerts now, {
+    required bool open,
+    required bool sound,
+    required bool showText,
+    required String Function(Alert) title,
+  }) {
+    final closing = _open && !open;
+    _open = open;
+    if (!open) return [if (closing) ..._shown.keys.map(CloseAlert.new)];
+    // The rings before this window existed were for somebody else.
+    final ring = sound && _rings != null && now.rings > _rings!;
+    _rings = now.rings;
+    final calls = <DesktopCall>[
+      for (final chat in _shown.keys.toList())
+        if (!now.chats.any((a) => a.chat == chat)) ...[CloseAlert(chat)],
+    ];
+    for (final call in calls) {
+      _shown.remove(call.chat);
+    }
+    // One ring for each frame, with the newest call.
+    final fresh = now.chats
+        .where((a) => a.number > (_shown[a.chat]?.number ?? 0))
+        .fold<Alert?>(
+          null,
+          (best, a) => best == null || a.number > best.number ? a : best,
+        );
+    for (final alert in now.chats) {
+      final before = _shown[alert.chat];
+      final next = (
+        number: alert.number,
+        title: alertLine(title(alert)),
+        body: _body(alert, showText),
+      );
+      if (next == before) continue;
+      _shown[alert.chat] = next;
+      calls.add(
+        ShowAlert(
+          alert.chat,
+          next.title,
+          next.body,
+          fresh: next.number > (before?.number ?? 0),
+          ring: ring && alert.chat == fresh?.chat,
+        ),
+      );
+    }
+    return calls;
+  }
+
+  static String _body(Alert alert, bool showText) => [
+    if (alert.count > 1) '${alert.count} new messages',
+    if (showText && alert.text.isNotEmpty)
+      alertText(alert.text)
+    else if (alert.count <= 1)
+      'New message',
+  ].join('\n');
+}

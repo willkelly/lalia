@@ -36,6 +36,7 @@ LEFT_OUT = {
     "doc/design/": "working notes",
     "doc/protocol/": "working notes",
     "doc/history.md": "working notes",
+    "doc/speed.": "working notes",
     "old-sync-tests/": "not in the build",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
@@ -65,7 +66,9 @@ DOCUMENTS = set("""
 NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
 # Files that are not text. Every kind here is looked at by a person first.
 BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/fonts/[A-Za-z-]+\.ttf"
-                    r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3")
+                    r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3|app/sounds/message\.wav"
+                    r"|backend/pictures/tests/camera/written/(progressive|restarts)\.jpg"
+                    r"|backend/api/tests/profiles/10ced4ccb/(ada|bo)/(identity\.cbor|lalia\.sqlite3)")
 FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
 EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1 10.0.0.2
     192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0

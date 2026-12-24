@@ -12,17 +12,27 @@ use crate::trust::Trust;
 
 pub trait Access {
     fn reads(&self, device: DeviceId, chat: AudienceId) -> bool;
+    /// All of this network.
+    fn devices(&self) -> Vec<DeviceId>;
 }
 
 impl<A: Access + ?Sized> Access for std::sync::Arc<A> {
     fn reads(&self, device: DeviceId, chat: AudienceId) -> bool {
         (**self).reads(device, chat)
     }
+
+    fn devices(&self) -> Vec<DeviceId> {
+        (**self).devices()
+    }
 }
 
 impl Access for Trust {
     fn reads(&self, device: DeviceId, chat: AudienceId) -> bool {
         self.rights(device, chat).reads
+    }
+
+    fn devices(&self) -> Vec<DeviceId> {
+        self.roster().known_devices()
     }
 }
 
@@ -90,7 +100,7 @@ pub enum Outcome {
     Wrong,
     /// This device could not store the bytes. No source is to blame.
     OwnFault,
-    /// Nobody wants it any more.
+    /// Nobody wants it any more, or a small file goes first.
     Cancelled,
 }
 
@@ -103,9 +113,15 @@ pub enum Moment {
     /// Every linked device of the chat has said no.
     NobodyHasIt,
     NobodyOnline,
+    /// Every other device that may read the chat is linked and has said no.
+    NobodyLeft,
     /// Those who have it have something else than the message says.
     Mismatch,
 }
+
+/// Files up to this size, 20 MB, go first. Larger pictures are not fetched
+/// without a click.
+pub const SMALL: u64 = 20_000_000;
 
 pub struct Exchange<A> {
     local: DeviceId,
@@ -114,7 +130,7 @@ pub struct Exchange<A> {
     next: u64,
     /// The chats in which this device has a file to give.
     here: BTreeMap<BlobHash, BTreeSet<AudienceId>>,
-    /// In the order in which the person asked.
+    /// Small ones first, then in the order in which the person asked.
     wanted: Vec<(FileId, u64)>,
     fetching: BTreeMap<DeviceId, Running>,
 }
@@ -165,7 +181,8 @@ impl<A: Access> Exchange<A> {
     }
 
     /// Everything that this device wants now.
-    pub fn set_wanted(&mut self, wanted: Vec<(FileId, u64)>) {
+    pub fn set_wanted(&mut self, mut wanted: Vec<(FileId, u64)>) {
+        wanted.sort_by_key(|w| w.1 > SMALL);
         self.wanted = wanted;
         self.ask();
     }
@@ -318,10 +335,25 @@ impl<A: Access> Exchange<A> {
     }
 
     /// Whether a running fetch still has a reason. One whose file is here is
-    /// just ending.
-    pub fn goes_on(&self, fetch: Fetch) -> bool {
+    /// just ending. `starts`: another one may start now.
+    pub fn goes_on(&self, fetch: Fetch, starts: bool) -> bool {
         let wanted = self.wanted.iter().any(|w| w.0 == fetch.file);
-        (wanted || self.has(fetch.file)) && self.shares(fetch.peer, fetch.file.chat)
+        self.shares(fetch.peer, fetch.file.chat)
+            && (self.has(fetch.file) || wanted && !(starts && self.steps_aside(fetch)))
+    }
+
+    /// A large file makes room for a small one of the same device and goes on
+    /// after it, so that pictures never wait for a film.
+    fn steps_aside(&self, fetch: Fetch) -> bool {
+        let can_give = |file: FileId| {
+            !self.fetching.values().any(|r| r.file.hash == file.hash)
+                && self.links.iter().any(|(link, linked)| {
+                    let source = linked.sources.get(&file);
+                    link.peer == fetch.peer && matches!(source, Some(Source::Yes | Source::Failed))
+                })
+        };
+        let mut small = self.wanted.iter().filter(|w| w.1 <= SMALL);
+        fetch.size > SMALL && small.any(|w| can_give(w.0))
     }
 
     pub fn finished(&mut self, peer: DeviceId, outcome: Outcome) {
@@ -378,7 +410,16 @@ impl<A: Access> Exchange<A> {
                 Some(Source::No) => {}
             }
         }
+        if moment != Moment::Mismatch && self.all_linked(file.chat) {
+            moment = Moment::NobodyLeft;
+        }
         moment
+    }
+
+    fn all_linked(&self, chat: AudienceId) -> bool {
+        let mut devices = self.access.devices().into_iter();
+        self.access.reads(self.local, chat)
+            && devices.all(|d| d == self.local || !self.shares(d, chat) || self.is_linked(d))
     }
 
     pub fn wanted(&self) -> &[(FileId, u64)] {

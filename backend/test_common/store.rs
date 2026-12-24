@@ -88,6 +88,7 @@ pub fn grant(store: &mut CoreStore, version: u64, chats: &[AudienceId]) {
         key_book: Some(PersistedKeyBook {
             keys: keys.collect(),
             revoked_approvals: None,
+            refused_approvals: None,
             confirmed_private_devices: None,
         }),
         ..Default::default()

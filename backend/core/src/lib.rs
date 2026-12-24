@@ -25,6 +25,7 @@ mod effective;
 pub mod fault;
 pub mod files;
 mod fold;
+mod lost;
 mod meta;
 #[cfg(any(test, feature = "test-support"))]
 mod work;
@@ -51,7 +52,8 @@ pub use checkpoint::MaintenanceProblem;
 pub use clock::{Clock, SystemClock, unix_now_ms};
 #[cfg(any(test, feature = "test-support"))]
 pub use fault::StoreFault;
-pub use files::{Asked, Bytes, FileKey, FileRow, Save};
+pub use files::{Asked, Bytes, Collected, FILE_LIMIT, FileKey, FileRow, Original, PlaceData, Save};
+pub use lost::flush;
 #[cfg(any(test, feature = "test-support"))]
 pub use observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
@@ -61,11 +63,11 @@ pub use observe::{
 pub use rebuild::ChatRunState;
 #[cfg(any(test, feature = "test-support"))]
 pub use refold::EntryVisits;
-pub use registry::FeatureRegistry;
+pub use registry::{Failed, FeatureRegistry, guarded};
 pub use schema::{CURRENT_VIEW_VERSION, CoreConfig, MAX_WINDOW_PAGE_SIZE, REBUILD_CHUNK_SIZE};
 pub use sqlite::IncompatibleSqlite;
 pub use store::{CommitError, CoreStore};
-pub use summary::Summary;
+pub use summary::{Place, Summary, UnreadRow};
 pub use tx::{AcceptedEntryWrite, CommitPlanResult, SentCommandWrite, StagedEnvelopeWrite, TxPlan};
 pub use window::WindowVerifyCtx;
 pub use worker::{

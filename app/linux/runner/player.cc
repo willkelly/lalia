@@ -1069,6 +1069,8 @@ void init_player() {
   if (!available) g_message("Local video playback unavailable");
 }
 
+bool media_available() { return available; }
+
 std::shared_ptr<MediaBus> register_player(FlView* view) {
   auto* engine = fl_view_get_engine(view);
   auto* messenger = fl_engine_get_binary_messenger(engine);

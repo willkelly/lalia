@@ -10,7 +10,7 @@ import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
-    show booleans, Generator, integers, sampled, TestCase;
+    show booleans, Generator, integers, lists, sampled, TestCase;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/desktop_files.dart' show desktopPaths, stillChoosing;
 import 'package:lalia/ui/ident.dart';
@@ -21,7 +21,7 @@ import 'package:lalia/ui/store.dart';
 import 'support/app.dart';
 import 'support/choose_model.dart';
 import 'support/hegel.dart';
-import 'support/files_core.dart';
+import 'support/picture_core.dart';
 
 const _a = '#general';
 final _b = '#native-${'b' * 64}';
@@ -44,7 +44,7 @@ class _World {
   final WidgetTester tester;
   final TargetPlatform system;
   final Store store;
-  final FilesCore core;
+  final PictureCore core;
   final ChooseModel model;
 
   Thing clipboard = const Thing(What.nothing);
@@ -76,7 +76,17 @@ class _World {
     What.filesAndText ||
     What.tooMany ||
     What.badName => gtk ? thing.names.map(Uri.file).join('\r\n') : thing.names,
-    What.picture || What.textAndPicture => true,
+    What.picture || What.textAndPicture => [
+      for (final name in thing.names.isEmpty ? const [''] : thing.names)
+        [
+          name,
+          name.startsWith('huge')
+              ? 'size'
+              : name.startsWith('lost')
+              ? 'read'
+              : Uint8List.fromList(const [0x89, 0x50, 0x4e, 0x47]),
+        ],
+    ],
     _ => null,
   };
 
@@ -159,16 +169,25 @@ class _World {
         skipOffstage: false,
       ),
     ))
-      t.data ?? '',
+      // Without it is the hint of a button under the mouse.
+      ?t.data,
   ];
 
-  /// The files that wait and what is said of each.
+  /// The files that wait, what is said of each and what can be done with it.
   void checkWaiting(String after) {
     final rows = find.byType(MessageFile, skipOffstage: false);
     expect(
       [for (var i = 0; i < rows.evaluate().length; i++) _texts(rows.at(i))],
       [
-        for (final w in model.waiting) [w.name, '5 B'],
+        for (final w in model.waiting)
+          () {
+            final (words, button) = w.shown(busy: model.exchanges(w));
+            return [
+              w.name,
+              ['5 B', ?words].join(' · '),
+              ?button,
+            ];
+          }(),
       ],
       reason: after,
     );
@@ -181,7 +200,12 @@ class _World {
       [
         for (final c in core.asked)
           if (c.op.startsWith('add_'))
-            (chat: c.args['chat'], name: c.args['path'] ?? c.args['name']),
+            (
+              chat: c.args['chat'],
+              name: c.args['path'] ?? c.args['name'],
+              picture: c.op == 'add_picture',
+              original: c.args['original'] == true,
+            ),
       ],
       model.asked,
       reason: after,
@@ -202,7 +226,29 @@ class _World {
     ];
     expect(texts, model.preparingLines, reason: after);
     checkWaiting(after);
+    int count(String text) =>
+        find.textContaining(text, skipOffstage: false).evaluate().length;
+    final undecided = model.undecided.where((a) => a.chat == model.active);
+    expect(
+      count('Cannot remove place and camera data from '),
+      undecided.length,
+      reason: after,
+    );
+    expect(count('Leave out'), undecided.length, reason: after);
     expect(s.canSubmit(model.active), model.canSend, reason: after);
+    if (model.mayWrite) {
+      final send = tester.widget<IconButton>(
+        find.descendant(
+          of: byId(ident('send', model.active)),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(
+        send.tooltip,
+        model.hold == null ? isNot(contains('. ')) : endsWith(model.hold!),
+        reason: after,
+      );
+    }
     final bar = find.descendant(
       of: find.byType(SnackBar),
       matching: find.byType(Text),
@@ -217,8 +263,8 @@ class _World {
         for (final t in tester.widgetList<Text>(
           find.byType(Text, skipOffstage: false),
         ))
-          if (reasons.contains(t.data) ||
-              (t.data?.endsWith(': $folder') ?? false))
+          if (none.contains(t.data) ||
+              reasons.any((reason) => t.data?.endsWith(': $reason') ?? false))
             t.data,
       ],
       model.refused[model.active] ?? const <String>[],
@@ -241,33 +287,17 @@ String _folder(TargetPlatform system, TestCase tc) => switch (system) {
   _ => '/home/ada/#1 100%/',
 };
 
-/// [few]: the same two files come again and again.
-Thing _thing(
-  TestCase tc,
-  TargetPlatform system,
-  List<What> whats, {
-  bool few = false,
-}) {
+Thing _thing(TestCase tc, TargetPlatform system, List<What> whats) {
   final what = tc.draw(sampled(whats));
-  final folder = few && system == TargetPlatform.windows
-      ? r'C:\'
-      : _folder(system, tc);
-  final name = few
-      ? 'a.png'
-      : tc.draw(
-          sampled(const [
-            'a.png',
-            'été 写真.jpg',
-            '.hidden',
-            'b.c.pdf',
-            '100%.txt',
-          ]),
-        );
+  final folder = _folder(system, tc);
+  final name = tc.draw(
+    sampled(const ['a.png', 'été 写真.jpg', '.hidden', 'b.c.pdf', '100%.txt']),
+  );
   return switch (what) {
     What.files || What.filesAndText => Thing(
       what,
       names: [
-        for (var i = tc.draw(integers(min: 1, max: few ? 2 : 3)); i > 0; i--)
+        for (var i = tc.draw(integers(min: 1, max: 3)); i > 0; i--)
           '$folder$i $name',
       ],
       text: name,
@@ -294,6 +324,22 @@ Thing _thing(
             ),
       ],
     ),
+    What.picture => Thing(
+      what,
+      names: tc.draw(
+        lists(
+          sampled(const [
+            '',
+            'from the web.jpg',
+            '../../x.png',
+            'huge.mov',
+            'lost.png',
+          ]),
+          minSize: 1,
+          maxSize: 3,
+        ),
+      ),
+    ),
     What.text || What.textAndPicture || What.link => Thing(
       what,
       text: tc.draw(sampled(const ['words', 'https://example.org/a.png'])),
@@ -316,7 +362,7 @@ void main() {
       debugDefaultTargetPlatformOverride = system;
       final messenger = tester.binding.defaultBinaryMessenger;
       final before = FileSelectorPlatform.instance;
-      final core = FilesCore()
+      final core = PictureCore()
         ..holdsMessages = true
         ..chats = [
           generalChannel,
@@ -329,7 +375,7 @@ void main() {
         size: draw(sampled(const [Size(1280, 800), Size(320, 480)])),
         wallClock: () => _now,
       );
-      final model = ChooseModel(_a);
+      final model = ChooseModel(_a, at: '2026-12-23 14.05.09');
       final world = _World(tester, system, store, core, model);
       messenger.setMockMethodCallHandler(desktopPaths, world.answer);
       messenger.setMockMethodCallHandler(
@@ -362,20 +408,93 @@ void main() {
 
         /// The core answers one of its questions, not always the oldest.
         Future<String> answer() async {
-          final at = draw(integers(min: 0, max: model.open.length - 1));
+          // Often what removes a file overtakes its exchange, whose refusal
+          // then finds no file.
+          final overtakes = model.open.indexWhere(
+            (q) => q.remove != null && model.exchanges(q.remove!),
+          );
+          final at = overtakes >= 0 && draw(booleans())
+              ? overtakes
+              : draw(integers(min: 0, max: model.open.length - 1));
           final q = model.open[at];
           final (command, _) = core.open[at];
+          final w = q.exchange;
           // The text of a message only comes back into an empty field.
           final mayRefuse =
               q.send == null || (model.draft[q.send!.chat] ?? '').isEmpty;
-          final refuses =
-              mayRefuse && draw(sampled(const [true, false, false]));
-          var what = 'answer $at ${command.op}${refuses ? ' refused' : ''}';
-          if (q.add case final add? when !refuses) {
-            core.wait(
-              command,
-              NamedFile(hash: add.name, size: 5, name: shownName(add.name)),
-            );
+          final took = draw(
+            sampled([
+              ...switch (q.add) {
+                null when w != null => [
+                  w.took == Took.removed ? Took.kept : Took.removed,
+                  if (w.took == Took.removed) Took.forgotten,
+                ],
+                null => const [Took.plain],
+                (picture: true, chat: _, name: _, original: _) => [
+                  Took.plain,
+                  Took.removed,
+                  Took.unknown,
+                  if (photos) Took.removed,
+                ],
+                (original: true, chat: _, name: _, picture: _) => const [
+                  Took.kept,
+                ],
+                _ => [
+                  Took.plain,
+                  Took.removed,
+                  Took.unknown,
+                  Took.stays,
+                  if (photos) ...[Took.removed, Took.removed, Took.removed],
+                ],
+              },
+              if (mayRefuse) Took.refused,
+              // It was removed meanwhile, and only a refusal could show.
+              if (w != null && !model.all.contains(w)) ...[
+                Took.refused,
+                Took.refused,
+              ],
+            ]),
+          );
+          var what = 'answer $at ${command.op} ${took.name}';
+          NamedFile named(String source) => NamedFile(
+            hash: '${took == Took.kept} $source',
+            size: 5,
+            name: shownName(source),
+          );
+          final place = switch (took) {
+            Took.removed => PlaceData.removed,
+            Took.kept => PlaceData.kept,
+            Took.unknown => PlaceData.unknown,
+            _ => null,
+          };
+          int? waits;
+          final use = w == null
+              ? null
+              : core.waiting(command.args['number']! as int);
+          if (q.add case final add?) {
+            if (took != Took.refused && took != Took.stays) {
+              waits = core.wait(
+                command,
+                named(add.name),
+                placeData: place,
+                originalKnown: took == Took.removed && !add.picture,
+              );
+            }
+          } else if (use != null && took != Took.refused) {
+            expect(command.args['original'], w!.took == Took.removed);
+            took == Took.forgotten
+                ? core.exchange(
+                    use,
+                    use.file,
+                    placeData: use.placeData,
+                    originalKnown: false,
+                  )
+                : core.exchange(
+                    use,
+                    named(w.source),
+                    placeData: place,
+                    originalKnown: true,
+                  );
           }
           // What the core has done may be seen before its answer.
           if (draw(booleans())) {
@@ -385,14 +504,17 @@ void main() {
           }
           core.answer(
             at: at,
-            // The app says the first in the line that it has for messages.
-            error: !refuses
-                ? null
-                : q.send != null
-                ? 'The disk is full.'
-                : folder,
+            waits: waits,
+            placeDataStays: took == Took.stays,
+            error: switch (took) {
+              // The app says this in the line that it has for messages.
+              Took.refused when q.send != null => 'The disk is full.',
+              Took.refused => folder,
+              Took.forgotten when use != null => changed,
+              _ => null,
+            },
           );
-          model.answer(q, refuses: refuses);
+          model.answer(q, took);
           return what;
         }
 
@@ -410,7 +532,7 @@ void main() {
           [
             for (final q in model.open)
               if (q.send case final sent?)
-                [sent.text, for (final w in sent.files) w.source],
+                [sent.text, for (final w in sent.files) w.content],
           ],
           reason: after,
         );
@@ -439,12 +561,21 @@ void main() {
                 if (model.waiting.isNotEmpty) ...['remove', 'remove'],
               if (!slow) 'drop',
               if (!photos) ...['choose', 'choose', 'right'],
+              if (slow) ...['choose', 'choose', 'choose'],
               // Without it there is not much to do.
               if (!model.mayWrite) ...['right', 'right', 'right', 'right'],
               if (kind == 'all') ...['paste', 'drop', 'type', 'chat'],
               if (core.open.isNotEmpty) ...['answer', 'answer', 'answer'],
               if (model.waiting.isNotEmpty) 'remove',
+              if (model.waiting.any(model.exchanges)) ...[
+                for (var i = 0; i < 6; i++) 'remove exchanged',
+              ],
+              if (model.waiting.any((w) => w.known && !model.exchanges(w))) ...[
+                'exchange',
+                if (photos) 'exchange',
+              ],
               if (model.canSend) ...['send', 'send'],
+              if (model.undecided.any((a) => a.chat == model.active)) 'decide',
             ]),
           );
           // What the person does before the desktop has answered.
@@ -460,6 +591,7 @@ void main() {
                   model.type('typed $step');
                 };
               case 1:
+              case 4 when slow:
                 left = true;
                 world.meanwhile = () => show(other);
               case 2:
@@ -482,8 +614,7 @@ void main() {
               final thing = _thing(
                 tc,
                 system,
-                photos ? const [What.files] : What.values,
-                few: photos,
+                photos ? const [What.files, What.picture] : What.values,
               );
               world.clipboard = thing;
               what = 'paste $thing menu $menu typed $typed left $left';
@@ -499,7 +630,7 @@ void main() {
                   What.tooMany,
                   What.badName,
                 ],
-              ], few: photos);
+              ]);
               final to = draw(sampled([chat, if (world.wide) other, null]));
               what = 'drop $thing on $to';
               await world.drop(
@@ -540,20 +671,52 @@ void main() {
               final at = draw(integers(min: 0, max: model.waiting.length - 1));
               await _press(tester, find.byTooltip('Remove').at(at));
               model.remove(model.waiting[at]);
+            case 'remove exchanged':
+              final at = model.waiting.indexWhere(model.exchanges);
+              await _press(tester, find.byTooltip('Remove').at(at));
+              model.remove(model.waiting[at]);
+            case 'exchange':
+              final able = [
+                for (final w in model.waiting)
+                  if (w.known && !model.exchanges(w)) w,
+              ];
+              final w = draw(sampled(able));
+              final (_, label) = w.shown(busy: false);
+              final same = [
+                for (final other in able)
+                  if (other.shown(busy: false).$2 == label) other,
+              ];
+              what = 'exchange $label ${w.name}';
+              await _press(
+                tester,
+                find
+                    .descendant(
+                      of: find.byType(MessageFile),
+                      matching: find.text(label!),
+                    )
+                    .at(same.indexOf(w)),
+              );
+              model.exchange(w);
             case 'send':
               store.dispatch(Submit(chat, nowMs: _now));
               model.send();
+            case 'decide':
+              final send = draw(booleans());
+              what = 'decide $send';
+              final label = send ? 'Send the original' : 'Leave out';
+              await _press(tester, find.text(label).last);
+              model.decide(
+                model.undecided.lastWhere((a) => a.chat == model.active),
+                send: send,
+              );
           }
           await tester.pumpAndSettle();
           world.check('$system step $step: $what');
           checkSent(what);
-          // Often the core has answered before the person goes on. Photos wait
-          // soon, but one can still be on its way out when others are sent.
+          // Often the core has answered before the person goes on.
           if (deed != 'answer' &&
               core.open.isNotEmpty &&
-              (photos
-                  ? deed != 'remove' && deed != 'send'
-                  : draw(booleans()))) {
+              (photos && deed != 'exchange' || draw(booleans()))) {
             while (core.open.isNotEmpty) {
               what = await answer();
               await tester.pumpAndSettle();

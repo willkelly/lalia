@@ -1,0 +1,31 @@
+#!/bin/sh
+# Builds the relay for both Ubuntu hosts and for the controller:
+#   guix time-machine -C channels.scm -- shell -m manifest.scm binutils -- \
+#     deploy/relay/build iroh-relay-1.7.0.crate NEW_FOLDER
+# The binary is NEW_FOLDER/iroh-relay. The last line is its SHA-256.
+set -eu
+relay=$(cd "$(dirname "$0")" && pwd)
+crate=$(realpath "$1")
+mkdir "$2"
+cd "$2"
+out=$PWD
+echo "36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa  $crate" | sha256sum --check
+tar -xf "$crate"
+cd iroh-relay-1.7.0
+patch --fuzz=0 -p1 < "$relay/iroh-relay-1.7.0.patch"
+cp "$relay/access.rs" src/
+export CARGO_TARGET_DIR="$out/target"
+cargo test --locked --features server --bin iroh-relay -- access::tests
+# Guix links programs to its own store, which no other machine has.
+export GUIX_LD_WRAPPER_DISABLE_RPATH=yes
+export RUSTFLAGS="-C link-arg=-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2"
+cargo build --locked --release --features server --bin iroh-relay
+cp "$out/target/release/iroh-relay" "$out/iroh-relay"
+cd "$out"
+if readelf -ld iroh-relay | grep -E '/gnu/store|RPATH|RUNPATH'; then
+    echo "This binary needs files of this machine." >&2
+    exit 1
+fi
+echo "Needs: $(readelf -d iroh-relay | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | tr '\n' ' ')" \
+    "$(readelf -V iroh-relay | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+sha256sum iroh-relay

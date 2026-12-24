@@ -9,7 +9,7 @@
 
 use crate::db::Transaction;
 use anyhow::Result;
-use lalia_contract::{AimOutcome, DamageItemData, ItemStatus, Rank, RawEntryRow};
+use lalia_contract::{AimOutcome, DamageItemData, NotShown, Rank, RawEntryRow};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -23,7 +23,7 @@ use crate::registry::FeatureRegistry;
 pub(crate) struct Destination {
     pub item: Vec<u8>,
     pub stamp: Option<i64>,
-    pub damaged: bool,
+    pub damaged: Option<NotShown>,
     pub rank: Option<Rank>,
 }
 
@@ -36,21 +36,30 @@ impl Destination {
             AimOutcome::Item(item) => Self {
                 item,
                 stamp: Some(stamp),
-                damaged: false,
+                damaged: None,
                 rank,
             },
             AimOutcome::ForwardUnknown { signed_time_ms } => Self {
                 item: Vec::new(),
                 stamp: signed_time_ms,
-                damaged: false,
+                damaged: None,
                 rank: None,
             },
-            AimOutcome::Damaged { signed_time_ms } => Self {
-                item: Vec::new(),
-                stamp: signed_time_ms.or_else(|| signed.and_then(lalia_contract::checked_stamp)),
-                damaged: true,
-                rank: None,
-            },
+            AimOutcome::Damaged { signed_time_ms } => {
+                Self::unread(NotShown::Damaged, signed_time_ms, signed)
+            }
+            AimOutcome::Failed { signed_time_ms } => {
+                Self::unread(NotShown::Failed, signed_time_ms, signed)
+            }
+        }
+    }
+
+    fn unread(why: NotShown, readable: Option<i64>, signed: Option<i64>) -> Self {
+        Self {
+            item: Vec::new(),
+            stamp: readable.or_else(|| signed.and_then(lalia_contract::checked_stamp)),
+            damaged: Some(why),
+            rank: None,
         }
     }
 }
@@ -198,14 +207,15 @@ impl Entry<'_> {
             params![self.chat.as_bytes(), self.device.as_bytes(), self.event.as_bytes(),
                 self.feature, destination.item, nr, self.author, destination.stamp, received, self.payload],
         )?;
-        if destination.damaged {
+        if let Some(why) = destination.damaged {
             upsert_damage_row_tx(
                 tx,
                 self.chat,
                 self.feature,
                 nr,
                 destination.stamp.unwrap_or_default(),
-                "damaged payload",
+                why,
+                payload_reason(why),
             )?;
             changes.notice_changed(self.chat, nr);
         }
@@ -366,7 +376,7 @@ pub(crate) fn classify_raw_row(
                 // The place of T3 damage: its signed time if readable, else
                 // its public hour. Only an old entry can have neither.
                 place: registry
-                    .readable_signed_time(label, payload)
+                    .readable_signed_time(label, ev_b, payload)
                     .or(stored_stamp)
                     .and_then(lalia_contract::checked_stamp)
                     .or(transfer.map(|(hour, _)| hour.placement()))
@@ -403,12 +413,20 @@ pub(crate) fn advance_walk_done_if_pending_tx(
     Ok(())
 }
 
+pub(crate) const fn payload_reason(why: NotShown) -> &'static str {
+    match why {
+        NotShown::Damaged => "damaged payload",
+        NotShown::Failed => "the feature panicked",
+    }
+}
+
 pub(crate) fn upsert_damage_row_tx(
     tx: &Transaction<'_>,
     chat: AudienceId,
     feat_tag: u32,
     nr: i64,
     place: i64,
+    why: NotShown,
     reason: &str,
 ) -> Result<()> {
     let key = nr.to_be_bytes();
@@ -427,7 +445,7 @@ pub(crate) fn upsert_damage_row_tx(
             chat.as_bytes().as_slice(),
             feat_tag,
             key.as_slice(),
-            ItemStatus::Damaged as i64,
+            why.status() as i64,
             place,
             nr,
             data.as_slice(),

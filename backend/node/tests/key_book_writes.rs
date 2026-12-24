@@ -131,7 +131,7 @@ async fn only_a_new_key_writes_the_key_book() {
             base_nr: None,
             base_fingerprint: None,
             explicit_event_id: None,
-            command: PersonalCommand::SetMute(chat, true),
+            command: PersonalCommand::SetDim(chat, true),
         })
         .await
         .unwrap();

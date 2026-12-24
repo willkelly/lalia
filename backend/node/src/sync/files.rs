@@ -18,13 +18,22 @@ use lalia_proto::files::{Exchange, Fetch, FileId, Moment, clean_name};
 use lalia_proto::ids::BlobHash;
 use lalia_proto::sync_gate::FeatureLabel;
 
+use tokio::sync::mpsc;
+
 use super::*;
 
+mod collect;
+#[cfg(test)]
+mod collect_tests;
 mod fetch;
 mod give;
 mod notes;
+mod pictures;
 mod save;
 
+pub use collect::NoRoom;
+use collect::{AskKeep, Collection, KeepAsked};
+use fetch::PIECE;
 pub(super) use give::Give;
 
 /// How one use of a file stands now.
@@ -39,6 +48,8 @@ pub enum FileState {
     Waiting,
     NobodyHasIt,
     NobodyOnline,
+    /// Every device of the chat is online, and none has it.
+    NobodyLeft,
     /// Those who have it have something else than the message says.
     Mismatch,
     /// Lalia's own store cannot be opened or refuses the bytes.
@@ -51,6 +62,10 @@ pub enum FileState {
     NoAccess,
     /// The bytes are here, but reading them failed. It is tried again.
     Unreadable,
+    /// It does not fit, and other files are given up for it.
+    MakingRoom,
+    /// It does not fit, and nothing can be given up.
+    NoRoom(NoRoom),
 }
 
 /// What this device could not do itself. One timer tries all of it again.
@@ -61,6 +76,8 @@ struct Faults {
     /// The bytes should be here, but reading failed. Until it works, or the
     /// file is known to be gone, it is not offered.
     unread: BTreeSet<BlobHash>,
+    /// These do not fit. None: room is being made.
+    no_room: BTreeMap<FileId, Option<NoRoom>>,
     /// Failed just now, and the driver has not heard of it.
     doubted: BTreeSet<BlobHash>,
     next: u64,
@@ -72,7 +89,10 @@ const LAST_WAIT: u64 = 15 * 60_000;
 
 impl Faults {
     fn any(&self) -> bool {
-        self.store.is_some() || !self.saves.is_empty() || !self.unread.is_empty()
+        self.store.is_some()
+            || !self.saves.is_empty()
+            || !self.unread.is_empty()
+            || !self.no_room.is_empty()
     }
 
     fn is_doubted(&self, hash: BlobHash) -> bool {
@@ -118,6 +138,7 @@ struct View {
     /// Only the first doubt about a file is looked into at once. Later ones
     /// wait for the timer, or a bad disk would keep this device busy.
     looked: BTreeSet<BlobHash>,
+    collection: Collection,
 }
 
 pub(crate) struct Files {
@@ -131,9 +152,19 @@ pub(crate) struct Files {
     /// Something may start or may have to be said.
     wake: watch::Sender<()>,
     changed: watch::Sender<u64>,
+    /// The store asks here what to keep. The driver takes the other end.
+    asks: (AskKeep, Mutex<Option<KeepAsked>>),
+    decoding: tokio::sync::Mutex<()>,
+    exchanging: tokio::sync::Mutex<()>,
     /// The next read for another device fails, once.
     #[cfg(feature = "test-support")]
     read_fault: std::sync::atomic::AtomicBool,
+    /// What is free, instead of what the system says.
+    #[cfg(feature = "test-support")]
+    disk: Mutex<Option<collect::Disk>>,
+    /// Happens between the judging of a file and its copy.
+    #[cfg(feature = "test-support")]
+    before_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,6 +182,7 @@ impl Files {
             dir.push("-files");
             dir.into()
         });
+        let (asks, asked) = mpsc::unbounded_channel();
         Self {
             dir,
             store: Default::default(),
@@ -159,8 +191,15 @@ impl Files {
             connections: Mutex::default(),
             wake: watch::Sender::default(),
             changed: watch::Sender::default(),
+            asks: (asks, Mutex::new(Some(asked))),
+            decoding: Default::default(),
+            exchanging: Default::default(),
             #[cfg(feature = "test-support")]
             read_fault: Default::default(),
+            #[cfg(feature = "test-support")]
+            disk: Mutex::default(),
+            #[cfg(feature = "test-support")]
+            before_copy: Mutex::default(),
         }
     }
 
@@ -171,6 +210,7 @@ impl Files {
                 let mut options = Options::new(dir);
                 // `sync_db` must hold against a power cut too.
                 options.crash_consistency = CrashConsistency::PowerLoss;
+                options.gc = Some(self.collection());
                 FsStore::load_with_opts(dir.join("blobs.db"), options)
                     .await
                     .map_err(|e| anyhow::anyhow!("{e:#}"))
@@ -213,29 +253,43 @@ impl Files {
     }
 
     /// The size of a file that the store has in full. An error if it has the
-    /// file and cannot read it now.
+    /// file and cannot read it now. After `sync_db` this holds: what a run of
+    /// the store deletes under a file that is just added is deleted by then.
     async fn stored(&self, hash: BlobHash) -> Result<Option<u64>> {
         let blobs = self.store().await?.blobs();
         let size = match blobs.status(blob(hash)).await? {
             BlobStatus::Complete { size } => size,
             BlobStatus::NotFound | BlobStatus::Partial { .. } => return Ok(None),
         };
-        let last = blobs.export_ranges(blob(hash), size.saturating_sub(1)..size);
-        match last.concatenate().await {
-            Ok(_) => Ok(Some(size)),
-            Err(_) if self.is_deleted(hash, size) => Ok(None),
-            Err(error) => Err(error.into()),
+        // Reading alone would not tell: an open file can be read to its end.
+        if self.is_damaged(hash, size) {
+            locked(&self.view).collection.hollow.insert(hash, size);
+            return Ok(None);
         }
+        let last = blobs.export_ranges(blob(hash), size.saturating_sub(1)..size);
+        last.concatenate().await?;
+        Ok(Some(size))
     }
 
-    /// Somebody deleted the store's own file. The store says only that it
-    /// cannot read it. Small ones are in its database.
-    fn is_deleted(&self, hash: BlobHash, size: u64) -> bool {
+    /// Somebody deleted or cut what the store wrote for this file: its bytes,
+    /// or the hashes of a large one. The store says only that it cannot read
+    /// it. What is small is in its database.
+    ///
+    /// The paths are right only for the options that the store is opened with.
+    /// `a_giver_whose_copy_vanished_says_so` fails if a new version of the
+    /// library puts its files elsewhere.
+    fn is_damaged(&self, hash: BlobHash, size: u64) -> bool {
         let Some(dir) = &self.dir else { return false };
-        let options = Options::new(dir);
-        let path = options.path.data_path(&blob(hash));
-        size > options.inline.max_data_inlined
-            && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        let Options { path, inline, .. } = Options::new(dir);
+        let hash = blob(hash);
+        // Two hashes for each piece but the first.
+        let hashes = size.div_ceil(PIECE).saturating_sub(1) * 64;
+        let short = |path: PathBuf, len: u64| match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.len() < len,
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        };
+        size > inline.max_data_inlined && short(path.data_path(&hash), size)
+            || hashes > inline.max_outboard_inlined && short(path.outboard_path(&hash), hashes)
     }
 
     fn close_connections(&self, peer: DeviceId) {
@@ -262,6 +316,14 @@ impl Files {
                     chat: row.key.chat,
                     hash: row.file.hash,
                 };
+                if view.collection.holds_back(&id.hash) {
+                    return FileState::Waiting;
+                }
+                match view.faults.no_room.get(&id) {
+                    Some(Some(no_room)) => return FileState::NoRoom(*no_room),
+                    Some(None) => return FileState::MakingRoom,
+                    None => {}
+                }
                 match exchange.moment(id) {
                     Moment::Fetching(from) => FileState::Fetching {
                         from,
@@ -270,6 +332,7 @@ impl Files {
                     Moment::Waiting => FileState::Waiting,
                     Moment::NobodyHasIt => FileState::NobodyHasIt,
                     Moment::NobodyOnline => FileState::NobodyOnline,
+                    Moment::NobodyLeft => FileState::NobodyLeft,
                     Moment::Mismatch => FileState::Mismatch,
                 }
             }
@@ -284,11 +347,17 @@ impl Files {
                 }
             }
             // What lies outside Lalia belongs to the person.
-            (Bytes::Here | Bytes::Local | Bytes::Barred, Save::Done { folder, name }) => {
-                FileState::Saved(Path::new(folder).join(name))
-            }
-            (Bytes::Barred, _) => FileState::NoAccess,
+            (_, Save::Done { folder, name }) => FileState::Saved(Path::new(folder).join(name)),
+            // Only saved files are gone.
+            (Bytes::Barred | Bytes::Gone, _) => FileState::NoAccess,
         }
+    }
+}
+
+fn id(row: &FileRow) -> FileId {
+    FileId {
+        chat: row.key.chat,
+        hash: row.file.hash,
     }
 }
 
@@ -305,43 +374,6 @@ impl Node {
         let rows = view.rows.iter().filter(|r| chats.contains(&r.key.chat));
         rows.map(|r| (r.clone(), self.files.state(r, &view, &exchange)))
             .collect()
-    }
-
-    /// Copy a file of this computer into the store, to be sent in this chat.
-    /// It is durable before the message field shows it.
-    pub async fn add_draft_file(
-        &self,
-        chat: AudienceId,
-        feature: FeatureLabel,
-        path: PathBuf,
-    ) -> Result<(u32, FileRef)> {
-        let raw = path.file_name().context("not a file")?.to_string_lossy();
-        let name = clean_name(&raw);
-        let source = path.clone();
-        let meta = self
-            .tasks
-            .blocking(move || std::fs::metadata(source))
-            .await??;
-        ensure!(meta.is_file(), "not a plain file");
-        // Its comparison with the store must not miss these bytes.
-        self.files_ready().await?;
-        let store = self.files.store().await?;
-        let added = store.blobs().add_path(path).temp_tag().await;
-        let tag = added.map_err(|e| anyhow::anyhow!("read the file: {e:#}"))?;
-        let hash = BlobHash::from_bytes(*tag.hash().as_bytes());
-        // It may have changed since the question above.
-        let size = self
-            .files
-            .stored(hash)
-            .await?
-            .context("lost while reading")?;
-        store.sync_db().await?;
-        let file = FileRef { hash, size, name };
-        let saved = file.clone();
-        let number = self
-            .input(move |s| s.store.add_draft_file(chat, feature, &saved))
-            .await?;
-        Ok((number, file))
     }
 
     /// Wait until the store is known to have what the rows say. A message
@@ -375,17 +407,31 @@ impl Node {
         Ok(asked)
     }
 
+    /// How much room files of others may take here, or None for as much as
+    /// there is, and how much own ones take beside them.
+    pub async fn file_room(&self) -> Result<(Option<u64>, u64)> {
+        self.input(|s| Ok((s.store.file_limit()?, s.store.own_files()?)))
+            .await
+    }
+
+    pub async fn set_file_limit(&self, limit: Option<u64>) -> Result<()> {
+        self.input(move |s| s.store.set_file_limit(limit)).await?;
+        self.files.try_again();
+        Ok(())
+    }
+
     pub async fn cancel_file(&self, key: FileKey) -> Result<()> {
         self.input(move |s| s.store.cancel_file(&key)).await
     }
 
-    pub(super) fn start_files(self: &Arc<Self>) {
+    pub(super) fn start_files(self: &Arc<Self>) -> Result<(), Ended> {
         let weak = Arc::downgrade(self);
         let files = self.files.clone();
         let clock = self.driver.clock.clone();
-        let mut rows = self.state.lock().unwrap().store.watch_files();
+        let mut rows = self.state.lock()?.store.watch_files();
         let mut wake = files.wake.subscribe();
         rows.mark_changed();
+        let mut asked = locked(&files.asks.1).take().expect("started once");
         self.tasks.spawn(async move {
             loop {
                 wake.borrow_and_update();
@@ -409,9 +455,18 @@ impl Node {
                     }
                     _ = wake.changed() => {}
                     () = later => {}
+                    Some(answer) = asked.recv() => {
+                        let Some(node) = weak.upgrade() else { return };
+                        let keep = files.collect(&node).await;
+                        // What the last run gave up may be fetched now.
+                        rows.mark_changed();
+                        // Nobody waits for it: the store is closing.
+                        answer.send(keep).ok();
+                    }
                 }
             }
         });
+        Ok(())
     }
 }
 
@@ -439,7 +494,10 @@ impl Files {
                 }
             }
             let waits = faults.waits(now);
-            let doubt = !*checked || faults.store.is_some() || !faults.unread.is_empty();
+            let doubt = !*checked
+                || faults.store.is_some()
+                || !faults.unread.is_empty()
+                || !faults.no_room.is_empty();
             (waits, !waits && doubt)
         };
         if (changed || due)
@@ -478,7 +536,7 @@ impl Files {
     }
 
     /// A click of the person ends every wait that it could help.
-    fn try_again(&self) {
+    pub(super) fn try_again(&self) {
         self.exchange().retry();
         locked(&self.view).faults.try_now();
         self.exchange_changed();
@@ -498,7 +556,7 @@ impl Files {
         }
         // At the start every file is in doubt: the store and the rows were not
         // written together. Without such rows the store stays closed.
-        let held = rows.iter().filter(|r| r.bytes != Bytes::Wanted);
+        let held = rows.iter().filter(|r| r.bytes.should_be_here());
         let held = held.map(|r| r.file.hash);
         let doubted: BTreeSet<_> = held.filter(|h| !checked || unread.contains(h)).collect();
         if !waits && !doubted.is_empty() {
@@ -551,16 +609,7 @@ impl Files {
                 }
             }
         }
-        let id = |row: &FileRow| FileId {
-            chat: row.key.chat,
-            hash: row.file.hash,
-        };
-        let mut wanted = Vec::new();
-        for row in rows.iter().filter(|r| r.bytes == Bytes::Wanted) {
-            if !wanted.iter().any(|&(file, _)| file == id(row)) {
-                wanted.push((id(row), row.file.size));
-            }
-        }
+        let wanted = self.that_fit(node, &rows, now).await?;
         let here = rows.iter().filter(|r| r.bytes == Bytes::Here).map(id);
         let mut exchange = self.exchange();
         let view = locked(&self.view);
@@ -577,7 +626,7 @@ impl Files {
         let mut view = locked(&self.view);
         let keys: BTreeSet<_> = rows.iter().map(|r| &r.key).collect();
         view.faults.saves.retain(|key, _| keys.contains(key));
-        let held = rows.iter().filter(|r| r.bytes != Bytes::Wanted);
+        let held = rows.iter().filter(|r| r.bytes.should_be_here());
         let held: BTreeSet<_> = held.map(|r| r.file.hash).collect();
         view.faults.unread.retain(|hash| held.contains(hash));
         view.faults.over();
@@ -625,7 +674,7 @@ impl Files {
         let node = node.clone();
         let tasks = node.tasks.clone();
         tasks
-            .blocking(move || node.state.lock().unwrap().store.files())
+            .blocking(move || node.state.lock()?.store.files())
             .await?
     }
 }

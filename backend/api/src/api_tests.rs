@@ -1,4 +1,6 @@
-use lalia_node::WindowRow;
+use std::collections::BTreeSet;
+
+use lalia_node::{HmacSecretOutput, WindowRow};
 
 use super::*;
 
@@ -17,18 +19,21 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
             item: None,
             limit,
         };
-        show_windows(sid, number, vec![window]).unwrap();
+        show_windows(sid, number, vec![window], vec![]).unwrap();
     };
     let mut last = 0;
     for i in 0..48u64 {
         let old = i * 2 + 1;
         request(old, 60);
-        let frame = runtime().block_on(next_frame(sid, last)).unwrap();
+        let frame = runtime().block_on(next_frame(sid, last)).unwrap().unwrap();
         assert_eq!(frame.show_number, old);
         let (post, text) = (format!("post-{i}"), format!("text-{i}"));
         let saved = do_send_post(sid, chat.clone(), post, text.clone(), None, Vec::new());
         request(old + 1, 60 + (i % 2) as u32);
-        let frame = runtime().block_on(next_frame(sid, frame.number)).unwrap();
+        let frame = runtime()
+            .block_on(next_frame(sid, frame.number))
+            .unwrap()
+            .unwrap();
         assert_eq!(frame.show_number, old + 1);
         assert!(frame.state_rev >= saved.unwrap().state_rev);
         let rows = frame.windows[0].rows.as_ref().unwrap();
@@ -71,6 +76,282 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
     close_session(sid).unwrap();
 }
 
+fn said<T: std::fmt::Debug>(answer: Result<T, impl std::fmt::Debug>) -> String {
+    format!("{answer:?}")
+}
+
+/// No call may come as far as the key.
+struct NoKey;
+
+impl Fido2Provider for NoKey {
+    fn enroll_resident_hmac_secret(
+        &self,
+        _: &str,
+        _: &[u8; 32],
+        _: &[u8; 32],
+        _: &str,
+    ) -> Result<HmacSecretOutput, ProviderError> {
+        panic!("asked for the key")
+    }
+
+    fn assert_resident_hmac_secrets(
+        &self,
+        _: &str,
+        _: &[u8; 32],
+        _: &str,
+    ) -> Result<Vec<HmacSecretOutput>, ProviderError> {
+        panic!("asked for the key")
+    }
+}
+
+/// A panic while the node's state is held leaves the state half changed. Every
+/// call then says so at once, also one that already waits, and closing works.
+#[test]
+fn a_session_whose_node_has_ended_answers_every_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = || dir.path().to_str().unwrap().to_owned();
+    let session = create_profile(path(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let chat = session.default_chat_id_hex;
+    let send = |name: &str| do_send_post(sid, chat.clone(), name.into(), name.into(), None, vec![]);
+    let item = send("saved").unwrap().item.unwrap();
+    // Nobody may change the first channel of a network.
+    let channel = do_create_channel(sid, "made".into(), "made".into());
+    let channel = channel.unwrap().answer.item.unwrap();
+    let mut app = App::open(sid);
+    let shown = app.settle().unwrap();
+    let (last, personal) = (shown.number, shown.channels.personal_chat_id_hex);
+    let draft = DraftDto {
+        chat_id_hex: chat.clone(),
+        item_hex: String::new(),
+        action_id: "draft".into(),
+        text: "unsent".into(),
+        files: vec![],
+        base_fp_hex: String::new(),
+    };
+    let node = observe::session_node(sid).unwrap();
+    // One waits for news and one for the writer, which the panic holds.
+    let (held, holds) = std::sync::mpsc::channel();
+    let waits = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let frame = s.spawn(|| runtime().block_on(next_frame(sid, last)));
+        s.spawn(|| {
+            let end = || {
+                node.inspect_sync(|_, _, _, _| {
+                    held.send(()).unwrap();
+                    waits.wait();
+                    // The panic hook is for real faults.
+                    std::panic::resume_unwind(Box::new("planted"))
+                })
+            };
+            assert!(std::panic::catch_unwind(AssertUnwindSafe(end)).is_err());
+        });
+        holds.recv().unwrap();
+        let post = s.spawn(|| {
+            waits.wait();
+            send("lost")
+        });
+        let end = frame.join().unwrap().unwrap_err();
+        assert_eq!(end, SessionEndDto::MustRestart);
+        assert!(post.join().unwrap().is_err());
+    });
+    for number in [0, last] {
+        let end = runtime().block_on(next_frame(sid, number)).unwrap_err();
+        assert_eq!(end, SessionEndDto::MustRestart);
+    }
+    let hex = "11".repeat(32);
+    let request = JoinRequest {
+        member_id_hex: hex.clone(),
+        member_name: "two".into(),
+        device_id_hex: hex.clone(),
+        enc_pub_hex: hex.clone(),
+        enrollment_proof_hex: "11".repeat(64),
+    };
+    let (c, me, op) = (|| chat.clone(), || personal.clone(), || String::from("op"));
+    let (item, text) = (|| item.clone(), || String::from("text"));
+    // It only has to look like a roster: after the end nobody reads it.
+    let signer = SigningKey::from_bytes(&[1; 32]);
+    let roster = SignedEnvelope::sign(&signer, "lalia/roster/v1", &0u8).unwrap();
+    let own = dir.path().join("own.txt");
+    std::fs::write(&own, "own").unwrap();
+    let own = own.to_str().unwrap().to_owned();
+    let named = || {
+        FileRefDto::new(
+            lalia_proto::ids::BlobHash::from_bytes([1; 32]),
+            1,
+            "a",
+            None,
+        )
+    };
+    let key = || FileKeyDto {
+        chat_id_hex: c(),
+        feature: FeatureDto::Chat,
+        item: item(),
+        part: 0,
+    };
+    // Every call that takes a session, or the test names the one it lacks.
+    let calls: Vec<(&str, String)> = vec![
+        (
+            "admit_member_device",
+            said(admit_member_device(sid, request)),
+        ),
+        ("export_join", said(export_join(sid))),
+        ("do_send_post", said(send("late"))),
+        (
+            "do_edit_post",
+            said(do_edit_post(sid, c(), op(), item(), text())),
+        ),
+        (
+            "do_withdraw_post",
+            said(do_withdraw_post(sid, c(), op(), item())),
+        ),
+        (
+            "do_set_reaction",
+            said(do_set_reaction(sid, c(), op(), item(), "👍".into(), true)),
+        ),
+        (
+            "do_mark_read",
+            said(do_mark_read(sid, me(), c(), op(), item(), 1)),
+        ),
+        ("do_set_dim", said(do_set_dim(sid, me(), c(), op(), true))),
+        (
+            "do_set_alert",
+            said(do_set_alert(
+                sid,
+                me(),
+                Some(c()),
+                op(),
+                Some(AlertLevelDto::Nothing),
+            )),
+        ),
+        (
+            "do_save_drafts",
+            said(do_save_drafts(sid, c(), vec![draft])),
+        ),
+        ("do_load_drafts", said(do_load_drafts(sid))),
+        (
+            "do_add_draft_file",
+            said(do_add_draft_file(sid, c(), own, false)),
+        ),
+        (
+            "do_add_draft_picture",
+            said(do_add_draft_picture(sid, c(), "a".into(), vec![1])),
+        ),
+        ("do_picture", said(do_picture(sid, named(), 1))),
+        ("do_use_original", said(do_use_original(sid, 1, true))),
+        ("do_remove_draft_file", said(do_remove_draft_file(sid, 1))),
+        ("do_want_file", said(do_want_file(sid, key(), None))),
+        ("do_cancel_file", said(do_cancel_file(sid, key()))),
+        ("do_file_room", said(do_file_room(sid))),
+        ("do_set_file_limit", said(do_set_file_limit(sid, None))),
+        (
+            "do_create_channel",
+            said(do_create_channel(sid, op(), "new".into())),
+        ),
+        (
+            "do_rename_channel",
+            said(do_rename_channel(
+                sid,
+                channel.clone(),
+                "made".into(),
+                "new".into(),
+            )),
+        ),
+        (
+            "do_archive_channel",
+            said(do_archive_channel(sid, channel, true)),
+        ),
+        (
+            "do_save_app_settings",
+            said(do_save_app_settings(sid, vec![1], false)),
+        ),
+        ("do_load_app_settings", said(do_load_app_settings(sid))),
+        ("do_create_dm", said(do_create_dm(sid, vec![hex.clone()]))),
+        ("do_leave_dm", said(do_leave_dm(sid, c()))),
+        (
+            "do_enroll_fido2_reader_with_provider",
+            said(do_enroll_fido2_reader_with_provider(
+                sid,
+                None,
+                "1".into(),
+                &NoKey,
+            )),
+        ),
+        (
+            "do_recover_dms_with_provider",
+            said(do_recover_dms_with_provider(sid, None, "1".into(), &NoKey)),
+        ),
+        ("do_confirm_reader", said(do_confirm_reader(sid, me(), hex))),
+        (
+            "ask_network",
+            said(ask_network(sid, NetworkAskDto::Read, String::new())),
+        ),
+        (
+            "take_roster",
+            said(take_roster(sid, roster.as_bytes().to_vec())),
+        ),
+    ];
+    let other = |(_, answer): &&(&str, String)| {
+        // A recovery only knows that the session is over.
+        !answer.contains("has to be started again") && answer != "Err(Recovery(Closed))"
+    };
+    let other: Vec<_> = calls.iter().filter(other).collect();
+    assert!(other.is_empty(), "{other:#?}");
+    let elsewhere = [
+        // Asked above, and closing at the end.
+        "next_frame",
+        "close_session",
+        // Notes what the app wants to see. The call for a frame answers.
+        "show_windows",
+        // Has nothing to wait for, so that the app can end.
+        "stop_session",
+        // The same calls with the person's own key.
+        "do_enroll_fido2_reader",
+        "do_recover_dms",
+    ];
+    show_windows(sid, 2, Vec::new(), Vec::new()).unwrap();
+    stop_session(sid).unwrap();
+    let named: BTreeSet<_> = calls
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(elsewhere)
+        .collect();
+    let source = include_str!("api.rs").split("\npub ").skip(1);
+    let all = source.filter_map(|item| {
+        let item = item.strip_prefix("async ").unwrap_or(item);
+        let (name, rest) = item.strip_prefix("fn ")?.split_once('(')?;
+        rest.trim_start().starts_with("session_id:").then_some(name)
+    });
+    assert_eq!(all.collect::<BTreeSet<_>>(), named);
+    drop(node);
+    close_session(sid).unwrap();
+    // An ordinary start: what was saved is there, and the rest can be sent.
+    let sid = open_local_session(path(), true).unwrap().session_id;
+    let window = WindowRequestDto {
+        chat_id_hex: chat.clone(),
+        feature: FeatureDto::Chat,
+        item: None,
+        limit: 10,
+    };
+    show_windows(sid, 1, vec![window], vec![]).unwrap();
+    do_send_post(
+        sid,
+        chat.clone(),
+        "late".into(),
+        "late".into(),
+        None,
+        vec![],
+    )
+    .unwrap();
+    let frame = App::open(sid).settle().unwrap();
+    let texts: Vec<_> = observe::rows(&frame.windows[0])
+        .iter()
+        .map(|row| row.body.chat.as_ref().unwrap().text.clone())
+        .collect();
+    assert_eq!(texts, ["saved", "late"]);
+    close_session(sid).unwrap();
+}
+
 /// The app writes its unsent texts while the person types, also while a send
 /// has no answer yet. So a list can be older than the message in it.
 #[test]
@@ -100,7 +381,10 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     };
     let source = format!("{path}/a file.txt");
     std::fs::write(&source, "content").unwrap();
-    let file = do_add_draft_file(session.session_id, chat.clone(), source).unwrap();
+    let file = do_add_draft_file(session.session_id, chat.clone(), source, false)
+        .unwrap()
+        .unwrap()
+        .file;
     let list = vec![
         draft("", "new", "a new message", ""),
         draft(&parent, "answer", "an answer", ""),
@@ -189,13 +473,11 @@ fn a_row_without_a_readable_body_is_damaged_at_its_place() {
     .unwrap();
     let rt = get_session(id).unwrap();
     let personal = derive_personal_replica_id(rt.network_id, rt.member_id);
-    let on = ChatFlagDto::Muted;
-    do_set_flag(
+    do_set_dim(
         id,
         hex::encode(personal.as_bytes()),
         chat.clone(),
-        "mute".into(),
-        on,
+        "dim".into(),
         true,
     )
     .unwrap();

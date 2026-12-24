@@ -5,21 +5,27 @@
 //   node deploy.mjs                          later
 //   node deploy.mjs --delete-old-data        deletes what the old service kept
 //
-// With --check it stops before it changes anything at Cloudflare.
+// With --check it stops before it changes anything at Cloudflare. It asks for a
+// typed word before each step that cannot be taken back. Without a terminal an
+// argument can say the same, and exactly what it is for:
+//   --agree-copied SHORT_NAME   the second copy of the keys with this name
+//   --agree-deploy COMMIT       to put this commit live, all 40 characters
+//   --agree-delete LIST         to delete exactly this, as --check shows it
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { copy, entry, read } from "./keys.mjs";
+import { checkValue, copy, entry, read, readRelay, relayEntry, short } from "./keys.mjs";
 import { cloudflare, database, elsewhere, environment, folder, installed, list, must, name, run, signIn, text, tool, Unknown, worker } from "./live.mjs";
 
-const carried = ["PUBLIC_ORIGIN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "DISCORD_ROLE_ID", "RELAY_TOKEN_SHA256"];
+const carried = ["PUBLIC_ORIGIN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "DISCORD_ROLE_ID"];
 const own = ["MEMBER_KEY", "ROSTER_SIGNING_KEY"];
 const secrets = ["DISCORD_CLIENT_SECRET", ...own];
 const discordEntry = "lalia/discord-client-secret";
-const usage = "Usage: node deploy.mjs [--founder DISCORD_ID | --delete-old-data] [--discord-secret-from-pass] [--check]";
+const usage = "Usage: node deploy.mjs [--founder DISCORD_ID | --delete-old-data] [--discord-secret-from-pass] [--check]\n"
+  + "    [--agree-copied SHORT_NAME] [--agree-deploy COMMIT] [--agree-delete LIST]";
 
 // A reason to stop that the person can read as it is.
 export class Stop extends Error {}
@@ -29,12 +35,15 @@ const need = (value, why) => {
 };
 
 export function options(args) {
-  const wanted = { founder: null, deleting: false, discordSecret: false, check: false };
+  const wanted = { founder: null, deleting: false, discordSecret: false, check: false, agreed: {} };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--founder" && /^[1-9]\d{16,19}$/.test(args[i + 1])) wanted.founder = args[++i];
     else if (args[i] === "--delete-old-data") wanted.deleting = true;
     else if (args[i] === "--discord-secret-from-pass") wanted.discordSecret = true;
     else if (args[i] === "--check") wanted.check = true;
+    else if (/^--agree-(copied|deploy|delete)$/.test(args[i]) && /^[\w,-]+$/.test(args[i + 1])) {
+      wanted.agreed[args[i].slice("--agree-".length)] = args[++i];
+    }
     else throw new Stop(usage);
   }
   need(!(wanted.deleting && (wanted.founder || wanted.discordSecret)), usage);
@@ -54,11 +63,14 @@ function now(cf) {
 
 // The settings of the next version, all out of the live one, the keys and the
 // one ID that nobody else knows.
-export function settle(live, keys, { founder, discordSecret, deleting }) {
+export function settle(live, keys, relay, { founder, discordSecret, deleting }) {
   const settings = {};
   for (const key of carried) {
     settings[key] = need(live.texts[key], `The live version has no ${key}. Run node look.mjs, and do not go on before that is clear.`);
   }
+  need(relay !== null, `The token of the relays is in pass as ${relayEntry}, but cannot be read. Nothing was changed.`);
+  settings.RELAY_TOKEN_SHA256 = relay ? checkValue(relay) : need(live.texts.RELAY_TOKEN_SHA256,
+    "The relays have no token yet. Make it first: node keys.mjs");
   const { NETWORK_ID, SIGNER, FOUNDER_DISCORD_ID } = live.texts;
   need(!deleting || NETWORK_ID, "The old service is still live. First put the new one live: node deploy.mjs --founder YOUR_DISCORD_ID");
   need(!NETWORK_ID || (NETWORK_ID === keys.network && SIGNER === keys.signer),
@@ -109,30 +121,49 @@ export async function deploy(args, io) {
   need(!files.length, `The Cloudflare tool would take its account from ${files.join(" and ")} in this folder. Move that away first. Nothing was changed.`);
   const keys = need(io.keys(), `The keys are not in pass as ${entry}, or cannot be read. Make them first: node keys.mjs`);
   const live = now(io.cf);
-  const { settings, old } = settle(live, keys, wanted);
+  const { settings, old } = settle(live, keys, io.relay(), wanted);
   settings.SOURCE_COMMIT = io.commit();
+  need(!wanted.deleting || live.texts.SOURCE_COMMIT === settings.SOURCE_COMMIT,
+    "Another version is live than the one in this folder. First put this one live: node deploy.mjs");
+  const sameRelays = live.texts.RELAY_TOKEN_SHA256 === settings.RELAY_TOKEN_SHA256;
   const rest = wanted.deleting ? leftovers(io.cf, live, old) : null;
   const variables = { ...settings, OLD_CLASSES: old.join(","), DELETE_OLD_CLASSES: wanted.deleting ? "yes" : "no" };
   const built = io.build(variables);
   verify(built, settings, old, wanted.deleting);
   io.say(`Checked: ${worker} at ${settings.PUBLIC_ORIGIN}, with the settings of the live version.`);
+  // What each argument has to name.
+  const exact = { copied: short(keys), deploy: settings.SOURCE_COMMIT,
+    delete: rest && [...old, ...rest.database ? [database] : [], ...rest.secrets].join(",") };
+  const words = [...!live.texts.NETWORK_ID ? ["copied"] : [], rest ? "delete" : "deploy"];
+  for (const [word, given] of Object.entries(wanted.agreed)) {
+    need(words.includes(word), `--agree-${word} has no use here. Nothing was changed.`);
+    need(given === exact[word], `--agree-${word} is about ${given}, but this is about ${exact[word]}. Nothing was changed.`);
+  }
+  const agree = async word => need(word in wanted.agreed || await io.sure(word), "Nothing was changed.");
   if (rest) {
     const all = [...old.map(c => `the objects ${c} of ${worker}`), ...rest.database ? [`the database ${database}`] : [],
       ...rest.secrets.map(s => `the secret ${s} of ${worker}`)];
     if (!all.length) return io.say("Nothing of the old service is left.");
     io.say(`This deletes for good, and nothing else:\n${all.map(line => `    ${line}`).join("\n")}`);
   } else if (!live.texts.NETWORK_ID) {
-    io.say(`This replaces the old service. There is no way back to it afterwards.
-From the moment you make the new network, your relays turn away every device of the old one.`);
+    io.say(`This replaces the old service. There is no way back to it afterwards.`);
+    if (sameRelays) io.say("From the moment you make the new network, your relays turn away every device of the old one.");
   }
-  if (wanted.check) return io.say("Only checked. Nothing was changed.");
+  if (!sameRelays) {
+    io.say(`The check value of the relays is ${live.texts.RELAY_TOKEN_SHA256 ? "another one than before" : "new"}. Until they are set up with the
+token in pass (deploy/relay/README.md), they do not let in devices that they do not know yet.`);
+  }
+  if (wanted.check) {
+    io.say(`Without a terminal, this agrees: ${words.map(word => `--agree-${word} ${exact[word]}`).join(" ")}`);
+    return io.say("Only checked. Nothing was changed.");
+  }
   if (!live.texts.NETWORK_ID) {
     io.say(`From now on the network depends on the keys in pass. They need a second copy, on another machine or disk, and so does
-the GPG key that opens them. To copy the entry, still encrypted:
+the GPG key that opens them. To copy the entries, still encrypted:
     ${io.copy()}`);
-    if (!await io.sure("copied")) return io.say("Nothing was changed.");
+    await agree("copied");
   }
-  if (!await io.sure(rest ? "delete" : "deploy")) return io.say("Nothing was changed.");
+  await agree(rest ? "delete" : "deploy");
 
   if (!rest || old.length) {
     // A key goes there once. The old service may have had others by these names.
@@ -153,14 +184,14 @@ the GPG key that opens them. To copy the entry, still encrypted:
       "A new version is live, but not as it was meant. Run the same command again.");
     need(!wanted.deleting || !after.classes.some(c => old.includes(c)),
       "The new version is live, but the old objects are still there. Run the same command again.");
-    io.say(`Live. The relays' check value is the same as before, and the three secrets are there.`);
+    io.say(`Live. The relays' check value is ${sameRelays ? "the same as before" : "the one of the token in pass"}, and the three secrets are there.`);
     if (!worked) return io.say("But the tool reported an error after that, see above. Run the same command once more.");
   }
   if (rest) {
-    if (rest.database) need(io.act(["d1", "delete", rest.database, "--force"]), "The database is still there. Run the same command again.");
+    if (rest.database) need(io.act(["d1", "delete", rest.database, "--force"]), "Cloudflare did not say that the database is deleted. Run the same command again: it looks first.");
     for (const secret of rest.secrets) {
       need(io.act(["workers", "secrets", "delete", secret, `--worker=${worker}`, "--force"]),
-        `The secret ${secret} is still there. Run the same command again.`);
+        `Cloudflare did not say that the secret ${secret} is deleted. Run the same command again: it looks first.`);
     }
     return io.say("The data of the old service is deleted.");
   }
@@ -170,13 +201,27 @@ the GPG key that opens them. To copy the entry, still encrypted:
 
 const git = args => spawnSync("git", args, { cwd: folder, encoding: "utf8" });
 
+// Runs a command and shows what it says, but not the settings: one of them is
+// the ID of a person, and this may go into a log.
+function hiding(variables, command, args, options) {
+  const { status, stdout, stderr } = spawnSync(command, args, { ...options, encoding: "utf8", maxBuffer: 2 ** 26,
+    stdio: ["inherit", "pipe", "pipe"] });
+  let said = `${stdout ?? ""}${stderr ?? ""}`;
+  for (const [key, value] of Object.entries(variables)) {
+    if (/^\d{17,20}$|^[0-9a-f]{64}$/.test(value)) said = said.replaceAll(value, key);
+  }
+  if (said) console.log(said.trimEnd());
+  return status === 0;
+}
+
 export const outside = {
   cf: run,
   keys: read,
+  relay: readRelay,
   copy,
   commit: () => need(git(["rev-parse", "HEAD"]).stdout?.trim(), "This folder is not a checkout of Lalia. Nothing was changed."),
   say: line => console.log(line),
-  act: args => spawnSync(tool, args, { cwd: elsewhere, env: environment, stdio: "inherit" }).status === 0,
+  act: args => hiding({}, tool, args, { cwd: elsewhere, env: environment }),
   pass(what) {
     const { status, stdout } = spawnSync("pass", ["show", what], { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] });
     return status === 0 ? stdout.split("\n")[0] : null;
@@ -186,13 +231,14 @@ export const outside = {
       "../channels.scm", "../manifest.scm"]);
     need(changes.status === 0 && !changes.stdout, "This folder has changes that are not committed. Nothing was changed.");
     console.log(`Building ${git(["log", "-1", "--format=%h %s"]).stdout.trim()}`);
-    const step = (command, args) => need(spawnSync(command, args, { cwd: folder, stdio: "inherit",
-      env: { ...environment, ...variables } }).status === 0, "The build failed. Nothing was changed.");
+    const step = (command, args) => need(hiding(variables, command, args, { cwd: folder, env: { ...environment, ...variables } }),
+      "The build failed. Nothing was changed.");
     step("../tool/service-rules", []);
     step(tool, ["build"]);
     return JSON.parse(readFileSync(`${folder}.cloudflare/output/v1/workers/default/worker.config.json`));
   },
   async sure(word) {
+    if (!process.stdin.isTTY) return false;
     const lines = createInterface({ input: process.stdin, output: process.stdout });
     const answer = await lines.question(`Type ${word} to go on: `);
     lines.close();
@@ -202,8 +248,8 @@ export const outside = {
   // Secrets are in a file only while the tool runs, in the user's runtime
   // folder, which is in memory, and only this user can read it.
   upload(sent, variables) {
-    const send = more => spawnSync(tool, ["deploy", "--prebuilt", ...more],
-      { cwd: folder, env: { ...environment, ...variables }, stdio: "inherit" }).status === 0;
+    const send = more => hiding(variables, tool, ["deploy", "--prebuilt", ...more],
+      { cwd: folder, env: { ...environment, ...variables } });
     if (!Object.keys(sent).length) return send([]);
     const runtime = need(process.env.XDG_RUNTIME_DIR,
       "XDG_RUNTIME_DIR is not set, so there is no safe place for the keys. Run this in an ordinary session. Nothing was changed.");
@@ -227,8 +273,12 @@ export const outside = {
     }
   },
   async answers(origin) {
-    const reply = await fetch(origin).catch(() => null);
-    return Boolean(reply?.ok && (await reply.text()).includes("Lalia is a chat between friends."));
+    try {
+      const reply = await fetch(origin);
+      return reply.ok && (await reply.text()).includes("Lalia is a chat between friends.");
+    } catch {
+      return false;
+    }
   },
 };
 

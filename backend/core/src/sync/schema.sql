@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS sync_installed (
 -- Missing scope components use empty blobs, never NULL in a uniqueness key.
 -- Proof jobs carry immutable qualifying facts, recounts carry partial totals.
 -- JobKind: 0 enumerate, 1 inclusion, 2 recount, 3 recheck, 4 wraps, 5 seals,
--- 6 proof, 7 share. meta.sync_generation survives deleting any job.
+-- 6 proof, 7 share. A share with n=1 replaces a lost wrap, and no session
+-- of A opens before it ends. meta.sync_generation survives deleting any job.
 CREATE TABLE IF NOT EXISTS sync_jobs (
     kind INTEGER NOT NULL, a BLOB NOT NULL, signer BLOB NOT NULL,
     generation INTEGER NOT NULL, cursor BLOB NOT NULL,

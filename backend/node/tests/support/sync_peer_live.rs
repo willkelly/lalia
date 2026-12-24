@@ -11,15 +11,21 @@ use lalia_core::CoreStore;
 use lalia_core::sync::Leave;
 use lalia_node::sync::Observation;
 use lalia_node::{ChatCommand, WindowReadError};
-use lalia_proto::link::State as LinkState;
+use lalia_proto::link::{Keeper, State as LinkState};
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
 use lalia_proto::sync::{Network, Open};
 use lalia_proto::trust::DmBody;
+use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use tokio::io::AsyncWrite;
 use tokio::sync::watch;
+
+/// So often a settle may go round, or the devices dial again, before that
+/// counts as endless. Both report progress each time, so no quiet minute
+/// would ever end them.
+const ROUNDS: usize = 1000;
 
 // --- how the devices open their files ---
 
@@ -321,6 +327,8 @@ enum Stop {
     Cancelled(usize),
     // Commands before and after it in the same queue.
     Racing(usize, usize),
+    // Another thread sends commands until the writer has ended.
+    Crossing,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -392,7 +400,7 @@ enum Step {
 }
 
 /// What a step sets out to do. A step that finds nothing to do says why.
-pub(super) const KINDS: [&str; 20] = [
+pub(super) const KINDS: [&str; 22] = [
     "make",
     "make at both ends",
     "post",
@@ -413,6 +421,8 @@ pub(super) const KINDS: [&str; 20] = [
     "reopen",
     "reopen after half a stop",
     "remove",
+    "save while it stops",
+    "refuse behind the stop",
 ];
 
 /// How often each kind was drawn, and how often it did all of its work.
@@ -473,11 +483,12 @@ pub(super) fn draw(tc: &hegel::TestCase) -> Plan {
     let upto = |n: usize| tc.draw(gs::integers::<usize>().max_value(n));
     // Reduced to the number of peers, chats or posts when it runs.
     let any = || upto(59);
-    let stop = || match upto(3) {
+    let stop = || match upto(4) {
         0 => Stop::Once,
         1 => Stop::Twice,
         2 => Stop::Cancelled(upto(12)),
-        _ => Stop::Racing(upto(2), 1 + upto(5)),
+        3 => Stop::Racing(upto(2), 1 + upto(5)),
+        _ => Stop::Crossing,
     };
     let steps = (0..2 + upto(4))
         .map(|_| {
@@ -592,6 +603,12 @@ struct Live<'a> {
     /// The last count that a device used in a chat, since its first post here.
     /// The store is asked only before that one.
     counts: BTreeMap<(AudienceId, DeviceId), i64>,
+    // Whether commands were saved and refused, for each `Stop::Crossing`.
+    crossed: Vec<[bool; 2]>,
+}
+
+fn live_event(n: u64) -> EventId {
+    seed_event(1_000_000 + n)
 }
 
 fn post_request(
@@ -630,12 +647,14 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut
         seats,
         events: 0,
         counts: BTreeMap::new(),
+        crossed: Vec::new(),
     };
     live.settle().await;
     live.check();
     for &(step, settle) in &plan.steps {
         eprintln!("peer-live-step {step:?} settle={settle}");
         let done = live.step(step).await;
+        eprintln!("peer-live-step ends");
         if let Err(why) = done {
             eprintln!("peer-live-skipped {}: {why}", step.kind());
         }
@@ -655,6 +674,10 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, counts: &mut
     for i in (0..live.h.peers.len()).rev() {
         let quiet = plan.removal.is_none() && i + 1 == live.h.peers.len();
         live.stop(i, plan.stops[i], quiet).await;
+    }
+    for [saved, refused] in live.crossed {
+        count(counts, "save while it stops", saved);
+        count(counts, "refuse behind the stop", refused);
     }
 }
 
@@ -689,7 +712,7 @@ impl Live<'_> {
     }
     fn event(&mut self) -> EventId {
         self.events += 1;
-        seed_event(1_000_000 + self.events)
+        live_event(self.events)
     }
     fn cut(&self, leaf: usize) -> Option<&CancellationToken> {
         if leaf == 1 {
@@ -724,7 +747,7 @@ impl Live<'_> {
                 silent,
                 by,
             } => {
-                self.lose(1 + leaf % leaves, chat, silent, by).await;
+                self.lose(1 + leaf % leaves, chat, silent, by).await?;
             }
             Step::Second {
                 newest,
@@ -786,16 +809,15 @@ impl Live<'_> {
         self.chats.len() - 1
     }
 
+    // Links can bring the same decision first, so either answer may come. The
+    // second time this device must know it.
     async fn confirm(&self, i: usize, a: AudienceId, readers: impl IntoIterator<Item = usize>) {
-        for j in readers {
-            if j != i {
-                let result = self
-                    .node(i)
-                    .confirm_reader(a, self.device(j))
-                    .await
-                    .unwrap();
-                assert_ne!(result, Confirmation::Refused, "{i} cannot confirm {j}");
-            }
+        let node = self.node(i);
+        for j in readers.into_iter().filter(|&j| j != i) {
+            let first = node.confirm_reader(a, self.device(j)).await.unwrap();
+            assert_ne!(first, Confirmation::Refused, "{i} cannot confirm {j}");
+            let again = node.confirm_reader(a, self.device(j)).await.unwrap();
+            assert_eq!(again, Confirmation::AlreadyReached, "{i} forgot {j}");
         }
     }
 
@@ -935,7 +957,7 @@ impl Live<'_> {
         }
     }
 
-    async fn lose(&mut self, leaf: usize, pick: usize, silent: bool, by: usize) {
+    async fn lose(&mut self, leaf: usize, pick: usize, silent: bool, by: usize) -> Done {
         self.settle().await;
         let c = self.shared(leaf, pick).unwrap();
         let why = (!silent).then_some(Reason::Local);
@@ -945,7 +967,8 @@ impl Live<'_> {
         if silent {
             self.join().await;
         }
-        self.post([0, leaf][by % 2], c, false).await;
+        let post = self.post([0, leaf][by % 2], c, false).await;
+        post.map(drop).ok_or("cannot write there")
     }
 
     async fn second(&mut self, newest: bool, silent: bool, pick: usize, by: usize) -> Done {
@@ -986,18 +1009,11 @@ impl Live<'_> {
     }
 
     async fn links(&self, p: &Peer, other: &Peer, count: usize) {
-        // The end of a Link is no progress, but the device then asks the time.
-        let mut progress = Moves::new([&p.node]);
-        let mut asked = p.route.asked.subscribe();
-        while p.node.inspect_sync(|keeper, _, _, _| {
+        Self::until(p, |keeper| {
             let links = keeper.snapshot(id(other.seed), 0).unwrap().links;
-            links.keys().filter(|&&h| keeper.agreed(h)).count() != count
-        }) {
-            tokio::select! {
-                asks = asked.changed() => asks.unwrap(),
-                () = progress.changed() => {}
-            }
-        }
+            links.keys().filter(|&&h| keeper.agreed(h)).count() == count
+        })
+        .await;
     }
 
     // The higher device can send one frame at a time. Its chats ask again
@@ -1127,7 +1143,7 @@ impl Live<'_> {
     async fn join(&mut self) {
         let version = self.h.head.version;
         let leaves = 1..self.h.peers.len();
-        loop {
+        for _ in 0..ROUNDS {
             for leaf in leaves.clone() {
                 if self.cut(leaf).is_none_or(CancellationToken::is_cancelled) {
                     self.dial(leaf).await;
@@ -1157,6 +1173,7 @@ impl Live<'_> {
                 }
             }
         }
+        panic!("lost a Link in each of {ROUNDS} rounds");
     }
 
     fn agreed(&self, leaf: usize, version: u64) -> bool {
@@ -1180,9 +1197,7 @@ impl Live<'_> {
     // Until its last Link to the other device has ended, a device closes a
     // new one at once.
     async fn ended(p: &Peer, other: DeviceId) {
-        let mut progress = Moves::new([&p.node]);
-        let mut asked = p.route.asked.subscribe();
-        while !p.node.inspect_sync(|keeper, _, _, _| {
+        Self::until(p, |keeper| {
             keeper.snapshot(other, 0).is_none_or(|s| {
                 s.state != LinkState::Ending
                     && s.links.is_empty()
@@ -1191,10 +1206,25 @@ impl Live<'_> {
                         .values()
                         .all(|a| !a.cancelled && a.hello_due.is_none())
             })
-        }) {
-            tokio::select! {
-                asks = asked.changed() => asks.unwrap(),
-                () = progress.changed() => {}
+        })
+        .await;
+    }
+
+    /// The end of a Link is no progress, but the device then asks the time.
+    /// Asking alone must not put off the end of a quiet minute.
+    async fn until(p: &Peer, done: impl Fn(&Keeper) -> bool) {
+        let mut progress = Moves::new([&p.node]);
+        let mut asked = p.route.asked.subscribe();
+        loop {
+            let mut moved = std::pin::pin!(progress.changed());
+            loop {
+                if p.node.inspect_sync(|keeper, _, _, _| done(keeper)) {
+                    return;
+                }
+                tokio::select! {
+                    asks = asked.changed() => asks.unwrap(),
+                    () = &mut moved => break,
+                }
             }
         }
     }
@@ -1363,6 +1393,7 @@ impl Live<'_> {
         let node = self.node(i).clone();
         let local = node.device_id();
         let streams = node.live_streams();
+        eprintln!("peer-live-stop {i} {how:?} begins");
         let interrupted = match how {
             Stop::Once => {
                 node.shutdown().await.unwrap();
@@ -1416,7 +1447,12 @@ impl Live<'_> {
                 self.race(i, before, after).await;
                 false
             }
+            Stop::Crossing => {
+                self.cross(i).await;
+                false
+            }
         };
+        eprintln!("peer-live-stop {i} {how:?} ends");
         assert!(node.live_streams().is_empty(), "{how:?} left a stream");
         assert_eq!(
             node.barrier().await.unwrap_err().to_string(),
@@ -1491,10 +1527,11 @@ impl Live<'_> {
         }
         let mut results = vec![None; turns.len()];
         poll_fn(|cx| {
-            for (turn, result) in turns.iter_mut().zip(&mut results) {
+            for (n, (turn, result)) in turns.iter_mut().zip(&mut results).enumerate() {
                 if result.is_none()
                     && let Poll::Ready(ok) = turn.as_mut().poll(cx)
                 {
+                    eprintln!("peer-live-race turn {n} of {before}+1+{after} ends: {ok}");
                     *result = Some(ok);
                 }
             }
@@ -1515,6 +1552,57 @@ impl Live<'_> {
         }
         for (event, stamp, text) in posts {
             self.posted(c.unwrap(), self.device(i), event, stamp, text);
+        }
+    }
+
+    // Each command must be answered, and with what really happened to it.
+    async fn cross(&mut self, i: usize) {
+        let node = self.node(i).clone();
+        let c = (0..self.chats.len()).find(|&c| self.reads(i, c) && self.knows(i, c));
+        let Some(c) = c else {
+            node.shutdown().await.unwrap();
+            return;
+        };
+        self.counting(i, c);
+        let (a, signer) = (self.chats[c].a, self.device(i));
+        let (stamp, first) = (self.h.peers[i].now, self.events);
+        let high = node.inclusion_page(a, 0, 1).unwrap().0;
+        let other = node.clone();
+        let sending = tokio::spawn(async move {
+            let (mut done, mut refused, mut n) = (Vec::new(), false, first);
+            loop {
+                n += 1;
+                let (event, text) = (live_event(n), format!("live {n}"));
+                let request = post_request(a, event, &text, stamp);
+                match other.command::<ChatFeature>(request).await {
+                    Ok(answer) => {
+                        assert!(matches!(answer, CommandOutcome::Done { .. }), "{answer:?}");
+                        done.push((event, text));
+                    }
+                    Err(e) if e.to_string() == "writer closed" => {
+                        return (done, refused, n);
+                    }
+                    Err(e) => {
+                        assert_eq!(e.to_string(), "writer stopped");
+                        refused = true;
+                    }
+                }
+            }
+        });
+        node.shutdown().await.unwrap();
+        let (done, refused, last) = sending.await.unwrap();
+        self.events = last;
+        eprintln!("peer-live-crossed {} of {}", done.len(), last - first);
+        self.crossed.push([!done.is_empty(), refused]);
+        let (_, _, rows) = node.inclusion_page(a, high, 1000).unwrap();
+        let saved: BTreeSet<_> = rows
+            .iter()
+            .filter(|row| row.signer == signer && row.origin.is_none())
+            .filter_map(|row| node.record(a, row.key.id()).unwrap().unwrap().event)
+            .collect();
+        assert_eq!(saved, done.iter().map(|d| d.0).collect());
+        for (event, text) in done {
+            self.posted(c, signer, event, stamp, text);
         }
     }
 
@@ -1672,7 +1760,19 @@ impl Live<'_> {
 
     async fn settle_on(&mut self, cuts: &[&CancellationToken]) {
         let mut progress = Moves::new(self.h.peers.iter().map(|p| &p.node));
+        let mut known = BTreeSet::new();
+        let mut rounds = 0;
         loop {
+            // Work that only starts over never leaves a device idle.
+            rounds += 1;
+            if known.insert(self.progress()) {
+                rounds = 0;
+            }
+            assert!(
+                rounds < ROUNDS,
+                "went round {ROUNDS} times without anything new\n{}",
+                progress.state()
+            );
             progress.seen();
             let mut ran = false;
             for i in [self.first, 1 - self.first, 2] {
@@ -1696,6 +1796,23 @@ impl Live<'_> {
             assert!(!cuts.iter().any(|cut| cut.is_cancelled()), "lost a Link");
             progress.changed_or(|| waits).await;
         }
+    }
+
+    /// How far the work of every device has come. Generations are left out:
+    /// they also rise when the same work starts over.
+    /// A new kind of work belongs in here, or a settle takes it for endless.
+    fn progress(&self) -> String {
+        let mut out = String::new();
+        for (i, p) in self.h.peers.iter().enumerate() {
+            let (attest, mut jobs) = (self.due(i).0, p.node.jobs(0).unwrap());
+            jobs.iter_mut().for_each(|j| j.position.generation = 0);
+            let high = |a| p.node.inclusion_page(a, 0, 1).unwrap().0;
+            let chats = self.chats.iter().map(|c| c.a).chain([Personal.a()]);
+            let high: Vec<_> = chats.map(high).collect();
+            let rebuilds = self.running(i);
+            writeln!(out, "{attest:?} {jobs:?} {rebuilds:?} {high:?}").unwrap();
+        }
+        out
     }
 
     /// What is not finished yet, if anything.

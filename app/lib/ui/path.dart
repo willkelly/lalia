@@ -38,10 +38,20 @@ String joinPath(String folder, String name) => splitPath(folder).$2.isEmpty
 String pathHint(String what) =>
     _onWindows ? 'C:\\path\\to\\$what' : '/path/to/$what';
 
+/// The name of what came without a valid one. Without a name only a [picture]
+/// comes; of anything else the core finds out what it is.
+String looseName(int nowMs, {required bool picture}) {
+  final time = '${DateTime.fromMillisecondsSinceEpoch(nowMs)}'.split('.').first;
+  final at = time.replaceAll(':', '.');
+  return picture ? 'Picture $at.png' : 'File $at';
+}
+
+const tooManyFiles = 'Choose up to 32 files at a time.';
+
 /// Validate the entire selection before showing any of it. A desktop
 /// selection must never be silently shortened or repaired.
 String? selectionProblem(List<String> paths) {
-  if (paths.length > 32) return 'Choose up to 32 files at a time.';
+  if (paths.length > 32) return tooManyFiles;
   if (paths.isEmpty) return 'There is no file here that can be sent.';
   for (final path in paths) {
     if (!safeLibraryLabel(path) || pathProblem(path) != null) {

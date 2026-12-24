@@ -194,8 +194,10 @@ impl History {
                 for room in ROOMS {
                     assert_eq!(trust.session(id(d), room.a()), SyncScope::None);
                 }
-                link::Route::rejected(&writer.node, &p.node).await;
-                link::Route::rejected(&p.node, &writer.node).await;
+                for (from, to) in [(writer, p), (p, writer)] {
+                    let ending = link::Route::rejected(&from.node, &to.node).await;
+                    totals.rejected[usize::from(ending)] += 1;
+                }
             }
         }
         let n = &writer.node;

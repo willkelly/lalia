@@ -7,11 +7,13 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart' show ServicesBinding;
 
 import 'core/core.dart';
+import 'core/devices.dart';
 import 'core/open_web.dart' if (dart.library.io) 'core/open_io.dart';
 import 'core/preview_web.dart' if (dart.library.io) 'core/preview.dart';
 import 'core/sign_in.dart';
 import 'core/sign_in_web.dart' if (dart.library.io) 'core/sign_in_io.dart';
 import 'ui/app.dart';
+import 'ui/devices.dart';
 import 'ui/key_fence.dart';
 import 'ui/licenses.dart';
 import 'ui/player_channel.dart';
@@ -58,11 +60,13 @@ class LaliaStart extends StatefulWidget {
     this.core, {
     super.key,
     this.port = signInPort,
+    this.devices = devicesPort,
     this.open = openCore,
   });
 
   final Core? core;
   final SignInPort Function() port;
+  final DevicesPort? Function(Core core) devices;
 
   /// Opens the profile that a start opens.
   final Future<Core?> Function() open;
@@ -73,6 +77,7 @@ class LaliaStart extends StatefulWidget {
 
 class _LaliaStartState extends State<LaliaStart> {
   Store? _store;
+  Devices? _devices;
   SignIn? _signIn;
 
   /// Whether there were chats before this sign-in.
@@ -85,8 +90,11 @@ class _LaliaStartState extends State<LaliaStart> {
   }
 
   void _show(Core? core) {
-    if (core == null) {
-      _signIn = SignIn(widget.port(), onJoined: (core) => _open(core));
+    if (core is LostCore) {
+      _again = false;
+      _signIn = SignIn(widget.port(), onJoined: _open, first: core.reason);
+    } else if (core == null) {
+      _signIn = SignIn(widget.port(), onJoined: _open);
     } else {
       _signIn = null;
       _store = Store(
@@ -94,8 +102,23 @@ class _LaliaStartState extends State<LaliaStart> {
         clientId: newClientId(),
         preview: loadPreview,
         player: ChannelPlayerDevice(),
-      );
+      )..addListener(_showDevices);
+      _devices = switch (widget.devices(core)) {
+        null => null,
+        final port => Devices(port),
+      };
     }
+  }
+
+  void _showDevices() {
+    final view = _store!.state.core;
+    _devices?.show(view.devices, view.localEndpoint, online: view.online);
+  }
+
+  Future<void> _closeDevices() async {
+    final devices = _devices;
+    _devices = null;
+    await devices?.close();
   }
 
   Future<void> _open(Core? core) async {
@@ -111,6 +134,7 @@ class _LaliaStartState extends State<LaliaStart> {
     final old = _store!;
     setState(() => _store = null);
     old.dispose();
+    await _closeDevices();
     await old.core.close();
     _again = true;
     await _open(null);
@@ -126,13 +150,18 @@ class _LaliaStartState extends State<LaliaStart> {
   @override
   void dispose() {
     if (_signIn case final signIn?) unawaited(signIn.close());
+    unawaited(_closeDevices());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     if (_store case final store?) {
-      return LaliaApp(store: store, around: _around);
+      return DevicesScope(
+        devices: _devices,
+        signIn: _signInAgain,
+        child: LaliaApp(store: store, around: _around),
+      );
     }
     if (_signIn case final signIn?) {
       return _plain(
@@ -142,34 +171,13 @@ class _LaliaStartState extends State<LaliaStart> {
     return _plain(const Scaffold(body: Center(child: Text('One moment…'))));
   }
 
-  /// A device that is not in the network any more says so, with the way back.
+  /// What has to be said about the devices stands above the chats.
   Widget _around(BuildContext context, Widget? child) => ListenableBuilder(
     listenable: _store!,
     child: child,
     builder: (context, child) => Column(
       children: [
-        if (_store?.state.core.networkReadOnly case final reason?)
-          Material(
-            color: Lalia.panelRaised,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.all(Lalia.gap),
-                child: Wrap(
-                  alignment: WrapAlignment.center,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: Lalia.pad,
-                  children: [
-                    Text(reason),
-                    FilledButton(
-                      onPressed: _signInAgain,
-                      child: const Text('Sign in again'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        DevicesBar(store: _store!),
         Expanded(child: child!),
       ],
     ),
@@ -186,12 +194,6 @@ Widget _plain(Widget screen) => MaterialApp(
 /// What a start shows while another Lalia still has the profile.
 Widget waitingScreen() => _plain(
   const Scaffold(
-    body: Center(
-      child: Text(
-        'This profile is open in another Lalia window.\n'
-        'It opens here as soon as that one has closed.',
-        textAlign: TextAlign.center,
-      ),
-    ),
+    body: Center(child: Text(waitsForOther, textAlign: TextAlign.center)),
   ),
 );

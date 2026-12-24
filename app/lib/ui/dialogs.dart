@@ -4,11 +4,15 @@ import 'package:flutter/material.dart' hide Row, Dialog;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
+import '../core/core.dart' show FileRoom;
 import '../core/protocol.dart' show PeerRoute, VoiceLink, Chat, FolderReshare;
 import 'account_screen.dart';
 import 'calendar_screen.dart';
 import 'catalog_screen.dart';
 import 'courier_screen.dart';
+import 'desktop_files.dart' show PathChoice;
+import 'devices.dart' show DeviceList;
+import 'file_limit.dart';
 import 'file_view.dart';
 import 'folder_screen.dart';
 import 'general_watch.dart' show deviceLabels;
@@ -18,11 +22,20 @@ import 'key_fence.dart' show enterSends, isEnter;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
+import 'message_picture.dart' show PictureView;
 import 'model.dart';
 import 'notes_sync.dart' show NotesSync;
 import 'pane.dart' show DragLabel, Glyph, buttonSize, lineHeight, lineScale;
 import 'replacement.dart';
-import 'sidebar.dart' show Dot, Marker, Pressable, markerLabel, two;
+import 'sidebar.dart'
+    show
+        Dot,
+        Marker,
+        Pressable,
+        alertLevelNames,
+        alertOptions,
+        markerLabel,
+        two;
 import 'store.dart';
 import 'theme.dart';
 
@@ -60,7 +73,7 @@ class DialogLayer extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: Lalia.gap,
             children: [
-              if (!alerts) _MyDevices(store: store),
+              if (!alerts) const DeviceList(),
               if (alerts)
                 Focus(
                   autofocus: true,
@@ -190,6 +203,11 @@ class DialogLayer extends StatelessWidget {
         520.0,
         CalendarScreen(key: ObjectKey(dialog), store: store, view: dialog),
       ),
+      PictureDialog d => (
+        'Picture',
+        double.infinity,
+        PictureView(store: store, dialog: d),
+      ),
       LinkDialog(:final url) => ('Couldn’t open link', 480.0, _Link(url: url)),
       FilesDialog(:final chat) => (
         'Files shared in ${store.state.chat(chat)?.name ?? chat}',
@@ -235,6 +253,24 @@ class DialogLayer extends StatelessWidget {
         480.0,
         FileOffer(store: store),
       ),
+      SaveElsewhereDialog(:final use, :final path) => (
+        'Save ${use.file.name} in another folder',
+        480.0,
+        PathAsk(
+          store: store,
+          kind: 'save-elsewhere',
+          choice: PathChoice.folder,
+          path: path,
+          hint: '/path/to/folder',
+          about:
+              'Choose where to save this file. Other downloads still go to '
+              'the usual folder.',
+          shown: 'Save to',
+          go: 'Save here',
+          onChanged: (path) => store.dispatch(SaveElsewherePath(path)),
+          onConfirm: () => store.dispatch(const ConfirmSaveElsewhere()),
+        ),
+      ),
       FileExportDialog(:final file, :final open) => (
         'Save a copy of ${store.state.file(file)?.filename ?? 'the file'}'
             '${open ? ' to open' : ''}',
@@ -245,6 +281,7 @@ class DialogLayer extends StatelessWidget {
     final calendar = dialog is CalendarDialog;
     final browser =
         dialog is FilesDialog ||
+        dialog is PictureDialog ||
         dialog is FolderDialog &&
             (dialog.panel == FolderPanel.home ||
                 dialog.panel == FolderPanel.browse);
@@ -432,6 +469,7 @@ class _Settings extends StatelessWidget {
             if (s.folderError case final error?)
               Text(error, style: const TextStyle(color: Lalia.amber)),
           ],
+          if (store.core case final FileRoom core) FileLimitSetting(core: core),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Monospace chat'),
@@ -447,6 +485,39 @@ class _Settings extends StatelessWidget {
             onChanged: (enabled) =>
                 store.dispatch(SetExternalMedia(s.channelScope, enabled)),
           ),
+          if (s.core.alerts != null) ...[
+            PopupMenuButton<void>(
+              tooltip: '',
+              position: PopupMenuPosition.under,
+              itemBuilder: (_) => alertOptions(store, null),
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Channels without their own choice'),
+                subtitle: Text(
+                  'Notifications: '
+                  '${alertLevelNames[s.core.channelAlert] ?? 'loading…'}',
+                ),
+                trailing: const Glyph(Icons.expand_more, size: 18),
+              ),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Message sound'),
+              value: s.channelPrefs.messageSound,
+              onChanged: (on) =>
+                  store.dispatch(SetMessageAlerts(s.channelScope, sound: on)),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show message text in notifications'),
+              subtitle: const Text(
+                'Your desktop may keep a history of notifications.',
+              ),
+              value: s.channelPrefs.messageText,
+              onChanged: (on) =>
+                  store.dispatch(SetMessageAlerts(s.channelScope, text: on)),
+            ),
+          ],
           if (s.channelError case final error?)
             Text(error, style: const TextStyle(color: Lalia.amber)),
           const Divider(),
@@ -523,6 +594,11 @@ class _CreationForm extends StatelessWidget {
                   : 'Create',
             ),
           ),
+          if (state.canStopChannel)
+            TextButton(
+              onPressed: () => store.dispatch(const StopChannel()),
+              child: const Text('Stop'),
+            ),
         ],
       ),
     );
@@ -570,7 +646,7 @@ class _ChannelForm extends StatelessWidget {
             Semantics(liveRegion: true, child: Text(error)),
           FilledButton(
             autofocus: !rename,
-            onPressed: pending || !store.state.canChangeChannel(d.chat)
+            onPressed: pending || !store.state.mayDo(d.change, d.chat)
                 ? null
                 : save,
             child: Text(
@@ -583,6 +659,11 @@ class _ChannelForm extends StatelessWidget {
                     },
             ),
           ),
+          if (store.state.canStopChannel)
+            TextButton(
+              onPressed: () => store.dispatch(const StopChannel()),
+              child: const Text('Stop'),
+            ),
         ],
       ),
     );
@@ -622,7 +703,10 @@ class _PostFormState extends State<_PostForm> {
         spacing: 14,
         children: [
           if (d.delete) ...[
-            Text(d.text, maxLines: 6, overflow: TextOverflow.ellipsis),
+            Semantics(
+              identifier: 'delete-post',
+              child: Text(d.text, maxLines: 6, overflow: TextOverflow.ellipsis),
+            ),
             const Text('It disappears for everyone in this chat.'),
           ] else
             Semantics(
@@ -663,46 +747,6 @@ class _PostFormState extends State<_PostForm> {
             ),
         ],
       ),
-    );
-  }
-}
-
-/// Device routes are neither an account roster nor a list of who's online.
-/// Only the live account roster can identify your other devices.
-class _MyDevices extends StatelessWidget {
-  const _MyDevices({required this.store});
-  final Store store;
-
-  @override
-  Widget build(BuildContext context) {
-    final core = store.state.core;
-    final local = core.localEndpoint;
-    final members = core.networkMembers;
-    final own = members?[local];
-    final others = [
-      if (members != null && own != null)
-        for (final e in members.entries)
-          if (e.value == own && e.key != local) e.key,
-    ]..sort();
-    Widget device(String id, String title) => ExpansionTile(
-      key: ValueKey(id),
-      tilePadding: EdgeInsets.zero,
-      leading: const Glyph(Icons.devices_outlined, size: 20),
-      title: Text(title),
-      children: [
-        SelectableText(id, textDirection: TextDirection.ltr, style: Lalia.mono),
-      ],
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (local != null) device(local, 'This device'),
-        for (final (i, id) in core.recoveredDevices.indexed)
-          device(id, 'Recovered device ${i + 1}'),
-        for (final (i, id) in others.indexed)
-          if (!core.recoveredDevices.contains(id))
-            device(id, others.length == 1 ? 'Other device' : 'Device ${i + 2}'),
-      ],
     );
   }
 }

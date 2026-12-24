@@ -1,11 +1,13 @@
   pub field lalia_features::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemData.edited: bool
+  pub field lalia_features::ChatItemData.mentions_me: bool
   pub field lalia_features::ChatItemData.post_nr: u64
   pub field lalia_features::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
   pub field lalia_features::ChatItemState.count: Option<i64>
   pub field lalia_features::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemState.deleted: bool
   pub field lalia_features::ChatItemState.edited: bool
+  pub field lalia_features::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
   pub field lalia_features::ChatItemState.post_nr: i64
   pub field lalia_features::ChatItemState.post_stamp: i64
   pub field lalia_features::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
@@ -15,12 +17,14 @@
   pub field lalia_features::ChatItemState.text: String
   pub field lalia_features::chat::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemData.edited: bool
+  pub field lalia_features::chat::ChatItemData.mentions_me: bool
   pub field lalia_features::chat::ChatItemData.post_nr: u64
   pub field lalia_features::chat::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
   pub field lalia_features::chat::ChatItemState.count: Option<i64>
   pub field lalia_features::chat::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemState.deleted: bool
   pub field lalia_features::chat::ChatItemState.edited: bool
+  pub field lalia_features::chat::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
   pub field lalia_features::chat::ChatItemState.post_nr: i64
   pub field lalia_features::chat::ChatItemState.post_stamp: i64
   pub field lalia_features::chat::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
@@ -35,10 +39,11 @@
   variant lalia_features::ChatRefuse::Deleted
   variant lalia_features::ChatRefuse::EncodeFailed
   variant lalia_features::ChatRefuse::NotCreator
+  variant lalia_features::ChatRefuse::Reaction
   variant lalia_features::ChatRefuse::TargetMissing
   variant lalia_features::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
+  variant lalia_features::PersonalCommand::SetAlert(lalia_proto::ids::AudienceId, Option<lalia_proto::personal::AlertLevel>)
   variant lalia_features::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
-  variant lalia_features::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::PersonalRefuse::Encoding
   variant lalia_features::chat::ChatCommand::Delete { target: lalia_proto::chat::MessageRef }
   variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview> }
@@ -47,10 +52,11 @@
   variant lalia_features::chat::ChatRefuse::Deleted
   variant lalia_features::chat::ChatRefuse::EncodeFailed
   variant lalia_features::chat::ChatRefuse::NotCreator
+  variant lalia_features::chat::ChatRefuse::Reaction
   variant lalia_features::chat::ChatRefuse::TargetMissing
   variant lalia_features::personal::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
+  variant lalia_features::personal::PersonalCommand::SetAlert(lalia_proto::ids::AudienceId, Option<lalia_proto::personal::AlertLevel>)
   variant lalia_features::personal::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
-  variant lalia_features::personal::PersonalCommand::SetMute(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::personal::PersonalRefuse::Encoding
 impl Clone for lalia_features::ChatCommand
 impl Clone for lalia_features::ChatItemData
@@ -126,6 +132,9 @@ impl StructuralPartialEq for lalia_features::chat::ChatItemState
 impl StructuralPartialEq for lalia_features::chat::ChatRefuse
 impl StructuralPartialEq for lalia_features::personal::PersonalCommand
 impl StructuralPartialEq for lalia_features::personal::PersonalRefuse
+pub const lalia_features::MENTION_LIMIT: usize
+pub const lalia_features::chat::MAX_REACTION_BYTES: usize
+pub const lalia_features::chat::MENTION_LIMIT: usize
 pub enum lalia_features::ChatCommand
 pub enum lalia_features::ChatRefuse
 pub enum lalia_features::PersonalCommand
@@ -159,6 +168,7 @@ pub use lalia_features::ChatFeature (= chat::ChatFeature)
 pub use lalia_features::ChatItemData (= chat::ChatItemData)
 pub use lalia_features::ChatItemState (= chat::ChatItemState)
 pub use lalia_features::ChatRefuse (= chat::ChatRefuse)
+pub use lalia_features::MENTION_LIMIT (= chat::MENTION_LIMIT)
 pub use lalia_features::PersonalCommand (= personal::PersonalCommand)
 pub use lalia_features::PersonalFeature (= personal::PersonalFeature)
 pub use lalia_features::PersonalRefuse (= personal::PersonalRefuse)

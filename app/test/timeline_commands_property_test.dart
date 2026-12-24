@@ -202,6 +202,7 @@ class Session {
       windows: [
         WindowRequestDto(chatIdHex: id, feature: FeatureDto.chat, limit: limit),
       ],
+      lookingAt: const [],
     );
     await shown;
     final ChatWindowState(:window, :items) = core.adapterState.chatWindow(id)!;

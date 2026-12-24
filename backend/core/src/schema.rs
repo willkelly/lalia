@@ -16,7 +16,7 @@ use crate::rebuild::start_chat_rebuild_tx;
 /// The core's own view tables and fold rules (`chats.version`), as a digest of
 /// what fixed entries become. A test works it out (`view_version.rs`), so nobody
 /// chooses it. A feature has its own `FeatureDef::VIEW_VERSION`.
-pub const CURRENT_VIEW_VERSION: u32 = 0x78f5599a;
+pub const CURRENT_VIEW_VERSION: u32 = 0xd68fafaf;
 
 /// Production default arrival-order rebuild chunk size (`core-tables.md` PINNED 14:50: `K = 1,000`).
 pub const REBUILD_CHUNK_SIZE: usize = 1_000;
@@ -116,6 +116,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
               WHERE length(chat) != 32 OR nr < 1;
          CREATE INDEX IF NOT EXISTS idx_items_window ON items(chat, feature, place, is_damage, item);
           CREATE INDEX IF NOT EXISTS idx_items_count ON items(chat, primary_device, count, place, item, unread) WHERE unread>0;
+          CREATE INDEX IF NOT EXISTS idx_items_unread ON items(chat, unread) WHERE unread>0;
           CREATE INDEX IF NOT EXISTS idx_items_effect ON items(chat,effect_chat) WHERE effect_chat IS NOT NULL;
          CREATE INDEX IF NOT EXISTS idx_items_generation ON items(chat,generation);
          CREATE INDEX IF NOT EXISTS idx_rank_changed ON ranks(chat,generation,feature,item,nr);
@@ -139,6 +140,12 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         let _scope = store.meter.start(aud);
         start_chat_rebuild_tx(&tx, aud, view_version)?;
+        // Nobody here knows what they meant to the version that wrote them.
+        tx.execute(
+            "UPDATE items SET effect=NULL, effect_chat=NULL
+             WHERE chat=?1 AND effect_chat IS NOT NULL",
+            [aud.as_bytes()],
+        )?;
     }
     store.wakes.commit(tx)
 }

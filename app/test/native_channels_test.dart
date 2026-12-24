@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -135,7 +136,7 @@ void main() {
       // Seeing a refusal doesn't settle a possibly signed creation.
       apply(const Escape());
       apply(const OpenNewChannel());
-      apply(const ChannelNameChanged(' #studio '));
+      apply(const ChannelNameChanged(' studio '));
       final next = apply(const CreateChannel())!;
       expect(next.seq, greaterThan(request.seq));
       expect(next.command.args, original.command.args);
@@ -214,6 +215,7 @@ void main() {
         extensions: {
           'native_channels': true,
           'manages_channels': true,
+          'renames_channels': true,
           'chat_windows': true,
           'timeline_bounds': {for (final id in windows) id: const {}},
           'created_channel': ?created,
@@ -234,6 +236,7 @@ void main() {
       ),
     );
     final waiting = <SendCommand>[];
+    final stops = <SendCommand>[];
     void apply(UiEvent event) {
       final result = step(s, event);
       s = result.state;
@@ -244,27 +247,31 @@ void main() {
       }
       // The core sends the messages of no other chat.
       expect(windows, containsAll(s.visibleItems.map((item) => item.chat)));
-      waiting.addAll(
-        result.effects.whereType<SendCommand>().where(
-          (e) => e.command.op.endsWith('_channel'),
-        ),
-      );
+      for (final sent in result.effects.whereType<SendCommand>()) {
+        final op = sent.command.op;
+        if (op.endsWith('_channel')) {
+          (op == 'stop_channel' ? stops : waiting).add(sent);
+        }
+      }
     }
 
-    final names = sampled(['tea', 'soup', 'books']);
+    final names = sampled(['tea', '#1 fans', 'General']);
     apply(view());
     apply(const SelectChat('#general'));
     var lost = 0;
-    void answer({required bool lose}) {
-      final sent = waiting.removeAt(0);
+
+    /// With a [fault], the core may have done it all the same.
+    void answer({String? fault, bool done = true, int at = 0}) {
+      final sent = waiting.removeAt(at);
       final create = sent.command.op == 'create_channel';
       final before = roster.length;
       final asked = s.dialog;
-      final result = core(sent.command);
-      if (lose) {
-        // The core has done it, but could not say so.
+      final result = done
+          ? core(sent.command)
+          : (error: null, created: null, spent: null);
+      if (fault != null) {
         lost += roster.length - before;
-        apply(view(seq: sent.seq, error: 'disk error'));
+        apply(view(seq: sent.seq, error: fault));
       } else {
         apply(
           view(
@@ -276,7 +283,7 @@ void main() {
         );
         if (create) reported.add(result.created ?? result.spent!);
       }
-      final error = lose ? 'disk error' : result.error;
+      final error = fault ?? result.error;
       if (error == null) return;
       // In the dialog that asked, or above the chat if that is closed.
       final shown = switch (asked) {
@@ -302,7 +309,7 @@ void main() {
     }
 
     for (var i = tc.draw(integers(min: 1, max: 40)); i > 0; i--) {
-      switch (tc.draw(integers(min: 0, max: 10))) {
+      switch (tc.draw(integers(min: 0, max: 11))) {
         case 0:
           apply(const OpenNewChannel());
         case 1 || 2:
@@ -313,7 +320,8 @@ void main() {
           apply(const CreateChannel());
           apply(const SaveChannel());
         case 5:
-          if (waiting.isNotEmpty) answer(lose: tc.draw(booleans()));
+          if (waiting.isEmpty) break;
+          answer(fault: tc.draw(booleans()) ? 'disk error' : null);
         case 6:
           apply(const Escape());
         case 7:
@@ -327,6 +335,20 @@ void main() {
         case 9:
           final id = tc.draw(sampled(['#general', ...roster.keys]));
           apply(SelectChat(id, beside: tc.draw(booleans())));
+        case 10:
+          // The service does not answer, and the person stops waiting.
+          final asked = s.channelSent;
+          apply(const StopChannel());
+          expect([for (final e in stops) e.command.args['seq']], [?asked]);
+          if (asked == null) break;
+          answer(
+            fault: 'Stopped. ',
+            done: tc.draw(booleans()),
+            at: waiting.indexWhere((e) => e.seq == asked),
+          );
+          expect(s.channelSent, isNull, reason: 'the dialog can go on');
+          apply(view(seq: stops.removeLast().seq));
+          expect(s.lastError, isNot(contains('Stopped. ')), reason: 'once');
         default:
           apply(view());
       }
@@ -350,7 +372,7 @@ void main() {
       );
     }
     while (waiting.isNotEmpty) {
-      answer(lose: false);
+      answer();
     }
     // At most the last try is still open. Every other channel was reported,
     // so a lost answer never leaves a second one without a word.
@@ -358,7 +380,7 @@ void main() {
     if (lost == 0) expect(roster.keys.toSet(), reported);
   });
 
-  test('only a device that may manage channels gets the buttons', () {
+  test('each device gets the buttons of what it may do', () {
     UiState state(Map<String, Object?> extensions) => step(
       UiState(clientId: 'test'),
       CoreSnapshot(
@@ -373,19 +395,80 @@ void main() {
         ),
       ),
     ).state;
-    final member = state({'manages_channels': false});
+    final member = state({'manages_channels': false, 'renames_channels': true});
     expect(member.canCreateChannel, isFalse);
     expect(member.canChangeChannel(_id), isFalse);
+    expect(member.canRenameChannel(_id), isTrue);
+    expect(member.canRenameChannel('#general'), isTrue);
     expect(member.canSendText(_id), isTrue);
-    final founder = state({'manages_channels': true});
+    final founder = state({'manages_channels': true, 'renames_channels': true});
     expect(founder.canCreateChannel, isTrue);
     expect(founder.canChangeChannel(_id), isTrue);
     expect(founder.canChangeChannel('#general'), isFalse);
+    expect(founder.canRenameChannel('#general'), isTrue);
+    // Removed, or without anybody who signs.
+    final removed = state({
+      'manages_channels': false,
+      'renames_channels': false,
+    });
+    expect(removed.canRenameChannel(_id), isFalse);
     // The older core only makes channels.
     final older = state({});
     expect(older.canCreateChannel, isTrue);
     expect(older.canChangeChannel(_id), isFalse);
+    expect(older.canRenameChannel(_id), isFalse);
   });
+
+  for (final manages in [false, true]) {
+    testWidgets(
+      '${manages ? 'an admin' : 'a member'} renames a channel from its menu',
+      (tester) async {
+        final wire = Wire(ReferenceMachine())..hold = true;
+        final store = await pumpApp(tester, core: wire);
+        store.dispatch(
+          CoreSnapshot(
+            Snapshot(
+              rev: 1,
+              online: true,
+              networkId: 'a' * 64,
+              localEndpoint: 'b' * 64,
+              extensions: {
+                'native_channels': true,
+                'manages_channels': manages,
+                'renames_channels': true,
+              },
+              chats: [generalChannel, _chat],
+              rows: const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> menu(String chat) async {
+          await tester.tap(byId('chat:$chat'), buttons: kSecondaryButton);
+          await tester.pumpAndSettle();
+        }
+
+        await menu(_id);
+        expect(
+          find.text('Archive channel'),
+          manages ? findsOneWidget : findsNothing,
+        );
+        await tester.tapAt(Offset.zero);
+        await tester.pumpAndSettle();
+        await menu('#general');
+        expect(find.text('Archive channel'), findsNothing);
+        await click(tester, find.text('Rename channel'));
+        await tester.pumpAndSettle();
+        tester.testTextInput.enterText(' #1 fans of General ');
+        await tester.pump();
+        await click(tester, find.text('Rename'));
+        final sent = wire.ops('rename_channel').single;
+        expect(sent['chat'], '#general');
+        expect(sent['from'], 'General');
+        expect(sent['to'], '#1 fans of General');
+      },
+    );
+  }
 
   test('a General echo cannot acknowledge or redirect a native submission', () {
     var s = UiState(clientId: 'test');
@@ -419,7 +502,7 @@ void main() {
     expect(retry.id, isNot(sent.value.id));
   });
 
-  test('reject malformed, reserved and overlong names before sending', () {
+  test('only a name that cannot be sent is refused before sending', () {
     var s = UiState(clientId: 'test');
     List<SendCommand> apply(UiEvent event) {
       final result = step(s, event);
@@ -429,9 +512,15 @@ void main() {
 
     apply(_view(1));
     apply(const OpenNewChannel());
+    for (final name in ['', ' ', 'a\ud800']) {
+      apply(ChannelNameChanged(name));
+      expect(apply(const CreateChannel()), isEmpty);
+      expect(s.dialog, isA<NewChannelDialog>());
+      expect(s.creation.error, isNotNull);
+    }
+    // The core has the rule for the others, and says it.
     for (final name in [
-      '',
-      ' # ',
+      '#',
       '##two',
       'General',
       'Ｇeneral',
@@ -446,16 +535,15 @@ void main() {
       'NATIVE-1',
       'hi\nthere',
       'a\u2069b',
-      'a\ud800',
-      'é' * 65,
+      'é' * 500,
     ]) {
-      apply(ChannelNameChanged(name));
-      expect(apply(const CreateChannel()), isEmpty);
-      expect(s.dialog, isA<NewChannelDialog>());
-      expect(s.creation.error, isNotNull);
+      var s = step(UiState(clientId: 'test'), _view(1)).state;
+      s = step(s, const OpenNewChannel()).state;
+      s = step(s, ChannelNameChanged(name)).state;
+      final sent = step(s, const CreateChannel()).effects;
+      final command = sent.whereType<SendCommand>().single.command;
+      expect(command.args['name'], name);
     }
-    apply(ChannelNameChanged('é' * 64));
-    expect(apply(const CreateChannel()), hasLength(1));
   });
 
   test(
@@ -561,7 +649,7 @@ void main() {
       await tester.pump();
       store.dispatch(const CreateChannel());
       final request = wire.ops('create_channel').single;
-      expect(request['name'], 'studio');
+      expect(request['name'], '#studio');
       expect(wire.ops('submit'), isEmpty);
       // A push and a similarly named channel are not command receipts.
       store.dispatch(_view(3, listed: true));

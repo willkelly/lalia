@@ -91,6 +91,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         attachments: Vec::new(),
         post_newer: false,
         text_newer: false,
+        mentions: Vec::new(),
     };
     let mut deleted_mine = live_mine.clone();
     deleted_mine.deleted = true;
@@ -161,6 +162,28 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         DecideResult::Refuse(_)
     ));
 
+    // A kiss of two people with skin tones, the flag of Scotland, and an emoji of Discord.
+    let flag = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+    let named = format!("<a:{}:{}>", "n".repeat(32), "1".repeat(20));
+    for (emoji, taken) in [
+        ("👩🏻‍❤️‍💋‍👨🏿", true),
+        (flag, true),
+        (&named, true),
+        (&"a".repeat(128), true),
+        (&"a".repeat(129), false),
+        (&"a".repeat(60_000), false),
+        ("", false),
+        (" \n", false),
+    ] {
+        let react = ChatCommand::React {
+            target,
+            emoji: emoji.into(),
+            desired: ReactionState::Present,
+        };
+        let answer = ChatFeature::decide(Some(&live_mine), None, &act_bob, &react);
+        assert_eq!(matches!(answer, DecideResult::Write(_)), taken, "{emoji:?}");
+    }
+
     let roff = ChatCommand::React {
         target,
         emoji: "🔥".into(),
@@ -204,7 +227,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
 }
 
 #[test]
-fn chat_command_fingerprint_covers_all_post_and_edit_fields() {
+fn chat_command_fingerprint_covers_what_the_person_wrote() {
     let base_post = ChatCommand::Post {
         text: "same".into(),
         reply_to: None,
@@ -222,6 +245,8 @@ fn chat_command_fingerprint_covers_all_post_and_edit_fields() {
             name: "a.png".into(),
             mime: Some("image/png".into()),
             blind_ref: None,
+            width: None,
+            height: None,
         }]);
     }
     let mut with_preview = base_post.clone();
@@ -249,7 +274,8 @@ fn chat_command_fingerprint_covers_all_post_and_edit_fields() {
     let fp_base = ChatFeature::command_fingerprint(&base_post);
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_attach));
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_preview));
-    assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_mention));
+    // Who is named follows from the text and from names that can change.
+    assert_eq!(fp_base, ChatFeature::command_fingerprint(&with_mention));
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_bridge));
 
     let target = MessageRef {
@@ -370,6 +396,8 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
         name: "a.png".into(),
         mime: None,
         blind_ref: None,
+        width: None,
+        height: None,
     };
     let post = |attachments, link_preview: Option<LinkPreview>, bridge_author| {
         encode(&ChatPayload::Post {

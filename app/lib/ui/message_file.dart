@@ -1,17 +1,25 @@
 import 'package:flutter/material.dart';
 
-import '../core/protocol.dart' show FileUse, FileUseState, NamedFile;
+import '../core/protocol.dart' show FileUse, FileUseState, NamedFile, PlaceData;
 import 'file_card.dart' show byteProgress, byteSize;
 import 'ident.dart';
+import 'message_picture.dart' show PicturePixels, showsPicture;
 import 'model.dart';
-import 'pane.dart' show logStrut;
+import 'pane.dart' show iconScale, logStrut;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
 /// What is said of a file, or null when its name and size are enough.
 String? fileUseText(FileUse use) => switch (use.state) {
-  FileUseState.draft || FileUseState.here => null,
+  FileUseState.draft => switch (use.placeData) {
+    PlaceData.removed =>
+      'Place and camera data removed${use.originalKnown ? '. The original keeps them.' : ''}',
+    PlaceData.kept => 'With place and camera data',
+    PlaceData.unknown => 'May contain the place where it was taken',
+    null => null,
+  },
+  FileUseState.here => null,
   FileUseState.fetching =>
     '${byteProgress(use.done, use.file.size)}'
         '${use.from == null ? '' : ' from ${use.from}'}',
@@ -26,7 +34,75 @@ String? fileUseText(FileUse use) => switch (use.state) {
   FileUseState.noAccess => 'You can no longer read this chat.',
   FileUseState.unreadable =>
     'This device cannot read it from its disk now. It tries again by itself.',
+  FileUseState.nobodyLeft => 'No device of this chat has this file any more.',
+  FileUseState.makingRoom => 'Making room for it',
+  FileUseState.noRoom => use.reason ?? 'Not enough room.',
 };
+
+/// The name of a file, its size and what happens with it.
+class FileWords extends StatelessWidget {
+  const FileWords({super.key, required this.named, required this.use});
+
+  final NamedFile named;
+  final FileUse? use;
+
+  @override
+  Widget build(BuildContext context) {
+    final problem = switch (use?.state) {
+      FileUseState.mismatch ||
+      FileUseState.storeFault ||
+      FileUseState.unreadable ||
+      FileUseState.nobodyLeft ||
+      FileUseState.noRoom ||
+      FileUseState.cannotSave => true,
+      _ => false,
+    };
+    final said = use == null ? null : fileUseText(use!);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // In full, so that its ending can always be read.
+        Text(
+          named.name,
+          strutStyle: logStrut,
+          style: const TextStyle(color: Lalia.text),
+        ),
+        Text(
+          [byteSize(named.size), ?said].join(' · '),
+          strutStyle: logStrut,
+          style: TextStyle(
+            fontSize: 13,
+            color: problem ? Lalia.problem : Lalia.soft,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// How much of it has come, while it comes.
+class FileProgress extends StatelessWidget {
+  const FileProgress(this.use, {super.key});
+
+  final FileUse use;
+
+  @override
+  Widget build(BuildContext context) =>
+      use.state != FileUseState.fetching || use.file.size == 0
+      ? const SizedBox()
+      : Padding(
+          padding: const EdgeInsets.only(right: 8, top: 4),
+          child: ExcludeSemantics(
+            child: LinearProgressIndicator(
+              value: (use.done / use.file.size).clamp(0.0, 1.0),
+              minHeight: 4,
+              color: Lalia.aqua,
+              backgroundColor: Lalia.line,
+            ),
+          ),
+        );
+}
 
 /// A file of a message, or one that waits in the message field: a row of
 /// the full width with its name, its size, what happens and one button.
@@ -63,6 +139,9 @@ class MessageFile extends StatelessWidget {
       FileUseState.nobodyOnline ||
       FileUseState.mismatch ||
       FileUseState.storeFault ||
+      FileUseState.nobodyLeft ||
+      FileUseState.makingRoom ||
+      FileUseState.noRoom ||
       FileUseState.saving ||
       FileUseState.cannotSave => (
         'Cancel',
@@ -84,15 +163,14 @@ class MessageFile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final use = this.use;
-    final said = use == null ? null : fileUseText(use);
-    final fetching = use?.state == FileUseState.fetching && named.size > 0;
     final (label, icon, press) = _button;
     final on = store.state.coreStopped == null ? press : null;
-    final problem =
-        use?.state == FileUseState.mismatch ||
-        use?.state == FileUseState.storeFault ||
-        use?.state == FileUseState.unreadable ||
-        use?.state == FileUseState.cannotSave;
+    final waits = use != null && use.item.isEmpty;
+    final cleaned = use?.placeData == PlaceData.removed;
+    final exchange = cleaned
+        ? 'Send the original'
+        : 'Remove place and camera data';
+    final thumb = 56 * iconScale(context);
     final part = use == null || use.item.isEmpty ? named.name : '${use.part}';
     return Semantics(
       identifier: ident('message-file', chat, use?.item ?? '', part),
@@ -110,33 +188,56 @@ class MessageFile extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(
-                  Icons.insert_drive_file_outlined,
-                  size: 20,
-                  color: Lalia.soft,
-                ),
+                if (waits && showsPicture(store, named))
+                  // The square is there before the picture.
+                  SizedBox.square(
+                    dimension: thumb,
+                    child: ExcludeSemantics(
+                      child: PicturePixels(
+                        store: store,
+                        file: named,
+                        state: use.state,
+                        side: (thumb * MediaQuery.devicePixelRatioOf(context))
+                            .ceil(),
+                      ),
+                    ),
+                  )
+                else
+                  const Icon(
+                    Icons.insert_drive_file_outlined,
+                    size: 20,
+                    color: Lalia.soft,
+                  ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // In full, so that its ending can always be read.
-                      Text(
-                        named.name,
-                        strutStyle: logStrut,
-                        style: const TextStyle(color: Lalia.text),
-                      ),
-                      Text(
-                        [byteSize(named.size), ?said].join(' · '),
-                        strutStyle: logStrut,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: problem ? Lalia.problem : Lalia.soft,
+                      FileWords(named: named, use: use),
+                      if (waits && store.state.canExchange(use))
+                        TextButton(
+                          style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                          onPressed: store.state.coreStopped == null
+                              ? () => store.dispatch(
+                                  UseOriginal(use, original: cleaned),
+                                )
+                              : null,
+                          child: Text(
+                            exchange,
+                            semanticsLabel: '$exchange, ${named.name}',
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
+                if (use != null && use.state == FileUseState.cannotSave)
+                  IconButton(
+                    tooltip: 'Other folder',
+                    onPressed: store.state.coreStopped != null
+                        ? null
+                        : () => store.dispatch(SaveElsewhere(use)),
+                    icon: const Icon(Icons.folder_outlined, size: 20),
+                  ),
                 OffButton(
                   off: on == null,
                   label: '$label ${named.name}',
@@ -148,18 +249,7 @@ class MessageFile extends StatelessWidget {
                 ),
               ],
             ),
-            if (fetching)
-              Padding(
-                padding: const EdgeInsets.only(right: 8, top: 4),
-                child: ExcludeSemantics(
-                  child: LinearProgressIndicator(
-                    value: (use!.done / named.size).clamp(0.0, 1.0),
-                    minHeight: 4,
-                    color: Lalia.aqua,
-                    backgroundColor: Lalia.line,
-                  ),
-                ),
-              ),
+            if (use != null) FileProgress(use),
           ],
         ),
       ),

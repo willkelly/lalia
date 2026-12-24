@@ -20,6 +20,8 @@ use minicbor::{Decode, Encode, bytes::ByteVec};
 const PROFILES: usize = 3;
 const DATABASE: &str = "lalia.sqlite3";
 const LOCK: &str = "lalia.sqlite3.writer";
+/// Names the folder with what a lost database left.
+const LOST: &str = "lost-database";
 /// What decoding says about the byte 0xff in place of a roster or key book.
 const NOT_A_MAP: &str = "cbor decode error: unexpected type break at position 0: expected map";
 
@@ -74,7 +76,7 @@ enum Trouble {
 }
 
 /// One roster version and whom it lists: devices, and readers of General.
-/// Every listed device reads every other channel.
+/// Every listed device reads every other channel, and `channels` has them all.
 struct Version {
     bytes: Vec<u8>,
     devices: BTreeSet<usize>,
@@ -120,6 +122,14 @@ enum Saved {
     Joined(usize),
 }
 
+/// A database file without its WAL, and what must be in it.
+#[derive(Clone)]
+struct Store {
+    bytes: Vec<u8>,
+    roster: usize,
+    posts: Vec<(String, String)>,
+}
+
 struct Profile {
     dir: PathBuf,
     saved: Saved,
@@ -131,6 +141,12 @@ struct Profile {
     beside: bool,
     /// All that lost databases left behind. Nobody may delete it.
     remains: Vec<Vec<u8>>,
+    /// What the person wrote here: the chat and the text.
+    posts: Vec<(String, String)>,
+    /// A copy that the person made of the closed database.
+    copy: Option<Store>,
+    /// The database that is lost, as the crash left it.
+    moved: Option<Store>,
     /// A request repeats exactly for the same network.
     requests: BTreeMap<usize, JoinRequest>,
     session: Option<SessionOpenDto>,
@@ -241,10 +257,24 @@ fn keys(dir: &Path) -> Keys {
 fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut found = BTreeMap::new();
+    // One folder of its own for each loss that left something.
+    let entries = entries.flat_map(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            let inside = std::fs::read_dir(path).unwrap();
+            inside.map(|entry| entry.unwrap().path()).collect()
+        } else {
+            vec![path]
+        }
+    });
     for entry in entries {
-        let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        let bytes = std::fs::read(entry.path()).unwrap();
+        let name = entry
+            .strip_prefix(dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = std::fs::read(entry).unwrap();
         if name == LOCK {
             assert!(bytes.is_empty());
         } else if bytes.starts_with(b"remains")
@@ -320,6 +350,9 @@ impl World {
                 opened: false,
                 beside: false,
                 remains: Vec::new(),
+                posts: Vec::new(),
+                copy: None,
+                moved: None,
                 requests: BTreeMap::new(),
                 session: None,
                 trouble: None,
@@ -357,20 +390,18 @@ impl World {
         let refused = |reason| Err(ApiError::Channel(reason));
         let network = &self.networks[self.network(p)];
         let channels = &network.versions.last().unwrap().channels;
-        if let Change::Rename { id, .. } | Change::Archive { id, .. } = change
+        if let Change::Archive { id, .. } = change
             && id == network.general
         {
-            return refused(ChannelRefusal::NotFound);
+            return refused(ChannelRefusal::General);
         }
         if !matches!(self.profiles[p].saved, Saved::Founder(_)) {
             return Err(ApiError::NoRosterSigner);
         }
         if let Change::Create { name, .. } | Change::Rename { to: name, .. } = change
             && (name.trim().is_empty()
-                || name.len() > 128
-                || name.contains(['\n', '\t', '\u{7f}', '#', '@'])
-                || name.to_lowercase().contains("general")
-                || name.to_lowercase().contains("native-"))
+                || name.len() > 400
+                || name.contains(['\n', '\t', '\u{7f}', '\u{202e}']))
         {
             return refused(ChannelRefusal::Name);
         }
@@ -526,6 +557,8 @@ impl World {
                     Change::Archive { id: chat, on } => do_archive_channel(id, chat.into(), on),
                 }
                 .unwrap();
+                assert_eq!(answer.request, None, "this network has no service");
+                let answer = answer.answer;
                 let join = export_join(id).unwrap();
                 close_session(id).unwrap();
                 if answer.refusal.is_some() {
@@ -646,7 +679,9 @@ impl World {
             if expected == Some(rejected(RosterError::LimitExceeded)) {
                 assert_eq!(after.is_some(), before.is_some(), "touched before the name");
             }
-            if self.profiles[p].session.is_none() {
+            if expected == Some(ApiError::DatabaseLost) {
+                self.set_aside(p, before.unwrap(), after.unwrap());
+            } else if self.profiles[p].session.is_none() {
                 assert_eq!(after.unwrap_or_default(), before.unwrap_or_default());
             }
         }
@@ -666,8 +701,43 @@ impl World {
         true
     }
 
+    /// A start that finds the database lost moves what is left into a folder
+    /// and names it in a file. Every byte of it stays.
+    fn set_aside(
+        &mut self,
+        p: usize,
+        mut before: BTreeMap<String, Vec<u8>>,
+        mut after: BTreeMap<String, Vec<u8>>,
+    ) {
+        let me = &mut self.profiles[p];
+        for suffix in ["-wal", "-shm", "-journal"] {
+            assert!(!after.contains_key(&format!("{DATABASE}{suffix}")));
+        }
+        assert_eq!(after.get("identity.cbor"), before.get("identity.cbor"));
+        let mark = after.remove(LOST);
+        assert!(mark.is_some() || !me.beside);
+        before.remove(LOST);
+        // A later start finds the folder by what the file says.
+        let folder = mark.map(|text| match String::from_utf8(text) {
+            Ok(text) => text.replace('\n', "/"),
+            Err(_) => "backup-undated/".into(),
+        });
+        for name in after.keys().filter(|name| !before.contains_key(*name)) {
+            assert!(name.starts_with(folder.as_ref().unwrap()), "{name}");
+        }
+        let [before, after] = [before, after].map(|files| {
+            let mut all: Vec<_> = files.into_values().collect();
+            all.sort();
+            all
+        });
+        assert_eq!(after, before);
+        me.opened = true;
+        me.beside = false;
+    }
+
     fn accepted(&mut self, p: usize, input: Input, output: Output) {
         if !matches!(input, Input::Prepare(..)) {
+            assert!(!self.profiles[p].dir.join(LOST).exists());
             self.profiles[p].opened = true;
             self.profiles[p].beside = false;
         }
@@ -740,15 +810,19 @@ impl World {
             Output::Request(_) | Output::Channel(..) | Output::Closed => panic!("no network"),
         };
         self.profiles[p].saved = Saved::Founder(self.networks.len());
+        let general = Channel {
+            name: "General".into(),
+            archived: false,
+        };
         self.networks.push(Network {
             id: join.network_id_hex,
             service: join.service_signer_hex,
-            general: join.default_chat_id_hex,
+            general: join.default_chat_id_hex.clone(),
             versions: vec![Version {
                 bytes: join.roster_cbor,
                 devices: [p].into(),
                 readers: [p].into(),
-                channels: BTreeMap::new(),
+                channels: [(join.default_chat_id_hex, general)].into(),
             }],
         });
     }
@@ -833,7 +907,8 @@ impl World {
         if version.readers.contains(&p) {
             &network.general
         } else {
-            version.channels.keys().next().map_or("", String::as_str)
+            let mut others = version.channels.keys().filter(|&id| *id != network.general);
+            others.next().map_or("", String::as_str)
         }
     }
 
@@ -864,6 +939,105 @@ impl World {
             self.profiles[p].opened = false;
         }
         self.profiles[p].roster = None;
+        self.profiles[p].posts.clear();
+    }
+
+    /// The device loses power after the person wrote something, and then its
+    /// database. The real WAL stays.
+    fn crash(&mut self, p: usize, at: Stop, first: bool) {
+        self.close(p);
+        let me = &self.profiles[p];
+        let database = me.dir.join(DATABASE);
+        let moved = Store {
+            bytes: std::fs::read(&database).unwrap(),
+            roster: me.roster.unwrap(),
+            posts: me.posts.clone(),
+        };
+        assert!(self.give(p, Input::Open, false));
+        let me = &mut self.profiles[p];
+        let session = me.session.as_ref().unwrap();
+        let (id, chat) = (session.session_id, session.default_chat_id_hex.clone());
+        if !chat.is_empty() {
+            App::open(id).next().unwrap();
+            let said = format!("before crash {} of {p}", me.remains.len());
+            let answer =
+                do_send_post(id, chat.clone(), said.clone(), said.clone(), None, vec![]).unwrap();
+            assert_eq!(answer.refusal, None, "{}", answer.reason);
+            me.posts.push((chat, said));
+        }
+        let wal = me.dir.join(format!("{DATABASE}-wal"));
+        let left = std::fs::read(&wal).unwrap();
+        // In the middle of a checkpoint the file would need its WAL.
+        assert_eq!(std::fs::read(&database).unwrap(), moved.bytes);
+        let posts = me.posts.clone();
+        // Without the mark only a WAL tells that there was a database.
+        self.stop(p, at, first && !left.is_empty());
+        let me = &mut self.profiles[p];
+        me.moved = Some(moved);
+        if !left.is_empty() {
+            std::fs::write(wal, &left).unwrap();
+            me.remains.push(left);
+            me.beside = true;
+            me.posts = posts;
+        }
+    }
+
+    /// The person puts a database back. Only with its own WAL may Lalia not
+    /// have been started in between.
+    fn put_back(&mut self, p: usize, store: Store, with_wal: bool) {
+        if self.profiles[p].beside && !with_wal {
+            assert!(!self.give(p, Input::Open, false));
+        }
+        let me = &mut self.profiles[p];
+        std::fs::write(me.dir.join(DATABASE), store.bytes).unwrap();
+        me.roster = Some(store.roster);
+        if with_wal {
+            me.remains.pop();
+            me.beside = false;
+        } else {
+            me.posts = store.posts;
+        }
+        assert!(self.give(p, Input::Open, false));
+        self.check_posts(p);
+        self.close(p);
+        // A founder must not go on from an older roster. Today nothing but
+        // the newest one keeps it from that.
+        if let Saved::Founder(n) = self.profiles[p].saved {
+            assert!(self.give(p, Input::Join(self.newest(n)), false));
+            self.close(p);
+        }
+    }
+
+    /// The chat shows what the database had, no more and no less.
+    fn check_posts(&self, p: usize) {
+        let me = &self.profiles[p];
+        let session = me.session.as_ref().unwrap();
+        let chat = &session.default_chat_id_hex;
+        if chat.is_empty() {
+            return;
+        }
+        let window = WindowRequestDto {
+            chat_id_hex: chat.clone(),
+            feature: FeatureDto::Chat,
+            item: None,
+            limit: 50,
+        };
+        show_windows(session.session_id, 1, vec![window], vec![]).unwrap();
+        let mut frames = App::open(session.session_id);
+        let shown = loop {
+            let frame = frames.next().unwrap();
+            if let Some(window) = frame
+                .windows
+                .iter()
+                .find(|w| w.status.state == StateDto::Ready)
+            {
+                let texts = rows(window).iter();
+                let texts = texts.map(|r| r.body.chat.as_ref().unwrap().text.clone());
+                break texts.collect::<BTreeSet<_>>();
+            }
+        };
+        let written = me.posts.iter().filter(|(c, _)| c == chat);
+        assert_eq!(shown, written.map(|(_, text)| text.clone()).collect());
     }
 
     fn trouble(&mut self, p: usize, kind: Trouble) -> bool {
@@ -874,10 +1048,8 @@ impl World {
             Trouble::Damaged => me.saved != Saved::Nothing,
             Trouble::Old => me.dir.exists(),
             // Also if only the remains of the database are left.
-            Trouble::IdentityLost => files(&me.dir).is_some_and(|f| {
-                f.keys()
-                    .any(|n| n.starts_with(DATABASE) && !n.contains(".lost-"))
-            }),
+            Trouble::IdentityLost => files(&me.dir)
+                .is_some_and(|f| f.keys().any(|n| n.starts_with(DATABASE) || n == LOST)),
             Trouble::Roster | Trouble::KeyBook => me.roster.is_some(),
         };
         if me.session.is_some() || me.trouble.is_some() || !possible {
@@ -1122,8 +1294,9 @@ impl World {
             loop {
                 let view = frames.next().unwrap().channels;
                 assert_eq!(view.can_manage_channels, id == b);
+                assert_eq!(view.can_rename_channels, id == b);
                 let reads = view.default_chat_id_hex == general;
-                let mut listed: BTreeMap<_, _> = view
+                let listed: BTreeMap<_, _> = view
                     .channels
                     .into_iter()
                     .filter(|c| c.kind == "channel")
@@ -1132,14 +1305,13 @@ impl World {
                         (c.id_hex, Channel { name, archived })
                     })
                     .collect();
-                listed.remove(&general);
                 let current = export_join(id).unwrap().roster_cbor == newest.bytes;
                 if current && reads && listed == *channels {
                     break frames;
                 }
             }
         });
-        let chats: Vec<_> = std::iter::once(&general).chain(channels.keys()).collect();
+        let chats: Vec<_> = channels.keys().collect();
         let windows: Vec<_> = chats
             .iter()
             .map(|&chat| WindowRequestDto {
@@ -1150,7 +1322,7 @@ impl World {
             })
             .collect();
         for id in [a, b] {
-            show_windows(id, 1, windows.clone()).unwrap();
+            show_windows(id, 1, windows.clone(), vec![]).unwrap();
         }
         // Also in an archived one: whoever writes there may not know it yet.
         for chat in chats {
@@ -1232,24 +1404,26 @@ fn every_history_can_still_join(tc: TestCase) {
             n if pick(&tc, 4) > 0 => w.founder(pick(&tc, n)),
             _ => p,
         };
-        let good = [("one", 1), ("two", 1), ("é", 64)];
+        let good = [
+            ("one", 1),
+            ("#1 @home", 1),
+            ("GENERAL ", 1),
+            ("Native-1", 1),
+            ("é", 200),
+        ];
         let bad = [
-            ("é", 65),
+            ("é", 201),
             (" ", 1),
             ("a\nb", 1),
             ("a\tb", 1),
             ("a\u{7f}", 1),
-            ("#one", 1),
-            (" @one", 1),
-            ("GENERAL ", 1),
-            ("Native-1", 1),
+            ("a\u{202e}b", 1),
         ];
         let mut names = good.map(|(name, times)| name.repeat(times)).to_vec();
-        let mut ids = vec!["00".repeat(32)];
+        let ids = ["00".repeat(32)];
         let mut present = None;
         if let Saved::Founder(n) | Saved::Joined(n) = w.profiles[changer].saved {
             let network = &w.networks[n];
-            ids.push(network.general.clone());
             // Mostly one that is there, by the name that the person sees.
             let channels = &network.versions.last().unwrap().channels;
             if !channels.is_empty() && pick(&tc, 6) > 0 {
@@ -1308,6 +1482,17 @@ fn every_history_can_still_join(tc: TestCase) {
             (7 | 8, Some(offer)) => Input::Join(offer),
             (9, _) => {
                 w.close(p);
+                let me = &mut w.profiles[p];
+                if let Some(roster) = me.roster
+                    && me.trouble.is_none()
+                {
+                    tc.event("copied");
+                    me.copy = Some(Store {
+                        bytes: std::fs::read(me.dir.join(DATABASE)).unwrap(),
+                        roster,
+                        posts: me.posts.clone(),
+                    });
+                }
                 continue;
             }
             (10, _) => {
@@ -1337,8 +1522,15 @@ fn every_history_can_still_join(tc: TestCase) {
                     let beside = !matches!(at, Stop::NoRoster) && tc.draw(gs::booleans());
                     // As a profile from before the mark: only the remains tell.
                     let first = beside && tc.draw(gs::booleans());
-                    w.stop(p, at, first);
-                    if beside {
+                    let crash = beside && tc.draw(gs::booleans());
+                    if crash {
+                        w.crash(p, at, first);
+                        let marked = w.profiles[p].opened;
+                        tc.event(format!("crash, {at:?}, marked {marked}"));
+                    } else {
+                        w.stop(p, at, first);
+                    }
+                    if beside && !crash {
                         tc.event(format!("remains, {at:?}, marked {}", !first));
                         let me = &mut w.profiles[p];
                         // Mostly the WAL. Only that one tells of a database if an
@@ -1355,6 +1547,20 @@ fn every_history_can_still_join(tc: TestCase) {
                         std::fs::write(me.dir.join(format!("{DATABASE}{suffix}")), &left).unwrap();
                         me.remains.push(left);
                     }
+                    let me = &w.profiles[p];
+                    let (store, with_wal) = match pick(&tc, 4) {
+                        0 | 1 => (me.copy.clone(), false),
+                        2 if crash => (me.moved.clone(), false),
+                        3 if crash => (me.moved.clone(), me.beside),
+                        _ => continue,
+                    };
+                    if let Some(store) = store {
+                        let older = store.roster < w.newest(w.network(p)).version;
+                        tc.event(format!(
+                            "put back, crash {crash}, with its WAL {with_wal}, older {older}"
+                        ));
+                        w.put_back(p, store, with_wal);
+                    }
                 }
                 continue;
             }
@@ -1370,6 +1576,11 @@ fn every_history_can_still_join(tc: TestCase) {
             }
             _ => continue,
         };
+        let mark = w.profiles[p].dir.join(LOST);
+        if mark.exists() && pick(&tc, 3) == 0 {
+            tc.event("damaged mark");
+            std::fs::write(mark, b"\xff").unwrap();
+        }
         let process = process && !matches!(input, Input::Open | Input::Channel(_));
         let before = w.profiles[p].saved;
         let label = input.verb();

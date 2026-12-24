@@ -16,9 +16,11 @@ test-support = ["lalia-node/test-support"]
 updates = ["lalia-release/updates"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["now"] }
 flutter_rust_bridge = "=2.13.0"
 hex = "0.4"
 lalia-node = { path = "../node", default-features = false }
+lalia-pictures = { path = "../pictures" }
 lalia-release = { path = "../release" }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
 tempfile = "3"
@@ -29,6 +31,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 hegeltest = "0.54.5"
+image = { version = "=0.25.10", default-features = false }
 iroh = { version = "1", default-features = false }
 iroh-blobs = { version = "=0.105.0", default-features = false, features = ["fs-store"] }
 lalia-api = { path = ".", features = ["test-support"] }

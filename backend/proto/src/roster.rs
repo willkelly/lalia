@@ -28,6 +28,8 @@ pub const DOMAIN_PRINCIPAL_APPROVE: &str = "lalia/principal-approve/v1";
 pub const DOMAIN_DEVICE_ENROLL: &str = "lalia/device-enroll/v1";
 
 pub const MAX_NAME_BYTES: usize = 128;
+/// The 100 characters that a channel may have on Discord.
+pub const MAX_CHANNEL_NAME_BYTES: usize = 400;
 pub const MAX_MEMBERS: usize = 10_000;
 pub const MAX_DEVICES: usize = 50_000;
 pub const MAX_AUDIENCES: usize = 10_000;
@@ -140,6 +142,13 @@ pub struct MemberRecord {
     /// Optional additive display name signed by `auth.wilk.dev` (omitted in older rosters -> `None`).
     #[n(3)]
     pub display_name: Option<String>,
+    /// Every device that nobody had to confirm, in the order in which they
+    /// became the first. They stay after their removal, as the roots of the
+    /// approvals, until the person is let in again. Rosters from before leave
+    /// it out: nothing is approved there.
+    #[n(4)]
+    #[cbor(skip_if = "Vec::is_empty")]
+    pub first: Vec<DeviceId>,
 }
 
 /// Cryptographic proof of how a device joined a member's account.
@@ -596,11 +605,15 @@ pub enum RosterError {
     AudienceDropped(AudienceId),
     InactiveMemberActiveDevice(DeviceId),
     InvalidDmAudience(AudienceId),
-    ConflictingVersion { version: u64 },
+    ConflictingVersion {
+        version: u64,
+    },
     DuplicateMember(MemberId),
     DuplicateDevice(DeviceId),
     DuplicateAudience(AudienceId),
     UnknownMember(MemberId),
+    /// There is no channel with this ID.
+    UnknownAudience(AudienceId),
     InvalidEncKey(DeviceId),
     InvalidPrincipalApproval(DeviceId),
     RevokedDeviceReactivated(DeviceId),
@@ -609,6 +622,8 @@ pub enum RosterError {
     DmAudienceExpanded(AudienceId),
     DirectDmIdSquatted(AudienceId),
     DirectDmCannotBeLeft(AudienceId),
+    /// A device that came by login has no rights over others.
+    UnconfirmedDevice,
     InvalidPersonalAudience(AudienceId),
 }
 
@@ -653,7 +668,9 @@ pub enum RosterEffect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterActor {
     Member(MemberId),
-    /// Out-of-band authenticated founder login recovery (can add/revoke founder's own devices).
+    /// A device of an active member, with their rights once it is confirmed.
+    Device(DeviceId),
+    /// The holder of the service's key. Can add and remove the founder's own devices.
     FounderLoginRecovery {
         member_id: MemberId,
     },
@@ -687,6 +704,11 @@ pub enum TypedRosterRequest {
     RevokeDevice {
         device_id: DeviceId,
     },
+    /// The signature of `sign_principal_approval` by the device that asks.
+    ApproveDevice {
+        device_id: DeviceId,
+        signature: ByteArray<64>,
+    },
     CreateChannel {
         audience_id: AudienceId,
         initial_name: Option<String>,
@@ -705,6 +727,127 @@ pub enum TypedRosterRequest {
     },
 }
 
+/// What two people compare to know that they mean the same device: 60 bits,
+/// so that nobody finds a key with the same code by trying.
+pub fn device_code(device: DeviceId) -> String {
+    const LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let hash = blake3::derive_key("lalia/device-code/v1", device.as_bytes());
+    let bits = hash[..8].iter().fold(0, |n, &b| n << 8 | u64::from(b));
+    let letter = |i: u32| char::from(LETTERS[(bits >> (59 - 5 * i)) as usize & 31]);
+    let group = |g: u32| (4 * g..4 * g + 4).map(letter).collect::<String>();
+    [group(0), group(1), group(2)].join("-")
+}
+
+fn owner_of(device: &DeviceRecord) -> Option<MemberId> {
+    if let DeviceKind::MemberDevice { member_id, .. } = device.kind {
+        Some(member_id)
+    } else {
+        None
+    }
+}
+
+fn owned_by(device: &DeviceRecord, member: MemberId) -> bool {
+    owner_of(device) == Some(member)
+}
+
+/// The devices of a person that nobody had to confirm, removed or not, oldest
+/// first. Every approval has to come from one of them. Without any, as in
+/// rosters from before the list, nothing is approved.
+fn first_of<'a>(
+    person: &MemberRecord,
+    devices: impl Iterator<Item = &'a DeviceRecord> + Clone,
+) -> Vec<DeviceId> {
+    let first = person.first.iter().copied();
+    first
+        .filter(|id| {
+            let mut listed = devices.clone();
+            listed.any(|d| d.device_id == *id && owned_by(d, person.member_id))
+        })
+        .collect()
+}
+
+impl DeviceRecord {
+    /// A confirmed device of the person has approved this one.
+    pub fn is_approved(&self) -> bool {
+        matches!(
+            self.kind,
+            DeviceKind::MemberDevice {
+                provenance: DeviceProvenance::PrincipalApproved { .. },
+                ..
+            }
+        )
+    }
+}
+
+impl RosterBody {
+    fn first_devices(&self, person: &MemberRecord) -> Vec<DeviceId> {
+        first_of(person, self.devices.iter())
+    }
+
+    /// The active person of an active device, and whether it is confirmed:
+    /// their first one, or approved by a confirmed one.
+    pub(crate) fn principal(&self, id: DeviceId) -> Option<(&MemberRecord, bool)> {
+        let device = self.devices.iter().find(|d| d.device_id == id)?;
+        let owner = |m: &&MemberRecord| m.active && owned_by(device, m.member_id);
+        let person = self.members.iter().find(owner)?;
+        let first = self.first_devices(person);
+        let confirmed = first.contains(&id) || !first.is_empty() && device.is_approved();
+        device.active.then_some((person, confirmed))
+    }
+
+    /// The only device of a person becomes the first, if nobody approved it.
+    fn follow_first(&mut self, member: MemberId) {
+        let own = self.devices.iter();
+        let mut own = own.filter(|d| d.active && owned_by(d, member));
+        let (Some(only), None) = (own.next(), own.next()) else {
+            return;
+        };
+        if !only.is_approved()
+            && let Some(person) = self.members.iter_mut().find(|m| m.member_id == member)
+            && !person.first.contains(&only.device_id)
+        {
+            person.first.push(only.device_id);
+        }
+    }
+}
+
+/// Whether every member of a channel may give it a new name, or only the
+/// founder and the admins.
+const MEMBERS_RENAME: bool = true;
+
+/// The one change that a listed device may go through: it came by login and
+/// is approved now, all else equal.
+fn newly_approved(before: &DeviceKind, after: &DeviceKind) -> bool {
+    let (
+        DeviceKind::MemberDevice {
+            provenance: DeviceProvenance::ServiceReadmitted,
+            ..
+        },
+        DeviceKind::MemberDevice {
+            member_id,
+            enc_key,
+            provenance: DeviceProvenance::PrincipalApproved { .. },
+            enrollment_proof,
+        },
+    ) = (before, after)
+    else {
+        return false;
+    };
+    *before
+        == DeviceKind::MemberDevice {
+            member_id: *member_id,
+            enc_key: *enc_key,
+            provenance: DeviceProvenance::ServiceReadmitted,
+            enrollment_proof: enrollment_proof.clone(),
+        }
+}
+
+/// Whether this approval fits: signed for this device by a listed one of the
+/// same person. The step that writes a roster and the state that reads one
+/// both ask here. Neither asks here whether the approver is active: an
+/// approval is checked for that once, when it enters, by whoever writes the
+/// roster. It stays when the approver goes, so a state that asked again would
+/// lose every device whose approver was removed since.
 fn verify_principal_approval_against(
     network_id: NetworkId,
     devices: &BTreeMap<DeviceId, &DeviceRecord>,
@@ -712,7 +855,6 @@ fn verify_principal_approval_against(
     member_id: MemberId,
     enc_key: X25519Public,
     provenance: &DeviceProvenance,
-    require_active_approver: bool,
 ) -> bool {
     match provenance {
         DeviceProvenance::ServiceReadmitted => true,
@@ -727,9 +869,6 @@ fn verify_principal_approval_against(
             let Some(approver_dev) = devices.get(approver) else {
                 return false;
             };
-            if require_active_approver && !approver_dev.active {
-                return false;
-            }
             let owner_ok = matches!(
                 &approver_dev.kind,
                 DeviceKind::MemberDevice {
@@ -783,6 +922,23 @@ fn verify_device_enrollment_proof(
     })
 }
 
+/// Whether a listed device agreed to its member and key, with its approver or,
+/// if it signed in first, with none.
+fn agreed(
+    network_id: NetworkId,
+    device_id: DeviceId,
+    member_id: MemberId,
+    enc_key: X25519Public,
+    provenance: &DeviceProvenance,
+    proof: Option<&DeviceEnrollmentProof>,
+) -> bool {
+    let with = |approver| {
+        verify_device_enrollment_proof(network_id, device_id, member_id, enc_key, approver, proof)
+    };
+    let approver = provenance_approver(provenance);
+    with(approver) || (approver.is_some() && with(None))
+}
+
 /// Bootstrap a valid initial (v1) roster with a founder member, their enrolled device, and
 /// optional initial channels. All subsequent transitions MUST go through `propose_requests`.
 pub fn create_initial_roster(
@@ -828,6 +984,7 @@ pub fn create_initial_roster(
             role: Role::Founder,
             active: true,
             display_name: founder_display_name,
+            first: vec![founder_device.device_id],
         }],
         devices: vec![founder_device],
         audiences: initial_channels,
@@ -908,12 +1065,12 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
                 if is_low_order_x25519(*enc_key) {
                     return Err(RosterError::InvalidEncKey(d.device_id));
                 }
-                if !verify_device_enrollment_proof(
+                if !agreed(
                     next.network_id,
                     d.device_id,
                     *member_id,
                     *enc_key,
-                    provenance_approver(provenance),
+                    provenance,
                     enrollment_proof.as_ref(),
                 ) {
                     return Err(RosterError::InvalidEnrollmentProof(d.device_id));
@@ -956,7 +1113,7 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
         if aud
             .initial_name
             .as_deref()
-            .is_some_and(|s| s.len() > MAX_NAME_BYTES)
+            .is_some_and(|s| s.len() > MAX_CHANNEL_NAME_BYTES)
         {
             return Err(RosterError::LimitExceeded);
         }
@@ -1009,7 +1166,7 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
         }
         for (&dev_id, &dev) in &devices {
             if let Some(&prev) = cur_devices.get(&dev_id) {
-                if prev.kind != dev.kind {
+                if prev.kind != dev.kind && !newly_approved(&prev.kind, &dev.kind) {
                     return Err(RosterError::DeviceRecordChanged(dev_id));
                 }
                 let prev_member_active = match &prev.kind {
@@ -1068,8 +1225,18 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
                 if d.active && members.get(member_id).is_some_and(|m| !m.active) {
                     return Err(RosterError::InactiveMemberActiveDevice(dev_id));
                 }
-                let is_new_device =
-                    current.is_none_or(|c| !c.devices.iter().any(|cd| cd.device_id == dev_id));
+                let is_new_approval = current
+                    .and_then(|c| c.devices.iter().find(|cd| cd.device_id == dev_id))
+                    .is_none_or(|before| before.kind != d.kind);
+                // Checked once, when it enters. It stays when the approver goes.
+                if is_new_approval
+                    && let Some(approver) = provenance_approver(provenance)
+                    && !next
+                        .principal(approver)
+                        .is_some_and(|(_, confirmed)| confirmed)
+                {
+                    return Err(RosterError::InvalidPrincipalApproval(dev_id));
+                }
                 if !verify_principal_approval_against(
                     next.network_id,
                     &devices,
@@ -1077,7 +1244,6 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
                     *member_id,
                     *enc_key,
                     provenance,
-                    is_new_device,
                 ) {
                     return Err(RosterError::InvalidPrincipalApproval(dev_id));
                 }
@@ -1138,9 +1304,32 @@ fn login_may(body: &RosterBody, member: MemberId, request: &TypedRosterRequest) 
         TypedRosterRequest::RemoveMember { .. }
         | TypedRosterRequest::SetRole { .. }
         | TypedRosterRequest::RevokeDevice { .. }
+        | TypedRosterRequest::ApproveDevice { .. }
         | TypedRosterRequest::CreateChannel { .. }
         | TypedRosterRequest::UpdateChannel { .. } => false,
     }
+}
+
+/// Who may remove whom, or one of their devices. Nobody removes the founder.
+fn may_remove(actor: Role, target: Role) -> bool {
+    match target {
+        Role::Founder => false,
+        Role::Admin => actor == Role::Founder,
+        Role::Member | Role::Unknown(_) => matches!(actor, Role::Founder | Role::Admin),
+    }
+}
+
+/// Whether a request gives a channel a new name and does nothing else.
+fn only_renames(req: &TypedRosterRequest) -> bool {
+    matches!(
+        req,
+        TypedRosterRequest::UpdateChannel {
+            initial_name: Some(_),
+            archived: None,
+            bridged: None,
+            ..
+        }
+    )
 }
 
 fn apply_request(
@@ -1148,7 +1337,26 @@ fn apply_request(
     actor: RosterActor,
     req: TypedRosterRequest,
 ) -> Result<(), RosterError> {
+    // The device that acts, if it came by login. Its person may have more
+    // rights than it can use.
+    let mut unconfirmed = None;
+    let mut held_back = false;
+    let any_member_may = MEMBERS_RENAME && only_renames(&req);
     let (actor_id, actor_role, is_recovery) = match actor {
+        RosterActor::Device(id) => {
+            let (person, confirmed) = next.principal(id).ok_or(RosterError::UnauthorizedActor)?;
+            unconfirmed = (!confirmed).then_some(id);
+            // By login it acts for a plain member, whatever the person is.
+            let role = if confirmed { person.role } else { Role::Member };
+            held_back = role != person.role;
+            if held_back
+                && !any_member_may
+                && !matches!(req, TypedRosterRequest::RevokeDevice { .. })
+            {
+                return Err(RosterError::UnconfirmedDevice);
+            }
+            (person.member_id, role, false)
+        }
         RosterActor::Member(mid) => {
             let m = next
                 .members
@@ -1193,6 +1401,7 @@ fn apply_request(
                 // inactive so they must enroll a brand-new device.
                 existing.active = true;
                 existing.role = Role::Member;
+                existing.first.clear();
                 if display_name.is_some() {
                     existing.display_name = display_name;
                 }
@@ -1202,6 +1411,7 @@ fn apply_request(
                     role: Role::Member,
                     active: true,
                     display_name,
+                    first: Vec::new(),
                 });
             }
         }
@@ -1212,7 +1422,7 @@ fn apply_request(
                 .iter_mut()
                 .find(|m| m.member_id == member_id)
                 .ok_or(RosterError::UnknownMember(member_id))?;
-            if target.role == Role::Founder || (target.role == Role::Admin && !is_founder) {
+            if !may_remove(actor_role, target.role) {
                 return Err(RosterError::UnauthorizedActor);
             }
             target.active = false;
@@ -1306,7 +1516,37 @@ fn apply_request(
                 }
                 DeviceKind::Unknown(_) => return Err(RosterError::UnknownVariant),
             }
+            let owner = owner_of(&device);
             next.devices.push(device);
+            if let Some(owner) = owner {
+                next.follow_first(owner);
+            }
+        }
+        TypedRosterRequest::ApproveDevice {
+            device_id,
+            signature,
+        } => {
+            let RosterActor::Device(approver) = actor else {
+                return Err(RosterError::UnauthorizedActor);
+            };
+            if unconfirmed.is_some() {
+                return Err(RosterError::UnconfirmedDevice);
+            }
+            let device = next
+                .devices
+                .iter_mut()
+                .find(|d| d.device_id == device_id)
+                .ok_or(RosterError::DeviceDropped(device_id))?;
+            if !device.active || !owned_by(device, actor_id) {
+                return Err(RosterError::UnauthorizedActor);
+            }
+            // The whole check of the approval follows on the finished roster.
+            if let DeviceKind::MemberDevice { provenance, .. } = &mut device.kind {
+                *provenance = DeviceProvenance::PrincipalApproved {
+                    approver,
+                    signature,
+                };
+            }
         }
         TypedRosterRequest::RevokeDevice { device_id } => {
             let dev = next
@@ -1323,16 +1563,19 @@ fn apply_request(
                         .find(|m| m.member_id == *member_id)
                         .ok_or(RosterError::UnknownMember(*member_id))?;
                     let allowed = if actor_id == *member_id {
+                        if unconfirmed.is_some_and(|own| own != device_id) {
+                            return Err(RosterError::UnconfirmedDevice);
+                        }
                         !is_recovery || owner.role == Role::Founder
-                    } else if is_recovery || owner.role == Role::Founder {
-                        false
-                    } else if owner.role == Role::Admin {
-                        is_founder
                     } else {
-                        is_admin
+                        !is_recovery && may_remove(actor_role, owner.role)
                     };
                     if !allowed {
-                        return Err(RosterError::UnauthorizedActor);
+                        return Err(if held_back {
+                            RosterError::UnconfirmedDevice
+                        } else {
+                            RosterError::UnauthorizedActor
+                        });
                     }
                 }
                 DeviceKind::BridgeDevice { .. } | DeviceKind::BlindPeer => {
@@ -1340,7 +1583,13 @@ fn apply_request(
                 }
                 DeviceKind::Unknown(_) => return Err(RosterError::UnknownVariant),
             }
-            dev.active = false;
+            let owner = owner_of(dev);
+            for d in next.devices.iter_mut().filter(|d| d.device_id == device_id) {
+                d.active = false;
+            }
+            if let Some(owner) = owner {
+                next.follow_first(owner);
+            }
         }
         TypedRosterRequest::CreateChannel {
             audience_id,
@@ -1376,12 +1625,20 @@ fn apply_request(
             archived,
             bridged,
         } => {
-            require_non_recovery(is_admin)?;
+            require_non_recovery(is_admin || any_member_may)?;
             let aud = next
                 .audiences
                 .iter_mut()
                 .find(|a| a.audience_id == audience_id && a.kind() == AudienceKind::Channel)
-                .ok_or(RosterError::AudienceKindChanged(audience_id))?;
+                .ok_or(RosterError::UnknownAudience(audience_id))?;
+            // A plain member changes nothing where they cannot read.
+            if !is_admin && !aud.members.contains(&actor_id) {
+                return Err(if held_back {
+                    RosterError::UnconfirmedDevice
+                } else {
+                    RosterError::UnauthorizedActor
+                });
+            }
             if let Some(name) = initial_name {
                 aud.initial_name = Some(name);
             }
@@ -1409,7 +1666,7 @@ fn apply_request(
                 .audiences
                 .iter_mut()
                 .find(|a| a.audience_id == audience_id && a.kind() == AudienceKind::Channel)
-                .ok_or(RosterError::AudienceKindChanged(audience_id))?;
+                .ok_or(RosterError::UnknownAudience(audience_id))?;
             aud.members = uniq;
         }
     }
@@ -1478,6 +1735,12 @@ impl RosterState {
             .is_some_and(|m| m.active && matches!(m.role, Role::Founder | Role::Admin))
     }
 
+    pub fn is_founder(&self, member_id: MemberId) -> bool {
+        self.members
+            .get(&member_id)
+            .is_some_and(|m| m.role == Role::Founder)
+    }
+
     pub fn is_member_active(&self, member_id: MemberId) -> bool {
         self.members.get(&member_id).is_some_and(|m| m.active)
     }
@@ -1521,33 +1784,47 @@ impl RosterState {
         }
     }
 
-    /// True iff `device_id` is the ONLY non-`PrincipalApproved` (`ServiceReadmitted`)
-    /// `MemberDevice` for `member_id` and `member_id` has no revoked `MemberDevice` in the roster.
-    pub fn is_sole_initial_member_device(&self, member_id: MemberId, device_id: DeviceId) -> bool {
-        let mut found = false;
-        for (&id, dev) in &self.devices {
-            if matches!(
-                &dev.kind,
-                DeviceKind::MemberDevice { member_id: m, .. } if *m == member_id
-            ) {
-                if !dev.active {
-                    return false;
-                }
-                let is_approved = matches!(
-                    self.device_provenance(id),
-                    Some(DeviceProvenance::PrincipalApproved { .. })
-                );
-                if id == device_id {
-                    if is_approved {
-                        return false;
-                    }
-                    found = true;
-                } else if !is_approved {
-                    return false;
-                }
-            }
-        }
-        found
+    /// The devices of this person that nobody had to confirm, removed or not.
+    pub fn first_devices(&self, member_id: MemberId) -> Vec<DeviceId> {
+        let person = self.members.get(&member_id);
+        person.map_or_else(Vec::new, |p| first_of(p, self.devices.values()))
+    }
+
+    /// Whether this device acts with all the rights of its person: it is
+    /// a first one, or a confirmed one has approved it. A security key never.
+    pub fn is_confirmed(&self, device: DeviceId) -> bool {
+        self.is_device_active(device)
+            && self
+                .devices
+                .get(&device)
+                .and_then(owner_of)
+                .is_some_and(|person| {
+                    matches!(
+                        self.device_provenance(device),
+                        Some(DeviceProvenance::PrincipalApproved { .. })
+                    ) || self.first_devices(person).contains(&device)
+                })
+    }
+
+    /// Whether this device may change channels and members.
+    pub fn manages(&self, device: DeviceId) -> bool {
+        self.is_confirmed(device) && self.device_owner(device).is_some_and(|p| self.is_admin(p))
+    }
+
+    /// Whether this device may remove this person and their devices.
+    pub fn removes(&self, device: DeviceId, person: MemberId) -> bool {
+        let role = |id| self.members.get(&id).filter(|m| m.active).map(|m| m.role);
+        let actor = self.devices.get(&device).and_then(owner_of).and_then(role);
+        self.is_confirmed(device)
+            && matches!((actor, role(person)), (Some(a), Some(b)) if may_remove(a, b))
+    }
+
+    /// Whether this device may give a channel a new name.
+    pub fn renames(&self, device: DeviceId) -> bool {
+        let person = self.devices.get(&device).and_then(owner_of);
+        let member = self.is_device_active(device)
+            && person.is_some_and(|person| self.is_member_active(person));
+        self.manages(device) || MEMBERS_RENAME && member
     }
 
     pub fn audience_initial_name(&self, audience_id: AudienceId) -> Option<&str> {
@@ -1874,7 +2151,6 @@ fn apply_body(
     // 2. Filter devices statelessly (duplicates: inactive wins (`D-5`); skip unknown-member
     //    orphans and low-order keys; `Unknown` device kind kept with zero rights (`D-2`)).
     let mut next_devices: BTreeMap<DeviceId, DeviceRecord> = BTreeMap::new();
-    let mut downgraded_provenance: BTreeSet<DeviceId> = BTreeSet::new();
     for d in &body.devices {
         let id = d.device_id;
         if let Some(existing) = next_devices.get_mut(&id) {
@@ -1896,34 +2172,15 @@ fn apply_body(
                 } else if is_low_order_x25519(*enc_key) {
                     Some(RosterError::InvalidEncKey(id))
                 } else {
-                    let claimed_approver = provenance_approver(provenance);
-                    if verify_device_enrollment_proof(
+                    let agreed = agreed(
                         state.network_id,
                         id,
                         *member_id,
                         *enc_key,
-                        claimed_approver,
+                        provenance,
                         enrollment_proof.as_ref(),
-                    ) {
-                        None
-                    } else if claimed_approver.is_some()
-                        && verify_device_enrollment_proof(
-                            state.network_id,
-                            id,
-                            *member_id,
-                            *enc_key,
-                            None,
-                            enrollment_proof.as_ref(),
-                        )
-                    {
-                        downgraded_provenance.insert(id);
-                        notes.push(RosterEffect::Warning(
-                            RosterError::InvalidPrincipalApproval(id),
-                        ));
-                        None
-                    } else {
-                        Some(RosterError::InvalidEnrollmentProof(id))
-                    }
+                    );
+                    (!agreed).then_some(RosterError::InvalidEnrollmentProof(id))
                 }
             }
             DeviceKind::Fido2Reader {
@@ -1959,86 +2216,72 @@ fn apply_body(
     // 3. Derive effective provenance statelessly from `next_devices` alone.
     //    A missing approver is NEVER an approval: downgrade MemberDevices to ServiceReadmitted,
     //    and drop forged Fido2Readers that lack a valid sibling approval.
+    let listed: BTreeMap<DeviceId, &DeviceRecord> =
+        next_devices.iter().map(|(&id, d)| (id, d)).collect();
     let mut next_provenance: BTreeMap<DeviceId, DeviceProvenance> = BTreeMap::new();
-    let mut bad_fido2_readers: Vec<DeviceId> = Vec::new();
+    let mut approved_by: BTreeMap<DeviceId, Vec<DeviceId>> = BTreeMap::new();
     for (&dev_id, dev) in &next_devices {
-        match &dev.kind {
-            DeviceKind::MemberDevice {
-                member_id,
-                enc_key,
-                provenance,
-                ..
+        let (DeviceKind::MemberDevice {
+            member_id,
+            enc_key,
+            provenance,
+            ..
+        }
+        | DeviceKind::Fido2Reader {
+            member_id,
+            enc_key,
+            provenance,
+        }) = &dev.kind
+        else {
+            continue;
+        };
+        let valid = verify_principal_approval_against(
+            state.network_id,
+            &listed,
+            dev_id,
+            *member_id,
+            *enc_key,
+            provenance,
+        );
+        // It counts once it leads to a first device of the person, below.
+        if let Some(approver) = provenance_approver(provenance).filter(|_| valid) {
+            approved_by.entry(approver).or_default().push(dev_id);
+        }
+        next_provenance.insert(dev_id, DeviceProvenance::ServiceReadmitted);
+    }
+    let first = next_members.values();
+    let first = first.flat_map(|m| first_of(m, next_devices.values()));
+    let mut confirmed: Vec<DeviceId> = first.collect();
+    while let Some(approver) = confirmed.pop() {
+        for id in approved_by.remove(&approver).unwrap_or_default() {
+            if let DeviceKind::MemberDevice { provenance, .. }
+            | DeviceKind::Fido2Reader { provenance, .. } = &next_devices[&id].kind
+            {
+                next_provenance.insert(id, provenance.clone());
             }
-            | DeviceKind::Fido2Reader {
-                member_id,
-                enc_key,
-                provenance,
-            } => {
-                let effective = if downgraded_provenance.contains(&dev_id) {
-                    DeviceProvenance::ServiceReadmitted
-                } else {
-                    match provenance {
-                        DeviceProvenance::ServiceReadmitted | DeviceProvenance::Unknown(_) => {
-                            DeviceProvenance::ServiceReadmitted
-                        }
-                        DeviceProvenance::PrincipalApproved {
-                            approver,
-                            signature,
-                        } => {
-                            let approver_ok = if approver == &dev_id {
-                                false
-                            } else if let Some(approver_dev) = next_devices.get(approver) {
-                                matches!(
-                                    &approver_dev.kind,
-                                    DeviceKind::MemberDevice {
-                                        member_id: approver_member,
-                                        ..
-                                    } if approver_member == member_id
-                                )
-                            } else {
-                                false
-                            };
-                            let sig_ok = approver_ok
-                                && encode(&PrincipalApprovalPayload {
-                                    network_id: state.network_id,
-                                    member_id: *member_id,
-                                    new_device_id: dev_id,
-                                    enc_key: *enc_key,
-                                })
-                                .ok()
-                                .is_some_and(|payload| {
-                                    verify_domain(
-                                        approver,
-                                        DOMAIN_PRINCIPAL_APPROVE,
-                                        &payload,
-                                        signature,
-                                    )
-                                    .is_ok()
-                                });
-                            if sig_ok {
-                                provenance.clone()
-                            } else {
-                                DeviceProvenance::ServiceReadmitted
-                            }
-                        }
-                    }
-                };
-                if matches!(dev.kind, DeviceKind::Fido2Reader { .. })
-                    && !matches!(effective, DeviceProvenance::PrincipalApproved { .. })
-                {
-                    bad_fido2_readers.push(dev_id);
-                    notes.push(RosterEffect::Warning(
-                        RosterError::InvalidPrincipalApproval(dev_id),
-                    ));
-                } else {
-                    next_provenance.insert(dev_id, effective);
-                }
-            }
-            DeviceKind::BridgeDevice { .. } | DeviceKind::BlindPeer | DeviceKind::Unknown(_) => {}
+            confirmed.push(id);
         }
     }
-    for bad_id in bad_fido2_readers {
-        next_devices.remove(&bad_id);
+    // Removing a person ends their devices, and coming back begins a new list
+    // of first ones. What the old ones approved is over, and nothing is wrong.
+    let over: BTreeSet<DeviceId> = approved_by.into_values().flatten().collect();
+    let over = |id: &DeviceId| over.contains(id) && !next_devices[id].active;
+    let unapproved: Vec<(DeviceId, bool)> = next_devices
+        .iter()
+        .filter(|(id, _)| next_provenance.get(id) == Some(&DeviceProvenance::ServiceReadmitted))
+        .filter(|(id, _)| !over(id))
+        .map(|(&id, d)| (id, matches!(d.kind, DeviceKind::Fido2Reader { .. })))
+        .collect();
+    for (id, reader) in unapproved {
+        if reader || next_devices[&id].is_approved() {
+            notes.push(RosterEffect::Warning(
+                RosterError::InvalidPrincipalApproval(id),
+            ));
+        }
+        if reader {
+            next_devices.remove(&id);
+            next_provenance.remove(&id);
+        }
     }
 
     // 4. Filter audiences statelessly (never retaining stale records!).
@@ -2067,7 +2310,7 @@ fn apply_body(
     // 5. Emit non-blocking cross-version anomaly warnings (D1: warn, still apply newest!).
     for (&dev_id, dev) in &next_devices {
         if let Some(prev) = state.devices.get(&dev_id) {
-            if prev.kind != dev.kind {
+            if prev.kind != dev.kind && !newly_approved(&prev.kind, &dev.kind) {
                 notes.push(RosterEffect::Warning(RosterError::DeviceRecordChanged(
                     dev_id,
                 )));

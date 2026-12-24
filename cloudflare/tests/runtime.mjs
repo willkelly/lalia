@@ -16,7 +16,7 @@ export const settings = {
 // Discord, and nothing else can be reached. Whatever the service writes to its
 // log must be the one fixed line.
 export function service(folder, discord, { bindings = {}, limit = 1e6 } = {}) {
-  const code = ["first", "worker", "bytes", "discord", "limit", "network", "notices"].map(name => ({ type: "ESModule", path: `${name}.mjs` }));
+  const code = ["first", "worker", "bytes", "discord", "limit", "network", "notices", "rules"].map(name => ({ type: "ESModule", path: `${name}.mjs` }));
   return new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2026-09-01", modulesRoot: ".",
     modules: [...code, { type: "CompiledWasm", path: "rules.wasm" }],
@@ -48,6 +48,8 @@ export const devices = {
   remove: (device, base, member) => call(2, device, number(base), Buffer.of(0), unhex(member)).toString("base64"),
   letIn: (device, base, member) => call(2, device, number(base), Buffer.of(1), unhex(member)).toString("base64"),
   channel: (device, base, n) => call(5, device, number(base), Buffer.of(n)).toString("base64"),
+  yes: (device, base, member, other) => call(7, device, number(base), unhex(member), Buffer.of(other)).toString("base64"),
+  code: device => call(8, device).toString(),
   id: device => call(3, device).toString("hex"),
 };
 
@@ -84,4 +86,15 @@ export function app(mf) {
     relay: (device, token = relayToken) => mf.dispatchFetch(`${origin}/relay-auth`, { method: "POST",
       headers: { Authorization: `Bearer ${token}`, "X-Iroh-Endpoint-Id": device, "X-Iroh-NodeId": device } }),
   };
+}
+
+// Whoever signs in with `discord`, up to the member that the service sees.
+export async function signIn(own) {
+  const { link, secret } = own.start();
+  const begun = await own.get(link);
+  const state = new URL(begun.headers.get("Location")).searchParams.get("state");
+  const cookie = begun.headers.get("Set-Cookie").split(";")[0];
+  const done = await own.get(`/api/auth/callback/discord?${new URLSearchParams({ code: "code-of-discord", state })}`, cookie);
+  const code = new URL(done.headers.get("Location")).searchParams.get("code");
+  return { code, secret, member: (await own.post("/network/ask", { code, secret })).body.member };
 }

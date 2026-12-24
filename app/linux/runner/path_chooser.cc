@@ -56,27 +56,56 @@ void clipboard_targets(GtkClipboard* clipboard, GdkAtom* targets, gint count,
   fl_method_call_respond_success(call, nullptr, nullptr);
 }
 
-// What is no file. Only the kind is looked at: nobody is asked for a picture.
+// A picture that is no file, as bytes: the core finds out what they are.
 constexpr const char* kPictures[] = {"image/png", "image/jpeg", "image/webp",
                                      "image/gif", "image/bmp"};
 
-void clipboard_picture(GtkClipboard*, GdkAtom* targets, gint count,
-                       gpointer data) {
-  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
-  g_autoptr(FlValue) picture = nullptr;
-  for (const char* type : kPictures) {
-    auto target = gdk_atom_intern_static_string(type);
-    for (int i = 0; i < count && !picture; ++i)
-      if (targets[i] == target) picture = fl_value_new_bool(TRUE);
-  }
-  fl_method_call_respond_success(call, picture, nullptr);
+// A list of one picture without a name, or null if the owner did not hand it
+// over.
+FlValue* picture_selection(GtkSelectionData* selection) {
+  gint length;
+  auto* bytes = gtk_selection_data_get_data_with_length(selection, &length);
+  if (!bytes || length <= 0) return nullptr;
+  auto* picture = fl_value_new_list();
+  fl_value_append_take(picture, fl_value_new_string(""));
+  fl_value_append_take(picture, fl_value_new_uint8_list(bytes, length));
+  auto* pictures = fl_value_new_list();
+  fl_value_append_take(pictures, picture);
+  return pictures;
 }
 
-bool offers_picture(GdkDragContext* context) {
-  auto* targets = gdk_drag_context_list_targets(context);
-  for (const char* type : kPictures)
-    if (g_list_find(targets, gdk_atom_intern_static_string(type))) return true;
-  return false;
+void clipboard_picture(GtkClipboard* clipboard, GdkAtom* targets, gint count,
+                       gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  for (const char* type : kPictures) {
+    auto target = gdk_atom_intern_static_string(type);
+    for (int i = 0; i < count; ++i) {
+      if (targets[i] != target) continue;
+      gtk_clipboard_request_contents(
+          clipboard, target,
+          [](GtkClipboard*, GtkSelectionData* selection, gpointer data) {
+            g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+            g_autoptr(FlValue) picture = picture_selection(selection);
+            if (picture)
+              fl_method_call_respond_success(call, picture, nullptr);
+            else
+              fl_method_call_respond_error(call, "picture", nullptr, nullptr,
+                                           nullptr);
+          },
+          g_object_ref(call));
+      return;
+    }
+  }
+  fl_method_call_respond_success(call, nullptr, nullptr);
+}
+
+GdkAtom dropped_picture(GdkDragContext* context) {
+  for (const char* type : kPictures) {
+    auto target = gdk_atom_intern_static_string(type);
+    if (g_list_find(gdk_drag_context_list_targets(context), target))
+      return target;
+  }
+  return GDK_NONE;
 }
 
 bool names_file(FlValue* selection) {
@@ -86,42 +115,41 @@ bool names_file(FlValue* selection) {
   return false;
 }
 
-// Takes |value|: the addresses, or true for what is no file.
-void send_drop(FlMethodChannel* channel, gint x, gint y, FlValue* value) {
-  g_autoptr(FlValue) args = fl_value_new_list();
-  fl_value_append_take(args, fl_value_new_int(x));
-  fl_value_append_take(args, fl_value_new_int(y));
-  fl_value_append_take(args, value ? value : fl_value_new_list());
-  fl_method_channel_invoke_method(channel, "drop", args, nullptr, nullptr,
-                                  nullptr);
-}
-
-gboolean drag_dropped(GtkWidget* view, GdkDragContext* context, gint x, gint y,
-                      guint time, gpointer data) {
-  if (gtk_drag_dest_find_target(view, context, nullptr) == GDK_NONE)
-    return FALSE;
+// A file is asked for first. A browser names the address of a picture there,
+// and only then the picture itself is taken.
+gboolean drag_dropped(GtkWidget* view, GdkDragContext* context, gint, gint,
+                      guint time, gpointer) {
+  auto target = gtk_drag_dest_find_target(view, context, nullptr);
+  if (target == GDK_NONE) return FALSE;
   auto uris = gdk_atom_intern_static_string("text/uri-list");
-  if (g_list_find(gdk_drag_context_list_targets(context), uris)) {
-    gtk_drag_get_data(view, context, uris, time);
-  } else {
-    gtk_drag_finish(context, FALSE, FALSE, time);
-    send_drop(FL_METHOD_CHANNEL(data), x, y, fl_value_new_bool(TRUE));
-  }
+  if (g_list_find(gdk_drag_context_list_targets(context), uris)) target = uris;
+  gtk_drag_get_data(view, context, target, time);
   return TRUE;
 }
 
-void drag_received(GtkWidget*, GdkDragContext* context, gint x, gint y,
+void drag_received(GtkWidget* view, GdkDragContext* context, gint x, gint y,
                    GtkSelectionData* selection, guint, guint time,
                    gpointer data) {
-  auto* value = file_selection(selection);
-  // A browser names the address of the picture that is dragged.
-  const bool taken = value && names_file(value);
-  if (!taken && offers_picture(context)) {
-    if (value) fl_value_unref(value);
-    value = fl_value_new_bool(TRUE);
+  g_autoptr(FlValue) value = nullptr;
+  if (gtk_selection_data_get_target(selection) ==
+      gdk_atom_intern_static_string("text/uri-list")) {
+    value = file_selection(selection);
+    auto picture = dropped_picture(context);
+    if (picture != GDK_NONE && !(value && names_file(value))) {
+      gtk_drag_get_data(view, context, picture, time);
+      return;
+    }
+  } else {
+    value = picture_selection(selection);
   }
-  gtk_drag_finish(context, taken, FALSE, time);
-  send_drop(FL_METHOD_CHANNEL(data), x, y, value);
+  gtk_drag_finish(context, value != nullptr, FALSE, time);
+  g_autoptr(FlValue) args = fl_value_new_list();
+  fl_value_append_take(args, fl_value_new_int(x));
+  fl_value_append_take(args, fl_value_new_int(y));
+  if (value) fl_value_append(args, value);
+  else fl_value_append_take(args, fl_value_new_list());
+  fl_method_channel_invoke_method(FL_METHOD_CHANNEL(data), "drop", args,
+                                  nullptr, nullptr, nullptr);
 }
 
 // File names are bytes on Linux. Don't substitute characters: that could
@@ -341,8 +369,7 @@ void register_path_chooser(FlView* view, GtkWindow* parent) {
     gtk_target_list_add(targets, gdk_atom_intern_static_string(type), 0, 0);
   gtk_drag_dest_set_target_list(GTK_WIDGET(view), targets);
   gtk_target_list_unref(targets);
-  g_signal_connect_object(view, "drag-drop", G_CALLBACK(drag_dropped), channel,
-                          GConnectFlags(0));
+  g_signal_connect(view, "drag-drop", G_CALLBACK(drag_dropped), nullptr);
   g_signal_connect_object(view, "drag-data-received", G_CALLBACK(drag_received),
                           channel, GConnectFlags(0));
 }

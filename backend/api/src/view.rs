@@ -8,7 +8,8 @@ use lalia_node::{
 };
 
 use crate::api::{
-    BodyDto, ChatBodyDto, FileRefDto, ItemRowDto, ReactionViewDto, RowStatusDto, SettingBodyDto,
+    AlertLevelDto, BodyDto, ChatBodyDto, FileRefDto, ItemRowDto, ReactionViewDto, RowStatusDto,
+    SettingBodyDto,
 };
 
 pub(crate) trait View: FeatureDef {
@@ -49,7 +50,7 @@ impl View for ChatFeature {
                 reply_to: item.after.as_deref().map(id).transpose()?,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
                 files: (data.files.iter())
-                    .map(|f| FileRefDto::new(f.blob_hash, f.size, &f.name))
+                    .map(|f| FileRefDto::new(f.blob_hash, f.size, &f.name, f.width.zip(f.height)))
                     .collect(),
             }),
             ..BodyDto::default()
@@ -66,8 +67,9 @@ impl View for PersonalFeature {
     ) -> Result<BodyDto, &'static str> {
         let PersonalPayload { setting, .. } =
             lalia_node::decode_cbor(&item.data).map_err(|_| "bad setting data")?;
-        let (chat, muted, dimmed, read) = match setting {
-            Setting::Mute(chat, on) => (chat, Some(on), None, None),
+        let (chat, alert, dimmed, read) = match setting {
+            Setting::Alert(chat, level) => (chat, level.map(Into::into), None, None),
+            Setting::Mute(chat, on) => (chat, on.then_some(AlertLevelDto::Nothing), None, None),
             Setting::Dim(chat, on) => (chat, None, Some(on), None),
             Setting::Read(chat, _, count) => (chat, None, None, Some(count)),
             Setting::Unknown(_) => return Err("unknown setting"),
@@ -75,7 +77,7 @@ impl View for PersonalFeature {
         Ok(BodyDto {
             setting: Some(SettingBodyDto {
                 chat_id_hex: hex::encode(chat.as_bytes()),
-                muted,
+                alert,
                 dimmed,
                 read,
             }),
@@ -137,6 +139,9 @@ fn member_endpoint(names: &Directory, me: MemberId, author: AuthorId) -> String 
     }
 }
 
+/// The feature panicked. More is not known about the row.
+const CANNOT_SHOW: &str = "Something here cannot be shown on this device";
+
 /// The head is the same for every feature.
 pub(crate) fn item_row<F: View>(row: WindowRow, read: &Window, me: MemberId) -> ItemRowDto {
     let (key, place, view, author, entry, client_id, delivered) = match row {
@@ -144,9 +149,16 @@ pub(crate) fn item_row<F: View>(row: WindowRow, read: &Window, me: MemberId) -> 
             nr,
             entry,
             place,
-            why: NotShown::Damaged,
+            why,
             reason,
-        } => return damaged(nr, entry, place, reason),
+            item_key: _,
+        } => {
+            let reason = match why {
+                NotShown::Damaged => reason,
+                NotShown::Failed => CANNOT_SHOW.to_owned(),
+            };
+            return damaged(nr, entry, place, reason);
+        }
         WindowRow::Item {
             item_key,
             place,
@@ -163,14 +175,16 @@ pub(crate) fn item_row<F: View>(row: WindowRow, read: &Window, me: MemberId) -> 
         ItemStatus::Shown => RowStatusDto::Shown,
         ItemStatus::Deleted => RowStatusDto::Deleted,
         ItemStatus::Damaged => return damaged("damaged item"),
+        ItemStatus::Failed => return damaged(CANNOT_SHOW),
     };
     let (Some(author), Some((device, _))) = (author, entry) else {
         return damaged("missing entry");
     };
     let names = &read.directory;
-    let body = match F::body(&key, view, names, me) {
-        Ok(body) => body,
-        Err(reason) => return damaged(reason),
+    let body = match lalia_node::guarded(F::LABEL, &key, || F::body(&key, view, names, me)) {
+        Ok(Ok(body)) => body,
+        Ok(Err(reason)) => return damaged(reason),
+        Err(lalia_node::Failed) => return damaged(CANNOT_SHOW),
     };
     let mine = author == AuthorId::Member(me);
     ItemRowDto {

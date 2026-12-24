@@ -1,118 +1,137 @@
-// Release-only measurement entry point for the synthetic Discord fixture.
+// Release-only measurement of what a person waits for, on a made-up profile.
 // Run with tool/linux-storage.py; never select a user's default profile.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/widgets.dart';
-import 'package:lalia/core/process_core.dart';
-import 'package:lalia/core/protocol.dart' show DiscordDirection;
+import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/key_fence.dart';
 import 'package:lalia/ui/licenses.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/player_channel.dart';
 import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/voice_channel.dart';
 
-const chat = '#discord-987654321-123';
+const sends = 100;
 
 Never fail(Object error, StackTrace? trace) {
   stderr.writeln('storage_check: $error\n$trace');
   exit(1);
 }
 
-Future<void> until(Store store, bool Function(UiState) ready) {
+late final Store store;
+
+/// Ends with the frame that shows the first state that is [ready]. Its
+/// pixels come a little later, and that is not measured.
+Future<void> painted(bool Function(UiState) ready) async {
   final done = Completer<void>();
   void check() {
     final state = store.state;
-    if (state.coreStopped != null ||
-        (state.baseline && state.core.networkReadOnly != null) ||
-        state.core.error != null) {
-      throw StateError('Failed to open the synthetic network');
+    // A chat that is not rebuilt yet says so in the place of an error.
+    final error = preparing(state) ? null : state.core.error;
+    if (state.coreStopped != null || error != null) {
+      throw StateError('The core stopped or failed: $error');
     }
-    if (!ready(state)) return;
-    store.removeListener(check);
+    if (done.isCompleted || !ready(state)) return;
     done.complete();
   }
 
   store.addListener(check);
   check();
-  return done.future;
+  await done.future;
+  store.removeListener(check);
+  await WidgetsBinding.instance.endOfFrame;
+}
+
+final waits = <String, List<int>>{};
+
+/// Notes how long the person waits after [act] for what is [ready].
+Future<void> wait(
+  String what,
+  UiEvent act,
+  bool Function(UiState) ready,
+) async {
+  if (!waits.containsKey(what)) stdout.writeln('storage: at $what');
+  final clock = Stopwatch()..start();
+  store.dispatch(act);
+  await painted(ready);
+  (waits[what] ??= []).add(clock.elapsedMicroseconds);
+}
+
+bool preparing(UiState s) => s.core.toJson()['preparing_chats'] != null;
+
+Future<void> open(String what, String chat) => wait(
+  what,
+  SelectChat(chat),
+  (s) => s.activeChat == chat && s.rowsOf(chat).isNotEmpty,
+);
+
+/// Types a short message letter by letter and sends it.
+Future<void> say(String chat, String text) async {
+  for (var end = 1; end <= text.length; end++) {
+    final typed = text.substring(0, end);
+    await wait('letter', DraftChanged(chat, typed, end, end), (_) => true);
+  }
+  await wait(
+    'send',
+    Submit(chat, nowMs: store.wallClock()),
+    (s) => s.rowsOf(chat).any((row) => row.text == text),
+  );
 }
 
 Future<void> main() async {
-  final binding = WidgetsFlutterBinding.ensureInitialized();
+  WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) => fail(details.exception, details.stack);
   PlatformDispatcher.instance.onError = fail;
   registerFontLicenses();
   answerKeyFence();
-  final dir = Platform.environment['LALIA_STORAGE_COPY']!;
-  final expected = int.parse(Platform.environment['LALIA_STORAGE_ROWS']!);
-  final binary = '${File(Platform.resolvedExecutable).parent.path}/lalia-peer';
-  final core = await ProcessCore.start(
-    binary,
-    stateFile: dir,
-    voice: const ChannelVoiceRunner(),
+  final clock = Stopwatch()..start();
+  final core = await FrbCore.openLocal(
+    dataDir: Platform.environment['LALIA_STORAGE_COPY']!,
+    localOnly: true,
   );
-  final store = Store(
-    core,
-    clientId: 'synthetic',
-    player: ChannelPlayerDevice(),
-  );
+  store = Store(core, clientId: 'synthetic', player: ChannelPlayerDevice());
+  // The moment since which every chat is ready.
+  int? readyAt;
+  store.addListener(() {
+    if (!store.state.baseline || preparing(store.state)) {
+      readyAt = null;
+    } else {
+      readyAt ??= clock.elapsedMicroseconds;
+    }
+  });
   runApp(LaliaApp(store: store));
-  await until(store, (s) => s.baseline);
-  await binding.endOfFrame;
-  stdout.writeln('storage: chat');
-  await until(
-    store,
-    (s) => s.baseline && s.core.discordChannels?[chat] != null,
+  // The first chat has messages, so lines and not only a window.
+  await painted((s) => s.baseline && s.rowsOf(s.core.defaultChat!).isNotEmpty);
+  stdout.writeln('storage: lines');
+
+  final chats = [for (final chat in store.state.core.chats) chat];
+  final small = [
+    for (final c in chats)
+      if (c.name.startsWith('channel ') && c.name != 'channel 29') c.id,
+  ];
+  final large = chats.singleWhere((c) => c.name == 'channel 29').id;
+  for (final chat in small) {
+    await open('open', chat);
+  }
+  for (final chat in small) {
+    await open('open again', chat);
+  }
+  await open('open again', small.first);
+  for (var n = 0; n < sends; n++) {
+    await say(small.first, 'hello $n');
+  }
+  final during = preparing(store.state);
+  await open('open the largest', large);
+  await painted((_) => readyAt != null);
+  stdout.writeln(
+    'storage: ${jsonEncode({'preparing': during, 'ready_us': readyAt, 'waits': waits})}',
   );
-  if (store.state.core.discordChannels![chat]?.count != expected) {
-    throw StateError('Unexpected synthetic directory');
-  }
-  await binding.endOfFrame;
-  stdout.writeln('storage: usable');
-  store.dispatch(const SelectChat(chat));
-
-  Future<void> window(int end) async {
-    await until(store, (s) {
-      if (s.activeChat != chat ||
-          s.discordHistory == null ||
-          s.discordRequest != null) {
-        return false;
-      }
-      final rows = s.core.rows.where((r) => r.chat == chat).toList();
-      if (rows.length != 100) throw StateError('Incomplete history window');
-      for (final (i, row) in rows.indexed) {
-        final id = 1200000000000000000 + ((end - 100 + i) << 22);
-        if (row.id != 'discord:987654321:123:$id' ||
-            row.discord == null ||
-            row.text.isEmpty ||
-            row.gap != null) {
-          throw StateError('Bad synthetic row');
-        }
-      }
-      return true;
-    });
-    await binding.endOfFrame;
-  }
-
-  await window(expected);
-  stdout.writeln('storage: window');
-  for (final direction in [DiscordDirection.older, DiscordDirection.latest]) {
-    store.dispatch(
-      BrowseDiscord(store.state.discordHistory!, direction, chat: chat),
-    );
-    await window(
-      direction == DiscordDirection.older ? expected - 100 : expected,
-    );
-    stdout.writeln('storage: ${direction.name}');
-  }
-  // Give the parent a stable sampling point with both processes alive.
-  if (stdin.readLineSync() != 'sampled') throw StateError('Missing sampler');
   runApp(const SizedBox.shrink());
-  await binding.endOfFrame;
+  await WidgetsBinding.instance.endOfFrame;
   await store.close();
-  exit(await core.close());
+  await core.close();
+  exit(0);
 }

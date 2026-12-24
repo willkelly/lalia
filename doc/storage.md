@@ -277,6 +277,9 @@ does not open that lane. No remote history contributed to either view.
 
 ## Measuring the selected desktop app
 
+How it was measured with the old core. The same two files now measure the
+new one: see speed.md.
+
 Use a disposable checkout (the Flutter build replaces the bundle) and
 an absolute, private, short `TMPDIR` on the filesystem under test. Leave
 `LALIA_PEER` and `LALIA_STORAGE_SMOKE` unset.

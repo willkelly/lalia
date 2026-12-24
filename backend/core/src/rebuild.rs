@@ -2,7 +2,7 @@
 
 use crate::db::{Connection, Transaction};
 use anyhow::Result;
-use lalia_contract::StoreDamageRow;
+use lalia_contract::{NotShown, StoreDamageRow, default_item_key};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::changes::{Changes, Wakes};
 use crate::classify::{
-    ClassifiedRow, Entry, RankWriter, Write, classify_raw_row, upsert_damage_row_tx,
+    ClassifiedRow, Entry, RankWriter, Write, classify_raw_row, payload_reason, upsert_damage_row_tx,
 };
 use crate::refold::{self, Cleanup, EntryVisits, Partial, Touched, Turn};
 use crate::registry::FeatureRegistry;
@@ -266,7 +266,8 @@ pub(crate) fn rebuild_chat_chunk_conn(
         )? {
             ClassifiedRow::Damaged { nr, place, reason } => {
                 skipped_bad_entries += 1;
-                upsert_damage_row_tx(&tx, aud, *feat_tag, nr, place, &reason)?;
+                let why = NotShown::Damaged;
+                upsert_damage_row_tx(&tx, aud, *feat_tag, nr, place, why, &reason)?;
             }
             ClassifiedRow::Mark => {
                 if !item_key.is_empty() && !reactivated.contains(nr) {
@@ -280,7 +281,8 @@ pub(crate) fn rebuild_chat_chunk_conn(
                 nr,
                 ..
             } => {
-                if let Some(count) = registry.count(label, payload) {
+                let entry = default_item_key(device, event_id);
+                if let Some(count) = registry.count(label, &entry, payload) {
                     let last = counts.entry(device).or_insert(count);
                     *last = count.max(*last);
                 }
@@ -293,7 +295,7 @@ pub(crate) fn rebuild_chat_chunk_conn(
                     received: *received_ms,
                     payload,
                 };
-                if destination.damaged {
+                if destination.damaged.is_some() {
                     skipped_bad_entries += 1;
                 }
                 if destination.item != *item_key {
@@ -314,9 +316,10 @@ pub(crate) fn rebuild_chat_chunk_conn(
                         reactivated.insert(old_nr);
                     }
                     continue;
-                } else if destination.damaged {
+                } else if let Some(why) = destination.damaged {
                     let place = destination.stamp.unwrap_or_default();
-                    upsert_damage_row_tx(&tx, aud, *feat_tag, nr, place, "damaged payload")?;
+                    let reason = payload_reason(why);
+                    upsert_damage_row_tx(&tx, aud, *feat_tag, nr, place, why, reason)?;
                 } else {
                     ranks.live(&entry, nr, &destination)?;
                 }

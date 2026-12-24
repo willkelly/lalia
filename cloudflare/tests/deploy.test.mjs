@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { openAccount } from "./account.mjs";
+import { checkValue, short } from "../keys.mjs";
 import { settings } from "./runtime.mjs";
 
 const own = mkdtempSync(join(tmpdir(), "deploy-"));
@@ -13,6 +14,8 @@ let account, tools;
 const keys = { network: settings.NETWORK_ID, signer: settings.SIGNER,
   secrets: { ROSTER_SIGNING_KEY: settings.ROSTER_SIGNING_KEY, MEMBER_KEY: settings.MEMBER_KEY } };
 const founder = ["--founder", "423456789012345678"];
+const token = "5a".repeat(32);
+const commit = "c".repeat(40);
 
 // Set before the module that reads it is loaded.
 Object.assign(process.env, { HOME: own, XDG_CONFIG_HOME: own, XDG_RUNTIME_DIR: own, CLOUDFLARE_API_TOKEN: "synthetic",
@@ -30,12 +33,17 @@ async function start() {
 after(() => account.close());
 
 // Everything as the owner runs it, but the keys, the checkout and the answers.
+// It is built again when the settings are others.
+let built = null;
 async function run(args, changed = {}) {
   const said = [];
-  const io = { ...tools.outside, keys: () => keys, pass: () => null, say: line => said.push(line),
-    commit: () => "c".repeat(40), copy: () => "COPY IT", sure: async () => true, answers: async () => true,
+  const io = { ...tools.outside, keys: () => keys, relay: () => undefined, pass: () => null, say: line => said.push(line),
+    commit: () => commit, copy: () => "COPY IT", sure: async () => true, answers: async () => true,
     build(texts) {
-      execFileSync("node_modules/.bin/cf", ["build"], { stdio: "pipe", env: { ...process.env, ...texts } });
+      if (built !== JSON.stringify(texts)) {
+        execFileSync("node_modules/.bin/cf", ["build"], { stdio: "pipe", env: { ...process.env, ...texts } });
+        built = JSON.stringify(texts);
+      }
       return JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json"));
     }, ...changed };
   let stopped = null;
@@ -48,7 +56,7 @@ async function run(args, changed = {}) {
   // No key is left in a file.
   assert.deepEqual(readdirSync(own).filter(f => f.startsWith("lalia-")), []);
   const all = `${said.join("\n")}\n${stopped}`;
-  for (const secret of [...Object.values(keys.secrets), ...Object.values((await account.look()).texts).filter(t => !t.startsWith("https"))]) {
+  for (const secret of [token, founder[1], ...Object.values(keys.secrets), ...Object.values((await account.look()).texts).filter(t => !t.startsWith("https"))]) {
     assert.ok(!all.includes(secret));
   }
   return { said: said.join("\n"), stopped };
@@ -61,8 +69,9 @@ test("the new service takes the place of the old one, and then its data goes", a
   assert.match((await run([...founder, "--check"])).said, /no way back[\s\S]*Nothing was changed/);
   const asked = [];
   for (const answers of [[], ["copied"]]) {
-    const { said } = await run(founder, { sure: async word => asked.push(word) && answers.includes(word) });
-    assert.match(said, /second copy[\s\S]*COPY IT[\s\S]*Nothing was changed/);
+    const { said, stopped } = await run(founder, { sure: async word => asked.push(word) && answers.includes(word) });
+    assert.match(said, /second copy[\s\S]*COPY IT/);
+    assert.equal(stopped, "Nothing was changed.");
   }
   assert.deepEqual(asked, ["copied", "copied", "deploy"]);
   assert.match((await run(["--delete-old-data"])).stopped, /The old service is still live/);
@@ -102,6 +111,49 @@ test("the new service takes the place of the old one, and then its data goes", a
   assert.equal((await run([])).stopped, null);
 });
 
+test("the relays get their first token, keep it, and can get another one", async () => {
+  await start();
+  const { RELAY_TOKEN_SHA256, ...texts } = (await account.look()).texts;
+  await account.change({ texts });
+  assert.match((await run(founder)).stopped, /no token yet. Make it first: node keys.mjs/);
+  assert.match((await run(founder, { relay: () => null })).stopped, /cannot be read. Nothing was changed/);
+  assert.deepEqual((await account.look()).changes, []);
+  const value = async () => (await account.look()).texts.RELAY_TOKEN_SHA256;
+  const first = await run(founder, { relay: () => token });
+  assert.match(first.said, /check value of the relays is new[\s\S]*the one of the token in pass/);
+  assert.doesNotMatch(first.said, /turn away every device/);
+  assert.equal(await value(), checkValue(token));
+  for (const relay of [() => token, () => undefined]) {
+    assert.match((await run([], { relay })).said, /the same as before/);
+    assert.equal(await value(), checkValue(token));
+  }
+  assert.match((await run([], { relay: () => "5b".repeat(32) })).said, /another one than before/);
+  assert.equal(await value(), checkValue("5b".repeat(32)));
+});
+
+test("an argument agrees only to what it names", async () => {
+  await start();
+  const sure = async () => false;
+  const words = args => /this agrees: (.*)/.exec(args.said)[1].split(" ");
+  const right = words(await run([...founder, "--check"], { sure }));
+  assert.deepEqual(right, ["--agree-copied", short(keys), "--agree-deploy", commit]);
+  const wrong = [["--agree-copied", short(keys)], ["--agree-deploy", commit], ["--agree-copied", "01234567", ...right.slice(2)],
+    [...right.slice(0, 3), "d".repeat(40)], [...right, "--agree-delete", "Recovery"], ["--agree-copied"]];
+  for (const args of wrong) assert.match((await run([...founder, ...args], { sure })).stopped, /Nothing was changed|Usage/, args.join(" "));
+  assert.deepEqual((await account.look()).changes, []);
+  assert.equal((await run([...founder, ...right], { sure })).stopped, null);
+
+  const list = words(await run(["--delete-old-data", "--check"], { sure }));
+  assert.deepEqual(list, ["--agree-delete", "Recovery,Registration,lalia-accounts,BETTER_AUTH_SECRET,RECOVERY_SIGNING_KEY"]);
+  await account.change({ changes: [] });
+  assert.match((await run(["--delete-old-data", ...list], { sure, commit: () => "d".repeat(40) })).stopped, /Another version is live/);
+  await account.change({ secrets: { ...(await account.look()).secrets, MORE: "old one" } });
+  assert.match((await run(["--delete-old-data", ...list], { sure })).stopped, /this is about .*,MORE\. Nothing was changed/);
+  assert.deepEqual((await account.look()).changes, []);
+  await account.change({ secrets: Object.fromEntries(Object.entries((await account.look()).secrets).filter(([key]) => key !== "MORE")) });
+  assert.match((await run(["--delete-old-data", ...list], { sure })).said, /The data of the old service is deleted/);
+});
+
 test("wherever it fails, it says what is live, and the same command goes on", async () => {
   await start();
   await account.change({ failing: `PUT /workers/scripts/lalia-registration` });
@@ -113,13 +165,46 @@ test("wherever it fails, it says what is live, and the same command goes on", as
   await account.change({ failing: null });
   assert.equal((await run([])).stopped, null);
 
-  for (const [failing, left] of [["DELETE /d1/", /database is still there/], ["secrets/RECOVERY", /RECOVERY_SIGNING_KEY is still there/]]) {
+  for (const [failing, left] of [["DELETE /d1/", /not say that the database is deleted/], ["secrets/RECOVERY", /not say that the secret RECOVERY_SIGNING_KEY is deleted/]]) {
     await account.change({ failing: failing });
     assert.match((await run(["--delete-old-data"])).stopped, left);
   }
   await account.change({ failing: null });
   assert.match((await run(["--delete-old-data"])).said, /The data of the old service is deleted/);
   assert.equal(Object.keys((await account.look()).secrets).length, 3);
+});
+
+test("whichever connection closes, before or after the work, the same command ends it", async t => {
+  await start();
+  const whole = ({ texts, secrets, classes, database }) => ({ texts, secrets, classes, database });
+  let cut = 0;
+  const quiet = new Set();
+  for (const args of [founder, ["--delete-old-data"]]) {
+    const from = { ...await account.look(), actions: [] };
+    await account.change(from);
+    assert.equal((await run(args)).stopped, null);
+    const { actions, ...rest } = await account.look();
+    const end = whole(rest);
+    // One question too, the first of all.
+    for (const lost of ["GET /workers/scripts/", ...new Set(actions)]) {
+      // Each takes a while, and the test above has some that were not carried out.
+      for (const carriedOut of process.env.RUNS ? [false, true] : [true]) {
+        await account.change({ ...from, lost, carriedOut });
+        const { said, stopped } = await run(args).catch(error => ({ said: "", stopped: `unclear: ${error.constructor.name} ${error.message}` }));
+        // `cf` goes on without some answers. Then nothing may be missing.
+        if (!/Run the same command (again|once more)|^\s*unclear: Unknown/.test(`${said}\n${stopped}`)) {
+          assert.equal(stopped, null);
+          assert.deepEqual(whole(await account.look()), end, `${lost} ${carriedOut}`);
+          quiet.add(lost);
+        }
+        await account.change({ lost: null });
+        assert.equal((await run(args)).stopped, null, `${lost} ${carriedOut}`);
+        assert.deepEqual(whole(await account.look()), end, `${lost} ${carriedOut}`);
+        cut++;
+      }
+    }
+  }
+  t.diagnostic(`${cut} closed connections, and without a word: ${[...quiet].join(", ")}`);
 });
 
 test("it stops before anything that cannot be right", async () => {

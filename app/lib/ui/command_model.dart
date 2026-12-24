@@ -138,9 +138,23 @@ void _retrySend(UiState s, List<Effect> effects, RetrySend retry) {
   _send(s, effects, Command.retry(chat: row.chat, id: row.id));
 }
 
-void _addFile(UiState s, List<Effect> effects, String chat, String path) {
-  s.adding[s.nextSeq] = (chat: chat, path: path);
-  _send(s, effects, Command.addFile(chat, path));
+/// Asks for a file at [name], a path, or for the [bytes] of what is no file.
+void _addFile(
+  UiState s,
+  List<Effect> effects,
+  String chat,
+  String name, {
+  Uint8List? bytes,
+  bool original = false,
+}) {
+  s.adding[s.nextSeq] = (chat: chat, path: name);
+  _send(
+    s,
+    effects,
+    bytes == null
+        ? Command.addFile(chat, name, original: original)
+        : Command.addPicture(chat, name, bytes),
+  );
 }
 
 void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
@@ -262,6 +276,7 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
         ? 'Discord channels are incoming only.'
         : s.core.networkReadOnly ??
               s.replyPause(chat, c.composer)?.reason ??
+              s.filesPause(chat) ??
               (s.overTextLimit(chat)
                   ? networkTextTooLong
                   : 'This conversation is read-only.');

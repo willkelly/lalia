@@ -11,6 +11,7 @@ use lalia_proto::ids::AudienceId;
 use lalia_proto::sender_keys::PersistedKeyBook;
 use lalia_proto::wire::{WireError, decode};
 use rusqlite::OptionalExtension;
+use std::collections::BTreeMap;
 
 use crate::changes::Wakes;
 use crate::checkpoint;
@@ -73,6 +74,7 @@ pub(crate) fn key_book(conn: &Connection) -> Result<PersistedKeyBook> {
         None => Ok(PersistedKeyBook {
             keys: Vec::new(),
             revoked_approvals: None,
+            refused_approvals: None,
             confirmed_private_devices: None,
         }),
     }
@@ -95,6 +97,8 @@ pub struct CoreStore {
     pub(crate) fault: FaultState,
     /// No waiting file gets a number below this one.
     pub(crate) next_draft_file: u32,
+    /// By that number, for as long as the store is open.
+    pub(crate) originals: BTreeMap<u32, crate::files::Original>,
 }
 
 impl CoreStore {
@@ -156,6 +160,7 @@ impl CoreStore {
             registry: FeatureRegistry::from_features(config.features),
             fault: FaultState::default(),
             next_draft_file: 0,
+            originals: BTreeMap::new(),
         };
         #[cfg(any(test, feature = "test-support"))]
         store.meter.install(&mut store.conn)?;
@@ -244,8 +249,7 @@ impl CoreStore {
         Ok(out)
     }
 
-    /// Start a fresh rebuild run for `aud` at `version` (`T1`). What was
-    /// reported about its rows is forgotten: a read reports it again.
+    /// Start a fresh rebuild run for `aud` at `version` (`T1`).
     pub fn rebuild_view(&mut self, aud: AudienceId, version: u32) -> Result<ChatRunState> {
         let tx = self.conn.transaction()?;
         let mut changes = crate::changes::Changes::default();
@@ -253,7 +257,6 @@ impl CoreStore {
         // Without the personal chat the unread counts are unknown.
         changes.capture(&tx, aud)?;
         let st = crate::rebuild::start_chat_rebuild_tx(&tx, aud, version)?;
-        changes.forget_reports(&mut self.wakes, aud);
         changes.commit(tx, &mut self.wakes, &mut self.fault.plan)?;
         Ok(st)
     }
@@ -326,7 +329,6 @@ impl CoreStore {
             item,
             before,
             limit,
-            self.sync.signatures(),
             self.local_author,
             verify_ctx,
         ) {

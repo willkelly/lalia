@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "notify.h"
 #include "path_chooser.h"
 #ifdef LALIA_MEDIA
 #include "player.h"
@@ -36,6 +37,7 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     cancel_voice(FL_VIEW(data));
     close_players(FL_VIEW(data));
 #endif
+    close_notifications(FL_VIEW(data));
     // This call can come while the view paints: after a change of size it
     // waits there for a frame and answers channels. To take the surface
     // away then crashes GTK, so the main loop hides the window.
@@ -564,6 +566,7 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   register_path_chooser(view, window);
+  register_notifications(view, application);
 #ifdef LALIA_MEDIA
   register_voice(view, register_player(view));
 #endif
@@ -578,6 +581,7 @@ static void my_application_activate(GApplication* application) {
 #ifdef LALIA_MEDIA
                             close_players(view);
 #endif
+                            close_notifications(view);
                             g_object_run_dispose(G_OBJECT(fl_view_get_engine(view)));
                           }),
                           view, GConnectFlags(0));

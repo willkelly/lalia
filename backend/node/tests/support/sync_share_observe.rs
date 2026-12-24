@@ -40,7 +40,7 @@ fn click(s: &Seen, r: Room, d: u8) -> Label {
     }
 }
 fn edge(s: &Seen, r: Room, e: u8, d: u8) -> bool {
-    s.covers.iter().any(|(&(a, (to, _, _)), ids)| {
+    s.reaches.iter().any(|(&(a, (to, _, _)), ids)| {
         r == a && to == id(d) && ids.iter().any(|i| s.signers[i] == id(e))
     })
 }
@@ -134,7 +134,7 @@ impl Pair<'_> {
             (Join(room, _), Finish::Rollback, false, false)
                 if r == *room
                     && !m.established(r)
-                    && m.head.sole(d)
+                    && m.head.is_first(d)
                     && !b.spent(d)
                     && m.head
                         .kind(d)
@@ -152,12 +152,12 @@ impl Pair<'_> {
                 if *room == r && a.reads(r, d) && matches!(n.head.kind(d), Member(_)) =>
             {
                 if m.established(r) {
-                    (n.head.sole(d) && !a.spent(d)).then_some(bit(
+                    (n.head.is_first(d) && !a.spent(d)).then_some(bit(
                         m.dormant.contains(&r),
                         "bodyReturns",
                         "lateSole",
                     ))
-                } else if n.head.sole(d) && a.spent(d) {
+                } else if n.head.is_first(d) && a.spent(d) {
                     Some("spentSole")
                 } else if siblings().any(|s| !n.head.active(s)) {
                     Some("revokedSibling")
@@ -168,7 +168,7 @@ impl Pair<'_> {
                 }
             }
             (Roster(_), Finish::Apply, false, false)
-                if r == Personal && !b.reads(r, d) && a.reads(r, d) && n.head.sole(d) =>
+                if r == Personal && !b.reads(r, d) && a.reads(r, d) && n.head.is_first(d) =>
             {
                 Some("personal")
             }
@@ -345,7 +345,6 @@ impl Pair<'_> {
             let event = match (n.head.claim(d), new) {
                 (Reader(_), "outside") if !n.head.listed(d) => "invalidFidoApproval",
                 (Approved(_, e), "waiting") if !n.head.listed(e) => "missingMemberApprover",
-                (Downgraded, "waiting") => "downgradedMemberApproval",
                 _ => continue,
             };
             t.observed("RD", "share.input", old, event, new);
@@ -1281,6 +1280,39 @@ pub fn transition(
         b,
         a,
     };
+    // A refused wrap is not saved, so it is no example of any row below.
+    if let Receive(room, batch, _) = input
+        && let [w] = batch.as_slice()
+        && m.refuses(*room, *w)
+    {
+        assert_eq!(b.roles, a.roles);
+        assert_eq!(b.covers, a.covers);
+        assert_eq!(b.stored, a.stored);
+        assert_eq!(b.book, a.book);
+        assert_eq!(b.shares, a.shares);
+        if finish == Finish::Apply {
+            t.observed("N", "recount", "pending", "newWrap", "refused");
+        }
+        return;
+    }
+    if finish == Finish::Apply {
+        if let Metadata(_) = input
+            && !m.asks_again(input, n).is_empty()
+        {
+            t.observed("N", "recount", "pending", "counted", "asksAgain");
+        }
+        if let Receive(room, batch, peer) = input
+            && batch.iter().any(|w| {
+                let saved = (*room, entry_envelope_hash(&w.signed(*room)));
+                m.refused.contains(&(*room, w.by, *peer))
+                    && m.distrusted(*room, w.by)
+                    && !m.saved.contains_key(&saved)
+                    && n.saved.contains_key(&saved)
+            })
+        {
+            t.observed("N", "recount", "counted", "offeredAgain", "saved");
+        }
+    }
     // Defensive enrollment inputs stay in RD, including after reopen.
     if DEVICES
         .into_iter()

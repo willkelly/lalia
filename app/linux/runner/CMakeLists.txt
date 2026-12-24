@@ -9,6 +9,8 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "notifier.cc"
+  "notify.cc"
   "path_chooser.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
@@ -30,6 +32,13 @@ target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_LAUNCH_KEYS="${launch_ke
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+find_package(Threads REQUIRED)
+target_link_libraries(${BINARY_NAME} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+add_executable(notifier_check EXCLUDE_FROM_ALL notifier_test.cc notifier.cc)
+apply_standard_settings(notifier_check)
+target_link_libraries(notifier_check PRIVATE PkgConfig::GTK)
+# It starts a message bus of its own and never talks to the session's.
+add_custom_target(check_notifier COMMAND notifier_check DEPENDS notifier_check)
 if(LALIA_MEDIA)
   include(media.cmake)
 endif()

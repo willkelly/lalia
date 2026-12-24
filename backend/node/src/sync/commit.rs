@@ -200,12 +200,55 @@ impl State {
         }
     }
 
-    pub(super) fn check_winner(&self, a: AudienceId, d: DeviceId, e: EventId) -> Result<()> {
+    pub(super) fn check_winner(
+        &self,
+        a: AudienceId,
+        d: DeviceId,
+        e: EventId,
+    ) -> Result<Option<SignedEnvelope>> {
         let read = self.store.sync()?;
-        if let Some(id) = read.winner(a, d, e)? {
-            read.verified(a, id)?;
+        match read.winner(a, d, e)? {
+            Some(id) => read.verified(a, id),
+            None => Ok(None),
         }
-        Ok(())
+    }
+
+    /// Save the payload of an intact original again if the saved one is
+    /// another. True if it was.
+    pub(super) fn repair_payload(
+        &mut self,
+        audience: AudienceId,
+        event: EventId,
+        envelope: SignedEnvelope,
+    ) -> Result<bool> {
+        let plaintext = Self::decrypt(self.keys()?.as_deref(), &envelope)?;
+        let Plaintext::Opened(right) = plaintext.clone() else {
+            return Ok(false);
+        };
+        let (signer, id) = (
+            envelope.signer,
+            lalia_proto::seal::entry_envelope_hash(&envelope),
+        );
+        let saved = (self.store.sync()?).projected(audience, signer, event, id)?;
+        let wrong = saved.is_some_and(|(_, saved)| saved != right);
+        if wrong {
+            self.apply(Action::Record {
+                audience,
+                records: vec![Incoming {
+                    envelope,
+                    plaintext: Some(plaintext),
+                }],
+                origin: None,
+                received_ms: self.clock.now_ms(),
+            })?;
+            // The caller reads again after each repair.
+            let saved = (self.store.sync()?).projected(audience, signer, event, id)?;
+            ensure!(
+                saved.is_some_and(|(_, saved)| saved == right),
+                "payload not repaired"
+            );
+        }
+        Ok(wrong)
     }
 
     /// Each pass must remove one more damaged original. An obsolete

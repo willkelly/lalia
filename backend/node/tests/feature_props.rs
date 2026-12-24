@@ -145,6 +145,16 @@ fn post(at: i64, text: String, reply_to: Option<MessageRef>) -> ChatPayload {
     }
 }
 
+// A command here refuses the last two, but any device can sign them.
+fn emoji(tc: &TestCase) -> String {
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
+        0 => "a".repeat(128),
+        1 => "a".repeat(129),
+        2 => " ".into(),
+        _ => "🙂".into(),
+    }
+}
+
 fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> Delivery {
     tc.event(format!("feature {label:?}"));
     let posted_time_ms = tc.draw(gs::integers::<i64>().min_value(0).max_value(3));
@@ -198,7 +208,7 @@ fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> De
                         ChatPayload::Reaction {
                             posted_time_ms,
                             target,
-                            emoji: "🙂".into(),
+                            emoji: emoji(tc),
                             desired,
                         }
                     }
@@ -916,6 +926,7 @@ fn mutations(tc: &TestCase) -> Vec<Delivery> {
         device: reply.device,
         event_id: seed_event(n),
     };
+    let emoji = emoji(tc);
     let mut inputs = vec![
         chat(root, post(at, "root".into(), None)),
         chat(reply, post(at, "reply".into(), Some(root))),
@@ -938,14 +949,19 @@ fn mutations(tc: &TestCase) -> Vec<Delivery> {
             },
         ));
     }
-    for (n, desired) in [(4, ReactionState::Present), (5, ReactionState::Absent)] {
+    // Nothing takes back one that must not be shown, or it would be gone before
+    // most of the comparisons.
+    for (n, desired, emoji) in [
+        (4, ReactionState::Present, emoji),
+        (5, ReactionState::Absent, "🙂".into()),
+    ] {
         inputs.push(chat(
             key(n),
             ChatPayload::Reaction {
                 posted_time_ms: at,
                 target: reply,
                 desired,
-                emoji: "🙂".into(),
+                emoji,
             },
         ));
     }

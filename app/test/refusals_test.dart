@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
@@ -58,7 +59,7 @@ class _Node {
     store.dispatch(CoreSnapshot(snapshot!));
   }
 
-  void list({String tea = 'tea'}) {
+  void list({String tea = 'tea', List<ItemRowDto> lines = const []}) {
     _revision++;
     final ready = StatusDto(
       state: StateDto.ready,
@@ -68,6 +69,7 @@ class _Node {
     _apply(
       SessionFrameReceived(
         SessionFrameDto(
+          alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           number: BigInt.from(_revision),
           showNumber: BigInt.zero,
           stateRev: BigInt.from(_revision),
@@ -78,6 +80,7 @@ class _Node {
             defaultChatIdHex: _general,
             personalChatIdHex: '08' * 32,
             canManageChannels: true,
+            canRenameChannels: true,
             channels: [
               for (final (id, name) in [(_general, 'General'), (_tea, tea)])
                 ChannelViewDto(
@@ -87,7 +90,6 @@ class _Node {
                   archived: false,
                   unreadCount: 0,
                   status: ready,
-                  muted: false,
                   dimmed: false,
                   unconfirmed: BigInt.zero,
                 ),
@@ -97,13 +99,30 @@ class _Node {
             networkNames: const [
               NetworkNameDto(
                 deviceHex: 'local',
+                code: 'local',
+                confirmed: true,
+                memberActive: true,
+                founder: true,
+                manages: true,
+                admin: false,
+                canRemove: false,
                 memberIdHex: 'me',
                 active: true,
               ),
             ],
             routes: const [],
           ),
-          windows: const [],
+          windows: [
+            WindowDto(
+              chatIdHex: _general,
+              feature: FeatureDto.chat,
+              limit: 200,
+              status: ready,
+              rows: lines,
+              hasMore: false,
+              arrival: 7,
+            ),
+          ],
           files: const [],
         ),
       ),
@@ -123,7 +142,65 @@ class _Node {
   );
 }
 
+ItemRowDto _line({required bool mine, bool deleted = false}) => ItemRowDto(
+  id: '${mine ? '02' * 32 : '04' * 32}${'1'.padLeft(32, '0')}',
+  status: deleted ? RowStatusDto.deleted : RowStatusDto.shown,
+  place: 1,
+  changed: deleted ? 2 : 1,
+  unread: 0,
+  author: mine ? '' : 'Bob',
+  authorDeviceHex: mine ? 'local' : '04' * 32,
+  mine: mine,
+  body: BodyDto(
+    chat: ChatBodyDto(
+      text: deleted ? '' : 'the message',
+      postedMs: 1,
+      edited: false,
+      newer: false,
+      files: const [],
+      reactions: const [],
+    ),
+  ),
+);
+
 void main() {
+  // The menu stays open while its message goes, and its line with it.
+  for (final (choice, mine) in [
+    ('Reply', false),
+    ('React 👍', false),
+    ('Edit message', true),
+    ('Delete message', true),
+  ]) {
+    testWidgets('$choice says that the message was deleted', (tester) async {
+      final node = await _Node.open(tester);
+      final store = node.store;
+      store.dispatch(SelectChat(generalChannel.id));
+      store.dispatch(DraftChanged(generalChannel.id, 'typed', 5, 5));
+      node.list(lines: [_line(mine: mine)]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('message-menu')));
+      await tester.pumpAndSettle();
+      node.list(lines: [_line(mine: mine, deleted: true)]);
+      await tester.pumpAndSettle();
+      expect(find.text('Message deleted'), findsOneWidget);
+      await tester.tap(
+        choice.startsWith('React')
+            ? find.byTooltip(choice)
+            : find.textContaining(choice),
+      );
+      await tester.pumpAndSettle();
+      // To delete it was the wish, and it is so.
+      expect(
+        find.textContaining('This message was deleted.'),
+        choice == 'Delete message' ? findsNothing : findsOneWidget,
+      );
+      expect(store.state.dialog, isNull);
+      expect(store.state.conv(generalChannel.id).draft, 'typed');
+      expect(store.state.conv(generalChannel.id).quote, isNull);
+      expect(node.wire.seqs('react'), isEmpty);
+    });
+  }
+
   test('the list has refusals of both sorts', () {
     expect({for (final r in _refusals) r.about}, {'channel', 'message'});
   });

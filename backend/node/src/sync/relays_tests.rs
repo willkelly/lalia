@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 #[path = "../../tests/support/relay_peers.rs"]
-mod peers;
+pub(in crate::sync) mod peers;
 
 type Row = (&'static str, &'static str);
 type Rows = BTreeMap<Row, u64>;
@@ -958,7 +958,9 @@ impl<'a> Network<'a> {
                 }
                 // What the relay task does after it changed the map.
                 let public = self.public_home;
-                self.node.with_links(|links, _| links.home_changed(public));
+                self.node
+                    .with_links(|links, _| links.home_changed(public))
+                    .unwrap();
                 let mut late = Vec::new();
                 for (dial, socket, far) in answers {
                     dial.reply.send(Ok(socket)).ok();

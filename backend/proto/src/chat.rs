@@ -118,6 +118,11 @@ pub struct AttachmentRef {
     /// Reserved additive field for Doc 6 blind-peer ciphertext blob replication (#86).
     #[n(4)]
     pub blind_ref: Option<BlindBlobRef>,
+    /// The shape of a picture as shown, which only its sender has seen.
+    #[n(32)]
+    pub width: Option<u32>,
+    #[n(33)]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]

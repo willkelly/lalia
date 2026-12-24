@@ -9,12 +9,12 @@ use lalia_contract::{
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
 use lalia_proto::sender_keys::SenderKeyState;
-use lalia_proto::sync_gate::{FeatureLabel, verify_stored_envelope_once};
-use lalia_proto::wire::{Signatures, SignedEnvelope, decode};
+use lalia_proto::sync_gate::{FeatureLabel, read_stored_envelope};
+use lalia_proto::wire::{SignedEnvelope, decode};
 use rusqlite::{OptionalExtension, params};
 
 use crate::classify::OwnedEntryRow;
-use crate::registry::FeatureRegistry;
+use crate::registry::{Failed, FeatureRegistry, guarded};
 use crate::schema::MAX_WINDOW_PAGE_SIZE;
 
 /// Far above the longest message, and few enough to write while typing.
@@ -48,7 +48,6 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     item: Option<&[u8]>,
     before: Option<&WindowCursor>,
     limit: usize,
-    signatures: &Signatures,
     local_author: Option<AuthorId>,
     verify_ctx: Option<WindowVerifyCtx<'_>>,
 ) -> std::result::Result<WindowPage, WindowReadError> {
@@ -88,6 +87,10 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
             let dmg_nr = <[u8; 8]>::try_from(item_b.as_slice())
                 .map(i64::from_be_bytes)
                 .unwrap_or(view.changed);
+            let why = match view.status {
+                ItemStatus::Failed => NotShown::Failed,
+                ItemStatus::Shown | ItemStatus::Deleted | ItemStatus::Damaged => NotShown::Damaged,
+            };
             let reason = decode::<DamageItemData>(&view.data)
                 .map(|d| d.reason)
                 .unwrap_or_else(|_| "damaged entry".to_owned());
@@ -100,8 +103,9 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 WindowRow::NotShown {
                     nr: dmg_nr,
                     entry: None,
+                    item_key: Vec::new(),
                     place,
-                    why: NotShown::Damaged,
+                    why,
                     reason,
                 },
             ))
@@ -223,7 +227,6 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     let failed = check_item(
                         &mut reader,
                         registry,
-                        signatures,
                         ctx,
                         chat,
                         F::LABEL,
@@ -258,12 +261,30 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                             row = WindowRow::NotShown {
                                 nr: view.changed,
                                 entry: primary_id,
+                                item_key: item_key.clone(),
                                 place,
                                 why: NotShown::Damaged,
                                 reason: fault.reason().to_owned(),
                             };
                         }
                     }
+                }
+                if let WindowRow::Item {
+                    view,
+                    entry,
+                    item_key,
+                    ..
+                } = &row
+                    && view.status == ItemStatus::Failed
+                {
+                    row = WindowRow::NotShown {
+                        nr: view.changed,
+                        entry: *entry,
+                        item_key: item_key.clone(),
+                        place,
+                        why: NotShown::Failed,
+                        reason: crate::classify::payload_reason(NotShown::Failed).to_owned(),
+                    };
                 }
                 out_rows.push(row);
             }
@@ -310,7 +331,6 @@ impl Fault {
 fn check_item(
     reader: &mut crate::effective::Statements<'_>,
     registry: &FeatureRegistry,
-    signatures: &Signatures,
     ctx: &WindowVerifyCtx<'_>,
     chat: AudienceId,
     label: FeatureLabel,
@@ -335,13 +355,17 @@ fn check_item(
     let mut delivered = false;
     for row in history.rows.iter().filter(|row| !row.mark) {
         let id = (row.device, row.event_id);
-        match check_entry(reader, signatures, ctx, chat, row)? {
+        match check_entry(reader, ctx, chat, row)? {
             Ok(flag) if Some(id) == primary => delivered = flag,
             Ok(_) => {}
             Err(reason) => return Ok(Err((Some(id), reason))),
         }
     }
-    match history.project(registry, label, item_key, local_author) {
+    let folded = match history.project(registry, label, item_key, local_author) {
+        Ok(folded) => folded,
+        Err(Failed) => reader.failed_item(registry, chat, label, item_key)?,
+    };
+    match folded {
         Some(p)
             if p.view == *view
                 && p.view.stamp == place
@@ -355,7 +379,6 @@ fn check_item(
 
 fn check_entry(
     reader: &mut crate::effective::Statements<'_>,
-    signatures: &Signatures,
     ctx: &WindowVerifyCtx<'_>,
     chat: AudienceId,
     row: &OwnedEntryRow,
@@ -373,10 +396,10 @@ fn check_entry(
         .optional()?;
     let signed = stored.and_then(|(cbor, hash, delivered)| {
         let env = decode::<SignedEnvelope>(&cbor).ok()?;
-        if !hash.is_empty() && hash != lalia_proto::seal::entry_envelope_hash(&env).as_bytes() {
+        if hash != lalia_proto::seal::entry_envelope_hash(&env).as_bytes() {
             return None;
         }
-        verify_stored_envelope_once(signatures, &env, ctx.network_id, chat, dev, ev)
+        read_stored_envelope(&env, ctx.network_id, chat, dev, ev)
             .ok()
             .map(|body| (body, delivered))
     });
@@ -454,7 +477,8 @@ impl crate::CoreStore {
             item,
             Some(base_nr),
         )?;
-        let Some(projection) = history.project(&self.registry, feature, item, self.local_author())
+        let Ok(Some(projection)) =
+            history.project(&self.registry, feature, item, self.local_author())
         else {
             return Ok(None);
         };
@@ -497,8 +521,12 @@ impl crate::CoreStore {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for (d, request) in drafts {
-                let operation = F::command_op(&request.command);
-                if let Ok(fp) = lalia_contract::request_fingerprint::<F>(request)
+                let rules = || {
+                    let fp = lalia_contract::request_fingerprint::<F>(request);
+                    (F::command_op(&request.command), fp)
+                };
+                // A draft that the feature cannot read is still the person's text.
+                if let Ok((operation, Ok(fp))) = guarded(F::LABEL, &d.item, rules)
                     && sent.exists(params![
                         chat.as_bytes(),
                         operation,

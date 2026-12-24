@@ -55,7 +55,7 @@ pub fn admit_bridge(session_id: u64, request: &JoinRequest) -> Result<Join, ApiE
     };
     let roster =
         runtime().block_on(rt.administer(Admin::Wish(Box::new(Wish::Request(request)))))?;
-    Ok(rt.join_offer(roster))
+    Ok(rt.join_offer(roster)?)
 }
 
 /// A Discord message as it is now. The newest state replaces earlier ones.
@@ -142,7 +142,8 @@ impl Mirror {
     pub fn channel(&self, channel: u64, name: &str) -> Result<(), ApiError> {
         let service = get_session(self.service)?;
         let audience_id = mirrored(self.rt.network_id, channel);
-        let known = service.node.channels(&[]).list.channels;
+        let channels = service.node.channels(&[], |_| Default::default())?;
+        let known = channels.list.channels;
         let initial_name = Some(name.to_owned());
         let request = if known.iter().any(|c| c.audience_id == audience_id) {
             TypedRosterRequest::UpdateChannel {
@@ -152,7 +153,7 @@ impl Mirror {
                 bridged: None,
             }
         } else {
-            let directory = service.node.directory();
+            let directory = service.node.directory()?;
             let active = directory.devices().filter(|d| d.2).map(|d| d.1);
             TypedRosterRequest::CreateChannel {
                 audience_id,
@@ -175,9 +176,14 @@ impl Mirror {
     }
 
     /// The names of all channels, the network's first one too.
-    pub fn names(&self) -> Vec<String> {
-        let list = self.rt.node.channels(&[]).list.channels;
-        list.into_iter().map(|c| c.name).collect()
+    pub fn names(&self) -> Result<Vec<String>, ApiError> {
+        let list = self
+            .rt
+            .node
+            .channels(&[], |_| Default::default())?
+            .list
+            .channels;
+        Ok(list.into_iter().map(|c| c.name).collect())
     }
 
     pub fn close(self) -> Result<(), String> {

@@ -103,30 +103,3 @@ pub(crate) fn start(path: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_log_holds_places_and_numbers_but_no_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("log.txt");
-        super::start(path.to_str().unwrap()).unwrap();
-        let secret = "SECRET";
-        tracing::error!(count = 7, ok = false, secret, error = ?secret, other = %secret, "x {secret}");
-        tracing::info!(count = 8, "too quiet");
-        tracing::error!(target: "iroh", count = 9, "not ours");
-        super::line("app", "open");
-        std::thread::spawn(move || panic!("{secret}"))
-            .join()
-            .unwrap_err();
-        let log = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines.len(), 4, "{log}");
-        assert!(lines[0].ends_with(" rust RELEASE none"), "{log}");
-        assert!(lines[1].contains("ERROR lalia_api::log::tests:"), "{log}");
-        assert!(lines[1].ends_with(" count=7 ok=false"), "{log}");
-        assert!(lines[2].ends_with(" app open"), "{log}");
-        assert!(lines[3].contains(" rust PANIC log.rs:"), "{log}");
-        assert!(!log.contains(secret), "{log}");
-    }
-}

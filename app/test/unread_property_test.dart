@@ -33,7 +33,7 @@ void main() {
     final posts = {for (final id in _chats) id: <_Post>[]};
     final read = {for (final id in _chats) id: <int>{}};
     final more = {for (final id in _chats) id: (nr: 0, count: 0)};
-    final muted = <String>{};
+    final silent = <String>{};
     var ready = true;
     var windows = {_general};
     final late = <({int seq, String? error})>[];
@@ -102,7 +102,9 @@ void main() {
                   name: id == _general ? 'General' : 'Bob ${id[0]}',
                   kind: _channels.contains(id) ? 'channel' : 'dm',
                   encrypted: true,
-                  muted: muted.contains(id),
+                  alert: silent.contains(id)
+                      ? AlertLevel.nothing
+                      : AlertLevel.everything,
                   unread: ready ? count(id) : null,
                 ),
             ],
@@ -169,7 +171,8 @@ void main() {
     void check() {
       for (final id in _chats) {
         expect(s.conv(id).unread, told[id] ?? 0, reason: 'in $id');
-        expect(s.badgeCount(id), muted.contains(id) ? 0 : s.conv(id).unread);
+        expect(s.badgeCount(id), s.conv(id).unread);
+        expect(s.loudCount(id), silent.contains(id) ? 0 : s.conv(id).unread);
       }
     }
 
@@ -211,8 +214,7 @@ void main() {
         case 4:
           apply(SelectChat(id));
         case 5:
-          // Only channels can be muted.
-          if (!muted.remove(id) && _channels.contains(id)) muted.add(id);
+          if (!silent.remove(id)) silent.add(id);
           frame();
         case 6:
           // So many that only the last of them is in the window.

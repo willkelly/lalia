@@ -108,6 +108,7 @@ impl TestRosterBuilder {
 
     pub fn member(mut self, seed: u8, role: Role, active: bool) -> Self {
         self.members.push(MemberRecord {
+            first: Vec::new(),
             member_id: seed_member(seed),
             role,
             active,
@@ -116,7 +117,14 @@ impl TestRosterBuilder {
         self
     }
 
+    /// A device by login. The person's first one is named, like the signer does.
     pub fn device(mut self, dev_seed: u8, member_seed: u8, active: bool) -> Self {
+        let mut people = self.members.iter_mut();
+        if let Some(person) = people.find(|m| m.member_id == seed_member(member_seed))
+            && person.first.is_empty()
+        {
+            person.first.push(seed_dev(dev_seed));
+        }
         let proof = sign_device_enrollment(
             &seed_sk(dev_seed),
             self.network_id,

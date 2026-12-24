@@ -264,7 +264,7 @@ impl Batch<'_, '_> {
                     }
                 }
                 self.state.trust = after.clone();
-                self.revoke(dropped);
+                self.witness(before);
                 let audiences: BTreeSet<_> = before
                     .roster()
                     .audience_ids()
@@ -487,6 +487,7 @@ impl Batch<'_, '_> {
                         // Perhaps it was a wrap that reached a reader.
                         self.pending.channels_changed |= a.is_dm_or_personal();
                         self.pending.share.insert(a);
+                        self.pending.lost.insert(a);
                     }
                 }
             }
@@ -541,9 +542,10 @@ impl Batch<'_, '_> {
                             let reader = row.recipient.context("missing wrap recipient")?;
                             // A loss reaches nobody new. Queue the lost
                             // coverage directly without comparing waiting sets.
-                            if before.wrap_roles(a, row.signer, sender, reader) {
+                            if before.covers(a, row.signer, sender, reader) {
                                 self.pending.channels_changed |= a.is_dm_or_personal();
                                 self.pending.share.insert(a);
+                                self.pending.lost.insert(a);
                             }
                             self.queue(JobKind::Wraps, Some(a), Some(sender))?;
                         }
@@ -572,7 +574,7 @@ impl Batch<'_, '_> {
         }
         self.effects.authority_changed = before != self.state.trust;
         self.effects.damaged.insert(a);
-        if !was_ready && self.read().ready(a)? {
+        if !was_ready && !self.pending.lost.contains(&a) && self.read().ready(a)? {
             self.effects.ready.insert(a);
         }
         Ok(())

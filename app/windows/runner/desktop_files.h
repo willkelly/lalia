@@ -36,6 +36,8 @@ class DesktopFiles : public IDropTarget {
  private:
   flutter::MethodChannel<> channel_;
   HWND view_;
+  // Gets what other threads have read. Nobody sees it.
+  HWND receiver_ = nullptr;
   bool wanted_ = false;
 };
 

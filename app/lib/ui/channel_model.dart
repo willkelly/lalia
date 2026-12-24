@@ -64,38 +64,69 @@ class SaveChannel extends ChannelEvent {
   const SaveChannel();
 }
 
+/// Stops waiting for the network. The core then answers the command.
+class StopChannel extends ChannelEvent {
+  const StopChannel();
+}
+
 extension ChannelRights on UiState {
+  /// The change of a channel that the open dialog waits for.
+  int? get channelSent => switch ((dialog, creation)) {
+    (ChannelDialog(:final sent), _) => sent,
+    (NewChannelDialog(), _Creating(:final sent)) => sent,
+    _ => null,
+  };
+
+  /// Only a core that changes channels may have to ask the network.
+  bool get canStopChannel =>
+      channelSent != null && (core.changesChannels || core.renamesChannels);
+
   bool canChangeChannel(String id) =>
       core.changesChannels && coreStopped == null && isNative(id) && listed(id);
+
+  /// More people may rename a channel than archive it, and General too.
+  bool canRenameChannel(String id) =>
+      core.renamesChannels &&
+      coreStopped == null &&
+      isPublicChannel(id) &&
+      listed(id);
+
+  bool mayDo(ChannelChange change, String id) => switch (change) {
+    ChannelChange.rename => canRenameChannel(id),
+    ChannelChange.archive || ChannelChange.restore => canChangeChannel(id),
+  };
 }
 
 void _channelEvent(UiState s, ChannelEvent event, List<Effect> effects) {
   final d = s.dialog;
   switch (event) {
     case OpenChannel(:final chat, :final change):
-      if (d != null || !s.canChangeChannel(chat)) return;
+      if (d != null || !s.mayDo(change, chat)) return;
       final name = s.chat(chat)!.name;
       s.dialog = ChannelDialog(chat, change, name: name, text: name);
     case ChannelRenamed(:final text):
       if (d is! ChannelDialog || d.sent != null) return;
       s.dialog = ChannelDialog(d.chat, d.change, name: d.name, text: text);
+    case StopChannel():
+      if (s.canStopChannel) {
+        _send(s, effects, Command.stopChannel(s.channelSent!));
+      }
     case SaveChannel():
       if (d is! ChannelDialog || d.sent != null) return;
-      if (!s.canChangeChannel(d.chat)) {
+      if (!s.mayDo(d.change, d.chat)) {
         s.dialog = d._refused('This channel cannot be changed now.');
         return;
       }
-      final typed = _Naming(d.text);
       final Command command;
       if (d.change == ChannelChange.rename) {
-        if (typed.nameError case final error?) {
+        if (channelNameError(d.text) case final error?) {
           s.dialog = d._refused(error);
           return;
         }
         command = Command.renameChannel(
           d.chat,
           from: d.name,
-          to: typed.bareName,
+          to: d.text.trim(),
         );
       } else {
         command = Command.archiveChannel(

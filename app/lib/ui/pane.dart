@@ -26,13 +26,21 @@ import 'key_fence.dart';
 import 'klipy.dart';
 import 'link_card.dart';
 import 'message_file.dart';
+import 'message_picture.dart';
 import 'model.dart';
 import 'note_pane.dart';
 import 'path.dart' show splitPath;
 import 'notes_sync.dart' show Typed;
 import 'room.dart';
 import 'sidebar.dart'
-    show AtLeast, Marker, OffButton, Pressable, channelOptions, mutedMark, two;
+    show
+        AtLeast,
+        Marker,
+        OffButton,
+        Pressable,
+        channelOptions,
+        silencedMark,
+        two;
 import 'store.dart';
 import 'theme.dart';
 import 'watch.dart' show PanelOpened;
@@ -757,7 +765,7 @@ class PaneView extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!active) Marker(state: s, chat: id, filled: true),
-                if (active && s.muted(id)) mutedMark,
+                if (active && s.silenced(id)) silencedMark,
                 if (stack.length > 1 && !folded)
                   Semantics(
                     label: '${at.item + 1} of ${stack.length} in stack',
@@ -873,7 +881,7 @@ class PaneView extends StatelessWidget {
                 final slots = network
                     ? min(compact || trailingClose ? 2 : 3, available)
                     : available;
-                final options = active && s.canCustomizeChannel(id);
+                final options = active && s.hasOptions(id);
                 final resize = active && arrange;
                 final menuClose =
                     network && active && s.items.length > 1 && !trailingClose;

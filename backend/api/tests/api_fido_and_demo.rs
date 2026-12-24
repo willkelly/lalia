@@ -273,7 +273,7 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
         item: None,
         limit: 50,
     };
-    show_windows(will_new.session_id, 1, vec![window]).unwrap();
+    show_windows(will_new.session_id, 1, vec![window], vec![]).unwrap();
     loop {
         let frame = frames.next().unwrap();
         let mut rows = frame.windows.iter().flat_map(rows);
@@ -327,6 +327,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
                 item: None,
                 limit: (n as u32) * 10,
             }],
+            vec![],
         )
         .unwrap();
         let frame = loop {
@@ -355,6 +356,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             item: None,
             limit: 50,
         }],
+        vec![],
     )
     .unwrap();
     let post = do_send_post(
@@ -445,6 +447,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
                 limit: 50,
             },
         ],
+        vec![],
     )
     .unwrap();
     loop {
@@ -465,6 +468,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             item: None,
             limit: 100,
         }],
+        vec![],
     )
     .unwrap();
     loop {
@@ -526,6 +530,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
             item: None,
             limit: 50,
         }],
+        vec![],
     )
     .unwrap();
     let f1 = loop {
@@ -607,6 +612,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
                 limit: 50,
             },
         ],
+        vec![],
     )
     .unwrap();
     let f2 = loop {
@@ -676,6 +682,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
             item: None,
             limit: 50,
         }],
+        vec![],
     )
     .unwrap();
     let f3 = loop {
@@ -733,7 +740,7 @@ fn a_read_covers_the_page_that_was_shown() {
         item: None,
         limit: 10,
     };
-    show_windows(will.session_id, 1, vec![window]).unwrap();
+    show_windows(will.session_id, 1, vec![window], vec![]).unwrap();
     let mut unread = |n: u32| loop {
         let frame = app.next().unwrap();
         let mut chats = frame.channels.channels.iter();

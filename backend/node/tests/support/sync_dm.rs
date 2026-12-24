@@ -1149,6 +1149,7 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
     let mut refused = Vec::new();
     let mut rest = inputs.split_off(1);
     while let Some(input) = inputs.pop() {
+        let records = !matches!(input, Input::Keys);
         let plan = match input {
             Input::Keys => {
                 book.keys.clone_from(&m.book.keys);
@@ -1192,7 +1193,8 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
             assert_eq!(held(&other, p), limit);
             refused.push(p);
         } else {
-            assert!(result.sync.outcomes.iter().all(|o| *o == Outcome::Stored));
+            let expected = vec![Outcome::Stored; usize::from(records)];
+            assert_eq!(result.sync.outcomes, expected);
             if let Input::Post(p) = input {
                 assert!(held(&other, p) <= limit);
             }

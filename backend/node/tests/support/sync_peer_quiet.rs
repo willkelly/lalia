@@ -3,6 +3,8 @@
 //! Damage needs a closed file: its device reconnects before the change,
 //! and only reads the bad bytes after all sessions have finished.
 use super::*;
+use features::faulty::{Fault, Kind as Rule, Reached};
+use lalia_core::REBUILD_CHUNK_SIZE;
 use lalia_core::sync::Leave;
 use lalia_node::WindowReadError;
 use lalia_proto::chat::ChatPayload;
@@ -27,6 +29,8 @@ pub(super) enum Change {
     Inclusion(usize, Room, usize),
     /// What one window shows of a post goes bad, not its signed entry.
     Shown(usize, Room, usize),
+    /// The rules of one device panic on what another one writes.
+    Faulty(usize, Room, Fault, usize),
     /// Another Lalia has changed how it saves what this chat shows.
     Outdated(usize, Room),
     Leave(usize),
@@ -42,6 +46,8 @@ pub(super) struct Ledger {
     // Withdrawn inclusions leave a gap in the local sequence.
     pub holes: BTreeMap<(u8, Room), usize>,
     pub missing: Option<(u8, Room, EntryHash)>,
+    // Wraps with bad bytes that nobody has read yet still cover.
+    pub unread: BTreeSet<(u8, Room, EntryHash)>,
 }
 
 pub(super) fn draw(peers: usize, tc: &hegel::TestCase) -> Vec<Change> {
@@ -61,6 +67,18 @@ pub(super) fn draw(peers: usize, tc: &hegel::TestCase) -> Vec<Change> {
             _ => Change::Inclusion(1 + any(peers - 1), CHANNELS[coin()], i),
         });
     }
+    // Each kind of fault in turn, so that a few histories have them all.
+    let kinds = [Rule::Post, Rule::Counter, Rule::Label, Rule::Silence];
+    let kind = kinds[any(kinds.len())];
+    // A setting that a rule could read before cannot stop being read.
+    let fault = Fault {
+        kind,
+        reading: coin() == 1 && kind != Rule::Silence,
+    };
+    let room = SHARED[any(4)];
+    // Only the device between two others passes on what it cannot show.
+    let i = if coin() == 1 { 0 } else { any(peers) };
+    changes.push(Change::Faulty(i, room, fault, any(1000)));
     // Leaving is final, and the chat then differs between the devices.
     if tc.draw(gs::integers::<u8>().max_value(2)) == 2 {
         changes.push(Change::Leave(any(peers)));
@@ -94,10 +112,13 @@ pub(super) async fn run(
                 totals.quiet_inclusions += 1;
             }
             Change::Shown(i, r, pick) => {
-                if !h.lose_shown(i, r, pick, t).await {
+                let Some(edited) = h.lose_shown(i, r, pick, t).await else {
                     continue;
-                }
-                totals.quiet_shown += 1;
+                };
+                totals.quiet_shown[usize::from(edited)] += 1;
+            }
+            Change::Faulty(i, r, fault, pick) => {
+                h.faulty(i, r, fault, pick, t, totals).await;
             }
             Change::Outdated(i, r) => {
                 if !h.outdate(i, r, t).await {
@@ -110,16 +131,178 @@ pub(super) async fn run(
                 totals.quiet_leaves += 1;
             }
         }
-        let leaves: Vec<_> = (1..h.peers.len()).collect();
-        h.settle_edges(&leaves, &[]).await;
-        for p in &h.peers {
-            p.node.barrier().await.unwrap();
-        }
-        h.check(true);
+        h.rest().await;
     }
 }
 
+const CELLS: [&str; 8] = [
+    "refused",
+    "failed",
+    "read up to it",
+    "passed on",
+    "still failed",
+    "ended",
+    "read again",
+    "repaired",
+];
+
+/// Can the owner read past what the rules cannot take? A mark names a writer
+/// and a count, and only posts have one.
+fn marks(fault: &Fault) -> bool {
+    fault.kind == Rule::Post
+}
+
+/// What no history reached, of all that each fault can do.
+pub(super) fn faults_missing(reached: &Reached) -> Vec<(Fault, &'static str)> {
+    let kinds = [Rule::Post, Rule::Counter, Rule::Label, Rule::Silence];
+    let faults = kinds
+        .into_iter()
+        .flat_map(|kind| [false, true].map(|reading| Fault { kind, reading }));
+    let faults = faults.filter(|f| !(f.reading && f.kind == Rule::Silence));
+    let cells = faults.flat_map(|fault| CELLS.map(|cell| (fault, cell)));
+    let cells = cells.filter(|(f, cell)| *cell != "read up to it" || marks(f));
+    // The device between the two others does not hold their settings.
+    let cells = cells.filter(|(f, cell)| !(f.kind == Rule::Silence && *cell == "passed on"));
+    let cells = cells.filter(|(f, cell)| *cell != if f.ends() { "still failed" } else { "ended" });
+    cells.filter(|cell| !reached.contains_key(cell)).collect()
+}
+
 impl History {
+    async fn rest(&mut self) {
+        let leaves: Vec<_> = (1..self.peers.len()).collect();
+        self.settle_edges(&leaves, &[]).await;
+        for p in &self.peers {
+            p.node.barrier().await.unwrap();
+        }
+        self.check(true);
+    }
+
+    // With a chunk of one, a rebuild folds each item entry by entry.
+    async fn switch(&mut self, i: usize, fault: Option<Fault>, chunk: usize, t: &mut Trace) {
+        let core = self.features.switch(&self.peers[i], fault, chunk);
+        self.peers[i].fault = fault;
+        self.disconnect(t).await;
+        self.restart_as(i, core, t).await;
+        self.connect().await;
+        self.rest().await;
+    }
+
+    /// A new key of a private chat passes by every device that waits for a
+    /// click here: it was never confirmed, or it was removed since then.
+    async fn confirm_all(&mut self, j: usize, r: Room) {
+        for d in self.peers.iter().map(|p| p.seed).collect::<Vec<_>>() {
+            let p = &self.peers[j];
+            if !r.a().is_channel_id() && d != p.seed && p.model.reads(r, d) {
+                // The roster approves a device through another one, but no
+                // longer if either of them was removed once.
+                let removed = [d, p.seed].map(|d| p.model.spent.contains(&d));
+                let clicked = p.model.clicks.contains(&(r, d));
+                let result = self.confirm(j, r, d).await;
+                eprintln!(
+                    "peer-again {j} {r:?} {d} removed={removed:?} clicked={clicked} {result:?}"
+                );
+                if result == Confirmation::Saved {
+                    assert!(!clicked && removed.contains(&true));
+                }
+            }
+        }
+    }
+
+    /// One device gets a version whose rules panic on one kind of entry. It
+    /// refuses to write one, and keeps those of the others.
+    async fn faulty(
+        &mut self,
+        i: usize,
+        room: Room,
+        fault: Fault,
+        pick: usize,
+        t: &mut Trace,
+        totals: &mut Totals,
+    ) {
+        let r = if fault.kind == Rule::Silence {
+            Personal
+        } else {
+            room
+        };
+        let mut reached = Vec::new();
+        let rooms = SHARED.map(Room::a);
+        let muted = room.a();
+        self.switch(i, Some(fault), REBUILD_CHUNK_SIZE, t).await;
+        let p = &self.peers[i];
+        if p.model.writes(r, p.seed) {
+            let id = (r.a(), p.message(self.next_event()));
+            let fact = fault.kind.fact(id, muted);
+            self.features.refuses(p, &rooms, &fact).await;
+            reached.push("refused");
+        }
+        let writers: Vec<_> = (0..self.peers.len())
+            .filter(|&j| j != i && self.peers[j].model.writes(r, self.peers[j].seed))
+            .collect();
+        let mut written = None;
+        if !writers.is_empty() && p.model.reads(r, p.seed) {
+            let j = writers[pick % writers.len()];
+            self.confirm_all(j, r).await;
+            let event = self.next_event();
+            let id = (r.a(), self.peers[j].message(event));
+            let fact = fault.kind.fact(id, muted);
+            let sent = self.send(j, r, Some(event), Ask::Again(&fact, false), totals);
+            assert!(sent.await.is_some());
+            self.rest().await;
+            assert!(self.features.fails(&self.peers[i], id));
+            reached.push("failed");
+            if i == 0 && self.peers.len() == 3 {
+                reached.push("passed on");
+            }
+            // It is read once this device can show it.
+            let p = &self.peers[i];
+            if marks(&fault) && p.model.writes(Personal, p.seed) {
+                self.confirm_all(i, Personal).await;
+                let event = self.next_event();
+                let at = (Personal.a(), self.peers[i].message(event));
+                let read = self.features.read_up_to(at, id);
+                let sent = self.send(i, Personal, Some(event), Ask::Again(&read, false), totals);
+                assert!(sent.await.is_some());
+                reached.push("read up to it");
+            }
+            written = Some((j, fact));
+        }
+        // The same rows after a start, and after everything is read again.
+        self.disconnect(t).await;
+        self.restart(i, t).await;
+        self.connect().await;
+        self.rest().await;
+        let early = (pick / 8).is_multiple_of(2);
+        let mut failing = true;
+        for change in [early, !early] {
+            if let (true, Some((j, first))) = (change, &written) {
+                let event = self.next_event();
+                let fact = fault.after(first, (r.a(), self.peers[*j].message(event)));
+                let sent = self.send(*j, r, Some(event), Ask::Again(&fact, false), totals);
+                assert!(sent.await.is_some());
+                self.rest().await;
+                failing = !fault.ends();
+                let fails = self.features.fails(&self.peers[i], first.id);
+                assert_eq!(fails, failing);
+                reached.push(if failing { "still failed" } else { "ended" });
+                continue;
+            }
+            self.switch(i, Some(fault), 1, t).await;
+            if let Some((_, first)) = &written {
+                let fails = self.features.fails(&self.peers[i], first.id);
+                assert_eq!(fails, failing);
+                reached.push("read again");
+            }
+        }
+        self.switch(i, None, REBUILD_CHUNK_SIZE, t).await;
+        if let Some((_, first)) = &written {
+            assert!(!self.features.fails(&self.peers[i], first.id));
+            reached.push("repaired");
+        }
+        for cell in reached {
+            *totals.quiet_faults.entry((fault, cell)).or_default() += 1;
+        }
+    }
+
     /// Until its repair a damaged entry fails the whole window read. Its
     /// ordinary reader must also be the first to meet the bad bytes.
     pub(super) fn unreadable(&self, d: u8, r: Room) -> bool {
@@ -130,7 +313,7 @@ impl History {
     }
 
     // A record that was already listed again has one gap from that too.
-    fn hole(&mut self, d: u8, r: Room, hash: EntryHash) {
+    pub(super) fn hole(&mut self, d: u8, r: Room, hash: EntryHash) {
         let relisted = self.removed.remove(&(d, r, hash)).is_some();
         *self.quiet.holes.entry((d, r)).or_default() += 1 + usize::from(relisted);
     }
@@ -334,96 +517,114 @@ impl History {
         true
     }
 
-    /// The signed entry is intact, so no peer has anything to return. The
-    /// device alone has to show the post again. If what it folds from is
-    /// wrong too, only that post may be missing from the page.
-    async fn lose_shown(&mut self, i: usize, r: Room, pick: usize, t: &mut Trace) -> bool {
+    /// The signed entry is intact, so no peer has anything to return and the
+    /// device alone has to show the post again. A wrong view takes a rebuild.
+    /// A wrong payload is right within the read, whatever the view says. True
+    /// for a post that was edited, `None` without one.
+    async fn lose_shown(&mut self, i: usize, r: Room, pick: usize, t: &mut Trace) -> Option<bool> {
         let page = |h: &Self| h.peers[i].node.window::<ChatFeature>(r.a(), None, 50);
         self.disconnect(t).await;
         while self.peers[i].node.step_due(None).await.unwrap() {}
         let before = page(self).unwrap().rows;
         let texts: Vec<_> = before
             .iter()
-            .enumerate()
-            .filter_map(|(at, row)| match row {
+            .filter_map(|row| match row {
                 WindowRow::Item {
                     item_key,
                     view,
                     entry: Some(entry),
                     ..
-                } if view.status == ItemStatus::Shown => Some((at, item_key.clone(), *entry)),
+                } if view.status == ItemStatus::Shown => {
+                    Some((item_key.clone(), view.text.clone(), *entry))
+                }
                 _ => None,
             })
             .collect();
         if texts.is_empty() {
             self.connect().await;
-            return false;
+            return None;
         }
-        let (at, item_key, (device, event_id)) = texts[pick % texts.len()].clone();
+        let (item_key, shown, (device, event_id)) = texts[pick % texts.len()].clone();
         let signed = (self.features).payload((r.a(), MessageRef { device, event_id }));
         let mut other = lalia_proto::wire::decode(&signed).unwrap();
         let ChatPayload::Post { text, .. } = &mut other else {
             panic!("a post begins with {other:?}")
         };
+        let edited = shown.as_ref() != Some(text);
         text.push_str(" damaged");
-        let payload = |payload| DiskCorruption::CorruptEntryPayload {
+        let view = DiskCorruption::CorruptItemText {
+            audience_id: Some(r.a()),
+            feature: Some(lalia_node::FeatureLabel::Chat),
+            item_key: Some(item_key.clone()),
+            text: "damaged".into(),
+        };
+        let payload = DiskCorruption::CorruptEntryPayload {
             audience_id: r.a(),
             device,
             event_id,
-            payload,
+            payload: lalia_proto::wire::encode(&other).unwrap(),
         };
-        for (fault, cured, undone) in [
-            (
-                DiskCorruption::CorruptItemText {
-                    audience_id: Some(r.a()),
-                    feature: Some(lalia_node::FeatureLabel::Chat),
-                    item_key: Some(item_key),
-                    text: "damaged".into(),
-                },
-                true,
-                false,
-            ),
-            (
-                payload(lalia_proto::wire::encode(&other).unwrap()),
-                false,
-                false,
-            ),
-            (payload(signed), true, true),
+        // At last the view goes bad again while the device runs, and is made
+        // again by the next start.
+        for (faults, rebuilt) in [
+            (vec![payload.clone()], false),
+            (vec![view.clone(), payload], false),
+            (vec![view], true),
+            (vec![], true),
         ] {
+            let last = faults.is_empty();
             self.peers[i].node.shutdown().await.unwrap();
-            self.reopen(i, Some(fault)).await;
-            // The first read finds the damage. It must not stay for good.
-            let first = page(self);
-            // An edited post did not take over the wrong text, so it is right
-            // as soon as its entry is.
-            if undone && first.as_ref().is_ok_and(|page| page.rows == before) {
-                continue;
+            let path = self.peers[i].core.path.clone().unwrap();
+            for fault in faults {
+                assert_eq!(apply_disk_corruption(&path, fault).unwrap(), 1);
             }
-            assert!(
-                matches!(first, Err(lalia_node::WindowReadError::StoreIntegrity(_))),
-                "a wrong text was shown: {first:?}, before {before:?}"
-            );
-            assert!(matches!(
-                page(self).unwrap().status,
-                ChatStatus::Preparing { .. }
-            ));
-            while self.peers[i].node.step_due(None).await.unwrap() {}
+            self.reopen(i, None).await;
+            // The first read finds the damage. It must not stay for good.
+            if rebuilt {
+                let first = page(self);
+                assert!(
+                    matches!(first, Err(lalia_node::WindowReadError::StoreIntegrity(_))),
+                    "a wrong text was shown: {first:?}, before {before:?}"
+                );
+                assert!(matches!(
+                    page(self).unwrap().status,
+                    ChatStatus::Preparing { .. }
+                ));
+                while self.peers[i].node.step_due(None).await.unwrap() {}
+            }
             // Reading again starts no further rebuild.
             for _ in 0..2 {
-                let mut after = page(self).expect("a damaged view stays damaged").rows;
-                if !cured {
-                    let entry = match &after[at] {
-                        WindowRow::NotShown { entry, .. } => *entry,
-                        row => panic!("a wrong text was shown: {row:?}"),
-                    };
-                    assert_eq!(entry, Some((device, event_id)));
-                    after[at] = before[at].clone();
+                assert_eq!(page(self).expect("the damage stays").rows, before);
+            }
+            if rebuilt && !last {
+                let chat = lalia_node::FeatureLabel::Chat;
+                lalia_test_fixtures::damage_open_text(&path, r.a(), chat, &item_key).unwrap();
+                // One rebuild for each start. Then only this post is missing.
+                for _ in 0..2 {
+                    let rows = page(self).expect("the chat stays open").rows;
+                    assert_eq!(rows.len(), before.len());
+                    for (row, right) in rows.iter().zip(&before) {
+                        match (row, right) {
+                            (
+                                WindowRow::NotShown {
+                                    item_key: k, why, ..
+                                },
+                                WindowRow::Item { item_key: own, .. },
+                            ) if *own == item_key => {
+                                assert_eq!((k, *why), (own, lalia_node::NotShown::Damaged));
+                            }
+                            (_, WindowRow::Item { item_key: own, .. }) if *own == item_key => {
+                                panic!("a wrong text was shown: {row:?}")
+                            }
+                            _ => assert_eq!(row, right),
+                        }
+                    }
+                    assert!(!self.peers[i].node.step_due(None).await.unwrap());
                 }
-                assert_eq!(after, before);
             }
         }
         self.connect().await;
-        true
+        Some(edited)
     }
 
     // Is this entry a post? The window reads it even after an edit or a
@@ -571,7 +772,6 @@ impl History {
     async fn leave(&mut self, i: usize) {
         let a = Group.a();
         let p = &self.peers[i];
-        let person = p.model.head.kind(p.seed).member().unwrap();
         assert!(p.model.writes(Group, p.seed));
         let request = Leave {
             operation: "leave".into(),
@@ -580,7 +780,15 @@ impl History {
         };
         let receipt = p.node.leave(a, request).await.unwrap();
         assert_eq!(receipt.unconfirmed, 0);
-        let raw = p.node.record(a, receipt.id).unwrap().unwrap().raw;
+        self.departed(i, receipt.id).await;
+    }
+
+    /// Everybody hears of a departure, and so does the model.
+    pub(super) async fn departed(&mut self, i: usize, hash: EntryHash) {
+        let a = Group.a();
+        let p = &self.peers[i];
+        let person = p.model.head.kind(p.seed).member().unwrap();
+        let raw = p.node.record(a, hash).unwrap().unwrap().raw;
         let envelope = SignedEnvelope::from_bytes(&raw).unwrap();
         assert_eq!(envelope.signer, id(p.seed));
         assert_eq!(
@@ -592,18 +800,14 @@ impl History {
         );
         let by = p.seed;
         let original = share::Original::attestation(envelope.clone());
-        assert!(
-            self.originals
-                .insert((Group, receipt.id), original)
-                .is_none()
-        );
+        assert!(self.originals.insert((Group, hash), original).is_none());
         let event = Event::DmControl {
             audience: a,
             envelope,
         };
         for p in &mut self.peers {
             let mut progress = Moves::new([&p.node]);
-            while p.node.record(a, receipt.id).unwrap().is_none() {
+            while p.node.record(a, hash).unwrap().is_none() {
                 progress.changed().await;
             }
             p.model.leaver = person;

@@ -125,7 +125,10 @@ impl Read<'_> {
     pub fn ready(&self, a: AudienceId) -> Result<bool> {
         if self
             .db
-            .prepare("SELECT 1 FROM sync_jobs WHERE kind=1 AND a=? LIMIT 1")?
+            .prepare(
+                "SELECT 1 FROM sync_jobs WHERE kind=1 AND a=?1
+                 UNION ALL SELECT 1 FROM sync_jobs WHERE kind=7 AND a=?1 AND n>0 LIMIT 1",
+            )?
             .exists([a.as_bytes()])?
         {
             return Ok(false);
@@ -271,7 +274,7 @@ impl Batch<'_, '_> {
     ) -> Result<i64> {
         let generation = self.advance()?;
         self.tx.execute("INSERT INTO sync_jobs(kind,a,signer,generation,cursor) VALUES(?,?,?,?,X'')
-            ON CONFLICT(kind,a,signer) DO UPDATE SET generation=excluded.generation,cursor=X'',n=0,bytes=0,proof=NULL,next_proof=NULL",
+            ON CONFLICT(kind,a,signer) DO UPDATE SET generation=excluded.generation,cursor=X'',n=iif(kind=7,n,0),bytes=0,proof=NULL,next_proof=NULL",
             params![kind as u8,a.as_ref().map_or(&[][..],|v|v.as_bytes()),signer.as_ref().map_or(&[][..],|v|v.as_bytes()),generation])?;
         self.effects.work = true;
         Ok(generation)
@@ -584,7 +587,8 @@ impl Batch<'_, '_> {
                 "stale completion"
             );
             match p.kind {
-                JobKind::Inclusion => {
+                JobKind::Share if job.partial.records == 0 => {}
+                JobKind::Inclusion | JobKind::Share => {
                     let a = p.audience()?;
                     if self.read().ready(a)? {
                         self.effects.ready.insert(a);
@@ -599,11 +603,7 @@ impl Batch<'_, '_> {
                         self.begin_proof(next)?;
                     }
                 }
-                JobKind::Enumerate
-                | JobKind::Wraps
-                | JobKind::Seals
-                | JobKind::Recheck
-                | JobKind::Share => {}
+                JobKind::Enumerate | JobKind::Wraps | JobKind::Seals | JobKind::Recheck => {}
             }
         }
         Ok(())

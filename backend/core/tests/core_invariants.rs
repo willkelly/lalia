@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicUsize;
 use lalia_contract::{
     AcceptedInput, ChatStatus, CommandActor, CommandOutcome, CommandRefusal, CommandRequest,
     CommandTarget, DecideResult, DraftRecord, EventKey, FeatureDef, FeatureOps, ItemAim, ItemEntry,
-    ItemRowView, ItemStatus, UnreadCount, WindowRow, WriteWho,
+    ItemRowView, ItemStatus, NotShown, UnreadCount, WindowRow, WriteWho,
 };
 use lalia_core::{
     AcceptedEntryWrite, CURRENT_VIEW_VERSION, CommitPlanResult, CoreConfig, CoreStore,
@@ -1411,6 +1411,8 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
     let mut chunks = 0usize;
     loop {
         let (out, _) = worker.step_once(&mut store, &clock);
+        let cost = worker.observation(&store).unwrap().check_turn_cost();
+        eprintln!("rebuild turn used {cost}% of its steps");
         match out {
             StepWorkerOutcome::Idle => break,
             StepWorkerOutcome::Progressed { .. } => chunks += 1,
@@ -1861,11 +1863,11 @@ impl FeatureDef for PanicFeature {
     }
 }
 
-/// S4 (`partb-structure.md`): A panicking feature fold inside `RebuildWorker::step_once` MUST be
-/// caught via `catch_unwind`, roll back the SQLite transaction, transition the panicking chat to
-/// `STALLED`, and continue serving sibling chats without the worker exiting.
+/// S4 (`core-tables.md`, PINNED 2026-12-23): a feature that panics while it folds costs the one
+/// item. Its chat and every other chat finish, and the worker goes on. A store error still stalls
+/// a chat (`FailNextRebuildChunk`).
 #[test]
-fn s4_panicking_feature_stalls_chat_rolls_back_and_serves_sibling() {
+fn s4_panicking_feature_costs_one_item_and_serves_sibling() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("s4_panic.sqlite3");
     let bad_chat = seed_aud(1);
@@ -1920,19 +1922,14 @@ fn s4_panicking_feature_stalls_chat_rolls_back_and_serves_sibling() {
         let (step, _) = worker.step_once(&mut store, &clock);
         assert!(matches!(step, StepWorkerOutcome::Progressed { chat, .. } if chat == expected));
     }
-    let (o1, _) = worker.step_once(&mut store, &clock);
-    assert!(
-        matches!(o1, StepWorkerOutcome::Stalled { chat, ref error } if chat == bad_chat && error.contains("intentional test panic")),
-        "panicking chat must transition to Stalled, got {o1:?}"
-    );
-    assert!(worker.is_stalled(bad_chat));
-
-    // Sibling chat MUST finish cleanly on the next step!
-    let (o2, _) = worker.step_once(&mut store, &clock);
-    assert!(
-        matches!(o2, StepWorkerOutcome::Finished { chat, .. } if chat == good_chat),
-        "sibling chat must finish despite panicking chat, got {o2:?}"
-    );
+    for expected in [bad_chat, good_chat] {
+        let (step, _) = worker.step_once(&mut store, &clock);
+        assert!(
+            matches!(step, StepWorkerOutcome::Finished { chat, .. } if chat == expected),
+            "a panic must cost no chat, got {step:?}"
+        );
+        assert!(!worker.is_stalled(expected));
+    }
     let (st_good, unread_good) = worker.chat_state(&store, good_chat).unwrap();
     assert_eq!(
         st_good,
@@ -1942,8 +1939,22 @@ fn s4_panicking_feature_stalls_chat_rolls_back_and_serves_sibling() {
     );
     assert_eq!(unread_good, UnreadCount::Known(1));
     let (st_bad, unread_bad) = worker.chat_state(&store, bad_chat).unwrap();
-    assert!(matches!(st_bad, ChatStatus::Stalled { .. }));
-    assert_eq!(unread_bad, UnreadCount::Unknown);
+    assert_eq!(
+        st_bad,
+        ChatStatus::Ready {
+            version: CURRENT_VIEW_VERSION
+        }
+    );
+    assert_eq!(unread_bad, UnreadCount::Known(0));
+    let page = store
+        .window::<PanicFeature>(bad_chat, None, 10)
+        .unwrap()
+        .rows;
+    let id = (seed_dev(1), seed_event(2));
+    assert!(
+        matches!(page[..], [WindowRow::NotShown { place: 100, entry: Some(entry), why: NotShown::Failed, .. }] if entry == id),
+        "the item itself must say that it cannot be shown, got {page:?}"
+    );
 }
 
 /// S5 (`partb-structure.md`): Setting priority chat runs that chat FIRST; clearing priority
@@ -2429,8 +2440,8 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
     assert_eq!(read(&store, Some(&keys)).unwrap().rows.len(), 1);
     refused(&store, None, "missing sender key");
 
-    // Another signature, saved under the id that goes with it: only the
-    // check of the signature itself is left to notice.
+    // Another signature under the old id is noticed. Under an id that goes
+    // with it, nothing notices: reading trusts what arrival has checked.
     let id = r_message(1);
     let saved = store.load_accepted_envelope(aud, id.device, id.event_id);
     let good: SignedEnvelope = decode(&saved.unwrap().unwrap()).unwrap();
@@ -2443,27 +2454,25 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
         signature: <[u8; 64]>::try_from(signature).unwrap().into(),
     })
     .unwrap();
-    drop(store);
-    let conn = rusqlite::Connection::open(&path).unwrap();
     let hash = lalia_proto::seal::entry_envelope_hash(&bad);
-    for sql in [
-        "UPDATE sync_records SET id=?1, raw=?2 WHERE a=?3 AND event=?4",
-        "UPDATE sync_winners SET id=?1 WHERE ?2 IS NOT NULL AND a=?3 AND event=?4",
-    ] {
-        let rows = conn.execute(
-            sql,
-            rusqlite::params![
-                hash.as_bytes(),
-                bad.as_bytes(),
-                aud.as_bytes(),
-                id.event_id.as_bytes()
-            ],
-        );
+    let change = |sql, hash: &[u8], raw: &[u8]| {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let place = (aud.as_bytes(), id.event_id.as_bytes());
+        let rows = conn.execute(sql, rusqlite::params![hash, raw, place.0, place.1]);
         assert_eq!(rows.unwrap(), 1);
-    }
-    drop(conn);
+    };
+    let old = lalia_proto::seal::entry_envelope_hash(&good);
+    const RECORD: &str = "UPDATE sync_records SET id=?1, raw=?2 WHERE a=?3 AND event=?4";
+    const WINNER: &str = "UPDATE sync_winners SET id=?1 WHERE ?2 IS NOT NULL AND a=?3 AND event=?4";
+    drop(store);
+    change(RECORD, old.as_bytes(), bad.as_bytes());
     let store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
     refused(&store, Some(&keys), "missing or invalid signed envelope");
+    drop(store);
+    change(RECORD, hash.as_bytes(), bad.as_bytes());
+    change(WINNER, hash.as_bytes(), &[]);
+    let store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
+    assert_eq!(read(&store, Some(&keys)).unwrap().rows.len(), 1);
 }
 
 /// Settings that the app cannot read stay when it saves others.
@@ -2494,4 +2503,40 @@ fn unreadable_app_settings_are_kept() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(kept, [b"\xff", b"\xfe"]);
+}
+
+/// Another feature can mark its items as unread as well. They count, but
+/// whoever asks for the messages gets only those, whatever the others hold.
+#[test]
+fn unread_items_are_read_one_feature_at_a_time() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("unread.sqlite3");
+    let chat = seed_aud(1);
+    r_accept(&mut open_disk_store(&path, 1000), r_post(2, 100, None));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let copied = conn.execute(
+        "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, count,
+                           changed, data, primary_device, primary_event, create_nr)
+         SELECT chat, ?1, item, status, stamp, place, time, unread, count,
+                changed, X'ff', primary_device, primary_event, create_nr FROM items WHERE unread>0",
+        [FeatureLabel::Calendar.to_tag()],
+    );
+    assert_eq!(copied.unwrap(), 1);
+    drop(conn);
+
+    let store = open_disk_store(&path, 1000);
+    let read = |feature| {
+        let mut data = Vec::new();
+        let each = |row: lalia_core::UnreadRow<'_>| {
+            data.push(row.data.to_vec());
+            Ok(())
+        };
+        store.unread_above(chat, feature, 0, each).unwrap();
+        data
+    };
+    assert_eq!(read(FeatureLabel::Calendar), [[0xff]]);
+    let [post] = &read(FeatureLabel::Chat)[..] else {
+        panic!("not only the message");
+    };
+    assert!(decode::<ChatItemData>(post).is_ok());
 }

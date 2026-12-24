@@ -21,6 +21,7 @@ mod tasks;
 use anyhow::Result;
 pub use api_support::{blake3_hash, decode_cbor, encode_cbor};
 pub use ed25519_dalek::SigningKey;
+pub use lalia_contract::FileRef;
 pub use lalia_contract::{
     AcceptedInput, AimOutcome, ChatStatus, CommandActor, CommandContext, CommandOutcome,
     CommandRefusal, CommandRequest, CommandTarget, DraftRecord, EventKey, FeatureDef, FeatureOps,
@@ -34,15 +35,15 @@ pub use lalia_core::observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
     SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation, run_sql,
 };
-pub use lalia_core::{Asked, Bytes, FileKey, FileRow, Save};
+pub use lalia_core::{Asked, Bytes, FileKey, FileRow, PlaceData, Save};
 pub use lalia_core::{
-    CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, FeatureRegistry,
+    CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, Failed, FeatureRegistry,
     MAX_WINDOW_PAGE_SIZE, MaintenanceProblem, REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS,
-    REBUILD_CHUNK_SIZE, RebuildWorker, StalledRun, StepWorkerOutcome, SystemClock,
+    REBUILD_CHUNK_SIZE, RebuildWorker, StalledRun, StepWorkerOutcome, SystemClock, flush, guarded,
 };
 pub use lalia_features::{
-    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, builtin_features,
-    chat_item_key, decode_chat_item_key,
+    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, MENTION_LIMIT,
+    builtin_features, chat_item_key, decode_chat_item_key,
 };
 pub use lalia_features::{PersonalCommand, PersonalFeature, PersonalRefuse};
 pub use lalia_proto::chat::{
@@ -58,7 +59,7 @@ pub use lalia_proto::ids::{
     AudienceId, BlobHash, DeviceId, EntryHash, EventId, MemberId, NetworkId, X25519Public,
     derive_channel_id,
 };
-pub use lalia_proto::personal::{ItemRef, PersonalPayload, Setting};
+pub use lalia_proto::personal::{AlertLevel, ItemRef, PersonalPayload, Setting};
 pub use lalia_proto::roster::{
     self, AudienceKind, AudienceRecord, DeviceEnrollmentProof, DeviceKind, DeviceProvenance,
     DeviceRecord, MemberRecord, Role, RosterActor, RosterBody, RosterEffect, RosterEvent,
@@ -67,7 +68,7 @@ pub use lalia_proto::roster::{
     step as roster_step, step_mut as roster_step_mut,
 };
 pub use lalia_proto::sender_keys::X25519Secret;
-pub use lalia_proto::service::Request as ServiceJoin;
+pub use lalia_proto::service::{self, Request as ServiceJoin};
 pub use lalia_proto::sync_gate::FeatureLabel;
 pub use lalia_proto::trust::{Change, DmBody, TrustError};
 pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};

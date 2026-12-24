@@ -5,7 +5,7 @@ use lalia_proto::chat::derive_personal_replica_id;
 use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::roster::{AudienceKind, DeviceKind, DeviceRecord, Role, sign_principal_approval};
 use lalia_proto::sender_keys::{PersistedSenderKey, SymmetricKey, seal_key_wrap};
-use lalia_proto::trust::{DmBody, Source, sign_attestation};
+use lalia_proto::trust::{DmBody, Source, Witnessed, sign_attestation};
 use std::sync::LazyLock;
 
 pub const W: u8 = 1;
@@ -117,7 +117,7 @@ pub enum Device {
     Missing,
     Member(u8),
     Approved(u8, u8),
-    Downgraded,
+    ApprovedLater,
     Reader(u8),
     Blind,
     Bridge,
@@ -126,7 +126,7 @@ impl Device {
     pub fn member(self) -> Option<u8> {
         match self {
             Member(p) | Approved(p, _) => Some(p),
-            Downgraded => Some(1),
+            ApprovedLater => Some(1),
             _ => None,
         }
     }
@@ -147,6 +147,8 @@ pub struct Head {
     /// A person who is not listed in this channel for now.
     pub barred: Option<(Room, u8)>,
     pub order: [u8; DEVICES.len()],
+    /// The devices that the record of each person names as first.
+    pub first: BTreeMap<u8, Vec<u8>>,
     /// Person 4 is in the Channel, and in no other room.
     pub guest: bool,
 }
@@ -158,11 +160,18 @@ impl Head {
             inactive: BTreeSet::new(),
             barred: None,
             order: DEVICES,
+            first: BTreeMap::from([(1, vec![W]), (2, vec![2]), (3, vec![3])]),
             guest: false,
         }
     }
+    /// As before the list was there: nobody is confirmed.
+    pub fn unnamed(mut self) -> Self {
+        self.first.clear();
+        self
+    }
     fn participant(&self, r: Room, p: u8) -> bool {
-        r.participant(p) || (self.guest && r == Channel && p == 4)
+        let invited = self.guest && r == Channel && p == 4;
+        (r.participant(p) || invited) && self.barred != Some((r, p))
     }
     pub fn with(mut self, d: u8, kind: Device) -> Self {
         assert!(kind == Missing || (d == FIDO) == matches!(kind, Reader(_)));
@@ -183,18 +192,45 @@ impl Head {
     pub fn claim(&self, d: u8) -> Device {
         self.devices.get(&d).copied().unwrap_or(Missing)
     }
-    pub fn approver(&self, d: u8) -> Option<u8> {
+    /// Whose signature for this device fits.
+    fn vouched(&self, d: u8) -> Option<u8> {
         let by = match self.claim(d) {
             Approved(_, by) | Reader(by) => by,
+            ApprovedLater => W,
             _ => return None,
         };
         (by != d && self.claim(by).member() == self.claim(d).owner()).then_some(by)
     }
+    /// The first devices of a person that are listed as theirs.
+    fn named(&self, person: u8) -> BTreeSet<u8> {
+        let named = self.first.get(&person).into_iter().flatten().copied();
+        let own = |d: &u8| self.claim(*d).member() == Some(person);
+        named.filter(own).collect()
+    }
+    /// The approver, if every signature up to a named first device fits.
+    pub fn approver(&self, d: u8) -> Option<u8> {
+        let by = self.vouched(d)?;
+        let named = self.named(self.claim(d).owner()?);
+        let mut at = Some(by);
+        // More steps than devices would be a circle.
+        for _ in DEVICES {
+            if at.is_some_and(|at| named.contains(&at)) {
+                return Some(by);
+            }
+            at = self.vouched(at?);
+        }
+        None
+    }
+    /// A removed device that no first one stands behind any more, as after
+    /// the person was let in again. Nothing is wrong with it.
+    pub fn over(&self, d: u8) -> bool {
+        self.inactive.contains(&d) && self.vouched(d).is_some() && self.approver(d).is_none()
+    }
     pub fn kind(&self, d: u8) -> Device {
         match self.claim(d) {
-            Reader(_) if self.approver(d).is_none() => Missing,
+            Reader(_) if self.approver(d).is_none() && !self.over(d) => Missing,
             Approved(p, _) if self.approver(d).is_none() => Member(p),
-            Downgraded => Member(1),
+            ApprovedLater => Approved(1, W),
             other => other,
         }
     }
@@ -204,20 +240,15 @@ impl Head {
     pub fn active(&self, d: u8) -> bool {
         self.listed(d) && !self.inactive.contains(&d)
     }
-    pub fn sole(&self, d: u8) -> bool {
-        let Some(owner) = self.kind(d).member() else {
-            return false;
-        };
-        let siblings = DEVICES
-            .into_iter()
-            .filter(|&s| self.kind(s).member() == Some(owner));
-        siblings.clone().all(|s| self.active(s))
-            && siblings.filter(|&s| self.approver(s).is_none()).eq([d])
+    /// Whether nobody had to confirm this one.
+    pub fn is_first(&self, d: u8) -> bool {
+        let owner = self.kind(d).member();
+        owner.is_some_and(|p| self.named(p).contains(&d))
     }
     pub fn signed(&self) -> SignedEnvelope {
         let people = |r| {
             let mut people = vec![1, 2, 4];
-            people.retain(|&p| self.participant(r, p) && self.barred != Some((r, p)));
+            people.retain(|&p| self.participant(r, p));
             people
         };
         let mut b = TestRosterBuilder::new(network(), SERVICE)
@@ -252,8 +283,8 @@ impl Head {
                     b = b.approved_device(d, p, by, active);
                     continue;
                 }
-                Downgraded => {
-                    // The device enrolled without naming the claimed approver.
+                ApprovedLater => {
+                    // It signed in, so it names no approver itself.
                     b = b.device(d, 1, active);
                     let DeviceKind::MemberDevice { provenance, .. } =
                         &mut b.devices.last_mut().unwrap().kind
@@ -278,6 +309,16 @@ impl Head {
                 kind,
                 active,
             });
+        }
+        for (m, person) in b.members.iter_mut().zip(1..) {
+            m.first = self
+                .first
+                .get(&person)
+                .into_iter()
+                .flatten()
+                .copied()
+                .map(id)
+                .collect();
         }
         b.sign()
     }
@@ -394,7 +435,10 @@ pub struct Model {
     pub left: Option<u8>,
     // The person named by that signed departure.
     pub leaver: u8,
+    /// Seen removed. If one comes back, only a click reaches it.
     pub spent: BTreeSet<u8>,
+    /// Approved only after the approver was seen removed.
+    pub refused_approvals: BTreeSet<u8>,
     pub seeds: BTreeSet<(Room, u8)>,
     pub clicks: BTreeSet<(Room, u8)>,
     pub clicked_before: BTreeSet<(Room, u8)>,
@@ -402,6 +446,10 @@ pub struct Model {
     pub written: bool,
     pub saved: BTreeMap<(Room, EntryHash), Saved>,
     pub high: BTreeMap<Room, i64>,
+    /// Signers whose charges in this room still have to be counted again.
+    pub recounts: BTreeSet<(Room, u8)>,
+    /// Signer, and the peer whose record of that signer was refused.
+    pub refused: BTreeSet<(Room, u8, u8)>,
 }
 impl Model {
     pub fn empty() -> Self {
@@ -418,6 +466,7 @@ impl Model {
             left: None,
             leaver: 2,
             spent: BTreeSet::new(),
+            refused_approvals: BTreeSet::new(),
             seeds: BTreeSet::new(),
             clicks: BTreeSet::new(),
             clicked_before: BTreeSet::new(),
@@ -425,6 +474,8 @@ impl Model {
             written: false,
             saved: BTreeMap::new(),
             high: SCOPES.map(|r| (r, 0)).into(),
+            recounts: BTreeSet::new(),
+            refused: BTreeSet::new(),
         }
     }
     pub fn established(&self, r: Room) -> bool {
@@ -451,11 +502,9 @@ impl Model {
         match self.head.kind(d) {
             Bridge => r == Bridged,
             Reader(_) => r.dm(),
-            kind => kind.member().is_some_and(|p| {
-                self.head.participant(r, p)
-                    && self.head.barred != Some((r, p))
-                    && !self.departed(r, d)
-            }),
+            kind => kind
+                .member()
+                .is_some_and(|p| self.head.participant(r, p) && !self.departed(r, d)),
         }
     }
     pub fn departed(&self, r: Room, d: u8) -> bool {
@@ -527,19 +576,64 @@ impl Model {
         self.wraps(r)
             .filter(move |(_, w)| self.role(r, w.by, w.key, w.to))
     }
+    // A full peer refuses a charged wrap, so it spares nobody from sharing.
+    pub fn covers(&self, r: Room, w: Wrap) -> bool {
+        self.role(r, w.by, w.key, w.to) && !self.distrusted(r, w.by)
+    }
+    pub fn covering(&self, r: Room) -> impl Iterator<Item = (EntryHash, Wrap)> + '_ {
+        self.wraps(r).filter(move |&(_, w)| self.covers(r, w))
+    }
+    /// No new charged record of a signer is saved before its charges are
+    /// counted again.
+    pub fn refuses(&self, r: Room, w: Wrap) -> bool {
+        self.recounts.contains(&(r, w.by))
+            && self.distrusted(r, w.by)
+            && !self
+                .saved
+                .contains_key(&(r, entry_envelope_hash(&w.signed(r))))
+    }
+    /// Rooms in which this input lets a peer offer refused records again.
+    pub fn asks_again(&self, input: &Input, next: &Self) -> BTreeSet<AudienceId> {
+        let freed = |r: Room, by: u8| {
+            if let Metadata(p) = input {
+                (p.kind, p.audience, p.signer) == (JobKind::Recount, Some(r.a()), Some(id(by)))
+            } else {
+                self.distrusted(r, by) && !next.distrusted(r, by)
+            }
+        };
+        next.refused
+            .iter()
+            .filter(|&&(r, by, _)| freed(r, by))
+            .map(|&(r, ..)| r.a())
+            .collect()
+    }
     pub fn confirmed(&self) -> BTreeSet<(AudienceId, DeviceId)> {
         self.seeds
             .union(&self.clicks)
             .map(|&(r, d)| (r.a(), id(d)))
             .collect()
     }
-    pub fn revoked(&self) -> BTreeSet<DeviceId> {
-        self.spent.iter().copied().map(id).collect()
+    pub fn witnessed(&self) -> Witnessed {
+        let ids = |set: &BTreeSet<u8>| set.iter().copied().map(id).collect();
+        Witnessed {
+            confirmed: self.confirmed(),
+            removed: ids(&self.spent),
+            refused: ids(&self.refused_approvals),
+        }
+    }
+    /// The first device of a person in this DM, removed or not.
+    pub fn first(&self, r: Room, d: u8) -> bool {
+        self.head.is_first(d) && self.head.kind(d).member().is_some_and(|p| r.participant(p))
     }
     pub fn book(&self) -> PersistedKeyBook {
         PersistedKeyBook {
             confirmed_private_devices: self.written.then(|| self.confirmed().into_iter().collect()),
-            revoked_approvals: self.written.then(|| self.revoked().into_iter().collect()),
+            revoked_approvals: self
+                .written
+                .then(|| self.witnessed().removed.into_iter().collect()),
+            refused_approvals: self
+                .written
+                .then(|| self.witnessed().refused.into_iter().collect()),
             keys: self
                 .keys
                 .iter()
@@ -561,38 +655,37 @@ impl Model {
                 waiting: BTreeSet::new(),
             };
         }
-        // Enumerate every subset of reading devices. Nonreaders have no
-        // outgoing implications here: all approvals in each private room
-        // connect siblings with the same membership and departure status.
-        let roots: BTreeSet<_> = readers
-            .iter()
-            .copied()
-            .filter(|&d| {
-                d == self.local || self.seeds.contains(&(r, d)) || self.clicks.contains(&(r, d))
-            })
-            .collect();
+        // Enumerate every subset of the devices that read or that connect
+        // others: a removed one still stands between those it approved.
+        let kept = |d| self.seeds.contains(&(r, d)) || self.clicks.contains(&(r, d));
+        let mut nodes = readers.clone();
         let mut implications = Vec::new();
-        for &d in &readers {
+        let returned = |d| readers.contains(&d) && self.spent.contains(&d);
+        for d in DEVICES {
             if let Some(e) = self.head.approver(d)
-                && readers.contains(&e)
-                && !self.spent.contains(&d)
-                && !self.spent.contains(&e)
+                && !self.refused_approvals.contains(&d)
             {
+                nodes.extend([d, e]);
                 implications.extend([(d, e), (e, d)]);
             }
         }
+        implications.retain(|&(_, to)| !returned(to));
+        let roots: BTreeSet<_> = nodes
+            .iter()
+            .copied()
+            .filter(|&d| (d == self.local && readers.contains(&d)) || kept(d))
+            .collect();
         for (_, w) in self.effective(r) {
             if readers.contains(&w.by) && readers.contains(&w.to) && !self.spent.contains(&w.to) {
                 implications.push((w.by, w.to));
             }
         }
-        oracle::least(
-            readers,
-            roots,
-            &implications,
-            self.writes(r, self.local),
-            id,
-        )
+        let writes = self.writes(r, self.local);
+        let mut answer = oracle::least(nodes, roots, &implications, writes, id);
+        let reads: BTreeSet<_> = readers.into_iter().map(id).collect();
+        answer.eligible.retain(|d| reads.contains(d));
+        answer.waiting.retain(|d| reads.contains(d));
+        answer
     }
     pub fn owed(&self, r: Room) -> BTreeMap<Need, (u8, Key)> {
         let eligible = self.readers(r).eligible;
@@ -603,7 +696,7 @@ impl Model {
             |k| self.head.listed(k.0),
             |k, d| self.role(r, self.local, k, d),
             Key::need,
-            self.effective(r).map(|(_, w)| w.key.need(w.to)),
+            self.covering(r).map(|(_, w)| w.key.need(w.to)),
         )
     }
     pub fn confirmation(&self, r: Room, d: u8) -> Confirmation {
@@ -666,8 +759,17 @@ impl Model {
                 for d in DEVICES {
                     if !h.active(d) && (h.listed(d) || self.head.listed(d)) {
                         self.spent.insert(d);
+                    }
+                    if h.active(d) && !self.head.active(d) && self.spent.contains(&d) {
                         self.seeds.retain(|&(_, s)| s != d);
                         self.clicks.retain(|&(_, s)| s != d);
+                    }
+                    if self.head.approver(d).is_none()
+                        && let Some(e) = h.approver(d)
+                        && self.head.listed(e)
+                        && !self.head.active(e)
+                    {
+                        self.refused_approvals.insert(d);
                     }
                 }
                 self.head = h.clone();
@@ -682,7 +784,8 @@ impl Model {
                 assert!(self.available(r));
                 if first {
                     for d in DEVICES {
-                        if self.reads(r, d) && self.head.sole(d) && !self.spent.contains(&d) {
+                        let back = self.head.active(d) && self.spent.contains(&d);
+                        if self.first(r, d) && !back {
                             self.seeds.insert((r, d));
                         }
                     }
@@ -717,6 +820,10 @@ impl Model {
             }
             Receive(r, ref batch, peer) => {
                 for &w in batch {
+                    if before.refuses(r, w) {
+                        self.refused.insert((r, w.by, peer));
+                        continue;
+                    }
                     self.save(r, w.by, Some(w), w.signed(r), Some(r.session(peer)), now);
                 }
             }
@@ -738,6 +845,10 @@ impl Model {
                 row.origin = None;
             }
             Metadata(ref p) => {
+                if p.kind == JobKind::Recount {
+                    self.recounts
+                        .retain(|&(r, by)| (Some(r.a()), Some(id(by))) != (p.audience, p.signer));
+                }
                 for (&(r, _), s) in &mut self.saved {
                     if Some(r.a()) != p.audience || Some(id(s.by)) != p.signer {
                         continue;
@@ -763,6 +874,16 @@ impl Model {
             Reopen => {}
         }
         if matches!(input, Roster(_) | Join(..) | Depart(_) | LoseBody(_)) {
+            let wraps = self.saved.iter().filter(|(_, s)| s.wrap.is_some());
+            let changed: Vec<_> = wraps
+                .map(|(&(r, _), s)| (r, s.by))
+                .filter(|&(r, by)| before.distrusted(r, by) != self.distrusted(r, by))
+                .collect();
+            self.recounts.extend(changed);
+            // Only a peer that still syncs the room can offer it again.
+            let mut refused = std::mem::take(&mut self.refused);
+            refused.retain(|&(r, _, peer)| self.reads(r, self.local) && self.reads(r, peer));
+            self.refused = refused;
             for r in SCOPES {
                 if DEVICES
                     .into_iter()
@@ -777,6 +898,8 @@ impl Model {
                 }
             }
         }
-        self.written |= self.confirmed() != before.confirmed() || self.spent != before.spent;
+        self.written |= self.confirmed() != before.confirmed()
+            || self.spent != before.spent
+            || self.refused_approvals != before.refused_approvals;
     }
 }

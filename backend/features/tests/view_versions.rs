@@ -9,15 +9,16 @@
 //! field, can change it with no rule changed: then too every store is rebuilt
 //! once, which takes long with a large history.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lalia_contract::{AimOutcome, RawEntryRow, default_item_key};
+use hegel::{Hegel, TestCase, generators as gs};
+use lalia_contract::{AimOutcome, FeatureOps, RawEntryRow, Reduction, WriteWho, default_item_key};
 use lalia_features::{builtin_features, feature};
 use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, Count, LinkPreview, MessageRef, ReactionState,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
-use lalia_proto::personal::{PersonalPayload, Setting};
+use lalia_proto::personal::{AlertLevel, PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 
@@ -70,6 +71,8 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
             name: "a.png".into(),
             mime: Some("image/png".into()),
             blind_ref: None,
+            width: Some(3),
+            height: Some(2),
         }]),
         link_preview: Some(preview.clone()),
         mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
@@ -83,12 +86,14 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         text: text.into(),
         link_preview: Some(preview.clone()),
     };
-    let react = |posted_time_ms, target, desired| ChatPayload::Reaction {
+    let reaction = |posted_time_ms, target, desired, emoji: &str| ChatPayload::Reaction {
         posted_time_ms,
         target,
-        emoji: "🔥".into(),
+        emoji: emoji.into(),
         desired,
     };
+    let react = |posted_time_ms, target, desired| reaction(posted_time_ms, target, desired, "🔥");
+    let (longest, longer) = ("a".repeat(128), "a".repeat(129));
     let withdraw = ChatPayload::Withdraw {
         posted_time_ms: 3_000,
         target: message(1),
@@ -104,6 +109,15 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         (3, react(2_000, message(0), ReactionState::Present)),
         (3, react(2_001, message(0), ReactionState::Absent)),
         (2, react(2_000, message(1), ReactionState::Present)),
+        (
+            2,
+            reaction(2_002, message(0), ReactionState::Present, &longest),
+        ),
+        (
+            2,
+            reaction(2_002, message(0), ReactionState::Present, &longer),
+        ),
+        (2, reaction(2_002, message(0), ReactionState::Present, " ")),
         (1, withdraw),
     ]
     .iter()
@@ -148,12 +162,14 @@ fn with_field(payload: &[u8], key: u8) -> Vec<u8> {
 }
 
 fn personal() -> Vec<(u8, Vec<u8>)> {
-    let chat = AudienceId::from_bytes([7; 32]);
+    let [chat, other] = [7, 8].map(|n| AudienceId::from_bytes([n; 32]));
     let mut entries: Vec<_> = [
         (1_000, Setting::Mute(chat, true)),
+        (1_000, Setting::Mute(other, true)),
+        (1_500, Setting::Mute(other, false)),
         (1_000, Setting::Dim(chat, true)),
         (1_000, Setting::Read(chat, device(2), 7)),
-        (2_000, Setting::Mute(chat, false)),
+        (2_000, Setting::Alert(chat, Some(AlertLevel::Mentions))),
     ]
     .into_iter()
     .map(|(stamp_ms, setting)| (1, encode(&PersonalPayload { stamp_ms, setting }).unwrap()))
@@ -180,6 +196,7 @@ fn the_version_is_the_digest_of_the_view() {
                 AimOutcome::ForwardUnknown { .. } | AimOutcome::Damaged { .. } => {
                     default_item_key(device, event_id)
                 }
+                AimOutcome::Failed { .. } => unreachable!("only the core says so"),
             };
             items.entry(key).or_default().push(RawEntryRow {
                 device,
@@ -212,6 +229,114 @@ fn the_version_is_the_digest_of_the_view() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One entry of the fixed inputs, by a drawn author.
+#[derive(Clone)]
+struct Written {
+    index: usize,
+    role: usize,
+    author: u8,
+    payload: Vec<u8>,
+}
+
+/// The row of an item, without the number of its last arrival. That also
+/// counts what is ignored, and it is meant to: a person sees nothing of it.
+/// Order, unread, "edited" and the right to edit all come from elsewhere.
+fn shown(ops: &FeatureOps, item: &[u8], entries: &[&Written], viewer: u8) -> String {
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            // The device of the fixed input stays, because it names the item.
+            let (device, event_id) = (device(fixture(ops.label)[e.index].0), event(e.index));
+            RawEntryRow {
+                device,
+                event_id,
+                author: Some(member(e.author)),
+                stamp_ms: (ops.aim)(device, event_id, &e.payload).1,
+                nr: i64::try_from(e.index).unwrap() + 1,
+                mark: false,
+                payload: &e.payload,
+            }
+        })
+        .collect();
+    let row = (ops.fold_row)(item, &rows, Some(member(viewer))).map(|mut p| {
+        p.view.changed = 0;
+        (p.view, p.primary, p.effect)
+    });
+    format!("{row:?}")
+}
+
+/// Some entries of the fixed inputs, each by anyone and in any order. The
+/// row is the same without the changes whose author may not make them.
+/// Returns the roles in which such a change would have shown, had the
+/// creator made it.
+fn others_change_nothing(tc: &TestCase, ops: &FeatureOps) -> BTreeSet<usize> {
+    let person = || tc.draw(gs::integers::<u8>().min_value(1).max_value(3));
+    let mut items = BTreeMap::<_, (Option<u8>, Vec<Written>)>::new();
+    for (index, (by, payload)) in fixture(ops.label).into_iter().enumerate() {
+        let (device, event_id) = (device(by), event(index));
+        let (AimOutcome::Item(key), _, Some(rank)) = (ops.aim)(device, event_id, &payload) else {
+            continue;
+        };
+        if tc.draw(gs::integers::<u8>().max_value(3)) == 0 {
+            continue;
+        }
+        let written = Written {
+            index,
+            role: rank.role,
+            author: person(),
+            payload,
+        };
+        let first = ops.roles()[rank.role] == Reduction::Identity;
+        assert!(!first || key == default_item_key(device, event_id));
+        let (creator, entries) = items.entry(key).or_default();
+        if first {
+            *creator = Some(written.author);
+        }
+        let at = tc.draw(gs::integers::<usize>().max_value(entries.len()));
+        entries.insert(at, written);
+    }
+    let viewer = person();
+    let mut reached = BTreeSet::new();
+    for (key, (creator, entries)) in items {
+        let (ignored, counting): (Vec<_>, Vec<_>) = entries.iter().partition(|e| {
+            ops.roles()[e.role].who() == WriteWho::Creator && creator != Some(e.author)
+        });
+        let without = shown(ops, &key, &counting, viewer);
+        let all: Vec<_> = entries.iter().collect();
+        assert_eq!(
+            shown(ops, &key, &all, viewer),
+            without,
+            "{:?}: a change by someone who may not make it shows",
+            ops.label
+        );
+        for e in ignored {
+            let Some(author) = creator else { continue };
+            let own = Written {
+                author,
+                ..e.clone()
+            };
+            let with: Vec<_> = counting.iter().copied().chain([&own]).collect();
+            if shown(ops, &key, &with, viewer) != without {
+                reached.insert(e.role);
+            }
+        }
+    }
+    reached
+}
+
+#[test]
+fn a_change_by_someone_else_counts_for_nothing() {
+    for ops in builtin_features() {
+        let mut reached = BTreeSet::new();
+        Hegel::new(|tc| reached.extend(others_change_nothing(&tc, &ops))).run();
+        let roles = ops.roles().iter().enumerate();
+        let only = roles.filter(|(_, rule)| rule.who() == WriteWho::Creator);
+        let only: BTreeSet<_> = only.map(|(role, _)| role).collect();
+        let label = ops.label;
+        assert_eq!(reached, only, "{label:?}: add fixed inputs for each role");
+    }
 }
 
 #[test]

@@ -32,11 +32,14 @@ Apple processor", and the other checks count as usual.
 ## Licenses and source
 
 Each download holds `LICENSE.txt` for Lalia, `THIRD-PARTY.txt` from
-[`desktop_notices.py`](../tool/desktop_notices.py) and the notices of Rust's
-standard library in `RUST-LIBRARY.html`. The app lists its Dart packages, the
+[`desktop_notices.py`](../tool/desktop_notices.py), the notices of Rust's
+standard library in `RUST-LIBRARY.html`, and `SOURCES.txt` with the place of
+each part's source. The app lists its Dart packages, the
 Flutter engine and the fonts under Settings, "Licenses and source". Packing
 stops at a program or library that the table `PARTS` does not name, and at a
-Rust crate without its license text.
+Rust crate without its license text. At the end it unpacks the finished archive
+and stops if the text or the source of a program, a library, a Rust crate or a
+Dart package is not in it, or the text of a font.
 [`desktop-notices-test.py`](../tool/desktop-notices-test.py) finds such a crate
 for all three systems on any of them, so run it after a change of `Cargo.lock`.
 `THIRD-PARTY.txt` and the app link the
@@ -95,6 +98,25 @@ without force. Nothing starts by that. The builds start by hand:
 
     gh workflow run native.yml --ref main
 
+## Libraries for voice
+
+The workflow [`voice.yml`](../.github/workflows/voice.yml) builds only what
+voice needs, on Windows and both kinds of Mac: Opus, the echo canceller of
+WebRTC and RNNoise with [`voice-libs.sh`](../tool/voice-libs.sh), and the
+strong noise suppression DeepFilterNet 3. [`voice-probe`](../tool/voice-probe)
+then gives each of them invented sound and looks at what comes out. It says
+nothing about real microphones and loudspeakers, and keeps no files. The Mac
+with an Intel processor only builds for Apple processors; the other Mac runs
+that.
+
+`voice-libs.sh` is also the way for the Linux download, because Guix cannot
+build for the oldest system we support. Our own app from `tool/linux-build`
+takes the libraries of [`linux-runtime.scm`](../tool/linux-runtime.scm).
+[`voice-libs-test.py`](../tool/voice-libs-test.py) in the shell for it fails
+when the two differ in a version.
+
+    gh workflow run voice.yml --ref main
+
 ## Windows under Wine
 
     tool/wine-copies.sh APP_FOLDER PROFILE_TOOL OUT
@@ -141,14 +163,16 @@ the newest file whose name ends in `-log.txt`. It holds times, numbers and place
 messages, names, keys or addresses. Never send a
 folder from there.
 
-## Files on Windows and macOS: NOT CHECKED
+## Files on Windows and macOS: checked in part
 
-The workflow compiles this part, and on Windows it tests what the clipboard and
-a drop hand over. Two copies on GitHub's Mac with an Intel processor pasted files
-and downloaded them on 2026-12-24. On its Windows both pasted one and one was
-downloaded, then the check failed by a fault of its own. Nobody has chosen or
-dropped a file in the real window there, and no person has tried any of it. Try it on a real Windows computer and on a real Mac, with files made for
-the test:
+On 2026-12-24 two copies pasted files, sent them to each other and downloaded
+them, before and after a restart, on GitHub's Windows and on its Mac with an
+Intel processor. On Windows the workflow also tests what the clipboard and a
+drop hand over.
+
+NOT CHECKED: nobody has chosen or dropped a file in the real window there, and
+no person has tried any of it. Try it on a real Windows computer and on a real
+Mac, with files made for the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
   at once: both wait above the message field.

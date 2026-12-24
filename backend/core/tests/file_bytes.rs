@@ -49,8 +49,9 @@ fn a_number_of_a_waiting_file_is_never_given_out_twice() {
         hash: BlobHash::from_bytes([4; 32]),
         size: 3,
         name: "a.txt".into(),
+        shape: None,
     };
-    let add = |store: &mut CoreStore| store.add_draft_file(chat, feature, &file);
+    let add = |store: &mut CoreStore| store.add_draft_file(chat, feature, &file, None, None);
     let first = add(&mut store).unwrap();
     store.remove_draft_file(first).unwrap();
     let second = add(&mut store).unwrap();

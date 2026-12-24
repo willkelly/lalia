@@ -96,22 +96,20 @@ pub fn unconfirmed<const N: usize>(
     Ok(counts)
 }
 
-/// Replace the envelope of an entry as an old store has it, without a saved
-/// hash, so that only its signature guards it. The store can be open and in use.
-pub fn replace_unhashed(
+/// Change the shown text of an item. The store can be open and in use.
+pub fn damage_open_text(
     path: &Path,
     chat: AudienceId,
-    event: EventId,
-    envelope: &[u8],
+    feature: FeatureLabel,
+    item: &[u8],
 ) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let rows = db.execute(
-        "UPDATE accepted_entries SET envelope_cbor=?1, entry_hash=X''
-         WHERE audience_id=?2 AND event_id=?3",
-        params![envelope, chat.as_bytes(), event.as_bytes()],
+        "UPDATE item_texts SET text='damaged'
+         WHERE row IN (SELECT row FROM items WHERE chat=?1 AND feature=?2 AND item=?3)",
+        params![chat.as_bytes(), i64::from(feature.to_tag()), item],
     )?;
-    ensure!(rows == 1, "expected one entry, replaced {rows}");
-    Ok(())
+    check_count(rows, 1, "damage an open text")
 }
 
 fn check_count(actual: usize, expected: usize, operation: &str) -> Result<()> {

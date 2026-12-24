@@ -9,7 +9,9 @@ library;
 
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data' show Uint8List;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:crypto/crypto.dart';
 
 import '../core/links.dart';
@@ -61,45 +63,50 @@ typedef ChannelScope = HistoryIdentity;
 
 sealed class SidebarOption {}
 
-enum ChannelOption implements SidebarOption { mute, dim }
+enum ChannelOption implements SidebarOption { dim }
 
 enum NoteOption implements SidebarOption { hide }
 
 /// Personal presentation only. Keep choices for temporarily absent channels.
 class ChannelPreferences {
   const ChannelPreferences({
-    this.muted = const {},
     this.dimmed = const {},
     this.hiddenNotes = const {},
     this.lastChat,
     this.variableWidth = true,
     this.externalMedia = true,
+    this.messageSound = true,
+    this.messageText = true,
   });
-  final Set<String> muted;
   final Set<String> dimmed;
   final Set<String> hiddenNotes;
   final String? lastChat;
   final bool variableWidth;
   final bool externalMedia;
 
+  /// A sound with a notification, and the words of the message in it.
+  final bool messageSound;
+  final bool messageText;
+
   ChannelPreferences copyWith({
-    Set<String>? muted,
     Set<String>? dimmed,
     Set<String>? hiddenNotes,
     String? lastChat,
     bool? variableWidth,
     bool? externalMedia,
+    bool? messageSound,
+    bool? messageText,
   }) => ChannelPreferences(
-    muted: muted ?? this.muted,
     dimmed: dimmed ?? this.dimmed,
     hiddenNotes: hiddenNotes ?? this.hiddenNotes,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
     externalMedia: externalMedia ?? this.externalMedia,
+    messageSound: messageSound ?? this.messageSound,
+    messageText: messageText ?? this.messageText,
   );
 
   bool enabled(String id, SidebarOption option) => switch (option) {
-    ChannelOption.mute => muted.contains(id),
     ChannelOption.dim => dimmed.contains(id),
     NoteOption.hide => hiddenNotes.contains(id),
   };
@@ -110,22 +117,37 @@ class ChannelPreferences {
       ids.contains(id) ? ({...ids}..remove(id)) : {...ids, id},
     );
     return switch (option) {
-      ChannelOption.mute => copyWith(muted: flip(muted)),
       ChannelOption.dim => copyWith(dimmed: flip(dimmed)),
       NoteOption.hide => copyWith(hiddenNotes: flip(hiddenNotes)),
     };
   }
 
   Map<String, Object?> toJson() => {
-    'muted': muted.toList(),
     'dimmed': dimmed.toList(),
     if (hiddenNotes.isNotEmpty) 'hiddenNotes': hiddenNotes.toList(),
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
     if (!externalMedia) 'externalMedia': false,
+    if (!messageSound) 'messageSound': false,
+    if (!messageText) 'messageText': false,
   };
 }
+
+/// A file that is being copied for the next message of [chat]: a path, or the
+/// name of what is no file.
+typedef AddingFile = ({String chat, String path});
+
+/// Something from the clipboard or another window that is no file: its name,
+/// which may be empty, and its bytes, or why there are none.
+typedef LooseFile = ({String name, Uint8List? bytes, String? problem});
+
+/// A file of a message: its chat, its message and its place there.
+typedef FilePlace = (String, String?, int);
+FilePlace _filePlace(Row row, int part) => (row.chat, row.eventId, part);
+
+/// A picture up to here is fetched without a click (doc/design/files.md 7).
+const int unaskedBytes = 20 * 1000 * 1000;
 
 sealed class Dialog {
   bool get fromSettings => false;
@@ -137,6 +159,21 @@ class SettingsDialog extends Dialog {
   const SettingsDialog();
   @override
   Map<String, Object?> toJson() => {'dialog': 'settings'};
+}
+
+/// Asks for another folder for a file that could not be saved.
+class SaveElsewhereDialog extends Dialog {
+  const SaveElsewhereDialog(this.use, {this.path = ''});
+  final FileUse use;
+  final String path;
+  @override
+  Map<String, Object?> toJson() => {
+    'dialog': 'save-elsewhere',
+    'chat': use.chat,
+    'item': use.item,
+    'part': use.part,
+    'path': path,
+  };
 }
 
 class OverviewDialog extends Dialog {
@@ -172,6 +209,14 @@ String foldName(String text) => String.fromCharCodes(
   ),
 ).toLowerCase().replaceAll(_ignorable, '');
 
+/// Why this cannot be sent as the name of a channel, or null. Whether the name
+/// is good, the core says.
+String? channelNameError(String name) => name.trim().isEmpty
+    ? 'Enter a channel name.'
+    : wellFormed(name) != name
+    ? 'This name has a damaged character. Type it again.'
+    : null;
+
 /// The dialog can close and reopen independently of a signed creation.
 /// Keep the retry ID until the core confirms, or refuses it because it has
 /// already made a channel. A lost answer then cannot leave two channels.
@@ -181,29 +226,6 @@ sealed class ChannelCreation {
   String? get id;
   int? get sent => null;
   String? get error => null;
-
-  String get bareName => name.trim().replaceFirst(RegExp(r'^#'), '').trim();
-
-  String? get nameError {
-    final text = bareName;
-    if (text.isEmpty) return 'Enter a channel name.';
-    if (text.length > 128 || utf8.encode(text).length > 128) {
-      return 'Use at most 128 UTF-8 bytes.';
-    }
-    if (!singleLineChannelName(text)) {
-      return 'Use a single line without control characters.';
-    }
-    final folded = foldName(text).trim();
-    if (folded.isEmpty ||
-        folded.startsWith('#') ||
-        folded.startsWith('@') ||
-        const {'general', 'safe mode', 'safe-mode'}.contains(folded) ||
-        folded.startsWith('native-') ||
-        folded.startsWith('discord-')) {
-      return 'That name is reserved. Choose another channel name.';
-    }
-    return null;
-  }
 
   Map<String, Object?> toJson() => {
     'name': name,
@@ -287,6 +309,21 @@ class PickerDialog extends Dialog {
     'query': query,
     'beside': beside,
     'target': ?target,
+  };
+}
+
+/// A picture of a message, large.
+class PictureDialog extends Dialog {
+  const PictureDialog(this.chat, this.item, this.part);
+  final String chat;
+  final String item;
+  final int part;
+  @override
+  Map<String, Object?> toJson() => {
+    'dialog': 'picture',
+    'chat': chat,
+    'item': item,
+    'part': part,
   };
 }
 
@@ -539,6 +576,9 @@ class UiState {
   final Map<EditKey, EditDraft> edits = {};
   int nextSeq = 1;
 
+  /// The chats that the core was last told somebody can see.
+  Set<String> _looking = const {};
+
   /// The latest snapshot from the core.
   Snapshot core = Snapshot.empty;
 
@@ -694,7 +734,11 @@ class UiState {
   final Map<int, PendingReact> reacting = {};
 
   /// Files that are still being copied for the next message.
-  final Map<int, ({String chat, String path})> adding = {};
+  final Map<int, AddingFile> adding = {};
+
+  /// Their place and camera data could not be removed. The person decides,
+  /// and nothing is sent in this chat before.
+  final Map<int, AddingFile> undecided = {};
 
   /// Why files were not taken, each with its name, until the next file or
   /// message of the chat. The answer for another file must not wipe it out.
@@ -706,9 +750,19 @@ class UiState {
   void _refuse(String chat, String name, String reason) =>
       notTaken.add((chat: chat, text: '$name: $reason'));
 
+  /// Waiting pictures that change places with their originals, or back.
+  final Map<int, FileUse> exchanging = {};
+
   /// Waiting files that are being removed, by the `seq` of the request.
   final Map<int, FileUse> removing = {};
 
+  /// Pictures whose content was asked for in this run, and the requests that
+  /// are not answered: true if no person asked.
+  final Set<FilePlace> _shown = {};
+  final Map<int, (FilePlace, bool)> _showing = {};
+
+  /// Content that claimed a shape and is no picture that we show.
+  final Set<String> notPictures = {};
   final Set<int> previewing = {};
   // Only mounted transcript cards retain replies. The single disk worker
   // verifies them in turn; a long log must not become an image cache.
@@ -796,7 +850,7 @@ class UiState {
   final _supersededVoice = <int>{};
 
   bool get channelNameTaken {
-    final key = foldName(creation.bareName);
+    final key = foldName(creation.name.trim()).replaceFirst(RegExp('^#'), '');
     return key.isNotEmpty &&
         core.chats.any(
           (c) =>
@@ -857,6 +911,7 @@ class UiState {
       ..recoveredPostIds = recoveredPostIds
       ..edits.addAll(edits)
       ..nextSeq = nextSeq
+      .._looking = _looking
       ..core = core
       .._nameView = _nameView
       .._nameCodes = _nameCodes
@@ -941,8 +996,13 @@ class UiState {
     n.pending.addAll(pending);
     n.reacting.addAll(reacting);
     n.adding.addAll(adding);
+    n.undecided.addAll(undecided);
     n.notTaken.addAll(notTaken);
+    n.exchanging.addAll(exchanging);
     n.removing.addAll(removing);
+    n._shown.addAll(_shown);
+    n._showing.addAll(_showing);
+    n.notPictures.addAll(notPictures);
     n.previewing.addAll(previewing);
     n.displaying.addAll(displaying);
     return n;
@@ -965,11 +1025,12 @@ class UiState {
     'coreStopped': coreStopped,
     'convs': {for (final e in convs.entries) e.key: e.value.toJson()},
     'numbers': numbers,
-    if (channelPrefs.muted.isNotEmpty ||
-        channelPrefs.hiddenNotes.isNotEmpty ||
+    if (channelPrefs.hiddenNotes.isNotEmpty ||
         channelPrefs.dimmed.isNotEmpty ||
         channelPrefs.variableWidth ||
         !channelPrefs.externalMedia ||
+        !channelPrefs.messageSound ||
+        !channelPrefs.messageText ||
         channelPrefs.lastChat != null)
       'channelPrefs': channelPrefs.toJson(),
     'channelError': ?channelError,
@@ -1302,14 +1363,18 @@ class UiState {
   Conv conv(String id) => convs[id] ?? Conv();
 
   bool canCustomizeChannel(String id) => chat(id)?.kind == 'channel';
-  bool muted(String id) =>
-      canCustomizeChannel(id) &&
-      (core.keepsFlags ? chat(id)!.muted : channelPrefs.muted.contains(id));
+
+  /// The core keeps what is announced for every chat, private ones too.
+  bool hasOptions(String id) =>
+      canCustomizeChannel(id) || core.keepsFlags && chat(id) != null;
+
+  /// The person chose "Nothing" for this chat itself.
+  bool silenced(String id) => chat(id)?.ownAlert == AlertLevel.nothing;
   bool dimmed(String id) =>
       canCustomizeChannel(id) &&
       (core.keepsFlags ? chat(id)!.dimmed : channelPrefs.dimmed.contains(id));
 
-  /// The last choice wins even if muted or dimmed. Only use the current
+  /// The last choice wins even if silenced or dimmed. Only use the current
   /// directory: a draft for a missing channel cannot make it a destination.
   String? get initialNetworkChat {
     if (core.networkId == null) return null;
@@ -1327,9 +1392,13 @@ class UiState {
         : null;
   }
 
-  /// Badges and activity summaries only. Reading and explicit navigation
-  /// (including Alt+A) use the actual unread count.
-  int badgeCount(String id) => muted(id) ? 0 : conv(id).unread;
+  /// The number at the chat itself.
+  int badgeCount(String id) => conv(id).unread;
+
+  /// What a chat adds to the numbers for several. Nothing is announced there
+  /// at the level "Nothing", so its own number is grey and is not counted.
+  int loudCount(String id) => quiet(id) ? 0 : badgeCount(id);
+  bool quiet(String id) => chat(id)?.alert == AlertLevel.nothing;
 
   /// The core counts no further than 1,000 for each chat.
   static String unreadLabel(int count) => count > 999 ? '999+' : '$count';
@@ -1488,6 +1557,14 @@ class UiState {
         : documentLabel(doc);
   }
 
+  /// Who wrote, and where unless it is the chat with just that person.
+  String alertTitle(Alert alert) {
+    final name = memberName(alert.author);
+    return isDirect(alert.chat) || chat(alert.chat)?.person != null
+        ? name
+        : '$name in ${labelName(alert.chat)}';
+  }
+
   /// Isolate peer-supplied titles when combining them with local text.
   /// Keep other labels verbatim, including desktop accessibility names.
   String labelName(String id, [String? title]) {
@@ -1551,7 +1628,7 @@ class UiState {
   /// The activity count of the conversations open in a space.
   int unreadIn(int index) => [
     for (final c in spaces[index].columns)
-      for (final item in c.items) badgeCount(item.chat),
+      for (final item in c.items) loudCount(item.chat),
   ].fold(0, (sum, n) => sum + n);
 
   /// The conversations with unread messages that are open in a space
@@ -1561,7 +1638,7 @@ class UiState {
       if (i != space)
         for (final c in spaces[i].columns)
           for (final item in c.items)
-            if (badgeCount(item.chat) > 0) item.chat,
+            if (loudCount(item.chat) > 0) item.chat,
   ];
 
   /// The spaces the column holding [chat] can move to: any other one,
@@ -1718,9 +1795,25 @@ class UiState {
     final c = conv(id);
     return canSendText(id) &&
         (c.draft.trim().isNotEmpty || waitingFiles(id).isNotEmpty) &&
-        !adding.values.any((file) => file.chat == id) &&
+        filesPause(id) == null &&
         replyPause(id, c.composer) == null &&
         !overTextLimit(id);
+  }
+
+  /// Why the files of the next message of [chat] hold it back, if they do.
+  String? filesPause(String chat) {
+    if (undecided.values.any((file) => file.chat == chat)) {
+      return 'Choose first: send the original or leave it out.';
+    }
+    if (adding.values.any((file) => file.chat == chat) ||
+        _exchanges((use) => use.chat == chat)) {
+      return 'A file is being prepared.';
+    }
+    // The core sends by content, so it could take the one that goes.
+    if (removing.values.any((use) => use.chat == chat)) {
+      return 'A file is being removed.';
+    }
+    return null;
   }
 
   /// The files that go with the next message of [chat].
@@ -1734,6 +1827,30 @@ class UiState {
           ))
         use,
   ];
+
+  /// Whether the waiting picture [use] and its original can change places.
+  bool canExchange(FileUse use) =>
+      use.originalKnown && !_exchanges((other) => other.part == use.part);
+
+  bool _exchanges(bool Function(FileUse use) which) =>
+      exchanging.values.any(which);
+
+  bool askedToShow(Row row, int part) => _shown.contains(_filePlace(row, part));
+
+  /// Whether a person can ask for a picture that this device does not have.
+  bool canShow(Row row, int part) =>
+      row.eventId != null &&
+      (askedToShow(row, part) || row.files[part].size > unaskedBytes) &&
+      !_showing.values.any((e) => e.$1 == _filePlace(row, part));
+
+  Row? pictureRow(PictureDialog d) => core.rows
+      .where(
+        (row) =>
+            row.chat == d.chat &&
+            row.eventId == d.item &&
+            row.files.length > d.part,
+      )
+      .firstOrNull;
 
   /// What this device does with a file of [row] now.
   FileUse? fileUse(Row row, int part) => core.fileUses
@@ -1837,7 +1954,7 @@ class UiState {
 
   /// Unread messages in channels hidden under a collapsed "More channels".
   int get hiddenUnread =>
-      moreExpanded ? 0 : more.fold(0, (sum, c) => sum + badgeCount(c.id));
+      moreExpanded ? 0 : more.fold(0, (sum, c) => sum + loudCount(c.id));
 
   List<Row> rowsOf(String id) => [
     for (final r in core.rows)
@@ -2713,13 +2830,21 @@ class ToggleChannelOption extends ChannelInput {
   final bool? target;
 }
 
-/// Mute or dim a chat in a core that keeps this, see [Snapshot.keepsFlags].
-class SetChatFlag extends UiEvent {
-  const SetChatFlag(this.scope, this.chat, this.option, {required this.on});
+/// Dim a chat in a core that keeps this, see [Snapshot.keepsFlags].
+class SetChatDim extends UiEvent {
+  const SetChatDim(this.scope, this.chat, {required this.on});
   final ChannelScope scope;
   final String chat;
-  final ChannelOption option;
   final bool on;
+}
+
+/// What is announced in a chat, or without one in all channels that have no
+/// choice of their own. No [level] takes that choice back.
+class SetAlertLevel extends UiEvent {
+  const SetAlertLevel(this.scope, this.chat, this.level);
+  final ChannelScope scope;
+  final String? chat;
+  final AlertLevel? level;
 }
 
 class SetExternalMedia extends ChannelInput {
@@ -2734,6 +2859,13 @@ class SetChatFont extends ChannelInput {
 
 /// The latest result for this opening of the profile. A failed read has
 /// no choices to install: keep any changes made while it was in progress.
+/// What a notification does on this device. Only the given choice changes.
+class SetMessageAlerts extends ChannelInput {
+  const SetMessageAlerts(super.scope, {this.sound, this.text});
+  final bool? sound;
+  final bool? text;
+}
+
 class ChannelPreferencesReceived extends ChannelInput {
   const ChannelPreferencesReceived(super.scope, this.choices, {this.error});
   final ChannelPreferences? choices;
@@ -2793,6 +2925,13 @@ class BrowseDiscord extends UiEvent {
   final String chat;
   final DiscordHistory history;
   final DiscordDirection direction;
+}
+
+/// A notification of [chat] was clicked, which was about the message [id].
+class OpenMessage extends UiEvent {
+  const OpenMessage(this.chat, this.id);
+  final String chat;
+  final String? id;
 }
 
 class DiscordRevealed extends UiEvent {
@@ -2888,10 +3027,52 @@ class AttachFile extends UiEvent {
   final List<String>? paths;
 }
 
+/// What came from the clipboard or another window and is no file.
+class AttachLoose extends UiEvent {
+  const AttachLoose(this.chat, this.files, {required this.nowMs});
+  final String chat;
+  final List<LooseFile> files;
+  final int nowMs;
+}
+
 /// Nothing was taken for [chat], and why.
 class FilesRefused extends UiEvent {
   const FilesRefused(this.chat, this.reason);
   final String chat, reason;
+}
+
+/// Send the waiting picture [use] with its place and camera data, or without
+/// them again.
+class UseOriginal extends UiEvent {
+  const UseOriginal(this.use, {required this.original});
+  final FileUse use;
+  final bool original;
+}
+
+/// The answer for a file of [UiState.undecided].
+class DecideOriginal extends UiEvent {
+  const DecideOriginal(this.id, {required this.send});
+  final int id;
+  final bool send;
+}
+
+/// Fetch a picture to show it. [unasked]: no person asked, so once a run.
+class ShowFile extends UiEvent {
+  const ShowFile(this.row, this.part, {this.unasked = false});
+  final Row row;
+  final int part;
+  final bool unasked;
+}
+
+class NotAPicture extends UiEvent {
+  const NotAPicture(this.hash);
+  final String hash;
+}
+
+class OpenPicture extends UiEvent {
+  const OpenPicture(this.row, this.part);
+  final Row row;
+  final int part;
 }
 
 /// The buttons of a file of a message, or of one that waits.
@@ -2909,6 +3090,21 @@ class CancelFile extends UiEvent {
 class Choosing extends UiEvent {
   const Choosing(this.open);
   final bool open;
+}
+
+/// Asks for another folder; then its path; then the go-ahead.
+class SaveElsewhere extends UiEvent {
+  const SaveElsewhere(this.use);
+  final FileUse use;
+}
+
+class SaveElsewherePath extends UiEvent {
+  const SaveElsewherePath(this.path);
+  final String path;
+}
+
+class ConfirmSaveElsewhere extends UiEvent {
+  const ConfirmSaveElsewhere();
 }
 
 class ShowSavedFile extends UiEvent {
@@ -3126,6 +3322,16 @@ Step step(
       if (!s.listed(id) || s.core.hasWindow(id) || !s._opened.add(id)) continue;
       s._subscribing.add(s.nextSeq);
       _send(s, effects, Command.openWindow(id));
+    }
+    final looking = {
+      if (s.windowFocused && s.dialog == null && !s.drawerOpen)
+        for (final Item(:chat) in s.visibleItems)
+          if (s.listed(chat)) chat,
+    };
+    if (!setEquals(looking, s._looking)) {
+      s._looking = looking;
+      s._subscribing.add(s.nextSeq);
+      _send(s, effects, Command.looking([...looking]));
     }
   }
   _settleLibrary(state, s, effects);
@@ -3513,9 +3719,7 @@ void _installView(UiState s, Snapshot snap) {
   s.revealDiscord.removeWhere(
     (chat, id) =>
         snap.discordChannels?[chat]?.loaded != false &&
-        !snap.rows.any(
-          (r) => r.chat == chat && r.discord != null && r.id == id,
-        ),
+        !snap.rows.any((r) => r.chat == chat && r.id == id),
   );
 
   s.numberChats();
@@ -3716,6 +3920,9 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
 
   // Keep the operation for a correlated refusal even if the work ended.
   final stopping = s.stopping.containsKey(seq);
+  if (s.dialog case PictureDialog d when s.pictureRow(d) == null) {
+    s.dialog = null;
+  }
   if (!late) {
     s.stopping.removeWhere((_, target) => snap.filePending?.seq != target);
   }
@@ -3953,6 +4160,8 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       return;
     }
     if (s.previewing.remove(seq) || noted) return;
+    // A picture that nobody asked for says it in its box.
+    if (s._showing.remove(seq) case (_, true)) return;
     // An automatic image read must not clear an unrelated send error.
     // Failed images already fall back to the ordinary file card.
     if (s.filing[seq]?.op == 'preview') {
@@ -3968,6 +4177,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       !s.reacting.containsKey(seq) &&
       !s.adding.containsKey(seq) &&
       !s.removing.containsKey(seq) &&
+      !s.exchanging.containsKey(seq) &&
       !s.filing.containsKey(seq) &&
       !s.offering.contains(seq) &&
       !stopping) {
@@ -3988,14 +4198,15 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   }
   // The composer asks about it.
   if (snap.alreadySent != null && s.pending.containsKey(seq)) message = null;
+  if (snap.placeDataStays && s.adding.containsKey(seq)) message = null;
   final file = s.adding.remove(seq);
-  final waiting = s.removing.remove(seq);
+  final waiting = s.removing.remove(seq) ?? s.exchanging.remove(seq);
   if (message != null && seq != null) {
     if (file != null) {
       s._refuse(file.chat, splitPath(file.path).$2, message);
       message = null;
     } else if (waiting != null) {
-      // Nothing is said of a file that has left with its message.
+      // Nothing is said of a file that was removed during its exchange.
       if (s.core.fileUses?.any(
             (use) => use.item.isEmpty && use.part == waiting.part,
           ) ??
@@ -4020,6 +4231,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   }
   if (seq == null) return;
   s.reacting.remove(seq);
+  if (file != null && snap.placeDataStays) s.undecided[seq] = file;
   s.stopping.remove(seq);
   if (s.offering.remove(seq)) {
     // Only a successful receipt for this exact review advances the
@@ -4225,6 +4437,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.reacting.clear();
       s.adding.clear();
       s.removing.clear();
+      s.exchanging.clear();
+      s._showing.clear();
       s.previewing.clear();
       s.displaying.clear();
       s.discordRequest = null;
@@ -4542,13 +4756,13 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (s.dialog is NewChannelDialog &&
           d is! _Creating &&
           s.canCreateChannel) {
-        if (d.nameError case final error?) {
+        if (channelNameError(d.name) case final error?) {
           s.creation = _CreationRefused(d.name, error, d.id);
           return;
         }
         final id = d.id ?? _newId(s);
         s.creation = _Creating(d.name, id, s.nextSeq);
-        _send(s, effects, Command.createChannel(id, d.bareName));
+        _send(s, effects, Command.createChannel(id, d.name.trim()));
       }
     case OverviewChoose(:final chat):
       if (s.dialog is OverviewDialog && _focus(s, chat)) {
@@ -4639,6 +4853,13 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         s.channelPrefs = s.channelPrefs.copyWith(externalMedia: enabled);
         s.previewEpoch++;
       }
+    case SetMessageAlerts(:final scope, :final sound, :final text):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.copyWith(
+          messageSound: sound,
+          messageText: text,
+        );
+      }
     case SetChatFont(:final scope, :final variableWidth):
       if (scope == s.channelScope &&
           variableWidth != s.channelPrefs.variableWidth) {
@@ -4657,11 +4878,14 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
               : s.canCustomizeChannel(chat))) {
         s.channelPrefs = s.channelPrefs.toggle(chat, option, target: target);
       }
-    case SetChatFlag(:final scope, :final chat, :final option, :final on):
-      // No second copy here: the next snapshot shows it, or a refusal.
+    // No second copy here: the next snapshot shows it, or a refusal.
+    case SetChatDim(:final scope, :final chat, :final on):
       if (scope == s.channelScope && s.canCustomizeChannel(chat)) {
-        final flag = option == ChannelOption.mute ? 'muted' : 'dimmed';
-        _send(s, effects, Command.setFlag(chat, flag, on: on));
+        _send(s, effects, Command.setDim(chat, on: on));
+      }
+    case SetAlertLevel(:final scope, :final chat, :final level):
+      if (scope == s.channelScope && (chat == null || s.hasOptions(chat))) {
+        _send(s, effects, Command.setAlert(chat, level));
       }
     case ChannelPreferencesReceived(:final scope, :final choices, :final error):
       if (!s.baseline || scope != s.channelScope) return;
@@ -4727,6 +4951,17 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           s.dialog == null &&
           history == s.discordHistory) {
         _browseDiscord(s, effects, direction);
+      }
+    case OpenMessage(:final chat, :final id):
+      if (s.coreStopped != null || !s.listed(chat)) return;
+      if (s.dialog is DraftsDialog || s.dialog is PickerDialog) s.dialog = null;
+      _select(s, chat, beside: false);
+      final last = s.rowsOf(chat).lastOrNull?.id;
+      if (id != null && id != last && s.row(chat, id) != null) {
+        s.revealDiscord[chat] = id;
+        s.conv(chat).atEnd = false;
+      } else if (id == last) {
+        _apply(s, JumpToLatest(chat), w);
       }
     case DiscordRevealed(:final id):
       s.revealDiscord.removeWhere((_, target) => target == id);
@@ -4979,6 +5214,27 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           : paths == null
           ? FileOfferDialog(chat)
           : FileOfferDialog._files(chat, paths.toSet().toList());
+    case AttachLoose(:final chat, :final files, :final nowMs):
+      if (s.dialog != null ||
+          s.coreStopped != null ||
+          s.core.fileUses == null ||
+          s.chat(chat) == null ||
+          !s.canAttachIn(chat) ||
+          !s.canCompose(chat)) {
+        return;
+      }
+      _focus(s, chat);
+      s._forgetRefusals(chat);
+      for (final (:name, :bytes, :problem) in files) {
+        final shown = validFolderComponent(name)
+            ? name
+            : looseName(nowMs, picture: name.isEmpty);
+        if (bytes == null) {
+          s._refuse(chat, shown, problem!);
+        } else {
+          _addFile(s, effects, chat, shown, bytes: bytes);
+        }
+      }
     case FilesRefused(:final chat, :final reason):
       _focus(s, chat);
       s._forgetRefusals(chat);
@@ -4990,8 +5246,6 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
     case CancelFile(:final use):
       if (s.coreStopped != null) return;
       if (use.item.isEmpty) {
-        // It is gone from the screen at once, and comes back if the core
-        // refuses.
         if (!s.waitingFiles(use.chat).any((other) => other.part == use.part)) {
           return;
         }
@@ -5002,6 +5256,52 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case Choosing(:final open):
       s.choosing = open;
+    case UseOriginal(:final use, :final original):
+      if (s.coreStopped != null || !s.canExchange(use)) return;
+      s._forgetRefusals(use.chat);
+      s.exchanging[s.nextSeq] = use;
+      _send(s, effects, Command.useOriginal(use.part, original: original));
+    case DecideOriginal(:final id, :final send):
+      if (s.coreStopped != null) return;
+      final file = s.undecided.remove(id);
+      if (file == null || !send) return;
+      s._forgetRefusals(file.chat);
+      _addFile(s, effects, file.chat, file.path, original: true);
+    case ShowFile(:final row, :final part, :final unasked):
+      final item = row.eventId;
+      if (s.coreStopped != null || item == null) return;
+      if (unasked ? s.askedToShow(row, part) : !s.canShow(row, part)) return;
+      final ref = _filePlace(row, part);
+      s._shown.add(ref);
+      s._showing[s.nextSeq] = (ref, unasked);
+      _send(s, effects, Command.showFile(row.chat, item, part));
+    case NotAPicture(:final hash):
+      s.notPictures.add(hash);
+    case OpenPicture(:final row, :final part):
+      final item = row.eventId;
+      if (s.dialog != null || item == null) return;
+      _focus(s, row.chat);
+      s.dialog = PictureDialog(row.chat, item, part);
+    case SaveElsewhere(:final use):
+      // The large view of a picture has this button too, and makes way.
+      if (s.coreStopped == null &&
+          (s.dialog == null || s.dialog is PictureDialog)) {
+        s.dialog = SaveElsewhereDialog(use);
+      }
+    case SaveElsewherePath(:final path):
+      if (s.dialog case SaveElsewhereDialog(:final use)) {
+        s.dialog = SaveElsewhereDialog(use, path: path);
+      }
+    case ConfirmSaveElsewhere():
+      final d = s.dialog;
+      if (s.coreStopped != null ||
+          d is! SaveElsewhereDialog ||
+          pathProblem(d.path, folder: true) != null) {
+        return;
+      }
+      final FileUse(:chat, :item, :part) = d.use;
+      s.dialog = null;
+      _send(s, effects, Command.saveFile(chat, item, part, folder: d.path));
     case ShowSavedFile(:final use):
       if (use.savedPath case final path?) {
         effects.add(OpenFile(splitPath(path).$1));

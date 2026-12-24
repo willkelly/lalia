@@ -1,0 +1,619 @@
+// Whole histories of pictures in the chat and their large view, against
+// test/support/picture_model.dart.
+
+import 'dart:math' show min;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart' hide Row;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show Generator, booleans, integers, sampled;
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
+import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/message_file.dart';
+import 'package:lalia/ui/message_picture.dart';
+import 'package:lalia/ui/pane.dart' show Log;
+
+import 'support/app.dart';
+import 'support/hegel.dart';
+import 'support/picture_core.dart';
+import 'support/picture_model.dart';
+
+final _chat = generalChannel.id;
+
+NamedFile _named(Pic p) => NamedFile(
+  hash: 'hash ${p.id}',
+  size: p.size,
+  name: 'picture ${p.id}.png',
+  width: p.shape?.$1,
+  height: p.shape?.$2,
+);
+
+Row _row(int n, [Pic? p]) => Row(
+  chat: _chat,
+  id: 'm$n',
+  eventId: 'e$n',
+  author: 'mira',
+  text: p == null ? 'line $n' : '',
+  status: 'received',
+  files: [if (p != null) _named(p)],
+);
+
+class _World {
+  _World(this.tester, this.core, this.pics);
+  final WidgetTester tester;
+  final PictureCore core;
+  final Map<int, Pic> pics;
+  final Map<int, Size> boxes = {};
+  final List<(String, int)> expected = [];
+
+  Finder inLog(int id) => find.descendant(
+    of: find.byType(Log),
+    matching: find.byWidgetPredicate(
+      (w) => switch (w) {
+        MessagePicture(:final named) ||
+        MessageFile(:final named) => named.name == 'picture $id.png',
+        _ => false,
+      },
+      skipOffstage: false,
+    ),
+    skipOffstage: false,
+  );
+
+  /// [what] may lie outside the window, in the part that is laid out.
+  Finder within(int id, Finder what) =>
+      find.descendant(of: inLog(id), matching: what, skipOffstage: false);
+
+  Rect get log => tester.getRect(find.byType(Log));
+
+  /// Whether a tap in the middle of [what] reaches it.
+  bool reachable(Finder what) =>
+      what.evaluate().length == 1 && what.hitTestable().evaluate().isNotEmpty;
+
+  void push() {
+    core.uses
+      ..clear()
+      ..addAll([
+        for (final p in pics.values)
+          if (p.state != Has.nothing)
+            FileUse(
+              chat: _chat,
+              item: 'e${p.id}',
+              part: 0,
+              file: _named(p),
+              state: FileUseState.values.byName(p.state.name),
+              done: p.size ~/ 2,
+              from: 'kai',
+              reason: switch (p.state) {
+                Has.storeFault || Has.cannotSave => words(p.state),
+                _ => null,
+              },
+              savedPath: p.state == Has.saved ? '/home/ada/p.png' : null,
+            ),
+      ]);
+    core.push();
+  }
+
+  /// Lets the engine make images of the pixels that were handed over.
+  Future<void> settle() async {
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() async {
+        final buffer = await ui.ImmutableBuffer.fromUint8List(
+          plainPicture(1, 1).rgba,
+        );
+        final raw = ui.ImageDescriptor.raw(
+          buffer,
+          width: 1,
+          height: 1,
+          pixelFormat: ui.PixelFormat.rgba8888,
+        );
+        final codec = await raw.instantiateCodec();
+        (await codec.getNextFrame()).image.dispose();
+        codec.dispose();
+        raw.dispose();
+        buffer.dispose();
+      });
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+  }
+
+  /// Where all messages are that are laid out.
+  Map<String, Rect> places() => {
+    for (final row in core.rows)
+      if (byId(ident('msg', _chat, row.id)).evaluate().isNotEmpty)
+        row.id: tester.getRect(byId(ident('msg', _chat, row.id))),
+  };
+
+  void takeCommands(String after) {
+    // Only a picture that is allowed to may be asked for by itself, once.
+    for (final command in core.asked.skip(expected.length).toList()) {
+      final id = int.parse('${command.args['item']}'.substring(1));
+      final p = pics[id]!;
+      expect(command.op, 'show_file', reason: '$after: nobody pressed that');
+      expect(p.asked, isFalse, reason: '$after: asked twice');
+      expect(p.row, isFalse, reason: after);
+      expect(p.size, lessThanOrEqualTo(limit), reason: after);
+      expect(p.state, Has.nothing, reason: after);
+      p
+        ..asked = true
+        ..open = true;
+      expected.add(('show_file', id));
+    }
+    expect(
+      [
+        for (final c in core.asked)
+          (c.op, int.parse('${c.args['item']}'.substring(1))),
+      ],
+      expected,
+      reason: after,
+    );
+  }
+
+  void check(String after) {
+    expect(tester.takeException(), isNull, reason: after);
+    takeCommands(after);
+    for (final p in pics.values) {
+      final shown = inLog(p.id);
+      if (shown.evaluate().isEmpty) continue;
+      final reason = '$after: picture ${p.id} ${p.state.name}';
+      expect(
+        shown.evaluate().single.widget,
+        p.row ? isA<MessageFile>() : isA<MessagePicture>(),
+        reason: reason,
+      );
+      final said = p.state == Has.fetching
+          ? '${byteProgress(p.size ~/ 2, p.size)} from kai'
+          : words(p.state);
+      String text(String said) => [byteSize(p.size), said].join(' · ');
+      if (p.row) {
+        expect(
+          within(p.id, find.byTooltip(rowButton(p.state), skipOffstage: false)),
+          findsOneWidget,
+          reason: reason,
+        );
+        if (said != null) {
+          expect(
+            within(p.id, find.text(text(said), skipOffstage: false)),
+            findsOneWidget,
+          );
+        }
+        continue;
+      }
+      if (!p.asked && p.state == Has.nothing && p.size <= limit) {
+        fail('$reason: was not asked for');
+      }
+      // The box: its size never changes.
+      final all = tester.getSize(shown);
+      final box = tester.getSize(
+        find
+            .descendant(
+              of: shown,
+              matching: find.byType(Stack, skipOffstage: false),
+              skipOffstage: false,
+            )
+            .first,
+      );
+      expect(boxes.putIfAbsent(p.id, () => box), box, reason: reason);
+      final (width, height) = inline(p.shape!, all.width);
+      expect(box.width, greaterThanOrEqualTo(width - 0.01), reason: reason);
+      expect(box.height, greaterThanOrEqualTo(height - 0.01), reason: reason);
+      final here = has.contains(p.state);
+      final pixels = within(
+        p.id,
+        find.byType(PicturePixels, skipOffstage: false),
+      );
+      expect(pixels, here ? findsOneWidget : findsNothing, reason: reason);
+      if (here) {
+        final size = tester.getSize(pixels);
+        expect(size.width, closeTo(width, 0.01), reason: reason);
+        expect(size.height, closeTo(height, 0.01), reason: reason);
+        if (!core.decoding.any((d) => d.$1.hash == 'hash ${p.id}')) {
+          final image = tester
+              .widget<RawImage>(
+                find.descendant(
+                  of: pixels,
+                  matching: find.byType(RawImage, skipOffstage: false),
+                  skipOffstage: false,
+                ),
+              )
+              .image;
+          expect(image != null, p.really == Pixels.good, reason: reason);
+        }
+      }
+      // The words and the button.
+      final speaks = !here || p.state == Has.cannotSave;
+      expect(
+        within(
+          p.id,
+          find.text(
+            said == null ? byteSize(p.size) : text(said),
+            skipOffstage: false,
+          ),
+        ),
+        speaks ? findsOneWidget : findsNothing,
+        reason: reason,
+      );
+      expect(
+        [
+          for (final b in tester.widgetList<Text>(
+            within(
+              p.id,
+              find.descendant(
+                of: find.byType(TextButton, skipOffstage: false),
+                matching: find.byType(Text, skipOffstage: false),
+                skipOffstage: false,
+              ),
+            ),
+          ))
+            b.data,
+        ],
+        [?button(p)],
+        reason: reason,
+      );
+    }
+  }
+}
+
+void main() {
+  testWidgets('pictures in the chat', (tester) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await checkProperty((tc) async {
+      T draw<T>(Generator<T> g) => tc.draw(g);
+      tester.platformDispatcher.textScaleFactorTestValue = draw(
+        sampled(const [1.0, 3.0]),
+      );
+      final core = PictureCore();
+      final store = await pumpApp(
+        tester,
+        core: core,
+        disposeAtEnd: false,
+        size: draw(sampled(const [Size(1280, 800), Size(320, 480)])),
+      );
+      try {
+        final pics = <int, Pic>{};
+        // Half of the histories have few kinds of steps: somebody reads and
+        // scrolls while pictures turn out to be none.
+        final reads = draw(booleans());
+        // Of the others, half are about the buttons of one picture that this
+        // device does not have yet.
+        final clicks = !reads && draw(booleans());
+        final lines = reads
+            ? 12
+            : clicks
+            ? 3
+            : draw(sampled(const [0, 3, 12]));
+        Pic any(int id) => Pic(
+          id,
+          size: draw(sampled(const [2048, 2048, limit, limit + 1])),
+          shape: draw(
+            sampled(const [
+              (4000, 3000),
+              (300, 200),
+              (16, 16),
+              (1, 9000),
+              (9000, 1),
+              null,
+            ]),
+          ),
+          really: draw(
+            sampled(const [
+              Pixels.good, Pixels.none, Pixels.unreadable, //
+            ]),
+          ),
+        )..state = draw(sampled(const [Has.nothing, Has.here]));
+        Pic read(int id) => Pic(
+          id,
+          size: 2048,
+          shape: (4000, 3000),
+          really: draw(sampled(const [Pixels.good, Pixels.none, Pixels.none])),
+        )..state = Has.here;
+        Pic missing(int id) =>
+            Pic(id, size: 2048, shape: const (4000, 3000), really: Pixels.good);
+        var next = 0;
+        void grow(int count) {
+          for (var i = 0; i < count; i++) {
+            pics[next] = reads
+                ? read(next)
+                : clicks
+                ? missing(next)
+                : any(next);
+            core.rows.add(_row(next, pics[next]));
+            next++;
+            for (var j = 0; j < lines; j++) {
+              core.rows.add(_row(next++));
+            }
+          }
+        }
+
+        grow(
+          reads
+              ? 3
+              : clicks
+              ? 1
+              : draw(integers(min: 1, max: 3)),
+        );
+        final world = _World(tester, core, pics)..push();
+        await world.settle();
+        world.check('at the start');
+        final steps = draw(integers(min: clicks ? 5 : 1, max: 12));
+        for (var step = 0; step < steps; step++) {
+          final before = world.places();
+          final position = tester
+              .state<ScrollableState>(
+                find
+                    .descendant(
+                      of: find.byType(Log),
+                      matching: find.byType(Scrollable),
+                    )
+                    .first,
+              )
+              .position;
+          final log = world.log;
+          // Close to the end the log goes there with the next redraw.
+          final slack = store.state.conv(_chat).atEnd
+              ? position.extentAfter
+              : 0.0;
+          var unmasked = false;
+          var stays = true;
+          final p = pics[draw(sampled(pics.keys.toList()))]!;
+          final deed = draw(
+            sampled([
+              if (clicks) ...['state', 'press', 'press', 'large', 'large'],
+              if (!clicks) ...['scroll', 'more'],
+              if (reads) ...['scroll', 'scroll'],
+              if (!reads && !clicks) ...[
+                'state', 'state', 'state', 'press', 'press', 'large', 'gone', //
+              ],
+              if (core.open.isNotEmpty) ...['answer', 'answer'],
+              if (core.decoding.isNotEmpty) ...[
+                'pixels', 'pixels', 'pixels', //
+              ],
+            ]),
+          );
+          var what = '$deed ${p.id}';
+          switch (deed) {
+            case 'state':
+              final to = draw(sampled([Has.here, Has.here, ...Has.values]));
+              what = '$what to ${to.name}';
+              p.state = to;
+              stays = !p.row; // A file row grows with its words.
+              world.push();
+            case 'press':
+              final label = p.row ? null : button(p);
+              if (label == null) break;
+              final at = world.within(
+                p.id,
+                find.text(label, skipOffstage: false),
+              );
+              if (!world.reachable(at)) break;
+              await tester.tap(at);
+              if (label == 'Show') p.open = p.asked = true;
+              world.expected.add((
+                label == 'Show' ? 'show_file' : 'cancel_file',
+                p.id,
+              ));
+            case 'answer':
+              final error = draw(booleans()) ? 'Not now.' : null;
+              final asked = core.answer(error: error);
+              final of = pics[int.parse('${asked.args['item']}'.substring(1))];
+              what = '$what $error for ${asked.op} ${of?.id}';
+              if (asked.op == 'show_file') of?.open = false;
+              // What the core took on shows in the uses.
+              if (of != null && error == null) {
+                switch (asked.op) {
+                  case 'show_file' when of.state == Has.nothing:
+                    of.state = Has.fetching;
+                  case 'cancel_file' when rowButton(of.state) == 'Cancel':
+                    of.state = Has.nothing;
+                }
+                world.push();
+              }
+              // Only a person who pressed something reads of a refusal; that
+              // line stands above the message field.
+              stays = false;
+            case 'pixels':
+              final (file, side, answer) = core.decoding.removeAt(
+                draw(integers(min: 0, max: core.decoding.length - 1)),
+              );
+              final of = pics[int.parse(file.hash.substring(5))];
+              switch (of?.really) {
+                case null || Pixels.good:
+                  answer.complete(plainPicture(side < 8 ? 1 : 4, 3));
+                case Pixels.none:
+                  answer.complete(null);
+                  if (!of!.row && has.contains(of.state)) {
+                    // Known as soon as a question that still counts is
+                    // answered; the row says which.
+                    stays = false;
+                    await world.settle();
+                    unmasked = of.unmasked = store.state.notPictures.contains(
+                      file.hash,
+                    );
+                    if (!core.decoding.any((d) => d.$1.hash == file.hash)) {
+                      expect(
+                        of.unmasked,
+                        world.inLog(of.id).evaluate().isNotEmpty,
+                        reason: '$what is no picture',
+                      );
+                    }
+                  }
+                case Pixels.unreadable:
+                  answer.completeError(Exception('cannot be read'));
+              }
+              what = '$what of ${of?.id} ${of?.really.name}';
+            case 'scroll':
+              // Often just past a picture: what becomes of it there must not
+              // move the reader.
+              final past =
+                  world.inLog(p.id).evaluate().isNotEmpty &&
+                  reads &&
+                  draw(booleans());
+              if (past) what = '$what past it';
+              await tester.drag(
+                find.byType(Log),
+                Offset(
+                  0,
+                  past
+                      ? log.top -
+                            tester.getRect(world.inLog(p.id)).bottom -
+                            draw(integers(min: 10, max: 200))
+                      : draw(
+                          sampled(
+                            reads
+                                ? const [-300.0, 300.0, 300.0, 600.0]
+                                : const [-300.0, -80.0, 80.0, 300.0],
+                          ),
+                        ),
+                ),
+                warnIfMissed: false,
+              );
+              stays = false;
+            case 'gone':
+              if (pics.length == 1) break;
+              core.rows.removeWhere((row) => row.id == 'm${p.id}');
+              pics.remove(p.id);
+              stays = false;
+              world.push();
+            case 'more':
+              grow(1);
+              stays = false;
+              world.push();
+            case 'large':
+              final at = world.within(
+                p.id,
+                find.byType(InkWell, skipOffstage: false),
+              );
+              if (p.row || !has.contains(p.state) || !world.reachable(at)) {
+                break;
+              }
+              if (p.state == Has.cannotSave) break; // The words are over it.
+              await tester.tap(at);
+              await world.settle();
+              final view = find.byType(PictureView);
+              expect(view, findsOneWidget, reason: what);
+              expect(
+                find.descendant(
+                  of: view,
+                  matching: find.byTooltip(rowButton(p.state)),
+                ),
+                findsOneWidget,
+                reason: what,
+              );
+              final large = find.descendant(
+                of: view,
+                matching: find.byType(PicturePixels, skipOffstage: false),
+              );
+              if (large.evaluate().isNotEmpty) {
+                final (w, h) = p.shape!;
+                final size = tester.getSize(large);
+                expect(size.width, lessThanOrEqualTo(w + 0.01), reason: what);
+                expect(size.height, lessThanOrEqualTo(h + 0.01), reason: what);
+              }
+              final way = draw(
+                sampled(const [
+                  'gone', 'gone', 'Esc', 'Close', 'beside', 'save',
+                  'elsewhere', 'elsewhere', //
+                ]),
+              );
+              what = '$what $way';
+              switch (way) {
+                case 'Esc':
+                  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+                case 'Close':
+                  await tester.tap(find.byTooltip('Close'));
+                case 'beside':
+                  await tester.tapAt(const Offset(2, 2));
+                case 'gone':
+                  final old = core.rows.toList();
+                  core.rows.removeWhere((row) => row.id == 'm${p.id}');
+                  world.push();
+                  await tester.pumpAndSettle();
+                  core.rows = old;
+                  world.push();
+                  stays = false;
+                case 'elsewhere':
+                  // It could not be saved while the view was open.
+                  p.state = Has.cannotSave;
+                  world.push();
+                  await tester.pumpAndSettle();
+                  final other = find.descendant(
+                    of: view,
+                    matching: find.byTooltip('Other folder'),
+                  );
+                  await tester.ensureVisible(other);
+                  await tester.pumpAndSettle();
+                  await tester.tap(other);
+                  await tester.pumpAndSettle();
+                  await tester.enterText(
+                    find.descendant(
+                      of: byId('save-elsewhere-path'),
+                      matching: find.byType(TextField),
+                    ),
+                    '/mnt/big',
+                  );
+                  await tester.pumpAndSettle();
+                  final here = find.text('Save here');
+                  await tester.ensureVisible(here);
+                  await tester.pumpAndSettle();
+                  await tester.tap(here);
+                  world.expected.add(('save_file', p.id));
+                case 'save':
+                  if (rowButton(p.state) == 'Download') {
+                    await tester.tap(
+                      find.descendant(
+                        of: view,
+                        matching: find.byTooltip('Download'),
+                      ),
+                    );
+                    world.expected.add(('save_file', p.id));
+                  }
+                  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+              }
+              await tester.pumpAndSettle();
+              expect(view, findsNothing, reason: what);
+          }
+          await world.settle();
+          world.check('step $step: $what');
+          if (unmasked && !store.state.conv(_chat).atEnd) {
+            // The reader keeps the first message that they see.
+            final MapEntry(:key, :value) = before.entries.lastWhere(
+              (e) => e.value.top <= log.top,
+              orElse: () => before.entries.first,
+            );
+            if (position.extentAfter > 0 && position.extentBefore > 0) {
+              // Where it was. If it has just become a small row itself that
+              // would lie above the edge, its end stays instead, but it never
+              // begins below the edge.
+              final now = world.places()[key]!;
+              final to = value.top + now.height > log.top
+                  ? value.top
+                  : min(log.top, value.bottom - now.height);
+              expect(
+                now.top,
+                closeTo(to, 0.5),
+                reason: 'step $step: $what: the reader lost message $key',
+              );
+            }
+          }
+          if (stays) {
+            final after = world.places();
+            for (final MapEntry(:key, :value) in before.entries) {
+              expect(
+                after[key]?.top ?? value.top,
+                closeTo(value.top, 0.5 + slack),
+                reason: 'step $step: $what moved message $key',
+              );
+            }
+          }
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        store.dispose();
+      }
+    }, testCases: 60);
+  });
+}

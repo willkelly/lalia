@@ -30,7 +30,12 @@ fn position(row: &WindowRow) -> (i64, Option<i64>, &[u8]) {
         WindowRow::Item {
             place, item_key, ..
         } => (*place, None, item_key),
-        WindowRow::NotShown { place, nr, .. } => (*place, Some(*nr), &[]),
+        WindowRow::NotShown {
+            place,
+            nr,
+            item_key,
+            ..
+        } => (*place, item_key.is_empty().then_some(*nr), item_key),
     }
 }
 

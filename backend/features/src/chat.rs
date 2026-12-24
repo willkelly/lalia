@@ -26,6 +26,16 @@ pub fn decode_chat_item_key(bytes: &[u8]) -> Option<MessageRef> {
     Some(MessageRef { device, event_id })
 }
 
+/// The longest emoji of several people with skin tones takes 41 bytes, a flag of a region 28,
+/// and Discord's name for an emoji of its own 57.
+pub const MAX_REACTION_BYTES: usize = 128;
+
+/// Whether this can stand below a message. Checked when it is written and again in the fold,
+/// because a signed one can come from any device.
+fn is_reaction(emoji: &str) -> bool {
+    !emoji.trim().is_empty() && emoji.len() <= MAX_REACTION_BYTES
+}
+
 /// Compact CBOR metadata stored in `items.data` for a Chat message row (`text` lives in `item_texts`).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
@@ -39,6 +49,9 @@ pub struct ChatItemData {
     /// Creation entry `nr` (arrival for the delivery indicator).
     #[n(3)]
     pub post_nr: u64,
+    /// It names the member who reads here.
+    #[n(4)]
+    pub mentions_me: bool,
     /// It has a part that this version cannot show.
     #[n(5)]
     pub newer: bool,
@@ -66,7 +79,11 @@ pub struct ChatItemState {
     pub post_newer: bool,
     /// The same for a part that belongs to the text. An edit replaces it.
     pub text_newer: bool,
+    pub mentions: Vec<MemberId>,
 }
+
+/// The members that one message can name. The rest is not looked at.
+pub const MENTION_LIMIT: usize = 64;
 
 impl ChatItemState {
     pub fn visible_reactions(&self) -> BTreeMap<String, BTreeSet<AuthorId>> {
@@ -84,6 +101,7 @@ pub enum ChatRefuse {
     TargetMissing,
     Deleted,
     NotCreator,
+    Reaction,
     EncodeFailed,
 }
 
@@ -93,6 +111,7 @@ impl std::fmt::Display for ChatRefuse {
             Self::TargetMissing => write!(f, "This message is damaged or not on this device."),
             Self::Deleted => write!(f, "A deleted message cannot be changed."),
             Self::NotCreator => write!(f, "Only the author can change a message."),
+            Self::Reaction => write!(f, "This cannot be used as a reaction."),
             Self::EncodeFailed => write!(f, "This message could not be saved."),
         }
     }
@@ -137,8 +156,8 @@ struct PostFingerprintBody<'a> {
     attachments: &'a Option<Vec<AttachmentRef>>,
     #[n(2)]
     link_preview: &'a Option<LinkPreview>,
-    #[n(3)]
-    mentioned_member_ids: &'a Option<Vec<MemberId>>,
+    // 3 was the list of mentions. It follows from the text and the names of
+    // that moment, so a retry after a change of a name is still the same.
     #[n(4)]
     bridge_author: &'a Option<String>,
 }
@@ -176,7 +195,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 0xc768a1fb;
+    const VIEW_VERSION: u32 = 0xacc9a369;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -250,8 +269,7 @@ impl FeatureDef for ChatFeature {
             reply_to,
             attachments,
             link_preview,
-            // Not shown on purpose: the text already names them.
-            mentioned_member_ids: _,
+            mentioned_member_ids,
             bridge_author,
             sent_ms,
             count,
@@ -278,6 +296,10 @@ impl FeatureDef for ChatFeature {
             // A part leaves this list when it is shown.
             post_newer: bridge_author.is_some() || has_unknown_field(entry),
             text_newer: link_preview.is_some(),
+            mentions: (mentioned_member_ids.iter().flatten())
+                .take(MENTION_LIMIT)
+                .copied()
+                .collect(),
         })
     }
 
@@ -307,7 +329,7 @@ impl FeatureDef for ChatFeature {
                 emoji,
                 desired,
             }) => {
-                if !state.deleted {
+                if !state.deleted && is_reaction(emoji) {
                     let set = state.reactions.entry(emoji.clone()).or_default();
                     match desired {
                         ReactionState::Present => {
@@ -345,6 +367,8 @@ impl FeatureDef for ChatFeature {
             post_nr: state.post_nr.max(0) as u64,
             newer: !state.deleted && (state.post_newer || state.text_newer),
             files: state.attachments.clone(),
+            mentions_me: (state.mentions.iter())
+                .any(|&m| local_author == Some(AuthorId::Member(m))),
         })
         .unwrap_or_default();
         ItemRowView {
@@ -365,6 +389,7 @@ impl FeatureDef for ChatFeature {
             hash: a.blob_hash,
             size: a.size,
             name: a.name.clone(),
+            shape: a.width.zip(a.height),
         };
         state.attachments.iter().map(file).collect()
     }
@@ -412,13 +437,12 @@ impl FeatureDef for ChatFeature {
                 requested_ms: _,
                 attachments,
                 link_preview,
-                mentioned_member_ids,
+                mentioned_member_ids: _,
                 bridge_author,
             } => encode(&PostFingerprintBody {
                 text,
                 attachments,
                 link_preview,
-                mentioned_member_ids,
                 bridge_author,
             }),
             ChatCommand::Edit {
@@ -517,6 +541,9 @@ impl FeatureDef for ChatFeature {
                 };
                 if st.deleted && *desired == ReactionState::Present {
                     return DecideResult::Refuse(ChatRefuse::Deleted);
+                }
+                if !is_reaction(emoji) {
+                    return DecideResult::Refuse(ChatRefuse::Reaction);
                 }
                 ChatPayload::Reaction {
                     posted_time_ms: context.stamp_ms,

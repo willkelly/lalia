@@ -483,12 +483,11 @@ fn populated_view_preserves_pages_and_bounded_work_through_rebuild() {
     check_rows(&store, &posts, 10_000);
     populated(&store);
     trace.same("view", "populated", "boundedSnapshot");
-    // Pages remember the signatures they checked, also for a change of the
-    // roster that was prepared before them.
+    // Pages read what is saved, so they check no signature.
     let change = trust(&store, roster(&[chat], 2, |_| false));
     let before = checked_signatures(&store);
     check_windows(&store, chat, posts.len());
-    assert_eq!(checked_signatures(&store), before + posts.len());
+    assert_eq!(checked_signatures(&store), before);
     populated(&store);
     trace.same("view", "populated", "boundedWindow");
     shares.finish(&mut store);

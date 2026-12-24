@@ -34,8 +34,8 @@
   pub field lalia_core::StalledRun.run: u64
   pub field lalia_core::StalledRun.version: u32
   pub field lalia_core::StoreInUse.path: std::path::PathBuf
+  pub field lalia_core::Summary.alert: Option<lalia_proto::personal::AlertLevel>
   pub field lalia_core::Summary.dimmed: bool
-  pub field lalia_core::Summary.muted: bool
   pub field lalia_core::Summary.unread: lalia_contract::UnreadCount
   pub field lalia_core::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
@@ -46,6 +46,10 @@
   pub field lalia_core::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::UnreadRow.after: Option<&'a [u8]>
+  pub field lalia_core::UnreadRow.at: Place
+  pub field lalia_core::UnreadRow.data: &'a [u8]
+  pub field lalia_core::UnreadRow.nr: i64
   pub field lalia_core::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
   pub field lalia_core::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
   pub field lalia_core::WindowVerifyCtx.show_damaged: bool
@@ -300,6 +304,7 @@ impl Debug for lalia_core::AcceptedEntryWrite
 impl Debug for lalia_core::ChatRunState
 impl Debug for lalia_core::CommitError
 impl Debug for lalia_core::CommitPlanResult
+impl Debug for lalia_core::Failed
 impl Debug for lalia_core::IncompatibleSqlite
 impl Debug for lalia_core::MaintenanceProblem
 impl Debug for lalia_core::SentCommandWrite
@@ -312,6 +317,7 @@ impl Debug for lalia_core::SystemClock
 impl Debug for lalia_core::TxPlan
 impl Debug for lalia_core::clock::SystemClock
 impl Debug for lalia_core::rebuild::ChatRunState
+impl Debug for lalia_core::registry::Failed
 impl Debug for lalia_core::store::CommitError
 impl Debug for lalia_core::sync::Action
 impl Debug for lalia_core::sync::Charge
@@ -486,8 +492,13 @@ pub enum lalia_core::sync::Status
 pub enum lalia_core::sync::Target
 pub enum lalia_core::worker::StepWorkerOutcome
 pub fn lalia_core::clock::unix_now_ms() -> i64
+pub fn lalia_core::flush(folder: &std::path::Path) -> anyhow::Result<()>
+pub fn lalia_core::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
+pub fn lalia_core::registry::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
 pub fn lalia_core::unix_now_ms() -> i64
 pub lalia_core::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
+pub lalia_core::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
 pub lalia_core::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
 pub lalia_core::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
@@ -520,16 +531,18 @@ pub lalia_core::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: 
 pub lalia_core::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
 pub lalia_core::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
 pub lalia_core::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
+pub lalia_core::CoreStore::fn unread_above(self: &Self, chat: AudienceId, feature: FeatureLabel, above: i64, each: impl FnMut(UnreadRow<'_>) -> Result<()>) -> Result<()>
 pub lalia_core::CoreStore::fn view_version(self: &Self) -> u32
 pub lalia_core::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
 pub lalia_core::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
-pub lalia_core::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Option<Projection>
+pub lalia_core::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Result<Option<Projection>, Failed>
 pub lalia_core::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
 pub lalia_core::FeatureRegistry::fn new() -> Self
-pub lalia_core::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
+pub lalia_core::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, entry: &[u8], payload: &[u8]) -> Option<i64>
 pub lalia_core::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
 pub lalia_core::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
 pub lalia_core::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
@@ -546,17 +559,22 @@ pub lalia_core::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) ->
 pub lalia_core::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, clock: &dyn Clock) -> (StepWorkerOutcome, Vec<AudienceId>)
 pub lalia_core::Writer::fn acquire(path: &Path) -> Result<Self>
 pub lalia_core::Writer::fn inspect_sync(self: &Self, config: Config) -> Result<bool>
+pub lalia_core::Writer::fn lost(self: &Self) -> Result<Option<String>>
+pub lalia_core::Writer::fn mark_lost(self: &Self, folder: &str) -> Result<()>
+pub lalia_core::Writer::fn mark_path(self: &Self) -> Result<PathBuf>
 pub lalia_core::Writer::fn path(self: &Self) -> &Path
 pub lalia_core::Writer::fn wait_until_free(path: &Path) -> Result<()>
 pub lalia_core::registry::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
-pub lalia_core::registry::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Option<Projection>
+pub lalia_core::registry::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Result<Option<Projection>, Failed>
 pub lalia_core::registry::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
 pub lalia_core::registry::FeatureRegistry::fn new() -> Self
-pub lalia_core::registry::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, payload: &[u8]) -> Option<i64>
+pub lalia_core::registry::FeatureRegistry::fn readable_signed_time(self: &Self, label: FeatureLabel, entry: &[u8], payload: &[u8]) -> Option<i64>
 pub lalia_core::registry::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
 pub lalia_core::registry::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
 pub lalia_core::registry::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
 pub lalia_core::schema::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::store::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
+pub lalia_core::store::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::store::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
 pub lalia_core::store::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
 pub lalia_core::store::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
@@ -589,8 +607,10 @@ pub lalia_core::store::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self,
 pub lalia_core::store::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
 pub lalia_core::store::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
 pub lalia_core::store::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::store::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::store::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::store::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
+pub lalia_core::store::CoreStore::fn unread_above(self: &Self, chat: AudienceId, feature: FeatureLabel, above: i64, each: impl FnMut(UnreadRow<'_>) -> Result<()>) -> Result<()>
 pub lalia_core::store::CoreStore::fn view_version(self: &Self) -> u32
 pub lalia_core::store::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
@@ -605,6 +625,7 @@ pub lalia_core::sync::Read::fn job(self: &Self, kind: JobKind, a: Option<Audienc
 pub lalia_core::sync::Read::fn key_base(self: &Self) -> KeyBase
 pub lalia_core::sync::Read::fn keys(self: &Self, a: AudienceId, range: Range, before: Option<Key>, limit: usize) -> Result<Vec<(Key, i64)>>
 pub lalia_core::sync::Read::fn next_job(self: &Self, after: i64) -> Result<Option<Job>>
+pub lalia_core::sync::Read::fn projected(self: &Self, a: AudienceId, device: DeviceId, event: EventId, id: EntryHash) -> Result<Option<(lalia_proto::chat::AuthorId, Vec<u8>)>>
 pub lalia_core::sync::Read::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
 pub lalia_core::sync::Read::fn ready(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn receipt(self: &Self, a: AudienceId, request: &Leave) -> Result<Option<Receipt>>
@@ -649,6 +670,7 @@ pub struct lalia_core::ChatRunState
 pub struct lalia_core::CommitPlanResult
 pub struct lalia_core::CoreConfig
 pub struct lalia_core::CoreStore
+pub struct lalia_core::Failed
 pub struct lalia_core::FeatureRegistry
 pub struct lalia_core::IncompatibleSqlite
 pub struct lalia_core::RebuildWorker
@@ -660,10 +682,12 @@ pub struct lalia_core::StoreInUse
 pub struct lalia_core::Summary
 pub struct lalia_core::SystemClock
 pub struct lalia_core::TxPlan
+pub struct lalia_core::UnreadRow<'a>
 pub struct lalia_core::WindowVerifyCtx<'a>
 pub struct lalia_core::Writer
 pub struct lalia_core::clock::SystemClock
 pub struct lalia_core::rebuild::ChatRunState
+pub struct lalia_core::registry::Failed
 pub struct lalia_core::registry::FeatureRegistry
 pub struct lalia_core::schema::CoreConfig
 pub struct lalia_core::store::CoreStore
@@ -700,6 +724,7 @@ pub struct lalia_core::worker::RebuildWorker
 pub struct lalia_core::worker::StalledRun
 pub trait lalia_core::Clock
 pub trait lalia_core::clock::Clock
+pub type lalia_core::Place = (i64, Vec<u8>)
 pub type lalia_core::sync::Need = (lalia_proto::ids::DeviceId, lalia_proto::ids::DeviceId, lalia_proto::ids::KeyId)
 pub use lalia_core::AcceptedEntryWrite (= tx::AcceptedEntryWrite)
 pub use lalia_core::CURRENT_VIEW_VERSION (= schema::CURRENT_VIEW_VERSION)
@@ -709,10 +734,12 @@ pub use lalia_core::CommitError (= store::CommitError)
 pub use lalia_core::CommitPlanResult (= tx::CommitPlanResult)
 pub use lalia_core::CoreConfig (= schema::CoreConfig)
 pub use lalia_core::CoreStore (= store::CoreStore)
+pub use lalia_core::Failed (= registry::Failed)
 pub use lalia_core::FeatureRegistry (= registry::FeatureRegistry)
 pub use lalia_core::IncompatibleSqlite (= sqlite::IncompatibleSqlite)
 pub use lalia_core::MAX_WINDOW_PAGE_SIZE (= schema::MAX_WINDOW_PAGE_SIZE)
 pub use lalia_core::MaintenanceProblem (= checkpoint::MaintenanceProblem)
+pub use lalia_core::Place (= summary::Place)
 pub use lalia_core::REBUILD_BACKOFF_INITIAL_MS (= worker::REBUILD_BACKOFF_INITIAL_MS)
 pub use lalia_core::REBUILD_BACKOFF_MAX_MS (= worker::REBUILD_BACKOFF_MAX_MS)
 pub use lalia_core::REBUILD_CHUNK_SIZE (= schema::REBUILD_CHUNK_SIZE)
@@ -726,8 +753,11 @@ pub use lalia_core::StoreInUse (= writer::StoreInUse)
 pub use lalia_core::Summary (= summary::Summary)
 pub use lalia_core::SystemClock (= clock::SystemClock)
 pub use lalia_core::TxPlan (= tx::TxPlan)
+pub use lalia_core::UnreadRow (= summary::UnreadRow)
 pub use lalia_core::WindowVerifyCtx (= window::WindowVerifyCtx)
 pub use lalia_core::Writer (= writer::Writer)
+pub use lalia_core::flush (= lost::flush)
+pub use lalia_core::guarded (= registry::guarded)
 pub use lalia_core::sync::Chunk (= directory::Chunk)
 pub use lalia_core::sync::Confirmation (= share::Confirmation)
 pub use lalia_core::sync::Need (= share::Need)

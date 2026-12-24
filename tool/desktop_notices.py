@@ -2,27 +2,38 @@
 
 Three places together name every part: THIRD-PARTY.txt from here, the notices
 of the Rust project for its standard library, and the list that Flutter puts
-into the app for its engine and every Dart package.
+into the app for its engine and every Dart package. SOURCES.txt says where the
+source of each part is. check() looks for all of it in the finished archive.
 """
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://github.com/willkelly/lalia"
 EXTRA = ROOT / "tool/notice-supplements"
 FLUTTER = "Its license is in the app: Settings, Licenses and source."
-# Every program and library of the archives, and where its licenses are.
+APACHE = "The Apache License is at the end."
+LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine", "GNU C library"
+# Every program and library of the archives, where its licenses are, and the parts
+# whose text and source the archive must hold for it.
 PARTS = {
-    r"(lib)?lalia_api\.(so|dll|dylib)": "Lalia, with the Rust libraries below.",
-    r"lalia-app|lalia\.exe|Lalia|(lib)?app\.so|App": "Lalia, with Dart packages. Their licenses are in the app too.",
-    r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": f"The Flutter engine. {FLUTTER}",
-    r"(lib)?(url_launcher|file_selector)_\w+?(_plugin\.(so|dll))?": f"A package of the Flutter project. {FLUTTER}",
-    r"lalia": "The start of Lalia, tool/start/linux.c in the source, with the GNU C library. Its license is below.",
-    r"(msvcp140|vcruntime140|concrt140)\w*\.dll": "The Microsoft Visual C++ runtime, (c) Microsoft Corporation. "
-                                                   "Microsoft allows passing these files on with a program.",
+    r"(?:lib)?lalia_api\.(?:so|dll|dylib)": ("Lalia, with the Rust libraries below.", [LALIA, RUST]),
+    r"lalia-app|lalia\.exe|Lalia|(?:lib)?app\.so|App": (
+        "Lalia, with Dart packages. Their licenses are in the app too.", [LALIA]),
+    r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": (f"The Flutter engine. {FLUTTER}", [ENGINE]),
+    r"(?:lib)?((?:url_launcher|file_selector)_\w+?)(?:_plugin\.(?:so|dll))?": (
+        f"A package of the Flutter project. {FLUTTER}", [r"Dart package \1"]),
+    r"lalia": ("The start of Lalia, tool/start/linux.c in the source, with the GNU C library. Its license is below.",
+               [LALIA, GLIBC]),
+    # Without a source.
+    r"(?:msvcp140|vcruntime140|concrt140)\w*\.dll": (
+        "The Microsoft Visual C++ runtime, (c) Microsoft Corporation. "
+        "Microsoft allows passing these files on with a program.", []),
 }
 # How programs and libraries of the three systems begin.
 BINARY = (b"\x7fELF", b"MZ", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe")
@@ -47,13 +58,19 @@ def programs(app):
                 yield path
 
 
+def about(path):
+    """What a program or library is, and the parts in it."""
+    found = [(match, *part) for name, part in PARTS.items() if (match := re.fullmatch(name, path.name))]
+    if len(found) != 1:
+        refuse(f"{path.name} is in the app, but not in PARTS of tool/desktop_notices.py")
+    (match, text, names), = found
+    return text, [match.expand(name) for name in names]
+
+
 def parts(app):
     """What each program and library in the app is."""
     for path in programs(app):
-        about = [text for name, text in PARTS.items() if re.fullmatch(name, path.name)]
-        if len(about) != 1:
-            refuse(f"{path.name} is in the app, but not in PARTS of tool/desktop_notices.py")
-        yield f"{path.relative_to(app).as_posix()}\n    {about[0]}\n"
+        yield f"{path.relative_to(app).as_posix()}\n    {about(path)[0]}\n"
 
 
 def crates(system):
@@ -92,6 +109,89 @@ def apache(package):
     return "Apache-2.0" in re.split(r" OR |/", package["license"] or "")
 
 
+def crate(package):
+    return f"Rust crate {package['name']} {package['version']}"
+
+
+def dart_packages():
+    """Name, version and SHA-256 of every Dart package that is not from Flutter itself."""
+    lock = (ROOT / "app/pubspec.lock").read_text()
+    found = re.findall(r'(?m)^  (\w+):\n(?:    .*\n)*?      sha256: "?(\w+)"?\n      url: "https://pub\.dev"\n'
+                       r'    source: hosted\n    version: "(.+)"', lock)
+    # One from git or from a folder would be in no list of ours.
+    if len(found) + lock.count("\n    source: sdk\n") != lock.count("\n    source: "):
+        refuse("app/pubspec.lock has another form now, or a package from somewhere else than pub.dev")
+    return [(name, version, sha256) for name, sha256, version in found]
+
+
+def sources(system):
+    """Where the source of each part is, as (part, address)."""
+    yield LALIA, f"{SOURCE}/tree/{os.environ.get('GITHUB_SHA', 'main')}"
+    yield RUST, "https://github.com/rust-lang/rust/tree/" + re.search(r"release: (.+)", output("rustc", "-vV"))[1]
+    # On Windows it is flutter.bat, which only a full path starts.
+    flutter = output(shutil.which("flutter"), "--version", "--machine")
+    yield ENGINE, "https://github.com/flutter/flutter/tree/" + re.search(r'"frameworkRevision": "(\w+)"', flutter)[1]
+    if system == "linux":
+        version = output("dpkg-query", "--show", "--showformat=${source:Version}", "libc6-dev")
+        yield GLIBC, f"https://launchpad.net/ubuntu/+source/glibc/{version}"
+    for name, version, sha256 in dart_packages():
+        yield f"Dart package {name}", f"https://pub.dev/api/archives/{name}-{version}.tar.gz SHA-256 {sha256}"
+    # Without tomllib, which the Python of our oldest build system does not have.
+    sums = {(name, version): sha256 for name, version, sha256 in re.findall(
+        r'\nname = "(.+)"\nversion = "(.+)"\nsource = ".+"\nchecksum = "(\w+)"', (ROOT / "Cargo.lock").read_text())}
+    for package in crates(system):
+        name, version = package["name"], package["version"]
+        if sha256 := sums.get((name, version)):
+            yield crate(package), f"https://static.crates.io/crates/{name}/{name}-{version}.crate SHA-256 {sha256}"
+        else:
+            yield crate(package), package["source"]
+
+
+def one(folder, name):
+    found = list(folder.rglob(name))
+    if len(found) != 1:
+        refuse(f"the archive has {len(found)} files {name}")
+    return found[0]
+
+
+def texts_in(folder):
+    """The license text of each part in an unpacked archive."""
+    found = {LALIA: one(folder, "LICENSE.txt").read_text("utf-8"),
+             RUST: one(folder, "RUST-LIBRARY.html").read_text("utf-8")}
+    _, *sections = one(folder, "THIRD-PARTY.txt").read_text("utf-8").split(f"\n{'=' * 70}\n")
+    for title, _, text in (part.partition("\n") for part in sections):
+        part = title if title == GLIBC else f"Rust crate {title}"
+        found[part] = re.sub(r"(?m)^(License: |Source: |--- ).*", "", text)
+    if not found.get("Rust crate Apache License", "").strip():
+        found = {part: text for part, text in found.items() if APACHE not in text}
+    notices = gzip.decompress(one(folder, "NOTICES.Z").read_bytes()).decode("utf-8")
+    for names, _, text in (part.partition("\n\n") for part in notices.split(f"\n{'-' * 80}\n")):
+        for name in names.split("\n"):
+            found[ENGINE if name == "flutter" else f"Dart package {name}"] = text
+    return found
+
+
+def unnamed(folder, parts):
+    """What an unpacked archive does not say about its programs, its libraries and these other parts."""
+    parts = set(parts)
+    for path in programs(folder):
+        parts.update(about(path)[1])
+    texts = texts_in(folder)
+    places = dict(line.split(": ", 1) for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines())
+    fonts = {path.name.removesuffix("-LICENSE.txt"): path.read_text("utf-8") for path in folder.rglob("*-LICENSE.txt")}
+    return [f"{part}: no license text" for part in sorted(parts) if not texts.get(part, "").strip()] + \
+        [f"{part}: not in SOURCES.txt" for part in sorted(parts) if not places.get(part, "").strip()] + \
+        [f"{path.name}: no license text" for path in sorted(folder.rglob("*.[ot]tf"))
+         if not any(family and path.name.startswith(family) and text.strip() for family, text in fonts.items())]
+
+
+def check(system, folder):
+    parts = [*map(crate, crates(system)), *(f"Dart package {name}" for name, _, _ in dart_packages())]
+    if missing := unnamed(folder, parts):
+        refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
+    print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
+
+
 def unlicensed(packages):
     return [f"{EXTRA.relative_to(ROOT).as_posix()}/cargo/{p['name']}-{p['version']}.txt"
             for p in packages if not texts_of(p) and not apache(p)]
@@ -111,7 +211,8 @@ def rust_notices():
 
 def third_party(system, app):
     commit = os.environ.get("GITHUB_SHA")
-    yield f"The source code of Lalia: {SOURCE}{f'/tree/{commit}' if commit else ''}\n\nThe programs and libraries here:\n\n"
+    yield f"The source code of Lalia: {SOURCE}{f'/tree/{commit}' if commit else ''}\n\n"
+    yield "Where the source of every other part is: SOURCES.txt\n\nThe programs and libraries here:\n\n"
     yield from parts(app)
     yield ("\nThe standard library of Rust is inside Lalia too, see RUST-LIBRARY.html.\n"
            "The fonts and their licenses are in the app as well.\n")
@@ -127,7 +228,7 @@ def third_party(system, app):
         yield from map(text_of, texts)
         if not texts:
             general = True
-            yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. The Apache License is at the end.\n"
+            yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
     if system == "linux":
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")
         yield text_of(Path("/usr/share/doc/libc6-dev/copyright"))

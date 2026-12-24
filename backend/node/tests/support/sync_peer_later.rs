@@ -31,6 +31,7 @@ impl<F: FeatureDef> FeatureDef for Later<F> {
     const LABEL: FeatureLabel = F::LABEL;
     const VIEW_VERSION: u32 = F::VIEW_VERSION;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
+    const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = F::SUMMARY_EFFECT;
 
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {

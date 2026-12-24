@@ -221,6 +221,7 @@ pub fn refused<R>(why: CommandRefusal<R>, refusal: impl FnOnce(R) -> Refusal) ->
             panic!("small fixture record {actual} exceeds {limit}")
         }
         Staging(error) => panic!("unexpected staging failure: {error}"),
+        Failed => panic!("a rule of the feature panicked"),
         Feature(r) => refusal(r),
         StoreError(_) => Refusal::Save,
     }
@@ -230,6 +231,7 @@ pub fn chat_refusal(r: ChatRefuse) -> Refusal {
     match r {
         ChatRefuse::Deleted => Refusal::Deleted,
         ChatRefuse::NotCreator => Refusal::NotCreator,
+        ChatRefuse::Reaction => Refusal::Reaction,
         ChatRefuse::TargetMissing | ChatRefuse::EncodeFailed => {
             panic!("unexpected feature refusal {r:?}")
         }

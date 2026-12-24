@@ -6,6 +6,7 @@ linux-files.py BUNDLE OUT: BUNDLE is made with
 window. It uses a virtual display only. Needs Xvfb, openbox, xdotool, import
 and a C compiler with GTK 3.
 """
+import hashlib
 import os
 from pathlib import Path
 import select
@@ -69,12 +70,13 @@ def main(bundle, out):
         uri.write_text(name.as_uri() + "\r\n")
         text = work / "text"
         text.write_text("words")
+        digest = {p: f"{p.stat().st_size} {hashlib.sha256(p.read_bytes()).hexdigest()}" for p in (name, big)}
         # Every case ends with a plain file, so that "nothing came" is seen too.
         cases = [
             ("a file", [f"text/uri-list={uri}"], f"file {name}"),
             ("a file and its name", [f"text/plain={text}", f"text/uri-list={uri}"], f"file {name}"),
-            ("a picture without a file", [f"image/png={big}"], None),
-            ("a picture from a browser", [f"text/uri-list={link}", f"image/png={name}"], None),
+            ("a picture without a file", [f"image/png={big}"], digest[big]),
+            ("a picture from a browser", [f"text/uri-list={link}", f"image/png={name}"], digest[name]),
             ("a picture file with its picture", [f"image/png={big}", f"text/uri-list={uri}"], f"file {name}"),
             ("text with its picture", [f"UTF8_STRING={text}", f"image/png={name}"], None),
         ]
@@ -118,9 +120,10 @@ def main(bundle, out):
                     # A drag ends by itself. Until then it holds the mouse, and
                     # a click would be lost.
                     owner.wait()
-                # Nobody is asked for the content of a picture.
+                # Nobody is asked for a picture that is not taken.
                 given = owners[0].stdout.read().split()
-                ok = line == expected and not any(g.startswith("image/") for g in given)
+                ok = line == expected and not any(g.startswith("image/") for g in given) or (
+                    line.startswith("picture Picture ") and line.endswith(expected))
                 print(f"{'ok' if ok else 'FAILED'}: {way.lower()} {what}: {line}, given {given}", flush=True)
                 if not ok:
                     picture()

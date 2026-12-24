@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::db::{Connection, Transaction};
 use anyhow::{Result, anyhow, ensure};
 use lalia_contract::{
-    AcceptedInput, CommandActor, CommandContext, CommandOutcome, CommandRefusal, CommandRequest,
-    CommandTarget, DecideResult, FeatureDef, StageError, StampRule, StoreDamageRow,
-    command_identity, default_item_key, fold_feature_state,
+    AcceptedInput, AimOutcome, CommandActor, CommandContext, CommandOutcome, CommandRefusal,
+    CommandRequest, CommandTarget, DecideResult, FeatureDef, RawEntryRow, StageError, StampRule,
+    StoreDamageRow, command_identity, default_item_key, fold_feature,
 };
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
@@ -23,8 +23,9 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::changes::{Changes, Wakes, is_readable};
 use crate::classify::{Destination, Entry, Write};
+use crate::effective::History;
 use crate::fold::refold_items_tx;
-use crate::registry::FeatureRegistry;
+use crate::registry::{Failed, FeatureRegistry, guarded};
 use crate::summary::{last_count, used_count};
 
 /// Missing or inconsistent bytes cannot represent a valid contestant.
@@ -324,7 +325,8 @@ pub(crate) fn commit_tx_plan_inner(
             input.author,
             Some((projection.hour, projection.unavailable)),
         )?;
-        if let Some(count) = registry.count(projection.feature, &input.payload) {
+        let entry = default_item_key(input.device, input.event_id);
+        if let Some(count) = registry.count(projection.feature, &entry, &input.payload) {
             used_count(tx, input.chat, input.device, count)?;
         }
         let destination = Destination::new(aim, input.signed_time_ms);
@@ -420,20 +422,31 @@ impl crate::CoreStore {
     }
 }
 
-fn execute_command_tx_inner<F: FeatureDef, R>(
-    store: &mut crate::CoreStore,
+/// A command that passed every check, before anything is signed.
+struct Ready {
+    operation: &'static str,
+    target: Vec<u8>,
+    /// The key of the item, if this command makes a new one.
+    created: Option<Vec<u8>>,
+    event_id: EventId,
+    fingerprint: [u8; 32],
+    stamp: i64,
+    payload: Vec<u8>,
+}
+
+/// T2 steps 1 to 6: everything that runs the feature's rules. It only reads.
+#[allow(clippy::too_many_arguments, reason = "disjoint parts of one store")]
+fn prepare_command<F: FeatureDef>(
+    tx: &Transaction<'_>,
+    registry: &FeatureRegistry,
+    sync: &crate::sync::State,
+    wakes: &mut Wakes,
+    local_author: Option<AuthorId>,
     req: &CommandRequest<F::Command>,
     actor: &CommandActor,
     now_ms: i64,
-    stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
-) -> Result<(CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult)> {
-    let refuse = |r: CommandRefusal<F::Refuse>| {
-        Ok((
-            CommandOutcome::Refused(r),
-            None,
-            CommitPlanResult::default(),
-        ))
-    };
+) -> Result<Result<Ready, CommandOutcome<F::Refuse>>> {
+    let refuse = |r: CommandRefusal<F::Refuse>| Ok(Err(CommandOutcome::Refused(r)));
     let operation = F::command_op(&req.command);
     let cmd_target = F::command_target(&req.command);
     let target_bytes = cmd_target.item_bytes();
@@ -443,14 +456,10 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         Err(reason) => return refuse(CommandRefusal::Feature(reason)),
     };
 
-    let view_version = store.view_version();
-    let local_author = store.local_author();
-    let tx = store.conn.transaction()?;
-
     // T2 Step 1: check `sent(chat, operation, action_id)` BEFORE access / preparing / target!
     // Always returns the originally committed `(device, event, nr)` saved in `sent`!
     let mut saved = check_sent(
-        &tx,
+        tx,
         req.chat,
         operation,
         &req.action_id,
@@ -487,44 +496,38 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             nr,
             same: true,
         })) => {
-            if retry_entry(&tx, req.chat, device, event)?.is_none() {
-                store
-                    .wakes
-                    .report_read_damage(&[envelope_damage(req.chat, device, event, nr)]);
+            if retry_entry(tx, req.chat, device, event)?.is_none() {
+                wakes.report_read_damage(&[envelope_damage(req.chat, device, event, nr)]);
             }
-            return Ok((
-                CommandOutcome::Done {
-                    device,
-                    event_id: event,
-                    nr,
-                    replayed: true,
-                },
-                None,
-                CommitPlanResult::default(),
-            ));
+            return Ok(Err(CommandOutcome::Done {
+                device,
+                event_id: event,
+                nr,
+                replayed: true,
+            }));
         }
         Some(Some(Sent { device, event, .. })) => {
-            let item = saved_item(&tx, req.chat, device, event)?;
+            let item = saved_item(tx, req.chat, device, event)?;
             return refuse(CommandRefusal::Conflict(item));
         }
         None => {}
     }
 
     // T2 Step 2: access check (`DENIED` -> `NoAccess`).
-    if !store.sync.can_write(req.chat, actor.device) {
+    if !sync.can_write(req.chat, actor.device) {
         return refuse(CommandRefusal::NoAccess);
     }
-    if F::SUMMARY_EFFECT.is_some() && store.wakes.personal != Some(req.chat) {
+    if F::SUMMARY_EFFECT.is_some() && wakes.personal != Some(req.chat) {
         return refuse(CommandRefusal::NoAccess);
     }
-    if !is_readable(&tx, req.chat)? {
+    if !is_readable(tx, req.chat)? {
         return refuse(CommandRefusal::NoAccess);
     }
 
     // T2 Step 3: `BUILD != READY` -> `NotOpenYet`, except for a new item. The
     // parent of a reply, or the write to beat, may still be unread.
     if !matches!(cmd_target, CommandTarget::New { .. })
-        && let Some(run) = crate::rebuild::chat_run_state_conn(&tx, req.chat)?
+        && let Some(run) = crate::rebuild::chat_run_state_conn(tx, req.chat)?
         && run.next.is_some()
     {
         return refuse(CommandRefusal::NotOpenYet {
@@ -546,14 +549,14 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         cmd_target,
         CommandTarget::New { .. } | CommandTarget::NewOn(_)
     ) {
-        let last = last_count(&tx, req.chat, actor.device)?;
+        let last = last_count(tx, req.chat, actor.device)?;
         let next = lalia_contract::next_count(now_ms, last);
         context.count = next.map(|now| Count { now, prev: last });
         if context.count.is_none() {
             return refuse(CommandRefusal::StampOverflow);
         }
     }
-    let mut reader = crate::effective::Statements::new(&tx);
+    let mut reader = crate::effective::Statements::new(tx);
     let mut history = None;
     let current = if matches!(cmd_target, CommandTarget::New { .. }) {
         None
@@ -561,9 +564,9 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         if needs_existing_item && target_bytes.is_empty() {
             return refuse(CommandRefusal::NotFound);
         }
-        let loaded = reader.load(&store.registry, req.chat, F::LABEL, target_bytes, None)?;
+        let loaded = reader.load(registry, req.chat, F::LABEL, target_bytes, None)?;
         let history = history.insert(loaded);
-        fold_feature_state::<F>(target_bytes, &history.raw()).0
+        fold_feature::<F>(target_bytes, &history.raw())
     };
     if needs_existing_item && current.is_none() {
         return refuse(CommandRefusal::NotFound);
@@ -571,50 +574,54 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
 
     // T2 Step 5: `base N` checks (`FromFuture` -> `BaseGone` -> `FingerprintMismatch`, ALWAYS!).
     let base_state: Option<F::State> = if let Some(base_nr) = req.base_nr {
-        match check_base(&tx, req.chat, F::LABEL, target_bytes, base_nr)? {
+        match check_base(tx, req.chat, F::LABEL, target_bytes, base_nr)? {
             Base::Outside(max_nr) => return refuse(CommandRefusal::FromFuture { base_nr, max_nr }),
             Base::Gone => return refuse(CommandRefusal::BaseGone { base_nr }),
             Base::Available => {}
         }
-        let history = reader.load(
-            &store.registry,
-            req.chat,
-            F::LABEL,
-            target_bytes,
-            Some(base_nr),
-        )?;
-        let (Some(st), _, _) = fold_feature_state::<F>(target_bytes, &history.raw()) else {
+        let history = reader.load(registry, req.chat, F::LABEL, target_bytes, Some(base_nr))?;
+        let Some(base) = fold_feature::<F>(target_bytes, &history.raw()) else {
             return refuse(CommandRefusal::BaseGone { base_nr });
         };
         if let Some(exp_fp) = req.base_fingerprint {
-            let view = F::show(&st, local_author);
-            if F::view_fingerprint(&view) != exp_fp {
+            let row = base.projection(base_nr, local_author);
+            if row.is_none_or(|row| F::view_fingerprint(&row.view) != exp_fp) {
                 return refuse(CommandRefusal::FingerprintMismatch);
             }
         }
-        Some(st)
+        Some(base.state)
     } else {
         None
     };
 
     drop(reader);
     // T2 Step 6: `decide(now, base, act, cmd)` -> Write or typed `Feature(R)` refusal.
-    let decide =
-        |context: &_| F::decide(current.as_ref(), base_state.as_ref(), context, &req.command);
+    let decide = |context: &_| {
+        let now = current.as_ref().map(|item| &item.state);
+        match F::decide(now, base_state.as_ref(), context, &req.command) {
+            DecideResult::Refuse(why) => Err(CommandRefusal::Feature(why)),
+            DecideResult::Write(bytes) => match &current {
+                Some(item) if item.waits_for_creator(actor.author, &bytes) => {
+                    Err(CommandRefusal::NotFound)
+                }
+                _ => Ok(bytes),
+            },
+        }
+    };
     let rule = match cmd_target {
         CommandTarget::New { .. } | CommandTarget::NewOn(_) => match requested {
             Some(time) => StampRule::Import(time),
             None => {
                 let limit = lalia_contract::follow_limit(now_ms);
-                StampRule::Follow(top_place(&tx, req.chat, F::LABEL, limit)?)
+                StampRule::Follow(top_place(tx, req.chat, F::LABEL, limit)?)
             }
         },
         CommandTarget::Existing(_) | CommandTarget::Slot(_) => {
             // Only the payload says which writes this one competes with. Its
             // stamp is not known yet, and does not change that.
             let draft = match decide(&context) {
-                DecideResult::Write(b) => b,
-                DecideResult::Refuse(why) => return refuse(CommandRefusal::Feature(why)),
+                Ok(bytes) => bytes,
+                Err(why) => return refuse(why),
             };
             StampRule::Beat(history.as_ref().and_then(|h| {
                 lalia_contract::stamp_to_beat::<F>(
@@ -632,8 +639,87 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     };
     context.stamp_ms = stamp;
     let payload_bytes = match decide(&context) {
-        DecideResult::Write(b) => b,
-        DecideResult::Refuse(why) => return refuse(CommandRefusal::Feature(why)),
+        Ok(bytes) => bytes,
+        Err(why) => return refuse(why),
+    };
+    // The entry must also be read and folded here before it is signed, or
+    // this device would send out what it cannot show itself.
+    let aim = registry
+        .aim_entry(F::LABEL, actor.device, event_id, &payload_bytes)
+        .0;
+    if matches!(aim, AimOutcome::Failed { .. }) {
+        return refuse(CommandRefusal::Failed);
+    }
+    if let AimOutcome::Item(item) = aim {
+        let mut rows = history.as_ref().map(History::raw).unwrap_or_default();
+        rows.push(RawEntryRow {
+            device: actor.device,
+            event_id,
+            author: Some(actor.author),
+            stamp_ms: stamp,
+            nr: i64::MAX,
+            mark: false,
+            payload: &payload_bytes,
+        });
+        let folded = registry.fold_item(F::LABEL, &item, &rows, local_author);
+        if folded.is_err() {
+            return refuse(CommandRefusal::Failed);
+        }
+    }
+    Ok(Ok(Ready {
+        operation,
+        target: target_bytes.to_vec(),
+        created: matches!(
+            cmd_target,
+            CommandTarget::New { .. } | CommandTarget::NewOn(_)
+        )
+        .then(|| default_item_key(actor.device, event_id)),
+        event_id,
+        fingerprint: fp,
+        stamp,
+        payload: payload_bytes,
+    }))
+}
+
+fn execute_command_tx_inner<F: FeatureDef, R>(
+    store: &mut crate::CoreStore,
+    req: &CommandRequest<F::Command>,
+    actor: &CommandActor,
+    now_ms: i64,
+    stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
+) -> Result<(CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult)> {
+    let answer = |outcome| Ok((outcome, None, CommitPlanResult::default()));
+    let refuse = |r: CommandRefusal<F::Refuse>| answer(CommandOutcome::Refused(r));
+    let view_version = store.view_version();
+    let local_author = store.local_author();
+    let tx = store.conn.transaction()?;
+    let prepared = guarded(F::LABEL, req.action_id.as_bytes(), || {
+        prepare_command::<F>(
+            &tx,
+            &store.registry,
+            &store.sync,
+            &mut store.wakes,
+            local_author,
+            req,
+            actor,
+            now_ms,
+        )
+    });
+    let ready = match prepared {
+        Ok(ready) => ready?,
+        Err(Failed) => return refuse(CommandRefusal::Failed),
+    };
+    let Ready {
+        operation,
+        target,
+        created,
+        event_id,
+        fingerprint,
+        stamp,
+        payload: payload_bytes,
+    } = match ready {
+        Ok(ready) => ready,
+        Err(outcome) => return answer(outcome),
     };
 
     // Stage crypto/envelope ONLY AFTER steps 1–6 pass (`structure-gate.md` §6), then commit ALL
@@ -667,19 +753,10 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             device: actor.device,
             event: event_id,
             nr: 0,
-            fingerprint: fp.to_vec(),
+            fingerprint: fingerprint.to_vec(),
         }),
-        created: matches!(
-            cmd_target,
-            CommandTarget::New { .. } | CommandTarget::NewOn(_)
-        )
-        .then(|| default_item_key(actor.device, event_id)),
-        clear_draft: Some((
-            F::LABEL,
-            req.chat,
-            target_bytes.to_vec(),
-            req.action_id.clone(),
-        )),
+        created,
+        clear_draft: Some((F::LABEL, req.chat, target, req.action_id.clone())),
         ..TxPlan::default()
     };
 

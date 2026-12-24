@@ -50,6 +50,27 @@ pub struct WorkerObservation {
     pub chats: BTreeMap<AudienceId, ChatWorkerInfo>,
 }
 
+impl WorkerObservation {
+    /// Whether the last turn kept the write lock only for its own rows: its
+    /// work must not grow with the chat. Code of ours that is slow without
+    /// `SQLite` calls does not show here, only in the measured times.
+    /// Answers how much of its limit the turn used, in percent.
+    pub fn check_turn_cost(&self) -> u64 {
+        let handled = self.last_chunk_entry_visits
+            + self.last_chunk_obsolete_keys
+            + self.last_chunk_obsolete_ranks
+            + self.last_chunk_discarded_candidates
+            + self.last_chunk_stale_items;
+        let steps = 400 + 550 * handled as u64;
+        assert!(
+            self.last_chunk_vm_steps <= steps,
+            "a turn over {handled} rows took {} steps, more than {steps}",
+            self.last_chunk_vm_steps
+        );
+        self.last_chunk_vm_steps * 100 / steps
+    }
+}
+
 /// Measured inside one committed chunk.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Work {

@@ -25,6 +25,11 @@ class Account {
   // Requests that change something, and those that fail: "METHOD end of path".
   changes = [];
   failing = null;
+  // Requests whose connection closes without an answer, and whether they
+  // were carried out before that. `actions` are all requests that change.
+  lost = null;
+  carriedOut = false;
+  actions = [];
 
   serve(request, body) {
     const { pathname } = new URL(request.url, "http://x");
@@ -33,6 +38,11 @@ class Account {
       return { status: 200, reply: this };
     }
     const action = `${request.method} ${pathname.replace(/^.*\/accounts\/[0-9a-f]+/, "")}`;
+    if (!action.startsWith("GET ")) this.actions.push(action);
+    if (this.lost && action.includes(this.lost)) {
+      if (this.carriedOut) this.answer(action, body);
+      return null;
+    }
     const fails = this.failing && action.includes(this.failing);
     const result = fails ? undefined : this.answer(action, body);
     const rows = Array.isArray(result) ? result : result?.deployments;
@@ -111,7 +121,9 @@ if (!isMainThread) {
   const server = createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) parts.push(part);
-    const { status, reply } = account.serve(request, Buffer.concat(parts));
+    const served = account.serve(request, Buffer.concat(parts));
+    if (!served) return request.socket.destroy();
+    const { status, reply } = served;
     response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
   });
   // The test thread cannot see a connection end while it waits for a command.

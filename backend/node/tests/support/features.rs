@@ -145,12 +145,15 @@ pub fn selected_value<'a, F: Generate>(
             .into_iter()
             .map(|e| ((e.stamp, e.id), (e.aim.clone(), e.author, e)))
             .collect(),
+        F::SHOWS_WITHOUT_CREATE,
     )
     .collect();
-    // The winning Create or the last Slot places the item. An On never does.
+    // The winning Create or the last Slot places the item. An On does only
+    // if it is shown without either, and then the first one.
     let place = selected
         .iter()
-        .rfind(|e| !matches!(e.aim, saved::Aim::On(..)))?
+        .rfind(|e| !matches!(e.aim, saved::Aim::On(..)))
+        .or(selected.first())?
         .stamp;
     Some(F::value(place, selected.iter().map(|e| e.contribution)))
 }
@@ -172,8 +175,8 @@ pub struct Proposal {
     pub content: Payload,
     pub write: Fact<Payload>,
     pub stamp: i64,
-    // The last possible time is already taken.
-    pub overflow: bool,
+    /// The core or the feature takes no such write.
+    pub write_error: Option<saved::Refusal>,
 }
 
 pub trait DecodeRow: FeatureDef<Command: Send> {
@@ -361,6 +364,10 @@ pub trait Exchange: DecodeRow {
     fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row>;
     // An operation on an item that another entry creates.
     fn changes(fact: &Fact<Payload>) -> bool;
+    // Only the creator of the item may make this change.
+    fn creators_only(_: &Fact<Payload>) -> bool {
+        false
+    }
     // The Create that this entry needs. It can arrive after the entry.
     fn refers(fact: &Fact<Payload>) -> Option<Id> {
         if !Self::changes(fact) {
@@ -394,17 +401,27 @@ pub fn of_feature(
     })
 }
 
-// A Create stands for its item. In a Slot, the last entry does.
-pub fn primaries(
-    entries: impl Iterator<Item = (Key, i64, MessageRef)>,
-) -> BTreeMap<Key, (bool, i64, MessageRef)> {
-    let mut primary = BTreeMap::new();
-    for (key, stamp, id) in entries {
-        let order = (key.2 == personal::key((key.1, id)), stamp, id);
-        let best = primary.entry(key).or_insert(order);
-        *best = (*best).max(order);
-    }
-    primary
+// The entry that the row of an item names, if these entries make a row. A
+// Create stands for its item. Without it, the first change does if the
+// feature shows such an item. In a Slot, the last entry does.
+pub fn primary<'a, F: Exchange>(
+    entries: impl Iterator<Item = (i64, &'a Fact<Payload>)>,
+) -> Option<MessageRef> {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_by_key(|(stamp, e)| (*stamp, e.id.1));
+    let create = |e: &Fact<Payload>| {
+        let key = e.item.as_ref().unwrap();
+        key.2 == personal::key((key.1, e.id.1))
+    };
+    let facts = || entries.iter().map(|(_, e)| *e);
+    let found = facts().find(|e| create(e)).or_else(|| {
+        if facts().any(|e| F::changes(e)) {
+            facts().find(|e| F::SHOWS_WITHOUT_CREATE && !F::creators_only(e))
+        } else {
+            facts().next_back()
+        }
+    });
+    found.map(|e| e.id.1)
 }
 
 fn samples<F: Generate>(tape: &Inputs) -> BTreeMap<Key, Vec<Sample>> {
@@ -431,6 +448,11 @@ impl<F: Generate> Exchange for F {
         let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
         matches!(sample.aim, saved::Aim::On(..))
     }
+    fn creators_only(fact: &Fact<Payload>) -> bool {
+        let id = fact.id.1;
+        let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
+        matches!(sample.aim, saved::Aim::On(_, saved::Who::Creator))
+    }
     fn command(command: &Payload) -> &'static str {
         F::command_op(command)
     }
@@ -449,10 +471,11 @@ impl<F: Generate> Exchange for F {
         let id = by.id.unwrap();
         let items = samples::<F>(seen)
             .into_iter()
-            .filter(|(key, _)| key.0 == chat)
-            .flat_map(|(_, group)| group)
-            .filter(|s| matches!(s.aim, saved::Aim::Create(_)))
-            .map(|s| s.id);
+            .filter(|(key, group)| {
+                let create = |s: &Sample| matches!(s.aim, saved::Aim::Create(_));
+                key.0 == chat && (group.iter().any(create) || F::SHOWS_WITHOUT_CREATE)
+            })
+            .map(|(key, _)| personal::message(&key.2).unwrap());
         let value = F::choose(pick, id.device, items.collect());
         let request = GeneratedRequest {
             operation: F::command_op(&value),
@@ -521,10 +544,17 @@ impl<F: Generate> Exchange for F {
                 Target::New
             }
             Aim::Slot(_) => Target::Slot,
-            Aim::On(..) => create.map_or(Target::Missing, |c| Target::Item {
-                creator: c.author == by.author,
+            // Without the Create nobody knows who the creator is.
+            Aim::On(_, who)
+                if create.is_none()
+                    && (who == Who::Creator || selected_value::<F>(group).is_none()) =>
+            {
+                Target::Missing
+            }
+            Aim::On(..) => Target::Item {
+                creator: create.is_some_and(|c| c.author == by.author),
                 deleted: false,
-            }),
+            },
         };
         let rule = if let Target::New = target
             && key.2.is_empty()
@@ -552,7 +582,8 @@ impl<F: Generate> Exchange for F {
             target,
             original,
             base: req.base,
-            // This feature refuses nothing. The fold ignores such a write.
+            // This feature refuses nothing. The fold ignores the write of
+            // another author.
             creator_only: false,
             allow_deleted: false,
             content: fact.value.clone(),
@@ -562,7 +593,7 @@ impl<F: Generate> Exchange for F {
                 ..fact.clone()
             },
             stamp,
-            overflow: next.is_none(),
+            write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
     fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
@@ -600,7 +631,8 @@ pub trait Registered: Exchange {
 // production registry; the model cannot supply the extracted item key.
 macro_rules! probes {
     ($property:ident,$($arg:expr),+) => {
-        $property::<probe::Counter>($($arg),+)
+        $property::<probe::Counter>("Counter", $($arg),+);
+        $property::<probe::Alone>("Alone", $($arg),+)
     };
 }
 

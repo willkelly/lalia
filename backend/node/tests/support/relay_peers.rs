@@ -44,6 +44,7 @@ pub fn roster(version: u64, devices: &[(u8, bool)], room: &[u8]) -> SignedEnvelo
     let mut channel = [1; 32];
     channel[0] = AUDIENCE_TAG_CHANNEL;
     let members = devices.iter().map(|&(seed, _)| MemberRecord {
+        first: vec![device(seed)],
         member_id: member(seed),
         role: if seed == 1 {
             Role::Founder

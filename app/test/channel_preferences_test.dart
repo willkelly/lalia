@@ -13,6 +13,7 @@ import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/channel_file_io.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/sidebar.dart' show alertOptions;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
 
@@ -20,6 +21,7 @@ import 'scale_test.dart' show checkFit;
 import 'support/app.dart';
 import 'support/hegel.dart';
 import 'support/invariants.dart';
+import 'support/level_core.dart';
 import 'support/player.dart' show Staged;
 import 'support/room.dart';
 import 'support/wire.dart';
@@ -65,8 +67,12 @@ class _Simulator extends ReferenceCore implements LocalCore {
   final String stateFile;
 }
 
-void toggle(Store store, String id, ChannelOption option) =>
-    store.dispatch(ToggleChannelOption(store.state.channelScope, id, option));
+void toggle(Store store, String id) => store.dispatch(
+  ToggleChannelOption(store.state.channelScope, id, ChannelOption.dim),
+);
+
+void choose(Store store, String id, AlertLevel? level) =>
+    store.dispatch(SetAlertLevel(store.state.channelScope, id, level));
 
 void main() {
   setUpAll(loadPackedFonts);
@@ -119,34 +125,24 @@ void main() {
   ) async {
     final wire = Wire(ReferenceMachine());
     final store = Store(wire, clientId: 'local');
-    final options = <(String, ChannelOption)>{};
+    final dimmed = <String>{};
     const ids = ['#general', '#dev', '#woodworking', '@mira'];
     try {
       final n = tc.draw(integers(min: 1, max: 25));
       for (var i = 0; i < n; i++) {
         final id = tc.draw(sampled(ids));
-        final option = tc.draw(sampled(ChannelOption.values));
         if (tc.draw(booleans())) say(store, id, 'in$i', 'line $i');
         if (tc.draw(booleans())) store.dispatch(SelectChat(id));
         final snapshot = jsonEncode(store.state.core.toJson());
         final sent = wire.sent.length;
         final view = store.state.toJson()..remove('channelPrefs');
-        toggle(store, id, option);
+        toggle(store, id);
         expect(wire.sent, hasLength(sent));
         expect(jsonEncode(store.state.core.toJson()), snapshot);
         expect(store.state.toJson()..remove('channelPrefs'), view);
-        if (id != '@mira' && !options.add((id, option))) {
-          options.remove((id, option));
-        }
+        if (id != '@mira' && !dimmed.add(id)) dimmed.remove(id);
         for (final chat in ids) {
-          expect(
-            store.state.muted(chat),
-            options.contains((chat, ChannelOption.mute)),
-          );
-          expect(
-            store.state.dimmed(chat),
-            options.contains((chat, ChannelOption.dim)),
-          );
+          expect(store.state.dimmed(chat), dimmed.contains(chat));
         }
       }
     } finally {
@@ -155,12 +151,20 @@ void main() {
     }
   });
 
-  property('mute and dim show what the core keeps, and why it refused', (tc) {
+  property('choices show what the core keeps, and why it refused', (tc) {
     final core = Staged();
     final store = Store(core, clientId: 'a');
     addTearDown(store.dispose);
-    final kept = {ChannelOption.mute: false, ChannelOption.dim: false};
+    // Under null the one for all channels.
+    const ids = ['#dev', '@mira'];
+    var own = <String?, AlertLevel>{};
+    var dimmed = false, ready = true;
     var rev = 0;
+    AlertLevel level(String id) =>
+        own[id] ??
+        (id == '#dev'
+            ? own[null] ?? AlertLevel.mentions
+            : AlertLevel.everything);
     void show({int? seq, String? error}) => core.out.add(
       Snapshot(
         rev: ++rev,
@@ -168,40 +172,82 @@ void main() {
         error: error,
         online: false,
         chats: [
-          Chat(
-            id: '#dev',
-            name: 'dev',
-            kind: 'channel',
-            muted: kept[ChannelOption.mute]!,
-            dimmed: kept[ChannelOption.dim]!,
-          ),
+          for (final id in ids)
+            Chat(
+              id: id,
+              name: id,
+              kind: id == '#dev' ? 'channel' : 'dm',
+              ownAlert: ready ? own[id] : null,
+              alert: ready ? level(id) : null,
+              dimmed: dimmed && id == '#dev',
+            ),
         ],
         rows: const [],
-        extensions: const {'chat_flags': true},
+        extensions: {
+          'chat_flags': true,
+          if (ready) 'channel_alert': (own[null] ?? AlertLevel.mentions).name,
+        },
       ),
     );
-    show();
     void check() {
-      expect(store.state.muted('#dev'), kept[ChannelOption.mute]);
-      expect(store.state.dimmed('#dev'), kept[ChannelOption.dim]);
+      final s = store.state;
+      expect(s.dimmed('#dev'), dimmed);
+      for (final id in ids) {
+        expect(s.silenced(id), ready && own[id] == AlertLevel.nothing);
+        expect(s.quiet(id), ready && level(id) == AlertLevel.nothing);
+      }
+      for (final id in [null, ...ids]) {
+        final items = alertOptions(store, id);
+        if (!ready) {
+          expect(items, hasLength(1));
+          expect(items.single.enabled, isFalse);
+          continue;
+        }
+        final marked = [
+          for (final (i, item) in items.skip(1).indexed)
+            if ((item.child! as Semantics).properties.checked!)
+              AlertLevel.values[i],
+        ];
+        expect(marked, [
+          id == null ? own[null] ?? AlertLevel.mentions : level(id),
+        ]);
+        // Only a channel has a choice to go back to.
+        final back = id == '#dev' && own.containsKey(id);
+        expect(items, hasLength(back ? 5 : 4));
+      }
     }
 
+    show();
     for (var i = tc.draw(integers(min: 1, max: 8)); i > 0; i--) {
-      final option = tc.draw(sampled(ChannelOption.values));
-      final on = tc.draw(booleans());
+      if (!ready || tc.draw(integers(min: 0, max: 5)) == 0) {
+        ready = !ready;
+        show();
+        check();
+        continue;
+      }
       core.sent.clear();
-      store.dispatch(
-        SetChatFlag(store.state.channelScope, '#dev', option, on: on),
-      );
+      final next = {...own};
+      var dims = dimmed;
+      final Map<String, Object?> args;
+      if (tc.draw(booleans())) {
+        dims = !dimmed;
+        store.dispatch(SetChatDim(store.state.channelScope, '#dev', on: dims));
+        args = {'chat': '#dev', 'on': dims};
+      } else {
+        final id = tc.draw(sampled([null, ...ids]));
+        final items = alertOptions(store, id);
+        final at = tc.draw(integers(min: 1, max: items.length - 1));
+        items[at].onTap!();
+        final level = at > 3 ? null : AlertLevel.values[at - 1];
+        level == null ? next.remove(id) : next[id] = level;
+        args = {'chat': ?id, 'level': ?level?.name};
+      }
+      // The old one until the core has it.
       check();
       final (command, seq) = core.sent.single;
-      expect(command.args, {
-        'chat': '#dev',
-        'flag': option == ChannelOption.mute ? 'muted' : 'dimmed',
-        'on': on,
-      });
+      expect(command.args, args);
       final refused = tc.draw(booleans());
-      if (!refused) kept[option] = on;
+      if (!refused) (own, dimmed) = (next, dims);
       show(seq: seq, error: refused ? 'Not yet.' : null);
       check();
       expect(store.state.lastError, refused ? 'Not yet.' : isNull);
@@ -219,33 +265,28 @@ void main() {
     try {
       await store.flushDrafts();
       await store.flushChannelPreferences();
-      final option = tc.draw(sampled(ChannelOption.values));
-      final other = option == ChannelOption.mute
-          ? ChannelOption.dim
-          : ChannelOption.mute;
-      toggle(store, '#dev', option);
-      toggle(store, '#music', other);
+      const option = ChannelOption.dim;
+      toggle(store, '#dev');
+      toggle(store, '#music');
       // No await between the save and the next two profile changes.
       peer.push(b, 2);
       final n = tc.draw(integers(min: 1, max: 12));
       for (var i = 0; i < n; i++) {
-        toggle(store, '#music', option);
+        toggle(store, '#music');
       }
       peer.push(a, 3);
       // The picker hasn't seen A's choices yet. Choosing the same action
       // twice across openings should mean "on", not "off".
       expect(store.state.channelPrefs.enabled('#dev', option), isFalse);
-      toggle(store, '#dev', option);
+      toggle(store, '#dev');
       expect(store.state.channelPrefs.enabled('#dev', option), isTrue);
       await store.flushChannelPreferences();
       expect(store.state.channelPrefs.enabled('#dev', option), isTrue);
-      expect(store.state.channelPrefs.enabled('#music', other), isTrue);
-      expect(store.state.channelPrefs.enabled('#music', option), isFalse);
+      expect(store.state.channelPrefs.enabled('#music', option), isTrue);
       peer.push(b, 4);
       await store.flushChannelPreferences();
       expect(store.state.channelPrefs.enabled('#dev', option), isFalse);
       expect(store.state.channelPrefs.enabled('#music', option), n.isOdd);
-      expect(store.state.channelPrefs.enabled('#music', other), isFalse);
       expect(store.channelError, isNull);
       expect(peer.commands, ['snapshot']);
     } finally {
@@ -281,22 +322,20 @@ void main() {
       };
       file.writeAsStringSync(
         jsonEncode({
-          'muted': ['#absent'],
-          'dimmed': [],
+          'dimmed': ['#absent'],
           'extra': future,
         }),
       );
-      await open((s) => toggle(s, '#dev', ChannelOption.mute));
-      await open((s) => expect(s.state.muted('#dev'), isTrue));
+      await open((s) => toggle(s, '#dev'));
+      await open((s) => expect(s.state.dimmed('#dev'), isTrue));
       expect(jsonDecode(file.readAsStringSync()), {
-        'muted': ['#absent', '#dev'],
-        'dimmed': [],
+        'dimmed': ['#absent', '#dev'],
         'extra': future,
       });
       file.writeAsStringSync('damaged');
       await open((s) {
         expect(s.channelError, contains('session only'));
-        toggle(s, '#dev', ChannelOption.dim);
+        toggle(s, '#dev');
         expect(s.state.dimmed('#dev'), isTrue);
         say(s, '#dev', 'one', 'hello');
         expect(s.state.conv('#dev').unread, 1);
@@ -323,19 +362,16 @@ void main() {
       };
       file.writeAsStringSync(
         jsonEncode({
-          'muted': ['#dev'],
           'dimmed': ['#music'],
           'lastChat': future,
         }),
       );
       final choices = await prefs.read();
       expect(choices.lastChat, isNull);
-      expect(choices.muted, {'#dev'});
       expect(choices.dimmed, {'#music'});
       await prefs.write(choices.toggle('#dev', ChannelOption.dim));
       await prefs.write((await prefs.read()).copyWith(lastChat: '#dev'));
       expect(jsonDecode(file.readAsStringSync()), {
-        'muted': ['#dev'],
         'dimmed': ['#music', '#dev'],
         'lastChat': future,
       });
@@ -375,8 +411,7 @@ void main() {
       await open('one', a, b, (s, peer) {
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: false));
         s.dispatch(SetExternalMedia(s.state.channelScope, false));
-        toggle(s, '#dev', ChannelOption.mute);
-        toggle(s, '#music', ChannelOption.dim);
+        toggle(s, '#music');
       });
       for (final (profile, local, remote) in [
         ('two', a, b),
@@ -386,20 +421,18 @@ void main() {
         await open(profile, local, remote, (s, peer) {
           expect(s.externalMedia, isTrue);
           expect(s.state.channelPrefs.variableWidth, isTrue);
-          expect(s.state.muted('#dev'), isFalse);
           expect(s.state.dimmed('#music'), isFalse);
         });
       }
       await open('one', a, b, (s, peer) async {
         expect(s.externalMedia, isFalse);
         expect(s.state.channelPrefs.variableWidth, isFalse);
-        expect(s.state.muted('#dev'), isTrue);
         expect(s.state.dimmed('#dev'), isFalse);
         expect(s.state.dimmed('#music'), isTrue);
         final stale = ToggleChannelOption(
           s.state.channelScope,
           '#music',
-          ChannelOption.mute,
+          ChannelOption.dim,
         );
         final staleFont = SetChatFont(
           s.state.channelScope,
@@ -417,9 +450,8 @@ void main() {
         s.dispatch(staleFont);
         expect(s.state.channelPrefs.variableWidth, isTrue);
         s.dispatch(stale);
-        expect(s.state.muted('#music'), isFalse);
-        expect(s.state.muted('#dev'), isFalse);
-        toggle(s, '#dev', ChannelOption.dim);
+        expect(s.state.dimmed('#music'), isFalse);
+        toggle(s, '#dev');
         peer.push(b, 3);
         expect(s.externalMedia, isFalse);
         await s.flushChannelPreferences();
@@ -427,15 +459,13 @@ void main() {
         expect(s.state.channelPrefs.variableWidth, isFalse);
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: true));
         s.dispatch(SetExternalMedia(s.state.channelScope, true));
-        expect(s.state.muted('#dev'), isTrue);
+        expect(s.state.dimmed('#music'), isTrue);
         expect(s.state.dimmed('#dev'), isFalse);
-        toggle(s, '#dev', ChannelOption.mute);
-        toggle(s, '#music', ChannelOption.dim);
+        toggle(s, '#music');
       });
       await open('one', a, b, (s, peer) {
         expect(s.externalMedia, isTrue);
         expect(s.state.channelPrefs.variableWidth, isTrue);
-        expect(s.state.muted('#dev'), isFalse);
         expect(s.state.dimmed('#music'), isFalse);
       });
       await open(
@@ -448,9 +478,9 @@ void main() {
   );
 
   testWidgets(
-    'keyboard changes neither select nor read; dim and mute reverse independently',
+    'keyboard changes neither select nor read; dim and the level reverse independently',
     (tester) async {
-      final store = await pumpApp(tester);
+      final store = await pumpApp(tester, core: LevelCore());
       await tester.enterText(composer('#general'), 'draft');
       say(store, '#dev', 'one', 'before');
       const menu = 'chat:#dev';
@@ -462,7 +492,7 @@ void main() {
         final item = find.text(label);
         for (
           var i = 0;
-          i < 2 && !Focus.of(tester.element(item)).hasPrimaryFocus;
+          i < 8 && !Focus.of(tester.element(item)).hasPrimaryFocus;
           i++
         ) {
           await pressKey(tester, LogicalKeyboardKey.tab);
@@ -474,17 +504,19 @@ void main() {
         expect(store.state.dialog, isNull);
       }
 
-      await choose('Mute notifications');
+      await choose('Nothing');
       say(store, '#dev', 'two', 'during');
       await choose('Dim in sidebar');
       expect(
         tester.getSemantics(byId(menu)).label,
-        '#dev, dimmed in sidebar, notifications muted',
+        '#dev, dimmed in sidebar, notifications off, 2 unread',
       );
       expect(store.state.conv('#dev').unread, 2);
-      expect(textIn(menu, '2'), findsNothing);
-      await choose('Unmute notifications');
-      expect(textIn(menu, '2'), findsOneWidget);
+      Color? countColor() =>
+          tester.widget<Text>(textIn(menu, '2')).style?.color;
+      expect(countColor(), Lalia.textDim);
+      await choose('As for all channels');
+      expect(countColor(), Lalia.text);
       Color? nameColor() =>
           tester.widget<Text>(textIn('chat:#dev', '#dev')).style?.color;
       expect(nameColor(), Lalia.textFaint);
@@ -498,15 +530,38 @@ void main() {
     },
   );
 
+  testWidgets('the settings have the choice for channels without their own', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, core: LevelCore());
+    choose(store, '#dev', AlertLevel.mentions);
+    await tester.tap(byId('settings'));
+    await tester.pumpAndSettle();
+    final row = find.text('Channels without their own choice');
+    await tester.ensureVisible(row);
+    expect(find.text('Notifications: Mentions and replies'), findsOneWidget);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nothing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Notifications: Nothing'), findsOneWidget);
+    expect(store.state.chat('#music')!.alert, AlertLevel.nothing);
+    expect(store.state.chat('#dev')!.alert, AlertLevel.mentions);
+    expect(store.state.chat('@mira')!.alert, AlertLevel.everything);
+    // The sign stands only where the person chose it for the chat itself.
+    expect(store.state.silenced('#music'), isFalse);
+    checkInvariants(store.state, 'channels are silent');
+  });
+
   testWidgets('quiet activity keeps membership, delivery and navigation', (
     tester,
   ) async {
-    final store = await pumpApp(tester);
+    final store = await pumpApp(tester, core: LevelCore());
     final directory = store.state.chats.map((c) => c.id).toList();
     final numbers = Map.of(store.state.numbers);
     const chat = '#woodworking';
-    toggle(store, chat, ChannelOption.dim);
-    toggle(store, chat, ChannelOption.mute);
+    store.dispatch(SetChatDim(store.state.channelScope, chat, on: true));
+    choose(store, chat, AlertLevel.nothing);
     say(store, chat, 'one', 'delivered');
     await tester.pump();
     expect(store.state.chats.map((c) => c.id), directory);
@@ -514,13 +569,13 @@ void main() {
     expect(store.state.rowsOf(chat).single.text, 'delivered');
     expect(store.state.conv(chat).unread, 1);
     expect(store.state.hiddenUnread, 0);
-    checkInvariants(store.state, 'muted, dimmed and collapsed');
+    checkInvariants(store.state, 'silent, dimmed and collapsed');
     await alt(tester, LogicalKeyboardKey.keyA);
     expect(store.state.activeChat, chat);
     expect(store.state.conv(chat).unread, 0);
     expect(
       tester.getSemantics(byId('chat:$chat')).label,
-      '$chat, dimmed in sidebar, notifications muted',
+      '$chat, dimmed in sidebar, notifications off',
     );
     await tester.enterText(composer(chat), 'reply');
     await pressKey(tester, LogicalKeyboardKey.enter);
@@ -535,122 +590,118 @@ void main() {
   });
 
   testWidgets(
-    'mute removes only message activity from panes and space summaries',
+    'a silent chat has a grey number and adds nothing to space summaries',
     (tester) async {
-      final store = await pumpApp(tester);
+      final store = await pumpApp(tester, core: LevelCore());
       store.dispatch(const SelectChat('#dev', beside: true));
       store.dispatch(const SelectChat('#music', beside: true));
       store.dispatch(const FocusItem('#music'));
       store.dispatch(const MoveColumn(1));
       store.dispatch(const SwitchSpace(-1));
       for (final id in ['#dev', '#music']) {
-        toggle(store, id, ChannelOption.mute);
+        choose(store, id, AlertLevel.nothing);
         say(store, id, 'one', 'message');
       }
       say(store, '@mira', 'dm', 'private');
       store.dispatch(const DraftChanged('#dev', 'mine', 4, 4));
       await tester.pumpAndSettle();
       expect(store.state.unreadIn(1), 0);
-      checkInvariants(store.state, 'muted in another space');
+      checkInvariants(store.state, 'silent in another space');
       expect(byId('activity:#music'), findsNothing);
-      expect(textIn('pane:#dev', '1'), findsNothing);
+      Color? countColor() =>
+          tester.widget<Text>(textIn('pane:#dev', '1')).style?.color;
+      expect(countColor(), Lalia.textDim);
       expect(
         tester.getSemantics(byId('chat:#dev')).label,
-        '#dev, draft, notifications muted',
+        '#dev, draft, notifications off, 1 unread',
       );
       expect(textIn('chat:@mira', '1'), findsOneWidget);
       for (final id in ['#dev', '#music']) {
-        toggle(store, id, ChannelOption.mute);
+        choose(store, id, null);
       }
       await tester.pumpAndSettle();
-      expect(textIn('pane:#dev', '1'), findsOneWidget);
+      expect(countColor(), Lalia.accentOn);
       expect(textIn('activity:#music', '1'), findsOneWidget);
       expect(store.state.unreadIn(1), 1);
     },
   );
 
-  testWidgets(
-    'channel options fit a narrow drawer at large text and omit DMs',
-    (tester) async {
-      tester.platformDispatcher.textScaleFactorTestValue = 3;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final store = await pumpApp(
-        tester,
-        size: const Size(320, 480),
+  testWidgets('the options of a chat fit a narrow drawer at large text', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(
+      tester,
+      size: const Size(320, 480),
+      core: LevelCore(
         chats: const [
           Chat(id: '#dev', name: '#dev', kind: 'channel'),
           Chat(id: '@mira', name: '@mira', kind: 'dm'),
           safeChannel,
         ],
-      );
-      await chord(tester, LogicalKeyboardKey.keyK, control: true);
-      // Only the first result may be on screen at this text size.
-      await tester.pump();
-      tester.testTextInput.enterText('mira');
-      await tester.pumpAndSettle();
-      expect(byId('picker:@mira'), findsOneWidget);
-      tester.testTextInput.enterText('safe');
-      await tester.pumpAndSettle();
-      expect(byId('picker:#safe-mode'), findsOneWidget);
-      checkFit(tester, 'channel picker');
-      await pressKey(tester, LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Conversations'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(byId('chat:@mira'));
-      await tester.tap(
-        byId('chat:@mira'),
-        buttons: 2,
-        kind: PointerDeviceKind.mouse,
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Open beside'), findsOneWidget);
-      expect(find.text('Mute notifications'), findsNothing);
-      await pressKey(tester, LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(find.text('Open beside'), findsNothing);
-      await tester.ensureVisible(byId('chat:#dev'));
-      await tester.longPress(byId('chat:#dev'));
-      await tester.pumpAndSettle();
-      checkFit(tester, 'channel menu');
-      final item = find.text('Mute notifications');
-      // Loading may finish under the menu. "Mute" still means mute.
-      store.dispatch(
-        ChannelPreferencesReceived(
-          store.state.channelScope,
-          const ChannelPreferences(muted: {'#dev'}),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(item);
-      await tester.pumpAndSettle();
-      await tester.tap(item);
-      await tester.pumpAndSettle();
-      expect(store.state.muted('#dev'), isTrue);
-      checkFit(tester, 'muted sidebar row');
-      await pressKey(tester, LogicalKeyboardKey.escape);
-      store.dispatch(
-        CoreSnapshot(
-          Snapshot.fromJson({
-            ...store.state.core.toJson(),
-            'rev': store.state.core.rev + 1,
-            'safe_mode': 'text_only',
-            'update_needed': 'local',
-          }),
-        ),
-      );
-      toggle(store, safeChannel.id, ChannelOption.mute);
-      toggle(store, safeChannel.id, ChannelOption.dim);
-      store.dispatch(SelectChat(safeChannel.id));
-      await tester.pumpAndSettle();
-      expect(store.state.muted(safeChannel.id), isTrue);
-      final notice = tester.getSemantics(byId('safe-mode')).label;
-      expect(notice, contains('Update Lalia on this device.'));
-      expect(
-        notice,
-        contains('Everyone on the network can read these messages.'),
-      );
-      checkFit(tester, 'muted Safe mode and update notice');
-    },
-  );
+      ),
+    );
+    await chord(tester, LogicalKeyboardKey.keyK, control: true);
+    // Only the first result may be on screen at this text size.
+    await tester.pump();
+    tester.testTextInput.enterText('mira');
+    await tester.pumpAndSettle();
+    expect(byId('picker:@mira'), findsOneWidget);
+    tester.testTextInput.enterText('safe');
+    await tester.pumpAndSettle();
+    expect(byId('picker:#safe-mode'), findsOneWidget);
+    checkFit(tester, 'channel picker');
+    await pressKey(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Conversations'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(byId('chat:@mira'));
+    await tester.tap(
+      byId('chat:@mira'),
+      buttons: 2,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Open beside'), findsOneWidget);
+    expect(find.text('Nothing'), findsOneWidget);
+    expect(find.textContaining('Dim'), findsNothing);
+    checkFit(tester, 'menu of a private chat');
+    await pressKey(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Open beside'), findsNothing);
+    await tester.ensureVisible(byId('chat:#dev'));
+    await tester.longPress(byId('chat:#dev'));
+    await tester.pumpAndSettle();
+    checkFit(tester, 'channel menu');
+    final item = find.text('Nothing');
+    await tester.ensureVisible(item);
+    await tester.pumpAndSettle();
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(store.state.silenced('#dev'), isTrue);
+    checkFit(tester, 'silent sidebar row');
+    await pressKey(tester, LogicalKeyboardKey.escape);
+    choose(store, safeChannel.id, AlertLevel.nothing);
+    store.dispatch(
+      CoreSnapshot(
+        Snapshot.fromJson({
+          ...store.state.core.toJson(),
+          'rev': store.state.core.rev + 1,
+          'safe_mode': 'text_only',
+          'update_needed': 'local',
+        }),
+      ),
+    );
+    store.dispatch(SelectChat(safeChannel.id));
+    await tester.pumpAndSettle();
+    expect(store.state.silenced(safeChannel.id), isTrue);
+    final notice = tester.getSemantics(byId('safe-mode')).label;
+    expect(notice, contains('Update Lalia on this device.'));
+    expect(
+      notice,
+      contains('Everyone on the network can read these messages.'),
+    );
+    checkFit(tester, 'silent Safe mode and update notice');
+  });
 }

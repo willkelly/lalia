@@ -1,4 +1,6 @@
+import 'package:flutter/material.dart' show DropdownButton, TextField;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/core.dart' show CoreFailure, FileRoom;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/path.dart';
@@ -29,6 +31,24 @@ FileUse _use(
   reason: reason,
   savedPath: path,
 );
+
+/// A core that keeps a limit for files.
+class _Room extends Staged implements FileRoom {
+  int? limit = 10000000000;
+  bool refuses = false;
+  bool unreadable = false;
+
+  @override
+  Future<({int? limit, int own})> fileRoom() async => unreadable
+      ? throw StateError('no core')
+      : (limit: limit, own: 3200000000);
+
+  @override
+  Future<void> setFileLimit(int? bytes) async {
+    if (refuses) throw const CoreFailure('the disk is full');
+    limit = bytes;
+  }
+}
 
 void main() {
   late Staged core;
@@ -95,6 +115,9 @@ void main() {
         cancel,
       ),
       (_use(FileUseState.unreadable), 'cannot read it', download),
+      (_use(FileUseState.nobodyLeft), 'No device of this chat', cancel),
+      (_use(FileUseState.makingRoom), 'Making room', cancel),
+      (_use(FileUseState.noRoom, reason: '80 MB'), '80 MB', cancel),
       (_use(FileUseState.saving), 'Saving', cancel),
       (_use(FileUseState.cannotSave, reason: 'No.'), 'No.', cancel),
     ];
@@ -142,6 +165,90 @@ void main() {
       expect(splitPath(path).$2, name);
       expect('${fileAddress(opened)}', address);
     }
+  });
+
+  testWidgets('a file that cannot be saved goes to another folder', (
+    tester,
+  ) async {
+    await open(tester);
+    final row = Row(
+      chat: _chat,
+      id: 'm',
+      eventId: 'e1',
+      author: 'mira',
+      text: '',
+      status: 'received',
+      files: const [_file],
+    );
+    show([_use(FileUseState.saving)], rows: [row]);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Other folder'), findsNothing);
+    show([_use(FileUseState.cannotSave, reason: 'No.')], rows: [row]);
+    await tester.pumpAndSettle();
+    core.sent.clear();
+    await tester.tap(find.byTooltip('Other folder'));
+    await tester.pumpAndSettle();
+    final path = find.bySemanticsIdentifier('save-elsewhere-path');
+    final field = find.descendant(of: path, matching: find.byType(TextField));
+    // Nothing is sent for a path that is not a full one.
+    await tester.enterText(field, 'music');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save here'), warnIfMissed: false);
+    expect(core.sent, isEmpty);
+    await tester.enterText(field, '/mnt/big');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save here'));
+    await tester.pumpAndSettle();
+    final (command, _) = core.sent.single;
+    expect(command.op, 'save_file');
+    expect(command.args, {
+      'chat': _chat,
+      'item': 'e1',
+      'part': 0,
+      'folder': '/mnt/big',
+    });
+    expect(find.text('Save here'), findsNothing);
+  });
+
+  testWidgets('the room for files is chosen in the settings', (tester) async {
+    final room = _Room();
+    core = room;
+    final store = await pumpApp(tester, core: core);
+    show(const []);
+    await tester.pumpAndSettle();
+    store.dispatch(const OpenSettings());
+    await tester.pumpAndSettle();
+    expect(find.text('10 GB'), findsOneWidget);
+    expect(find.text('Files you sent: 3.2 GB (always kept)'), findsOneWidget);
+    Future<void> choose(String label) async {
+      await tester.ensureVisible(find.text('Room for files from others'));
+      await tester.tap(find.byType(DropdownButton<(int?,)>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await choose('No limit');
+    expect(room.limit, null);
+    expect(find.text('No limit'), findsOneWidget);
+    await choose('50 GB');
+    expect(room.limit, 50000000000);
+    // If it cannot be saved, what is shown is what holds.
+    room.refuses = true;
+    await choose('1 GB');
+    expect(find.text('50 GB'), findsOneWidget);
+    expect(
+      find.text('This could not be saved: the disk is full'),
+      findsOneWidget,
+    );
+    // The words go with the next choice that works.
+    room.refuses = false;
+    await choose('1 GB');
+    expect(find.textContaining('could not be saved'), findsNothing);
+    room.unreadable = true;
+    await choose('5 GB');
+    expect(find.textContaining('cannot be read now'), findsOneWidget);
+    expect(find.textContaining('Bad state'), findsNothing);
   });
 
   testWidgets('a message takes its waiting files along, also without text', (

@@ -98,7 +98,7 @@ void main() {
       await home();
       // The walk went through the message menu and the field, not only
       // through what it found first.
-      expect(pressed, containsAll(['Edit message', 'Mute notifications']));
+      expect(pressed, containsAll(['Edit message', 'Nothing']));
       // These belong to the service of the old network.
       expect(seen.where((p) => p.contains('Manage devices')), isEmpty);
       expect(refused, isEmpty);

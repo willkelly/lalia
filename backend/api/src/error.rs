@@ -98,17 +98,26 @@ impl std::fmt::Display for ApiError {
             Self::NoRosterSigner => f.write_str("roster signer unavailable"),
             Self::RosterUnavailable => f.write_str("roster body unavailable"),
             Self::Wire(reason) => write!(f, "{reason}"),
+            Self::Rejected(RosterError::RevokedDeviceReactivated(_)) => f.write_str(
+                "This device was removed from the network. Sign in again on it. It then gets \
+                 new keys.",
+            ),
+            Self::Rejected(RosterError::DuplicateDevice(_)) => f.write_str(
+                "This device already belongs to somebody else in this network. Sign in again \
+                 with a profile of your own.",
+            ),
             Self::Rejected(reason) => write!(f, "rejected: {reason:?}"),
             Self::Ignored(reason) => write!(f, "ignored: {reason:?}"),
             Self::AudienceRejected(aud, reason) => {
                 write!(f, "candidate audience {aud:?} rejected: {reason:?}")
             }
             Self::Channel(ChannelRefusal::Name) => {
-                f.write_str("Use one line of 1 to 128 bytes for the name. It cannot be General, or start with #, @ or native-.")
+                f.write_str("Use one line of up to 400 bytes for the name of the channel.")
             }
             Self::Channel(ChannelRefusal::NotFound) => {
                 f.write_str("This channel cannot be changed.")
             }
+            Self::Channel(ChannelRefusal::General) => f.write_str("General can't be archived."),
             Self::Channel(ChannelRefusal::Made(name)) => write!(
                 f,
                 "An earlier try already made the channel “{name}”. \

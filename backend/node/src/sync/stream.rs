@@ -11,7 +11,7 @@ use lalia_proto::sync::walk::{Effect, Event, Walk};
 use lalia_proto::sync::{Key, Message, Open, Outcome, Push, Range, T};
 use tokio_util::sync::CancellationToken;
 
-use super::{Node, State, facts::Observation as O};
+use super::{Node, State, alerts::Walking, facts::Observation as O};
 use crate::link_io::{AudienceStream, IoFuture, Socket};
 
 type Result<T> = std::result::Result<T, Option<Reason>>;
@@ -77,7 +77,9 @@ pub(super) async fn with_accept(
         let Some(node) = weak.upgrade() else {
             return Poll::Ready(Failure::Inactive);
         };
-        let writer = node.state.lock().unwrap();
+        let Ok(writer) = node.state.lock() else {
+            return Poll::Ready(Failure::Inactive);
+        };
         if cancel.is_cancelled() {
             return Poll::Ready(Failure::Cancelled);
         }
@@ -101,7 +103,7 @@ async fn incoming(weak: Weak<Node>, h: Handle, io: AudienceStream, cancel: Cance
     let mut input = Buffer::default();
     let bound = poll_fn(|cx| {
         let node = weak.upgrade().ok_or(Some(Reason::Local))?;
-        let mut state = node.state.lock().unwrap();
+        let mut state = node.state.lock().map_err(|_| Some(Reason::Local))?;
         if cancel.is_cancelled() || state.devices.socket(h).is_none() {
             return Poll::Ready(Err(Some(Reason::Restart)));
         }
@@ -137,6 +139,8 @@ struct Driver {
     input: Buffer,
     output: Buffer,
     walk: Option<Walk>,
+    /// As long as there is a walk.
+    walking: Option<Walking>,
     /// The next page of keys, left for the next turn.
     page: Option<(Range, Option<Key>)>,
     push: Option<Push>,
@@ -152,10 +156,13 @@ async fn run(weak: Weak<Node>, start: Start, opening: Option<Opening>) {
         let Some(node) = weak.upgrade() else {
             return Poll::Ready(());
         };
-        let mut state = node.state.lock().unwrap();
+        let Ok(mut state) = node.state.lock() else {
+            return Poll::Ready(());
+        };
         match driver.turn(&mut state, start, node.now_ms(), cx) {
             Ok(()) => Poll::Pending,
             Err(why) => {
+                driver.walking = None;
                 state.ended(start.binding, why);
                 Poll::Ready(())
             }
@@ -198,6 +205,7 @@ impl Driver {
             state.observer.record(|| O::Begin(&start, &result));
             let (walk, first) = result?;
             self.walk = Some(walk);
+            self.walking = Some(state.catch_up.begin());
             self.walk_effect(state, start, first, now)?;
         } else if let Some((range, before)) = self.page.take() {
             self.walk_effect(state, start, Effect::Keys(range, before), now)?;
@@ -316,7 +324,10 @@ impl Driver {
                     Event::Original(checked(state, env)?)
                 }
                 Effect::Commit(input) => {
+                    let before = state.store.arrival().map_err(local)?;
                     let outcomes = state.receive(session, input, now).map_err(local)?;
+                    let after = state.store.arrival().map_err(local)?;
+                    state.catch_up.brought(before, after);
                     state.live(start)?;
                     Event::Committed(outcomes)
                 }
@@ -340,6 +351,7 @@ impl Driver {
                     );
                     state.live(start)?;
                     self.walk = None;
+                    self.walking = None;
                     self.push = Some(done.push);
                     return Ok(());
                 }

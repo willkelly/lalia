@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 
 use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
@@ -12,6 +13,24 @@ static RUNTIME: tokio::sync::OnceCell<Runtime> = tokio::sync::OnceCell::const_ne
 
 thread_local! {
     static CARRIES_PACKETS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Wait for the answer to a question that was put into a queue. `closed` ends
+/// when nobody takes from that queue any more: tokio then empties it, but a
+/// question can still land in it afterwards, and nobody would ever drop it.
+/// None says that there is no answer and that none will come.
+///
+/// The queue may end only when no question that was taken is still at work.
+pub(crate) async fn answer<T>(
+    mut reply: oneshot::Receiver<T>,
+    closed: impl Future<Output = ()>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        reply = &mut reply => reply.ok(),
+        // It can have come just before the end.
+        () = closed => reply.try_recv().ok(),
+    }
 }
 
 /// Where endpoints and connections run: iroh keeps the work of each in the
@@ -54,6 +73,10 @@ impl<T> NodeLock<T> {
             crate::fault::wrong_thread("the node's lock was taken on a network thread");
         }
         self.0.lock()
+    }
+
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
     }
 }
 
@@ -113,6 +136,11 @@ impl NodeTasks {
         job: impl FnOnce() -> T + Send + 'static,
     ) -> JoinHandle<T> {
         self.tracker.spawn_blocking_on(job, &self.handle)
+    }
+
+    /// Drops every task at its next turn. `shutdown` still waits for them.
+    pub(crate) fn end(&self) {
+        self.stop.cancel();
     }
 
     pub(crate) async fn shutdown(&self) {

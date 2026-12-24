@@ -1,0 +1,11 @@
+device geqk-fbf1-43j6 confirmed=true active=true founder=true
+device vmxk-hmk6-cq2t confirmed=true active=true founder=false
+app settings None
+channel "General" archived=false unread=Some(2) muted=false dimmed=false unconfirmed=0
+  17737a1f7d12189dc40eebd749869a404829469e5bdd01e9459a75ea23487bfcc56cdcaf838ec7cf2d35ba26df9fdff7 Shown by "ada" mine=false delivered=None at 1798081517352 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  51b467117ad699201bfb68e9affb0a4f6b8f2dedb558d31c01ad971e1ef5df3ecccfe8e3c716bfb1cb7ede9732c72677 Shown by "bo" mine=true delivered=Some(true) at 1798081517369 "Hi Ada" edited=false answers Some("17737a1f7d12189dc40eebd749869a404829469e5bdd01e9459a75ea23487bfcc56cdcaf838ec7cf2d35ba26df9fdff7") 👍 by ["ada"]
+  51b467117ad699201bfb68e9affb0a4f6b8f2dedb558d31c01ad971e1ef5df3ebda2fc6fb0c95a58e0f976398a19f9fd Deleted by "bo" mine=true delivered=Some(true) at 1798081517372 "" edited=false answers None
+  17737a1f7d12189dc40eebd749869a404829469e5bdd01e9459a75ea23487bfca506033f266e7f226493602619d593e5 Shown by "ada" mine=false delivered=None at 1798081517379 "How are you?" edited=true answers None
+dm "ada" archived=false unread=Some(1) muted=false dimmed=false unconfirmed=0
+  17737a1f7d12189dc40eebd749869a404829469e5bdd01e9459a75ea23487bfc668e9a040853c64c72c85c3a7d875e3a Shown by "ada" mine=false delivered=None at 1798081517388 "Only for you" edited=false answers None
+  51b467117ad699201bfb68e9affb0a4f6b8f2dedb558d31c01ad971e1ef5df3e7f8558b2c96fd9b3c9f098a4f16e82f4 Shown by "bo" mine=true delivered=Some(true) at 1798081517401 "Thank you" edited=false answers None

@@ -169,9 +169,11 @@ impl Changes {
 
     pub(crate) fn capture_summary(&mut self, db: &Connection, chat: AudienceId) -> Result<()> {
         if let std::collections::btree_map::Entry::Vacant(e) = self.summaries.entry(chat)
-            && db
-                .prepare("SELECT 1 FROM listed_chats WHERE chat=?1")?
-                .exists([chat.as_bytes()])?
+            // The choice for all channels stands at the Personal chat.
+            && (chat.is_personal_id()
+                || db
+                    .prepare("SELECT 1 FROM listed_chats WHERE chat=?1")?
+                    .exists([chat.as_bytes()])?)
         {
             e.insert(summary(db, chat)?);
         }
@@ -231,12 +233,6 @@ impl Changes {
         if damage.contains_key(&key) {
             self.repaired.insert(key);
         }
-    }
-
-    pub(crate) fn forget_reports(&mut self, wakes: &mut Wakes, chat: AudienceId) {
-        let damage = wakes.integrity.get_mut().unwrap_or_else(|e| e.into_inner());
-        let of_chat = damage.keys().filter(|key| key.0 == chat.as_bytes());
-        self.repaired.extend(of_chat.cloned());
     }
 
     // Each notice has an immutable, unique nr. An insertion and deletion

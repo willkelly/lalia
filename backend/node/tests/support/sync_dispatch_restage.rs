@@ -18,7 +18,14 @@ fn damage(core: &CoreConfig, audience_id: AudienceId, id: EntryHash) {
     );
 }
 
-fn check_original(node: &Node, a: AudienceId, id: EntryHash, seq: i64, withdrawn: bool) {
+fn check_original(
+    node: &Node,
+    a: AudienceId,
+    id: EntryHash,
+    seq: i64,
+    withdrawn: bool,
+    ready: bool,
+) {
     let r = node.record(a, id).unwrap().unwrap();
     assert_eq!(r.raw, id.as_bytes());
     assert_eq!(
@@ -26,7 +33,7 @@ fn check_original(node: &Node, a: AudienceId, id: EntryHash, seq: i64, withdrawn
         withdrawn.then(|| *blake3::hash(id.as_bytes()).as_bytes())
     );
     assert_eq!(r.sequence, (!withdrawn).then_some(seq));
-    let (_, entries) = included(node, a);
+    let (_, entries) = included(node, a, ready);
     assert_eq!(
         entries
             .iter()
@@ -55,14 +62,14 @@ fn two_withdrawals_then_the_same_recheck_commits() {
             let mut q = queues(&node);
             assert_eq!(q.jobs.len(), 1);
             let job = q.jobs[0].clone();
-            let (cut, original) = included(&node, a);
+            let (cut, original) = included(&node, a, true);
             let seq = |id| original.iter().find(|r| r.key.id() == id).unwrap().sequence;
             assert_eq!(
                 fixture.get_or_insert((job.clone(), original.clone())),
                 &(job.clone(), original.clone())
             );
             for id in broken {
-                check_original(&node, a, id, seq(id), false);
+                check_original(&node, a, id, seq(id), false, true);
             }
             projections(&node, &posts, &BTreeSet::new());
             let counter = commits(&node, stop);
@@ -86,9 +93,9 @@ fn two_withdrawals_then_the_same_recheck_commits() {
                 .collect();
             let check = |node: &Node| {
                 for id in broken {
-                    check_original(node, a, id, seq(id), withdrawn.contains(&id));
+                    check_original(node, a, id, seq(id), withdrawn.contains(&id), true);
                 }
-                assert_eq!(included(node, a), (cut, remaining.clone()));
+                assert_eq!(included(node, a, true), (cut, remaining.clone()));
                 projections(node, &posts, &admitted);
                 assert_eq!(node.jobs(0).unwrap(), q.jobs);
             };
@@ -105,15 +112,16 @@ fn two_withdrawals_then_the_same_recheck_commits() {
 }
 
 fn wrap_fixture(core: &CoreConfig, a: AudienceId) -> EntryHash {
-    // Neither of person 2's devices is a sole initial device. The one
-    // saved wrap is exactly the edge the send must read to reach device 2.
-    let head = TestRosterBuilder::new(network(), 250)
+    // Person 2 has no first device here. The one saved wrap is exactly the
+    // edge the send must read to reach device 2.
+    let mut head = TestRosterBuilder::new(network(), 250)
         .member(1, Role::Founder, true)
         .device(1, 1, true)
         .member(2, Role::Member, true)
         .device(2, 2, true)
-        .device(3, 2, true)
-        .sign();
+        .device(3, 2, true);
+    head.members[1].first.clear();
+    let head = head.sign();
     let mut db = store(core);
     authority(&mut db, Event::Roster(head), &[]);
     authority(&mut db, introduce(group(), 1), &[a]);
@@ -150,7 +158,7 @@ fn wrap_fixture(core: &CoreConfig, a: AudienceId) -> EntryHash {
     id
 }
 
-fn single_post(node: &Node, req: &CommandRequest<ChatCommand>, broken: EntryHash) {
+fn single_post(node: &Node, req: &CommandRequest<ChatCommand>, broken: EntryHash, ready: bool) {
     let a = req.chat;
     let device = seed_dev(1);
     let event = lalia_node::command_identity::<ChatFeature>(
@@ -159,8 +167,8 @@ fn single_post(node: &Node, req: &CommandRequest<ChatCommand>, broken: EntryHash
     )
     .unwrap()
     .0;
-    check_original(node, a, broken, 2, true);
-    let (cut, rows) = included(node, a);
+    check_original(node, a, broken, 2, true, ready);
+    let (cut, rows) = included(node, a, ready);
     assert_eq!(cut, 4);
     assert_eq!(
         rows.iter().map(|r| (r.sequence, r.set)).collect::<Vec<_>>(),
@@ -209,6 +217,15 @@ fn single_post(node: &Node, req: &CommandRequest<ChatCommand>, broken: EntryHash
     );
 }
 
+/// The chat stays closed until the last page of its Share job.
+async fn open_again(node: &Node, a: AudienceId) {
+    assert!(shares(&node.jobs(0).unwrap()).contains(&a));
+    while shares(&node.jobs(0).unwrap()).contains(&a) {
+        let _ = included(node, a, false);
+        assert!(node.step_due(Some(Class::Job)).await.unwrap());
+    }
+}
+
 #[test]
 fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
     let mut trace = Trace::default();
@@ -232,8 +249,8 @@ fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
             let core = CoreConfig::persistent(dir.path().join("send.sqlite"), builtin_features());
             let broken = wrap_fixture(&core, a);
             let node = launch(&core).await;
-            check_original(&node, a, broken, 2, false);
-            let before = included(&node, a);
+            check_original(&node, a, broken, 2, false, true);
+            let before = included(&node, a, true);
             assert_eq!(before.0, 2);
             assert_eq!(fixture.get_or_insert(before.clone()), &before);
             let q = queues(&node);
@@ -246,24 +263,36 @@ fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
                 if limit == 0 {
                     assert!(result.is_err());
                     assert_eq!(queues(&node), q);
-                    assert_eq!(included(&node, a), before);
+                    assert_eq!(included(&node, a, true), before);
                 } else {
                     assert!(matches!(
                         result.unwrap(),
                         CommandOutcome::Refused(CommandRefusal::StoreError(_))
                     ));
-                    assert_eq!(included(&node, a), (2, vec![before.1[0]]));
+                    // The lost wrap reached a reader. No session opens
+                    // until its Share job has run.
+                    assert_eq!(included(&node, a, false), (2, vec![before.1[0]]));
                     assert!(node.live_streams().is_empty());
                 }
-                check_original(&node, a, broken, 2, limit == 1);
+                check_original(&node, a, broken, 2, limit == 1, limit == 0);
                 assert_eq!(snapshot(&node), empty);
                 assert_eq!(node.unconfirmed(a).unwrap(), 0);
                 node.shutdown().await.unwrap();
+                drop(node);
+                if limit == 1 {
+                    // Nobody writes here again. The job alone opens the chat.
+                    // It signs nothing: this device saved the lost wrap but
+                    // never had its key.
+                    let reopened = launch(&core).await;
+                    open_again(&reopened, a).await;
+                    assert_eq!(included(&reopened, a, true), (2, vec![before.1[0]]));
+                    reopened.shutdown().await.unwrap();
+                }
                 continue;
             }
             assert_eq!(result.unwrap(), answer(false));
-            single_post(&node, &req, broken);
-            let committed = saved(&node);
+            single_post(&node, &req, broken, false);
+            let committed = saved_while(&node, Some(a));
             let after = queues(&node);
             assert!(node.live_streams().is_empty());
             assert!(after.stalled.is_empty());
@@ -272,13 +301,13 @@ fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
                 answer(true)
             );
             assert_eq!(counter.load(Ordering::SeqCst), 2);
-            assert_eq!(saved(&node), committed);
+            assert_eq!(saved_while(&node, Some(a)), committed);
             assert_eq!(queues(&node), after);
             node.shutdown().await.unwrap();
             drop(node);
             let reopened = launch(&core).await;
-            single_post(&reopened, &req, broken);
-            assert_eq!(included(&reopened, a), committed.2[&a]);
+            single_post(&reopened, &req, broken, false);
+            assert_eq!(included(&reopened, a, false), committed.2[&a]);
             assert_eq!(snapshot(&reopened).sent, committed.1.sent);
             let counter = commits(&reopened, None);
             assert_eq!(
@@ -286,7 +315,11 @@ fn send_withdraws_the_reader_edge_before_writing_the_only_receipt() {
                 answer(true)
             );
             assert_eq!(counter.load(Ordering::SeqCst), 0);
-            single_post(&reopened, &req, broken);
+            single_post(&reopened, &req, broken, false);
+            // This adds nothing: the command has signed for every reader it
+            // may sign for.
+            open_again(&reopened, a).await;
+            single_post(&reopened, &req, broken, true);
             reopened.shutdown().await.unwrap();
         }
     });

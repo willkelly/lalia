@@ -12,6 +12,11 @@ class CoreFailure implements Exception {
   String toString() => reason;
 }
 
+/// Said while a start or a sign-in waits for the other Lalia.
+const waitsForOther =
+    'This profile is open in another Lalia window.\n'
+    'It opens here as soon as that one has closed.';
+
 class ProfileBusy extends CoreFailure {
   static const message = 'This profile is already open in another window.';
   const ProfileBusy() : super(message);
@@ -97,9 +102,18 @@ typedef Picture = ({int width, int height, Uint8List rgba});
 /// A core that decodes pictures. The app never decodes bytes from others.
 abstract interface class PictureStore implements Core {
   /// The picture in the shape in which it is shown, at most [side] wide and
-  /// high, never enlarged. Null if these bytes are no picture that we show, or
-  /// if they are not here: then the file is a plain row.
+  /// high, never enlarged. Null if these bytes are no picture that we show:
+  /// then the file is a plain row, for good. Ends with an error if they cannot
+  /// be read now; ask again when the state of the file changes.
   Future<Picture?> picture(NamedFile file, {required int side});
+}
+
+/// A core whose files of others take only so much room on this device.
+abstract interface class FileRoom implements Core {
+  /// In bytes. Without a limit it is null. What this device sent takes [own]
+  /// beside it, and always stays.
+  Future<({int? limit, int own})> fileRoom();
+  Future<void> setFileLimit(int? bytes);
 }
 
 /// Optional desktop rendezvous. Only launch identity crosses the UI.

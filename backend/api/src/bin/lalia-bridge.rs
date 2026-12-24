@@ -64,7 +64,7 @@ fn answer(mirror: &Mirror, line: &str, out: &mut impl Write) -> Result<(), Strin
             return Ok(());
         }
         ["names"] => {
-            for name in mirror.names() {
+            for name in mirror.names().map_err(|e| e.to_string())? {
                 writeln!(out, "name {}", hex::encode(name)).map_err(|e| e.to_string())?;
             }
             return Ok(());

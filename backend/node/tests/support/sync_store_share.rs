@@ -59,28 +59,31 @@ impl Model {
             .copied()
             .collect();
         for d in DEVICES.map(id) {
+            // What was confirmed ends when a removed device comes back.
+            if self.active(d) && !before.active(d) && spent.contains(&d) {
+                confirmed.retain(|&(_, target)| target != d);
+            }
             if !self.active(d) && (before.listed(d) || self.listed(d)) {
                 spent.insert(d);
-                confirmed.retain(|&(_, target)| target != d);
             }
         }
         if self.body && !before.introduced {
             self.introduced = true;
-            // No approvals in this fixture. Device 1 may be blind, in
-            // which case sibling 3 is the sole initial member device.
+            // No approvals in this fixture. The rosters name the device with
+            // the number of the person as the first one. It counts also when
+            // it is removed by now, but not when it is back since.
             for d in DEVICES.map(id) {
-                if self.writes(dm(), d)
-                    && !spent.contains(&d)
-                    && !DEVICES
-                        .map(id)
-                        .into_iter()
-                        .any(|e| e != d && self.owner(e) == self.owner(d))
-                {
+                let owner = self.owner(d);
+                let first = DEVICES
+                    .iter()
+                    .any(|&e| d == id(e) && owner == Some(seed_member(e)));
+                if first && (!spent.contains(&d) || !self.active(d)) {
                     confirmed.insert((dm(), d));
                 }
             }
         }
         self.book.revoked_approvals = Some(spent.into_iter().collect());
+        self.book.refused_approvals = Some(Vec::new());
         self.book.confirmed_private_devices = Some(confirmed.into_iter().collect());
         for a in audiences() {
             if DEVICES
@@ -122,6 +125,12 @@ impl Model {
     fn effective(&self, a: AudienceId) -> impl Iterator<Item = (&Control, Need)> {
         self.wraps(a)
             .filter(move |(c, (d, s, _))| !c.damaged && self.role(a, c.env.signer, *s, *d))
+    }
+
+    // A wrap that is charged now can be refused, so it covers nothing.
+    pub(super) fn covering(&self, a: AudienceId) -> impl Iterator<Item = (&Control, Need)> {
+        self.effective(a)
+            .filter(move |(c, _)| !self.distrusted(a, c.env.signer))
     }
 
     fn readers(&self, a: AudienceId) -> Readers {
@@ -171,7 +180,7 @@ impl Model {
             |k| self.listed(k.sender_device),
             |k, d| self.role(a, id(1), k.sender_device, id(d)),
             |k, d| (id(d), k.sender_device, k.key_id),
-            self.effective(a).map(|(_, need)| need),
+            self.covering(a).map(|(_, need)| need),
         )
     }
 
@@ -197,7 +206,7 @@ impl Model {
         let lost = |(c, _): (&Control, Need)| !next.controls.contains_key(&record_id(&c.env));
         if self.wraps(a).any(lost)
             || self
-                .effective(a)
+                .covering(a)
                 .any(|(c, _)| next.controls[&record_id(&c.env)].damaged)
         {
             return true;
@@ -207,7 +216,12 @@ impl Model {
         }
         let local = id(1);
         let sender = |s| self.role(a, local, s, local) != next.role(a, local, s, local);
-        let wrapper = |e| self.role(a, e, local, local) != next.role(a, e, local, local);
+        // Does a wrap by this signer reach its reader, and does it cover?
+        let signs = |m: &Self, e| {
+            let reaches = m.role(a, e, local, local);
+            (reaches, reaches && !m.distrusted(a, e))
+        };
+        let wrapper = |e| signs(self, e) != signs(next, e);
         DEVICES.map(id).into_iter().any(|d| {
             self.writes(a, d) != next.writes(a, d)
                 || next.writes(a, d) && self.owner(d) != next.owner(d)
@@ -294,7 +308,10 @@ fn positions(store: &CoreStore, jobs: &[Job]) -> Shares {
         let a = p.audience.unwrap();
         assert!(p.signer.is_none() && p.cursor.is_empty());
         assert!((1..=db.generation().unwrap()).contains(&p.generation));
-        assert_eq!(j.partial, Charge::default());
+        // One mark for a lost wrap, and then the chat opens no session.
+        let lost = j.partial.records == 1;
+        assert!(j.partial == Charge::default() || lost && j.partial.bytes == 0);
+        assert!(!lost || !db.ready(a).unwrap());
         assert!(j.proof.is_none() && j.next.is_none());
         assert!(shares.insert(a, p.clone()).is_none());
         assert_eq!(
@@ -386,6 +403,8 @@ fn commit(
     let count = db.unconfirmed(a).unwrap();
     let generation = db.generation().unwrap();
     let mut jobs = db.jobs(0).unwrap();
+    let job = db.job(JobKind::Share, Some(a), None).unwrap().unwrap();
+    let lost = job.partial.records == 1;
     let mut senders = BTreeMap::<DeviceId, BTreeSet<EntryHash>>::new();
     let result = store
         .commit_tx_plan(&action(Action::Share {
@@ -404,13 +423,16 @@ fn commit(
         }
     );
     assert!(result.sync.outcomes.is_empty() && result.assigned_nrs.is_empty());
-    assert!(result.visible_changed_chats.is_empty() && result.sync.ready.is_empty());
+    assert!(result.visible_changed_chats.is_empty());
     assert!(result.sync.damaged.is_empty() && result.sync.restart.is_empty());
     assert!(result.sync.authority.is_none() && result.sync.leave_receipt.is_none());
     assert_eq!(result.sync.committed, Some(a));
     assert_eq!(store.chat_token(a), token);
     assert!(!wakes.has_changed().unwrap());
     let db = store.sync().unwrap();
+    let opens = lost && db.ready(a).unwrap();
+    assert_eq!(result.sync.ready.contains(&a), opens);
+    assert_eq!(result.sync.ready.len(), usize::from(opens));
     assert_eq!(db.unconfirmed(a).unwrap(), count);
     assert!(db.job(JobKind::Share, Some(a), None).unwrap().is_none());
     let mut sequence = high;
@@ -518,13 +540,22 @@ pub(super) fn finish(
             attempted.insert(record_id(&c.env), a);
             assert_eq!(m.control(c, None), Outcome::Stored);
         }
+        m.uncovered.remove(&a);
         assert_eq!(store.sync().unwrap().high_water(a).unwrap(), m.high[&a]);
         assert_eq!(
             check(store, m, &store.sync().unwrap().jobs(0).unwrap()),
             shares
         );
     }
+    // No chat may go on waiting for a Share job that is over.
+    let db = store.sync().unwrap();
+    let jobs = db.jobs(0).unwrap();
     for a in scopes() {
         assert!(m.owed(a).is_empty());
+        let listing = jobs.iter().any(|j| {
+            let p = &j.position;
+            p.kind == JobKind::Enumerate || p.kind == JobKind::Inclusion && p.audience == Some(a)
+        });
+        assert!(listing || db.ready(a).unwrap());
     }
 }

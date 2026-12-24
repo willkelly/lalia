@@ -4,6 +4,7 @@ use ed25519_dalek::SigningKey;
 use minicbor::bytes::ByteArray;
 use minicbor::{Decode, Encode};
 
+use super::records::Proof;
 use super::rights::member;
 use super::{Change, Control, Dm, Source, Trust, TrustError};
 use crate::dm::{derive_direct_dm_id, derive_group_dm_id};
@@ -279,8 +280,9 @@ impl Trust {
         &self,
         audience: AudienceId,
         envelope: &SignedEnvelope,
+        proof: Proof,
     ) -> Result<(), TrustError> {
-        let body: Attestation = self.verified(envelope, DOMAIN_ATTESTATION)?;
+        let body: Attestation = self.verified(envelope, DOMAIN_ATTESTATION, proof)?;
         if body.audience != audience {
             return Err(TrustError::WrongAudience);
         }
@@ -295,7 +297,7 @@ impl Trust {
         source: Source,
     ) -> Result<Change, TrustError> {
         self.check_body(audience, &body)?;
-        self.check_attestation(audience, attestation)?;
+        self.check_attestation(audience, attestation, Proof::Signature)?;
         let signer = attestation.signer;
         self.require_listed(signer)?;
         let valid_source = match source {

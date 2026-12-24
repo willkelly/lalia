@@ -71,6 +71,15 @@ fn size(env: &SignedEnvelope) -> u64 {
     u64::try_from(signed_content_len(env)).unwrap()
 }
 
+/// Records of one signer that count against the limits of this device.
+pub(super) fn charged(n: &Node, a: AudienceId, signer: DeviceId) -> usize {
+    let (_, _, rows) = n.inclusion_page(a, 0, 1000).unwrap();
+    rows.iter()
+        .filter(|row| row.signer == signer)
+        .filter(|row| n.record(a, row.key.id()).unwrap().unwrap().charge > 0)
+        .count()
+}
+
 impl History {
     fn signed(&self, d: u8, r: Room) -> impl Iterator<Item = (EntryHash, &SignedEnvelope)> {
         self.originals.iter().filter_map(move |(&(room, hash), o)| {
@@ -222,6 +231,30 @@ impl History {
         );
     }
 
+    // The hub has sealed the posts and shared its keys. What this device may
+    // read, and the hub can open, no longer waits for a key.
+    fn check_keys(&self, leaf: usize) {
+        let [hub, p] = [0, leaf].map(|i| &self.peers[i]);
+        for r in SHARED {
+            if !hub.model.readers(r).eligible.contains(&id(p.seed)) {
+                continue;
+            }
+            for d in self.peers.iter().map(|q| q.seed) {
+                for (hash, _) in self.entries_of(d, r) {
+                    let [Some(at_hub), Some(here)] =
+                        [hub, p].map(|q| q.node.record(r.a(), hash).unwrap())
+                    else {
+                        continue;
+                    };
+                    assert!(
+                        at_hub.status != Status::Admitted || here.status != Status::Key,
+                        "no key for a post in {r:?} by {d}: {hash:?}"
+                    );
+                }
+            }
+        }
+    }
+
     fn waiters(&self) -> usize {
         let mut count = 0;
         for (i, p) in self.peers.iter().enumerate() {
@@ -329,6 +362,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, t: &mut Trace, totals: &mu
             t.observed("N", "limit", "versions", "seal", "stored");
         }
         totals.sealed += sealed;
+        h.check_keys(x);
     }
     if plan.restarts[1] {
         h.cut(x, t).await;

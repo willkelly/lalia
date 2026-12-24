@@ -453,6 +453,7 @@ impl Stream<'_> {
             t.wiring("Push", "Input", "committed");
         }
         if outcomes.contains(&Outcome::RefusedCap) {
+            assert!(!self.history.has_room(self.peer.node.device_id()));
             self.refused(facts);
         }
         Some((ack, stored))

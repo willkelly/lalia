@@ -22,7 +22,11 @@ impl Frames {
     }
 
     fn next(&mut self) -> SessionFrameDto {
-        let frame = self.0.block_on(next_frame(self.1, self.2)).unwrap();
+        let frame = self
+            .0
+            .block_on(next_frame(self.1, self.2))
+            .unwrap()
+            .unwrap();
         self.2 = frame.number;
         frame
     }
@@ -78,10 +82,13 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     // Not a multiple of the piece size, and more than one piece.
     let content: Vec<u8> = (0..300_001_u32).map(|n| n.to_le_bytes()[1]).collect();
     fs::write(dir.path().join("a list.bin"), &content).unwrap();
-    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin")).unwrap();
+    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     assert_eq!((&*named.name, named.size), ("a list.bin", 300_001));
     // A folder is no file, and nothing waits after the refusal.
-    do_add_draft_file(a, chat.clone(), sub("b")).unwrap_err();
+    do_add_draft_file(a, chat.clone(), sub("b"), false).unwrap_err();
     let send = |files| do_send_post(a, chat.clone(), "x".into(), String::new(), None, files);
     let number = || {
         let rows = session_node(a).unwrap().file_table().unwrap();
@@ -99,7 +106,7 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
         item: None,
         limit: 10,
     };
-    show_windows(b, 1, vec![window.clone()]).unwrap();
+    show_windows(b, 1, vec![window.clone()], vec![]).unwrap();
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
         feature: FeatureDto::Chat,
@@ -116,7 +123,10 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     // still here, and it is known that they came through this chat.
     let first = key.item.clone();
     do_withdraw_post(a, chat.clone(), "y".into(), first).unwrap();
-    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin")).unwrap();
+    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     assert_ne!(number(), first_number, "it named the sent file");
     let sent = do_send_post(a, chat, "z".into(), String::new(), None, vec![named]);
     let key = FileKeyDto {
@@ -144,7 +154,7 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     }
     // Nothing holds the profile, and the file is still known.
     let b = open_local_session(sub("b"), true).unwrap().session_id;
-    show_windows(b, 1, vec![window]).unwrap();
+    show_windows(b, 1, vec![window], vec![]).unwrap();
     let again = Frames::of(b).file(|f| f.key == key);
     assert_eq!(again.state, FileStateDto::Saved);
     close_session(b).unwrap();

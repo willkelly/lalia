@@ -4,14 +4,49 @@
 //! Callers (composition roots like `lalia-node`, or tests) register features explicitly at `open`.
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use lalia_contract::{
     AimOutcome, FeatureDef, FeatureOps, ItemRowView, Projection, Rank, RawEntryRow, Reduction,
-    WriteWho, default_view_fingerprint,
+    WriteWho, default_item_key, default_view_fingerprint,
 };
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
+
+/// A feature panicked. Nothing that it made is used.
+#[derive(Debug)]
+pub struct Failed;
+
+/// One strange entry reaches every device, so a panic in the rules of a feature
+/// must cost only the item (`core-tables.md`, PINNED 2026-12-23).
+pub fn guarded<T>(
+    label: FeatureLabel,
+    item: &[u8],
+    rules: impl FnOnce() -> T,
+) -> Result<T, Failed> {
+    catch_unwind(AssertUnwindSafe(rules)).map_err(|_| {
+        let item = blake3::hash(item);
+        tracing::error!(feature = label.to_tag(), %item, "a feature panicked");
+        Failed
+    })
+}
+
+pub(crate) fn aim(
+    ops: &FeatureOps,
+    device: DeviceId,
+    event_id: EventId,
+    payload: &[u8],
+) -> (AimOutcome, i64, Option<Rank>) {
+    let key = default_item_key(device, event_id);
+    guarded(ops.label, &key, || (ops.aim)(device, event_id, payload)).unwrap_or((
+        AimOutcome::Failed {
+            signed_time_ms: None,
+        },
+        0,
+        None,
+    ))
+}
 
 /// Runtime registry mapping `FeatureLabel::to_tag()` to its type-erased `FeatureOps`.
 #[derive(Clone, Default)]
@@ -71,7 +106,7 @@ impl FeatureRegistry {
         payload: &[u8],
     ) -> (AimOutcome, i64, Option<Rank>) {
         match self.ops(label) {
-            Some(ops) => (ops.aim)(device, event_id, payload),
+            Some(ops) => aim(ops, device, event_id, payload),
             None => (
                 AimOutcome::ForwardUnknown {
                     signed_time_ms: None,
@@ -95,7 +130,7 @@ impl FeatureRegistry {
             let place = if unavailable {
                 Some(hour.placement())
             } else {
-                self.readable_signed_time(label, payload)
+                self.readable_signed_time(label, &default_item_key(device, event_id), payload)
                     .and_then(lalia_contract::checked_stamp)
                     .filter(|&ms| lalia_proto::sync::Hour::from_stamp(ms) != Some(hour))
             };
@@ -110,7 +145,11 @@ impl FeatureRegistry {
             }
         }
         let (mut aim, stamp, rank) = self.extract(label, device, event_id, payload);
-        if let (AimOutcome::Damaged { signed_time_ms }, Some((hour, _))) = (&mut aim, transfer) {
+        if let (
+            AimOutcome::Damaged { signed_time_ms } | AimOutcome::Failed { signed_time_ms },
+            Some((hour, _)),
+        ) = (&mut aim, transfer)
+        {
             signed_time_ms.get_or_insert(hour.placement());
         }
         let Some(mut rank) = rank else {
@@ -129,15 +168,22 @@ impl FeatureRegistry {
         Ok((aim, stamp, Some(rank)))
     }
 
-    pub fn readable_signed_time(&self, label: FeatureLabel, payload: &[u8]) -> Option<i64> {
+    /// `entry` only names the entry in the log, if the rules panic.
+    pub fn readable_signed_time(
+        &self,
+        label: FeatureLabel,
+        entry: &[u8],
+        payload: &[u8],
+    ) -> Option<i64> {
         self.ops
             .get(&label.to_tag())
-            .and_then(|ops| (ops.readable_signed_time)(payload))
+            .and_then(|ops| guarded(label, entry, || (ops.readable_signed_time)(payload)).ok()?)
     }
 
     /// The checked count of a Create, if its feature has unread items.
-    pub(crate) fn count(&self, label: FeatureLabel, payload: &[u8]) -> Option<i64> {
-        (self.ops.get(&label.to_tag())?.count)(payload)
+    pub(crate) fn count(&self, label: FeatureLabel, entry: &[u8], payload: &[u8]) -> Option<i64> {
+        let ops = self.ops(label)?;
+        guarded(label, entry, || (ops.count)(payload)).ok()?
     }
 
     pub fn fold_item(
@@ -146,9 +192,13 @@ impl FeatureRegistry {
         item_key: &[u8],
         rows: &[RawEntryRow<'_>],
         local_author: Option<AuthorId>,
-    ) -> Option<Projection> {
-        let ops = self.ops.get(&label.to_tag())?;
-        (ops.fold_row)(item_key, rows, local_author)
+    ) -> Result<Option<Projection>, Failed> {
+        let Some(ops) = self.ops(label) else {
+            return Ok(None);
+        };
+        guarded(label, item_key, || {
+            (ops.fold_row)(item_key, rows, local_author)
+        })
     }
 
     pub fn view_fingerprint(&self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32] {

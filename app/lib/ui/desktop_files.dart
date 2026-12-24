@@ -76,29 +76,50 @@ List<String>? desktopSelection(String data) {
 }
 
 /// Takes what a person chose, pasted or dropped for [chat], or says why not.
-/// The desktop hands over the paths of files, or only says that it has a
-/// picture or something else that is no file (doc/design/files.md 7).
-void addSelection(Store store, String chat, Object? selection) {
+/// The desktop hands over the paths of files, or a list for each thing that is
+/// no file: its name, which may be empty, and its bytes, or `size` or `read`
+/// for what kept them away.
+void addSelection(Store store, String chat, List<Object?> selection) {
   final s = store.state;
   if (!s.canCompose(chat) || s.notes.containsKey(chat)) return;
-  final paths = selection is List<Object?> ? selection.cast<String>() : null;
+  final loose = selection.firstOrNull is List<Object?>;
+  final paths = loose ? const <String>[] : selection.cast<String>();
   final refused =
-      (paths == null ? null : selectionProblem(paths)) ??
-      (!s.canAttachIn(chat)
-          ? 'Files cannot be shared in this conversation.'
-          : paths == null
-          ? noFileYet
-          : null);
-  refused == null
-      ? store.dispatch(AttachFile(chat, paths: paths))
-      : store.dispatch(FilesRefused(chat, refused));
+      (loose
+          ? selection.length > 32
+                ? tooManyFiles
+                : s.core.fileUses == null
+                ? 'Only files can be shared in this conversation.'
+                : null
+          : selectionProblem(paths)) ??
+      (s.canAttachIn(chat)
+          ? null
+          : 'Files cannot be shared in this conversation.');
+  if (refused != null) return store.dispatch(FilesRefused(chat, refused));
+  store.dispatch(
+    !loose
+        ? AttachFile(chat, paths: paths)
+        : AttachLoose(chat, [
+            for (final item in selection)
+              switch (item) {
+                [String name, Uint8List bytes] => (
+                  name: name,
+                  bytes: bytes,
+                  problem: null,
+                ),
+                [String name, final reason] => (
+                  name: name,
+                  bytes: null,
+                  problem: reason == 'size'
+                      ? 'This is too large to take without a file. '
+                            'Save it first, then attach the file.'
+                      : 'This cannot be read.',
+                ),
+                _ => throw FormatException('$item'),
+              },
+          ], nowMs: store.wallClock()),
+  );
 }
-
-/// What a runner says instead of paths: there is something, but no file.
-const _noFile = true;
-const noFileYet =
-    'Only files can be attached so far. Save this as a file first, then '
-    'attach that.';
 
 /// For what belongs to no chat. It lies over the message field for a while.
 void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
@@ -110,16 +131,15 @@ void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
 void dropped(BuildContext context, Store store, String? chat, Object? data) {
   final selection = data is String ? desktopSelection(data) : data;
   if (chat == null) {
-    _say(context, 'Files can be dropped on an open chat.');
-  } else if (selection == _noFile ||
-      selection is List<Object?> && selection.isNotEmpty) {
+    _say(context, 'Files and pictures can be dropped on an open chat.');
+  } else if (selection is List<Object?> && selection.isNotEmpty) {
     addSelection(store, chat, selection);
   } else {
     store.dispatch(
       FilesRefused(
         chat,
         selection == null
-            ? 'Only files can be dropped here.'
+            ? 'Only files and pictures can be dropped here.'
             : selectionProblem(const [])!,
       ),
     );
@@ -311,7 +331,7 @@ Future<void> pasteInComposer(
     if (text == null || text.isEmpty) {
       final picture = await _clipboard('clipboardPicture');
       if (!editor.mounted || !current()) return;
-      if (picture == _noFile) {
+      if (picture is List<Object?>) {
         addSelection(store, chat, picture);
       } else if (files == _unreadable || picture == _unreadable) {
         store.dispatch(FilesRefused(chat, 'The clipboard cannot be read.'));

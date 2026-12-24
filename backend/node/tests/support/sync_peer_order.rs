@@ -528,6 +528,9 @@ async fn refuse(star: &mut Star, i: usize, posts: usize, t: &mut Trace) {
         .cloned()
         .collect();
     assert!(!refused.is_empty());
+    // It refuses only what it has no room for.
+    let limit = usize::try_from(star.peers[reader].limits.records).unwrap();
+    assert_eq!(limits::charged(&other, a, id(d)), limit);
     let waiting = other.waiting(a, None).unwrap();
     assert!(waiting.iter().any(|w| (w.signer, w.peer) == (id(d), id(d))));
     for (entry, _) in &refused {

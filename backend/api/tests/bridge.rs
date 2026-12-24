@@ -89,7 +89,7 @@ fn a_person_reads_the_bridge_and_the_bridge_holds_nothing_else() {
         item: None,
         limit: 50,
     };
-    show_windows(person.session_id, 1, vec![window]).unwrap();
+    show_windows(person.session_id, 1, vec![window], vec![]).unwrap();
     let (first, second) = (id(NOW - 60_000), id(NOW - 30_000));
     // The later one comes first, as when a gap is filled.
     mirror.write(&there(second, "two", None), NOW).unwrap();

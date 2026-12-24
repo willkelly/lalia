@@ -1,6 +1,9 @@
 //! A test feature with no storage or window code. Each accepted operation
 //! contributes a number. A label contributes once per writer, so adding
 //! even one losing Slot to the fold is observable.
+//!
+//! With `ALONE` it is a feature of its own, without labels, that shows an
+//! item also while its Create is not here.
 use super::saved::{Aim, Who};
 use super::*;
 use lalia_contract::{
@@ -21,15 +24,24 @@ fn written(cmd: &[u8], stamp: i64) -> Vec<u8> {
     }
 }
 
-pub struct Counter<const BROKEN_CREATE: bool = false, const PRIOR: bool = false>;
-impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN_CREATE, PRIOR> {
-    /// The place and the sum.
-    type State = (i64, i64);
+pub struct Counter<
+    const BROKEN_CREATE: bool = false,
+    const PRIOR: bool = false,
+    const ALONE: bool = false,
+>;
+pub type Alone = Counter<false, false, true>;
+
+impl<const BROKEN_CREATE: bool, const PRIOR: bool, const ALONE: bool> FeatureDef
+    for Counter<BROKEN_CREATE, PRIOR, ALONE>
+{
+    /// The time, once an entry gives one, the sum, and if the Create is here.
+    type State = (Option<i64>, i64, bool);
     type Decoded = ();
     type Command = Vec<u8>;
     type Refuse = std::convert::Infallible;
-    const LABEL: FeatureLabel = FeatureLabel::from_tag(123);
+    const LABEL: FeatureLabel = FeatureLabel::from_tag(if ALONE { 124 } else { 123 });
     const VIEW_VERSION: u32 = 1;
+    const SHOWS_WITHOUT_CREATE: bool = ALONE;
 
     fn aim(bytes: &[u8]) -> (ItemAim, i64, ()) {
         let stamp = bytes
@@ -74,27 +86,34 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
             WriteWho::Anyone
         }
     }
-    fn start(create: Option<&ItemEntry<'_>>) -> Option<(i64, i64)> {
+    fn start(create: Option<&ItemEntry<'_>>) -> Option<Self::State> {
         assert!(
             !BROKEN_CREATE || create.is_none(),
             "synthetic Create fold panic"
         );
-        Some(create.map_or((0, 0), |e| (e.stamp_ms, i64::from(e.payload[9]))))
+        Some(create.map_or((None, 0, false), |e| {
+            (Some(e.stamp_ms), i64::from(e.payload[9]), true)
+        }))
     }
-    fn add((place, sum): &mut (i64, i64), entry: &ItemEntry<'_>) {
+    fn add((place, sum, _): &mut Self::State, entry: &ItemEntry<'_>) {
         if entry.payload[0] == 3 {
-            *place = entry.stamp_ms;
+            *place = Some(entry.stamp_ms);
         }
+        // Without a Create, the first change gives the time.
+        place.get_or_insert(entry.stamp_ms);
         *sum += i64::from(entry.payload[9]);
     }
-    fn show((place, sum): &(i64, i64), _: Option<AuthorId>) -> ItemRowView {
+    fn show((place, sum, created): &Self::State, _: Option<AuthorId>) -> ItemRowView {
+        let place = place.expect("an item without an entry");
         ItemRowView {
             status: ItemStatus::Shown,
-            stamp: *place,
-            time: *place,
+            // The core must place the item, and must not count it while its
+            // Create is not here.
+            stamp: 0,
+            time: place,
             after: None,
-            unread: 0,
-            count: None,
+            unread: i64::from(!created),
+            count: (!created).then_some(1),
             changed: 0,
             data: [place.to_be_bytes(), sum.to_be_bytes()].concat(),
             text: None,
@@ -121,8 +140,8 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
         Ok(vec![cmd[0], cmd[9]])
     }
     fn decide(
-        _: Option<&(i64, i64)>,
-        _: Option<&(i64, i64)>,
+        _: Option<&Self::State>,
+        _: Option<&Self::State>,
         context: &CommandContext,
         cmd: &Vec<u8>,
     ) -> DecideResult<Self::Refuse> {
@@ -130,8 +149,12 @@ impl<const BROKEN_CREATE: bool, const PRIOR: bool> FeatureDef for Counter<BROKEN
     }
 }
 
-impl Generate for Counter {
-    const OPERATIONS: &'static [&'static str] = &["create", "increment", "label"];
+impl<const ALONE: bool> Generate for Counter<false, false, ALONE> {
+    const OPERATIONS: &'static [&'static str] = if ALONE {
+        &["create", "increment"]
+    } else {
+        &["create", "increment", "label"]
+    };
     const EXAMPLES: Unassigned = Unassigned {
         future: &[4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         absent: &[0xff],
@@ -198,7 +221,7 @@ impl Generate for Counter {
         }
     }
     fn choose(mut pick: Pick, writer: DeviceId, items: Vec<MessageRef>) -> Payload {
-        let op = [0, 1, 1, 2, 3][pick.next(5)];
+        let op = [0, 1, 1, 2, 3][pick.next(if ALONE { 4 } else { 5 })];
         let value = u8::try_from(pick.next(9)).unwrap() + 1;
         let target = match op {
             1 | 2 => pick.target(items, writer),
@@ -223,13 +246,16 @@ impl Generate for Counter {
         };
         Some([&[op][..], &[0; 8], &[1], key].concat())
     }
-    const NEVER: &'static [(&'static str, &'static str)] = &[
+    const NEVER: &'static [(&'static str, &'static str)] = [
         ("command:deleted", "a counter cannot be deleted"),
         (
             "command:creator",
-            "a counter refuses nothing, but ignores the entry",
+            "a counter ignores the change of another writer",
         ),
-    ];
+        ("fold:slot", "this one has no labels"),
+    ]
+    .split_at(if ALONE { 3 } else { 2 })
+    .0;
     fn value(place: i64, values: impl Iterator<Item = i64>) -> Vec<u8> {
         [place.to_be_bytes(), values.sum::<i64>().to_be_bytes()].concat()
     }

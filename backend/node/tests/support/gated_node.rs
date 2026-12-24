@@ -321,7 +321,8 @@ impl Device {
     /// No trace of the other device in anything the app shows or syncs.
     pub fn hides(&self, other: DeviceId) {
         assert_eq!(self.node.contact(other), State::Absent);
-        assert!(!self.node.channels(&[]).routes.contains_key(&other));
+        let channels = self.node.channels(&[], |_| Default::default()).unwrap();
+        assert!(!channels.routes.contains_key(&other));
         self.node.inspect_sync(|keeper, _, _, pairs| {
             assert!(keeper.snapshot(other, 0).is_none());
             assert!(!keeper.routes().contains_key(&other));

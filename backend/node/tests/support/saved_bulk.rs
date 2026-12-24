@@ -53,12 +53,7 @@ pub(super) fn prepare_named(
             seed.update(audience_id.as_bytes());
             seed.update(label.as_bytes());
             let readers = trust
-                .readers(
-                    audience_id,
-                    &Default::default(),
-                    &Default::default(),
-                    |_, _| Ok::<_, ()>(false),
-                )
+                .readers(audience_id, &Default::default(), |_, _| Ok::<_, ()>(false))
                 .unwrap();
             let effects =
                 keys.ensure_sync_key(&trust, audience_id, &readers, *seed.finalize().as_bytes());

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Response } from "miniflare";
 import { network } from "../limit.mjs";
-import { app, devices, logged, origin, service, settings } from "./runtime.mjs";
+import { app, devices, logged, origin, service, settings, signIn } from "./runtime.mjs";
 
 const discord = request => request.url.endsWith("/token") ? Response.json({ access_token: "token-of-discord" })
   : request.url.endsWith("/@me") ? Response.json({ id: settings.FOUNDER_DISCORD_ID, username: "founder" })
@@ -26,16 +26,6 @@ after(async () => {
     rmSync(folder, { recursive: true });
   }
 });
-
-async function signIn(own) {
-  const { link, secret } = own.start();
-  const begun = await own.get(link);
-  const state = new URL(begun.headers.get("Location")).searchParams.get("state");
-  const cookie = begun.headers.get("Set-Cookie").split(";")[0];
-  const done = await own.get(`/api/auth/callback/discord?${new URLSearchParams({ code: "code-of-discord", state })}`, cookie);
-  const code = new URL(done.headers.get("Location")).searchParams.get("code");
-  return { code, secret, member: (await own.post("/network/ask", { code, secret })).body.member };
-}
 
 test("a sign-in starts only with what the app sends", async () => {
   const own = start();

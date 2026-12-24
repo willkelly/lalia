@@ -373,8 +373,7 @@ impl SignedEnvelope {
 
     /// Verify domain + Ed25519 signature over the exact raw payload bytes and
     /// decode `T` from those bytes (skipping unknown additive fields cleanly).
-    /// This also serves local reads of previously admitted records. Check
-    /// size on admission and publication, never to revoke a saved record.
+    /// Check size on admission and publication, never to revoke a saved record.
     pub fn verify_and_decode<T>(&self, expected_domain: &str) -> Result<T, WireError>
     where
         for<'a> T: Decode<'a, ()>,
@@ -394,6 +393,16 @@ impl SignedEnvelope {
         self.decode_checked(expected_domain, |signer, domain, payload, sig| {
             signatures.verify(signer, domain, payload, sig)
         })
+    }
+
+    /// The same for a record of the own store. The caller has compared its
+    /// id, which covers signer, domain, payload and signature. The signature
+    /// was checked before it was saved.
+    pub fn decode_saved<T>(&self, expected_domain: &str) -> Result<T, WireError>
+    where
+        for<'a> T: Decode<'a, ()>,
+    {
+        self.decode_checked(expected_domain, |_, _, _, _| Ok(()))
     }
 
     fn decode_checked<T>(

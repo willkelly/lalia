@@ -534,20 +534,23 @@ fn repair_requires_the_saved_commitment_and_audience() {
         let mut store = open(core.clone());
         // The job lists every record of the signer without a sequence, also
         // one whose key was not read yet.
-        let relist = |store: &mut CoreStore, lost: &mut BTreeSet<EntryHash>| {
-            let jobs = store.sync().unwrap().jobs(0).unwrap();
-            let kind = lalia_core::sync::JobKind::Inclusion;
-            if let Some(job) = jobs.into_iter().find(|j| j.position.kind == kind) {
-                let page = Action::Page {
-                    position: job.position,
-                    opened: vec![],
-                    seal: None,
-                };
-                store.commit_tx_plan(&action(page)).unwrap();
-                lost.retain(|&id| is_gone(id));
-            }
-        };
+        let relist =
+            |store: &mut CoreStore, lost: &mut BTreeSet<EntryHash>, places: &mut Vec<EntryHash>| {
+                let jobs = store.sync().unwrap().jobs(0).unwrap();
+                let kind = lalia_core::sync::JobKind::Inclusion;
+                if let Some(job) = jobs.into_iter().find(|j| j.position.kind == kind) {
+                    let page = Action::Page {
+                        position: job.position,
+                        opened: vec![],
+                        seal: None,
+                    };
+                    store.commit_tx_plan(&action(page)).unwrap();
+                    places.extend(lost.iter().filter(|&&id| !is_gone(id)));
+                    lost.retain(|&id| is_gone(id));
+                }
+            };
         let mut read = BTreeSet::new();
+        let mut places = Vec::new();
         // A peer can push the lost record before its key is read, or later.
         let mut early = tc.draw(gs::booleans());
         let whole = lalia_proto::sync::Range::whole(Set::Entries);
@@ -557,12 +560,13 @@ fn repair_requires_the_saved_commitment_and_audience() {
                 assert_eq!(result.sync.outcomes, [Outcome::Stored]);
                 assert!(result.assigned_nrs.is_empty());
                 assert!(lost.remove(&p.id()));
+                places.push(p.id());
             }
             let Err(error) = ({ store.sync().unwrap().keys(a, whole, None, K) }) else {
                 if lost.is_empty() {
                     break;
                 }
-                relist(&mut store, &mut lost);
+                relist(&mut store, &mut lost, &mut places);
                 early = !lost.is_empty();
                 continue;
             };
@@ -589,20 +593,20 @@ fn repair_requires_the_saved_commitment_and_audience() {
             }
             assert!(is_gone(key.id()) || !store.sync().unwrap().ready(a).unwrap());
             if tc.draw(gs::booleans()) {
-                relist(&mut store, &mut lost);
+                relist(&mut store, &mut lost, &mut places);
             }
         }
         let db = store.sync().unwrap();
         assert!(db.ready(a).unwrap());
-        let count = i64::try_from(read.len()).unwrap();
-        assert!(db.high_water(a).unwrap() >= 3 + count);
+        let last = places.len();
+        assert_eq!(db.high_water(a).unwrap(), 3 + i64::try_from(last).unwrap());
         for p in [&winner, &other] {
             let row = db.record(a, p.id()).unwrap().unwrap();
             assert_eq!(row.raw, p.envelope.as_bytes());
-            let origin = is_gone(p.id()).then(|| session(a));
-            if read.contains(&p.id()) || is_gone(p.id()) {
-                assert_eq!(row.origin, origin);
-                assert!(row.sequence.unwrap() > 3);
+            if let Some(at) = places.iter().position(|&id| id == p.id()) {
+                let sequence = 4 + i64::try_from(at).unwrap();
+                let origin = is_gone(p.id()).then(|| session(a));
+                assert_eq!((row.sequence, row.origin), (Some(sequence), origin));
             }
         }
         let ranks = [winner.rank, other.rank];

@@ -6,12 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'core.dart';
-
-/// Where people sign in. A rehearsal is built with another address.
-const signInService = String.fromEnvironment(
-  'LALIA_SIGN_IN',
-  defaultValue: 'https://auth.wilk.dev',
-);
+import 'protocol.dart';
+import 'service.dart';
 
 /// What a person can do while signing in.
 enum SignInAction {
@@ -121,12 +117,6 @@ class Account {
   final String? known;
 }
 
-/// The service gave no answer that says yes or no.
-class Unanswered implements Exception {
-  const Unanswered(this.reason);
-  final String reason;
-}
-
 /// Waits for the browser to come back to this computer.
 abstract interface class BrowserAnswer {
   int get port;
@@ -137,7 +127,7 @@ abstract interface class BrowserAnswer {
 }
 
 /// Everything that a sign-in does outside of itself.
-abstract interface class SignInPort {
+abstract interface class SignInPort implements ServicePort {
   /// The address of the service.
   String get service;
 
@@ -146,10 +136,8 @@ abstract interface class SignInPort {
 
   Future<bool> launch(Uri page);
 
-  /// Asks the service. Throws [Unanswered].
-  Future<Map<String, Object?>> post(String what, Map<String, String> body);
-
-  /// Ends a [post] that waits.
+  /// Ends a [post], or a [prepare] or [join] that waits for another Lalia.
+  @override
   void abort();
 
   /// Every folder that this person may have: the one that opens at the start,
@@ -157,14 +145,22 @@ abstract interface class SignInPort {
   Iterable<String> folders(Account account);
 
   /// Saves keys in [folder] if it has none, and says whether it was new. No
-  /// request if the folder belongs to another person or network.
+  /// request if the folder belongs to another person or network. Calls
+  /// [waiting] if another Lalia has it open, and goes on when that one closes.
   Future<({bool fresh, Uint8List? request})> prepare(
     String folder,
     String name,
     Account account,
+    void Function() waiting,
   );
 
-  Future<Core> join(String folder, Account account, Uint8List roster);
+  /// Waits like [prepare].
+  Future<Core> join(
+    String folder,
+    Account account,
+    Uint8List roster,
+    void Function() waiting,
+  );
 
   /// Makes [folder] the one that opens at the start.
   Future<void> choose(String folder);
@@ -175,14 +171,49 @@ class _Over implements Exception {
   const _Over();
 }
 
+/// A profile without its database. Signing in again brings it back, with the
+/// same keys.
+class LostCore implements Core {
+  LostCore(this.profile);
+
+  /// Its folder.
+  final String profile;
+
+  String get reason =>
+      'The database of Lalia on this computer is missing or empty. Sign in '
+      'again to go on.\n\n'
+      'Messages come back by themselves when somebody who has them is online. '
+      'Which channels you muted or dimmed and what you have read come back '
+      'only from another device of yours. What was only on this computer does '
+      'not come back: drafts, the other choices you made here, and messages '
+      'that nobody else has received yet.\n\n'
+      'Lalia deleted nothing. If anything is left of the old database, it is '
+      'in a folder whose name begins with "backup-", in $profile.';
+
+  @override
+  Stream<Snapshot> get snapshots => Stream.error(reason);
+
+  @override
+  void send(Command command, int seq) {}
+
+  @override
+  Future<void> close() async {}
+}
+
 /// One sign-in after the other. There is no clock here: a wait ends by an
 /// answer, an error, or a person.
 class SignIn {
-  SignIn(this._port, {required this.onJoined})
-    : state = ValueNotifier(_start());
+  SignIn(
+    this._port, {
+    required this.onJoined,
+    this.first = 'Sign in with Discord to join your friends.',
+  }) : state = ValueNotifier(SignInState(SignInStep.idle, first));
 
   final SignInPort _port;
   final void Function(Core) onJoined;
+
+  /// What is said before anything has happened.
+  final String first;
   final ValueNotifier<SignInState> state;
 
   /// As typed. Empty means the name at Discord.
@@ -195,10 +226,10 @@ class SignIn {
   ({String code, String secret})? _login;
   Account? _account;
 
-  static SignInState _start([String? problem]) => SignInState(
-    SignInStep.idle,
-    problem ?? 'Sign in with Discord to join your friends.',
-  );
+  static const _joining = SignInState(SignInStep.joining, 'Joining…');
+
+  SignInState _start([String? problem]) =>
+      SignInState(SignInStep.idle, problem ?? first);
 
   /// The name that others will see.
   String get _shown {
@@ -250,7 +281,7 @@ class SignIn {
     final before = _ended;
     _again = work;
     state.value = work == _join
-        ? const SignInState(SignInStep.joining, 'Joining…')
+        ? _joining
         : const SignInState(SignInStep.checking, 'One moment…');
     _ended = () async {
       await before;
@@ -359,9 +390,21 @@ class SignIn {
 
   Future<void> _join(int run) async {
     final account = _account!;
+    void waiting() {
+      if (run == _run) {
+        state.value = const SignInState(SignInStep.joining, waitsForOther);
+      }
+    }
+
     for (final folder in _port.folders(account)) {
-      final (:fresh, :request) = await _port.prepare(folder, _shown, account);
+      final (:fresh, :request) = await _port.prepare(
+        folder,
+        _shown,
+        account,
+        waiting,
+      );
       _check(run);
+      state.value = _joining;
       if (request == null) continue;
       final reply = await _port.post('join', {
         ..._proof,
@@ -381,7 +424,12 @@ class SignIn {
           'The sign-in service gave an unexpected answer.',
         );
       }
-      final core = await _port.join(folder, account, base64Decode(roster));
+      final core = await _port.join(
+        folder,
+        account,
+        base64Decode(roster),
+        waiting,
+      );
       try {
         _check(run);
         await _port.choose(folder);

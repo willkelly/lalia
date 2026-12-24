@@ -114,18 +114,3 @@ row counts; cached rows outside the viewport and gaps do not. Advance
 each chat's position independently, only while the window is focused and
 the active log uncovered. This does not clear unread counts while reading
 older history.
-
-## Upgrade check
-
-With the older core the release build ran
-`text_peers_test.dart` with the bundled `LALIA_PEER` and a second
-`LALIA_NEXT_PEER` built from the same sources. Only the fixture build sets
-`LALIA_TEST_NEXT_CHAT` at compile time, selecting `lalia/chat/2` and
-generation 2. It shares Cargo's dependency cache but writes its binary to
-`$CARGO_TARGET_DIR/upgrade/release/lalia-peer`, outside the shipping bundle.
-To repeat the paired tests, pass that path after the Flutter executable in
-[`app/tool/linux-test --paired`](first-network.md#linux-desktop).
-
-The test pairs temporary profiles, checks both update directions, then
-reopens the older profile with the newer binary and checks ordinary
-delivery, retained safe text and the unsent draft.

@@ -1,0 +1,113 @@
+//! What a caller hears whose action meets the end of the writer. Only here can
+//! a test take a place in the queue before the end and use it afterwards.
+use super::relays::tests::peers::{self, Time};
+use super::*;
+use crate::{CoreConfig, builtin_features};
+use hegel::{Hegel, Settings, generators as gs};
+use iroh::RelayMode;
+use iroh::endpoint::presets;
+use std::future::{Future, poll_fn};
+use std::path::Path;
+use std::pin::pin;
+use std::task::Poll;
+
+/// Every value that was ever saved stays in the file.
+fn save(s: &mut State, value: u8) -> Result<()> {
+    s.store.save_app_settings(&[value], true)
+}
+
+fn saved(path: &Path) -> BTreeSet<Vec<u8>> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut rows = db
+        .prepare("SELECT v FROM meta WHERE k='app_settings' OR k GLOB 'app_settings_unread_*'")
+        .unwrap();
+    let rows = rows.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+async fn open(path: &Path) -> Arc<Node> {
+    let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
+    let builder = builder.secret_key(peers::secret(1));
+    let endpoint = peers::loopback(builder).bind().await.unwrap();
+    let store = CoreConfig::persistent(path, builtin_features());
+    let setup = peers::setup(
+        1,
+        endpoint,
+        peers::transport().0,
+        store,
+        Arc::new(Time::default()),
+    );
+    Node::open(setup).await.unwrap()
+}
+
+/// Saves on another thread until the writer has ended.
+async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
+    let mut done = BTreeSet::new();
+    for value in (first..=u8::MAX).cycle() {
+        match node.input(move |s| save(s, value)).await {
+            Ok(()) => done.insert(vec![value]),
+            Err(e) if e.is::<Ended>() || e.to_string() == "writer closed" => break,
+            Err(_) => continue,
+        };
+    }
+    done
+}
+
+#[test]
+fn an_action_that_meets_the_end_is_answered_with_what_happened() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut seen = BTreeMap::new();
+    Hegel::new(|tc| {
+        let upto = |n: u8| tc.draw(gs::integers::<u8>().max_value(n));
+        let (before, late, other) = (upto(4), upto(3), tc.draw(gs::booleans()));
+        let broken = tc.draw(gs::booleans());
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let node = open(&path).await;
+            let mut places = Vec::new();
+            for _ in 0..late {
+                places.push(node.inputs.reserve().await.unwrap());
+            }
+            let other = other.then(|| tokio::spawn(keep_saving(node.clone(), 100)));
+            let mut expected = BTreeSet::new();
+            for value in 0..before {
+                if node.input(move |s| save(s, value)).await.is_ok() {
+                    expected.insert(vec![value]);
+                }
+            }
+            if broken {
+                let broke = node.input::<()>(|_| panic!("a fault in the code")).await;
+                assert!(broke.unwrap_err().is::<Ended>());
+                node.inputs.closed().await;
+                *seen.entry("after a fault").or_insert(0) += usize::from(late);
+            } else {
+                node.shutdown().await.unwrap();
+            }
+            for (value, place) in (50..).zip(places) {
+                let mut asked = pin!(node.input_at(place, move |s| save(s, value)));
+                // Everything has ended, so nothing would wake this later.
+                let answer = poll_fn(|cx| Poll::Ready(asked.as_mut().poll(cx))).await;
+                let Poll::Ready(answer) = answer else {
+                    panic!("action {value} waits for ever")
+                };
+                let refused = answer.unwrap_err();
+                assert_eq!(refused.is::<Ended>(), broken, "{refused}");
+                *seen.entry("too late").or_insert(0) += 1;
+            }
+            if let Some(other) = other {
+                let done = other.await.unwrap();
+                *seen.entry("on another thread").or_insert(0) += done.len();
+                expected.extend(done);
+            }
+            *seen.entry("saved").or_insert(0) += usize::from(before);
+            node.shutdown().await.unwrap();
+            drop(node);
+            assert_eq!(saved(&path), expected);
+        });
+    })
+    .settings(Settings::new().test_cases(100))
+    .run();
+    eprintln!("ended-input {seen:?}");
+    assert!(seen.len() == 4 && seen.values().all(|&n| n > 0), "{seen:?}");
+}

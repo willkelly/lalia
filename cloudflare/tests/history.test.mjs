@@ -3,15 +3,17 @@
 // roster have their own history, backend/proto/tests/service_props.rs.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { Response } from "miniflare";
+import { founder } from "../founder.mjs";
 import { app, describe, devices, logged, origin, service, settings } from "./runtime.mjs";
 
+const rules = new WebAssembly.Module(readFileSync("rules.wasm"));
 // 0 is the founder.
 const seen = new Map();
 /** Whether a relay asked before there was a roster. Only that writes to the log. */
@@ -173,10 +175,70 @@ class World {
     if (!known) {
       this.version++;
       if (!this.members.has(login.p)) this.members.set(login.p, { name, active: true });
-      this.devices.set(d, { owner: login.p, active: true });
+      this.devices.set(d, { owner: login.p, active: true, confirmed: false });
+      this.follow();
     }
     this.check(body.roster);
     return true;
+  }
+
+  own(p) {
+    return [...this.devices.values()].filter(d => d.owner === p && d.active);
+  }
+
+  // Without a confirmed device, the only one left counts as confirmed.
+  follow() {
+    for (const p of this.members.keys()) {
+      const own = this.own(p);
+      if (own.length === 1) own[0].confirmed = true;
+    }
+  }
+
+  // "Yes, this new device is mine", said on `by`.
+  async yes(by, d) {
+    const from = this.devices.get(by);
+    const to = this.devices.get(d);
+    if (!from || !to) return;
+    const request = devices.yes(by, this.version, member(from.owner), d);
+    const { status, body } = await this.app.post("/network/change", { request });
+    assert.equal(status, 200);
+    const owner = this.members.get(from.owner);
+    let refused = null;
+    if (!owner.active) refused = "person_removed";
+    else if (!from.active) refused = "device_removed";
+    else if (!to.active) refused = "removed_already";
+    else if (to.confirmed) refused = null;
+    else if (!from.confirmed) refused = "device_unconfirmed";
+    else if (from.owner !== to.owner) refused = "not_allowed";
+    this.count("yes", refused);
+    if (refused) {
+      assert.deepEqual(body, { refused });
+      return;
+    }
+    if (!to.confirmed) {
+      this.version++;
+      to.confirmed = true;
+    }
+    this.check(body.roster);
+  }
+
+  // The holder of the key removes a device of the founder.
+  async lost(d) {
+    const said = [];
+    const post = async (what, request) => (await this.app.post(`/network/${what}`, { request })).body;
+    const code = devices.code(d);
+    const keys = { network: settings.NETWORK_ID, signer: settings.SIGNER, secrets: settings };
+    const worked = await founder(code, keys, rules, post, line => said.push(line));
+    const known = this.devices.get(d);
+    const may = known?.active && known.owner === 0 && this.own(0).length > 1;
+    this.count("lost", may ? null : "refused");
+    assert.equal(worked, Boolean(may), said.join("\n"));
+    if (!may) return;
+    this.version++;
+    known.active = false;
+    this.follow();
+    const left = this.own(0).filter(d => d.confirmed).length;
+    assert.equal(said.filter(line => line.endsWith("  confirmed")).length, left);
   }
 
   async change(kind, by, p, behind) {
@@ -195,10 +257,12 @@ class World {
     else if (behind) refused = "stale";
     else if (!known) refused = "unknown_member";
     else if (from.owner !== 0 && !(kind === "letIn" && holds)) refused = "not_allowed";
-    this.count(kind, refused);
+    // What holds already needs no right, so also none from a device by login.
+    else if (!from.confirmed && !holds) refused = "device_unconfirmed";
+    this.count(from && !from.confirmed && holds ? `${kind}, held, by login` : kind, refused);
     if (refused === "stale" && holds) {
       // What holds for a plain member is up to the rules, not to this history.
-      assert.ok(!body.refused || ["stale", "not_allowed"].includes(body.refused));
+      assert.ok(!body.refused || ["stale", "not_allowed", "device_unconfirmed"].includes(body.refused));
       return;
     }
     if (refused) {
@@ -268,8 +332,10 @@ const step = fc.oneof(
   { weight: 2, arbitrary: fc.record({ op: fc.constant("ask"), pick: fc.nat(), right: often(true, false) }) },
   { weight: 4, arbitrary: fc.record({ op: fc.constant("discord"), p: person, state: fc.constantFrom("role", "none", "pending", "away") }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant("down"), step: fc.constantFrom(null, "token", "user", "member", "token error", "user error", "member error") }) },
-  { weight: 5, arbitrary: fc.record({ op: fc.constant("change"), kind: fc.constantFrom("remove", "letIn"), pick: fc.nat(), by: device, p: often(1, 2, 3), behind: often(0, 1) }) },
+  { weight: 5, arbitrary: fc.record({ op: fc.constant("change"), kind: fc.constantFrom("remove", "letIn"), pick: fc.nat(), by: device, p: often(1, 2, 3), own: fc.boolean(), behind: often(0, 1) }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant("read"), d: device, brings: fc.boolean() }) },
+  { weight: 5, arbitrary: fc.record({ op: fc.constant("yes"), pick: fc.nat(), d: device, own: often(true, false) }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant("lost"), d: device }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant("relay"), d: device }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant("restart"), aged: fc.boolean() }) },
 );
@@ -325,12 +391,26 @@ test("signing in follows its tables", async () => {
           } break;
           case "discord": w.discord[s.p] = s.state; break;
           case "down": w.down = s.step; break;
-          // Mostly a device that is in, and often one of the founder.
+          // Mostly a device that is in, and often one of the founder. At
+          // times it asks about its own person, mostly after a mere login.
           case "change": {
-            const known = [...w.devices].flatMap(([d, { owner }]) => owner ? [d] : [d, d]);
-            await w.change(s.kind, known.length && s.by ? known[s.pick % known.length] : s.by, s.p, w.version > 1 ? s.behind : 0);
+            const mere = [...w.devices].filter(([, d]) => s.own && d.owner && d.active && !d.confirmed).map(([d]) => d);
+            const known = mere.length ? mere : [...w.devices].flatMap(([d, { owner }]) => owner ? [d] : [d, d]);
+            const by = known.length && s.by ? known[s.pick % known.length] : s.by;
+            const own = s.own && w.devices.get(by)?.owner;
+            await w.change(s.kind, by, own || s.p, w.version > 1 ? s.behind : 0);
             break;
           }
+          // Mostly between two devices of one person.
+          case "yes": {
+            const known = [...w.devices.keys()];
+            if (!known.length) break;
+            const by = known[s.pick % known.length];
+            const others = known.filter(d => d !== by && w.devices.get(d).owner === w.devices.get(by).owner);
+            await w.yes(by, s.own && others.length ? others[s.d % others.length] : s.d);
+            break;
+          }
+          case "lost": await w.lost(s.d); break;
           case "read": await w.read(s.d, s.brings ? w.roster : null); break;
           case "relay": await w.relay(s.d); break;
           case "restart": await w.restart(s.aged); break;
@@ -339,9 +419,16 @@ test("signing in follows its tables", async () => {
       // From here everybody who was not removed gets in, all at once.
       w.down = null;
       w.discord.fill("role");
-      const founder = await w.signIn(0);
-      assert.ok(founder);
-      assert.ok(await w.join(founder, DEVICES));
+      const login = await w.signIn(0);
+      assert.ok(login);
+      assert.ok(await w.join(login, DEVICES));
+      // All the others of the founder are lost.
+      for (let d = 0; d < DEVICES; d++) if (w.devices.get(d)?.active && w.devices.get(d).owner === 0) await w.lost(d);
+      // Its next device is confirmed by it.
+      const second = DEVICES + PEOPLE;
+      assert.ok(await w.join(await w.signIn(0), second));
+      await w.yes(DEVICES, second);
+      assert.ok(w.devices.get(second).confirmed);
       for (let p = 1; p < PEOPLE; p++) if (w.members.get(p)?.active === false) await w.change("letIn", DEVICES, p, 0);
       const late = [];
       for (let p = 1; p < PEOPLE; p++) late.push(await w.signIn(p));

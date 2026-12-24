@@ -5,7 +5,7 @@ use hegel::generators as gs;
 use hegel::{Settings, TestCase};
 use lalia_proto::files::{
     Access, Exchange, Fetch, FileId, LinkId, MAX_NAME_BYTES, MAX_OPEN, Moment, Note, Outbox,
-    Outcome, clean_name, numbered_name,
+    Outcome, SMALL, clean_name, numbered_name,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId};
 
@@ -114,6 +114,15 @@ fn file(chat_n: usize, hash: usize) -> FileId {
     FileId {
         chat: chat(chat_n),
         hash: BlobHash::from_bytes([hash as u8 + 1; 32]),
+    }
+}
+
+/// The first file of each chat is a film, the others are pictures.
+fn size(f: FileId) -> u64 {
+    if f.hash == file(0, 0).hash {
+        SMALL + 1
+    } else {
+        SMALL
     }
 }
 
@@ -252,6 +261,10 @@ impl Access for Rights {
     fn reads(&self, device: DeviceId, chat: AudienceId) -> bool {
         self.0.contains(&(device, chat))
     }
+
+    fn devices(&self) -> Vec<DeviceId> {
+        self.0.iter().map(|r| r.0).collect()
+    }
 }
 
 struct Device {
@@ -378,20 +391,24 @@ impl World {
     }
 
     /// The end of a fetch as the giving device decides it now.
-    fn end(&mut self, at: usize, broken: Option<bool>) -> bool {
+    fn end(&mut self, at: usize, broken: Option<bool>, starts: bool) -> bool {
         let Some(fetch) = self.devices[at].running.take() else {
             return false;
         };
         let giver = self.number(fetch.peer);
         let gives = self.devices[giver].state.gives(device(at), fetch.file.hash);
-        let goes_on = self.devices[at].state.goes_on(fetch);
+        let goes_on = self.devices[at].state.goes_on(fetch, starts);
         let wants = self.devices[at].wanted.iter().any(|w| w.0 == fetch.file);
         let known = &self.devices[at].known;
         let shared = [device(at), fetch.peer]
             .iter()
             .all(|&d| known.reads(d, fetch.file.chat));
         let has = self.devices[at].here.contains(&fetch.file);
-        assert_eq!(goes_on, (wants || has) && shared, "{fetch:?}");
+        let reason = (wants || has) && shared;
+        // Only a film stops while it has a reason, and only for a picture.
+        let picture = self.devices[at].wanted.iter().any(|w| w.1 <= SMALL);
+        let may_stop = starts && !has && fetch.size > SMALL && picture;
+        assert!(goes_on == reason || reason && may_stop, "{fetch:?}");
         let outcome = match broken {
             _ if !goes_on => Outcome::Cancelled,
             Some(progress) => Outcome::Lost { progress },
@@ -452,7 +469,7 @@ impl World {
                 if let Some(n) = d.wanted.iter().position(|w| w.0 == f) {
                     d.wanted.remove(n);
                 } else {
-                    d.wanted.push((f, 1));
+                    d.wanted.push((f, size(f)));
                 }
                 self.publish(at);
             }
@@ -464,7 +481,7 @@ impl World {
             }
             10 => {
                 let broken = [None, None, Some(true), Some(false)][below(tc, 4)];
-                self.end(at, broken);
+                self.end(at, broken, below(tc, 4) > 0);
             }
             _ => unreachable!(),
         }
@@ -490,7 +507,7 @@ impl World {
                 for b in (0..DEVICES).filter(|&b| b != a) {
                     more |= self.carry(a, b);
                 }
-                more |= self.start(a) | self.end(a, None);
+                more |= self.start(a) | self.end(a, None, true);
             }
             if !more {
                 return;
@@ -543,7 +560,11 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
                         && world.rights.reads(device(at), f.chat)
                         && world.rights.reads(device(n), f.chat)
                 };
-                let expected = if (0..DEVICES).any(shares) {
+                let reads = |n: usize| world.rights.reads(device(n), f.chat);
+                let mut others = (0..DEVICES).filter(|&n| n != at && reads(n));
+                let expected = if reads(at) && others.all(shares) {
+                    Moment::NobodyLeft
+                } else if (0..DEVICES).any(shares) {
                     Moment::NobodyHasIt
                 } else {
                     Moment::NobodyOnline
@@ -554,6 +575,61 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
     })
     .settings(Settings::new().test_cases(2000))
     .run();
+}
+
+#[test]
+fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
+    let mut world = World::new();
+    let (film, picture, second) = (file(0, 0), file(0, 1), file(0, 2));
+    for n in 0..DEVICES {
+        world.rights.0.insert((device(n), film.chat));
+    }
+    for n in 0..DEVICES {
+        world.learn(n);
+    }
+    world.connect(0, 1);
+    let carry = |world: &mut World| while world.carry(0, 1) | world.carry(1, 0) {};
+    world.devices[1].here.insert(film);
+    world.publish(1);
+    world.devices[0].wanted.push((film, size(film)));
+    world.publish(0);
+    carry(&mut world);
+    let running = world.devices[0].state.next_fetch().unwrap();
+    assert_eq!(running.file, film);
+
+    // Nobody can give the picture yet, so the film goes on.
+    world.devices[0].wanted.push((picture, size(picture)));
+    world.publish(0);
+    carry(&mut world);
+    assert!(world.devices[0].state.goes_on(running, true));
+    world.devices[1].here.insert(picture);
+    world.publish(1);
+    carry(&mut world);
+    let state = &mut world.devices[0].state;
+    assert!(
+        state.goes_on(running, false),
+        "for a picture that cannot start"
+    );
+    assert!(!state.goes_on(running, true));
+    state.finished(running.peer, Outcome::Cancelled);
+    let next = state.next_fetch().unwrap();
+    assert_eq!(next.file, picture);
+    assert_eq!(state.next_fetch(), None);
+    world.devices[0].wanted.push((second, size(second)));
+    world.publish(0);
+    world.devices[1].here.insert(second);
+    world.publish(1);
+    carry(&mut world);
+    let state = &mut world.devices[0].state;
+    assert!(state.goes_on(next, true), "a picture does not step aside");
+    world.devices[0].wanted.retain(|w| w.0 != picture);
+    world.devices[0].here.insert(picture);
+    let state = &mut world.devices[0].state;
+    state.finished(next.peer, Outcome::Done);
+    let next = state.next_fetch().unwrap();
+    assert_eq!(next.file, second);
+    state.finished(next.peer, Outcome::Done);
+    assert_eq!(state.next_fetch().unwrap().file, film);
 }
 
 /// Two linked devices of a chat. The second has the file, the first wants it.

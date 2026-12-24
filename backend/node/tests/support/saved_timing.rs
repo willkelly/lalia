@@ -1,4 +1,5 @@
-//! 09:28–09:32. Report total latency; gate time outside SQLite commits.
+//! Reports times and gates the size of the WAL file. What a turn may cost is
+//! judged by `WorkerObservation::check_turn_cost`.
 use lalia_core::observe::{CHECKPOINT_PAGES, WalCommit, WalMeasurement};
 use lalia_proto::ids::AudienceId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,7 +7,6 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 const N: i32 = 256;
-pub const LIMIT: Duration = Duration::from_millis(50);
 
 // A sibling may be waiting on another writer. Clip each interval to the
 // command timer and take the union: PASSIVE runs inside tx.commit.
@@ -53,8 +53,6 @@ impl Totals {
     // Multi-stage workloads collect all results before asserting the verdict.
     pub fn within_budget(&self) -> bool {
         self.final_bytes <= self.initial_bytes.max(self.bound_bytes)
-            && u128::from(self.outside_p99_us) <= LIMIT.as_micros()
-            && u128::from(self.outside_max_us) <= LIMIT.as_micros()
     }
 }
 

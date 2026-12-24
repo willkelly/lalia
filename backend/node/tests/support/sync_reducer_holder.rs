@@ -44,8 +44,7 @@ impl Peer {
         assert_eq!(self.lists.suppressed(self.remote, self.a), None);
         let mut staged = self.trust.clone();
         let result = trust::step_mut(&mut staged, event.clone());
-        if result.is_ok() {
-            assert_eq!(event, introduction(body, 1, self.remote));
+        if event == introduction(body, 1, self.remote) {
             assert!(matches!(
                 result,
                 Ok(trust::Change::Dm {

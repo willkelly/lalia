@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use crate::db::Connection;
 use anyhow::{Result, ensure};
 use lalia_contract::{
-    AimOutcome, FeatureOps, Projection, RawEntryRow, Reduction, WriteWho, decode_default_item_key,
+    AimOutcome, FeatureOps, ItemRowView, ItemStatus, Primary, Projection, RawEntryRow, Reduction,
+    WriteWho, decode_default_item_key,
 };
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
@@ -14,7 +15,7 @@ use lalia_proto::wire::encode;
 use rusqlite::{CachedStatement, OptionalExtension, params};
 
 use crate::classify::{OwnedEntryRow, map_entry_row};
-use crate::registry::FeatureRegistry;
+use crate::registry::{Failed, FeatureRegistry};
 
 pub(crate) struct History {
     pub rows: Vec<OwnedEntryRow>,
@@ -36,13 +37,90 @@ impl History {
         label: FeatureLabel,
         item: &[u8],
         local_author: Option<AuthorId>,
-    ) -> Option<Projection> {
+    ) -> Result<Option<Projection>, Failed> {
         let mut projection = registry.fold_item(label, item, &self.raw(), local_author)?;
-        if let Some(changed) = self.changed {
-            projection.view.changed = changed;
+        if let (Some(p), Some(changed)) = (&mut projection, self.changed) {
+            p.view.changed = changed;
         }
-        Some(projection)
+        Ok(projection)
     }
+}
+
+/// The row of an item whose feature panicked. It is made without the feature,
+/// from the saved entries alone, so every path gives the same row.
+pub(crate) fn failed_item(
+    db: &Connection,
+    registry: &FeatureRegistry,
+    chat: AudienceId,
+    label: FeatureLabel,
+    item: &[u8],
+) -> Result<Option<Projection>> {
+    let (chat, tag) = (chat.as_bytes(), label.to_tag());
+    let row = |r: &rusqlite::Row<'_>| {
+        let id = (
+            DeviceId::from_bytes(r.get(0)?),
+            EventId::from_bytes(r.get(1)?),
+        );
+        Ok((id, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    };
+    let created = match decode_default_item_key(item) {
+        Some((device, event)) => db
+            .prepare(
+                "SELECT device,event,nr,stamp FROM entries
+                 WHERE chat=?1 AND device=?2 AND event=?3
+                 AND feature=?4 AND item=?5 AND mark=0 AND nr>=1",
+            )?
+            .query_row(
+                params![chat, device.as_bytes(), event.as_bytes(), tag, item],
+                row,
+            )
+            .optional()?,
+        None => None,
+    };
+    let create_nr = created.map(|(_, nr, _)| nr);
+    let needs_create = registry
+        .ops(label)
+        .is_some_and(|ops| ops.roles().contains(&Reduction::Identity));
+    let shown = match created {
+        None if !needs_create => db
+            .prepare(
+                "SELECT device,event,nr,stamp FROM entries INDEXED BY idx_entries_item
+                 WHERE chat=?1 AND feature=?2 AND item=?3 AND mark=0 AND nr>=1
+                 ORDER BY nr DESC LIMIT 1",
+            )?
+            .query_row(params![chat, tag, item], row)
+            .optional()?,
+        created => created,
+    };
+    let Some(((device, event), _, stamp)) = shown else {
+        return Ok(None);
+    };
+    let changed = db
+        .prepare(
+            "SELECT nr FROM entries INDEXED BY idx_entries_item
+             WHERE chat=?1 AND feature=?2 AND item=?3 ORDER BY nr DESC LIMIT 1",
+        )?
+        .query_row(params![chat, tag, item], |r| r.get(0))?;
+    Ok(Some(Projection {
+        view: ItemRowView {
+            status: ItemStatus::Failed,
+            stamp,
+            time: stamp,
+            after: None,
+            unread: 0,
+            count: None,
+            changed,
+            data: Vec::new(),
+            text: None,
+        },
+        primary: Primary {
+            device,
+            event,
+            create_nr,
+        },
+        effect: None,
+        files: Vec::new(),
+    }))
 }
 
 /// Prepare each query on first use and reuse it across a batch. In
@@ -58,6 +136,16 @@ impl<'db> Statements<'db> {
             db,
             statements: BTreeMap::new(),
         }
+    }
+
+    pub fn failed_item(
+        &self,
+        registry: &FeatureRegistry,
+        chat: AudienceId,
+        label: FeatureLabel,
+        item: &[u8],
+    ) -> Result<Option<Projection>> {
+        failed_item(self.db, registry, chat, label, item)
     }
 
     pub(crate) fn prepare(
@@ -181,7 +269,7 @@ impl<'db> Statements<'db> {
                     .optional()?
                     .flatten()
                 && let (AimOutcome::Item(key), stamp, Some(rank)) =
-                    (ops.aim)(device, event, &row.payload)
+                    crate::registry::aim(ops, device, event, &row.payload)
                 && key == item
                 && ops.roles()[rank.role] == Reduction::Identity
             {

@@ -6,9 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `attachments`, `build_channels_view`, `create_private_dir`, `edit_command`, `file_key`, `file`, `frame`, `get_session`, `message_id`, `new`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
+// These functions are ignored because they are not marked as `pub`: `alerts`, `attachments`, `build_channels_view`, `create_private_dir`, `edit_command`, `file_key`, `file`, `frame`, `get_session`, `message_id`, `new`, `new`, `of`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -23,6 +23,12 @@ Future<SessionOpenDto> openLocalSession({
   dataDir: dataDir,
   localOnly: localOnly,
 );
+
+/// Whether an error says that another Lalia has the profile open. Then the app
+/// waits with [`wait_for_profile`] and tries again. The app has every error as
+/// its sentence, so only this side knows which one it is.
+bool isProfileInUse({required String message}) =>
+    RustLib.instance.api.crateApiIsProfileInUse(message: message);
 
 /// As `open_local_session`, for a start that goes on without an open profile.
 Future<StartDto> startSession({
@@ -114,14 +120,18 @@ Future<SessionFrameDto?> nextFrame({
 /// V1 / W2: Declare the session's entire set of open windows tagged with a
 /// monotonic `show_number`. Highest `show_number` wins atomically; late older calls are ignored.
 /// An address that cannot be parsed fails alone.
+/// `looking_at` has the chats that are visible in a focused window. Nothing in
+/// them is announced.
 Future<void> showWindows({
   required BigInt sessionId,
   required BigInt showNumber,
   required List<WindowRequestDto> windows,
+  required List<String> lookingAt,
 }) => RustLib.instance.api.crateApiShowWindows(
   sessionId: sessionId,
   showNumber: showNumber,
   windows: windows,
+  lookingAt: lookingAt,
 );
 
 Future<AnswerDto> doSendPost({
@@ -141,15 +151,57 @@ Future<AnswerDto> doSendPost({
 );
 
 /// Take a copy of a file, to be sent with the next message of this chat. It
-/// answers once the copy is complete and safe.
-Future<FileRefDto> doAddDraftFile({
+/// answers once the copy is complete and safe. Place and camera data of a
+/// picture stay out unless `original`. None, and nothing waits, if they cannot
+/// be removed.
+Future<DraftFileDto?> doAddDraftFile({
   required BigInt sessionId,
   required String chatIdHex,
   required String path,
+  required bool original,
 }) => RustLib.instance.api.crateApiDoAddDraftFile(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
   path: path,
+  original: original,
+);
+
+/// The same for a picture from the clipboard: JPEG, PNG, WebP, GIF, or BMP,
+/// which becomes a PNG. The name gets the ending of what is sent.
+Future<DraftFileDto> doAddDraftPicture({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String name,
+  required List<int> bytes,
+}) => RustLib.instance.api.crateApiDoAddDraftPicture(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  name: name,
+  bytes: bytes,
+);
+
+/// The pixels of a file, at most `side` wide and high. None if it is no
+/// picture that we show, or if this device does not have it.
+Future<PictureDto?> doPicture({
+  required BigInt sessionId,
+  required FileRefDto file,
+  required int side,
+}) => RustLib.instance.api.crateApiDoPicture(
+  sessionId: sessionId,
+  file: file,
+  side: side,
+);
+
+/// The waiting picture `number` shall be its original, with place and camera
+/// data, or the cleaned one. Asking again changes nothing.
+Future<void> doUseOriginal({
+  required BigInt sessionId,
+  required int number,
+  required bool original,
+}) => RustLib.instance.api.crateApiDoUseOriginal(
+  sessionId: sessionId,
+  number: number,
+  original: original,
 );
 
 Future<void> doRemoveDraftFile({
@@ -171,6 +223,15 @@ Future<bool> doWantFile({
   key: key,
   folder: folder,
 );
+
+Future<FileRoomDto> doFileRoom({required BigInt sessionId}) =>
+    RustLib.instance.api.crateApiDoFileRoom(sessionId: sessionId);
+
+Future<void> doSetFileLimit({required BigInt sessionId, BigInt? limit}) =>
+    RustLib.instance.api.crateApiDoSetFileLimit(
+      sessionId: sessionId,
+      limit: limit,
+    );
 
 /// Stop fetching and saving it. What is here stays.
 Future<void> doCancelFile({
@@ -239,20 +300,34 @@ Future<AnswerDto> doMarkRead({
   arrival: arrival,
 );
 
-Future<AnswerDto> doSetFlag({
+Future<AnswerDto> doSetDim({
   required BigInt sessionId,
   required String personalChatIdHex,
   required String chatIdHex,
   required String opId,
-  required ChatFlagDto flag,
   required bool on_,
-}) => RustLib.instance.api.crateApiDoSetFlag(
+}) => RustLib.instance.api.crateApiDoSetDim(
   sessionId: sessionId,
   personalChatIdHex: personalChatIdHex,
   chatIdHex: chatIdHex,
   opId: opId,
-  flag: flag,
   on_: on_,
+);
+
+/// The person's own choice for a chat, or none any more. Without a chat it
+/// is the one for channels that have none.
+Future<AnswerDto> doSetAlert({
+  required BigInt sessionId,
+  required String personalChatIdHex,
+  String? chatIdHex,
+  required String opId,
+  AlertLevelDto? level,
+}) => RustLib.instance.api.crateApiDoSetAlert(
+  sessionId: sessionId,
+  personalChatIdHex: personalChatIdHex,
+  chatIdHex: chatIdHex,
+  opId: opId,
+  level: level,
 );
 
 /// The unsent texts of one chat replace the ones before, in this order.
@@ -270,9 +345,31 @@ Future<void> doSaveDrafts({
 Future<List<DraftDto>> doLoadDrafts({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiDoLoadDrafts(sessionId: sessionId);
 
-/// The answer names the new channel, also when asked again. If the same
+/// Ask again after a newer roster: the question is about the one that this
+/// device has. The target is a device or a member.
+Future<AskedDto> askNetwork({
+  required BigInt sessionId,
+  required NetworkAskDto ask,
+  required String targetHex,
+}) => RustLib.instance.api.crateApiAskNetwork(
+  sessionId: sessionId,
+  ask: ask,
+  targetHex: targetHex,
+);
+
+/// The roster that the service answered with. An older one changes nothing.
+Future<void> takeRoster({
+  required BigInt sessionId,
+  required List<int> rosterCbor,
+}) => RustLib.instance.api.crateApiTakeRoster(
+  sessionId: sessionId,
+  rosterCbor: rosterCbor,
+);
+
+/// After the service has answered and its roster is taken, ask again: the answer
+/// is then about that roster. It names the new channel, also when asked again. If the same
 /// action made a channel of another name before, a refusal names that one.
-Future<AnswerDto> doCreateChannel({
+Future<ChannelAskDto> doCreateChannel({
   required BigInt sessionId,
   required String actionId,
   required String name,
@@ -283,7 +380,7 @@ Future<AnswerDto> doCreateChannel({
 );
 
 /// `from` is the name that the person saw. A newer one is not overwritten.
-Future<AnswerDto> doRenameChannel({
+Future<ChannelAskDto> doRenameChannel({
   required BigInt sessionId,
   required String chatIdHex,
   required String from,
@@ -296,7 +393,7 @@ Future<AnswerDto> doRenameChannel({
 );
 
 /// The channel and its messages stay. Only the app stops writing there.
-Future<AnswerDto> doArchiveChannel({
+Future<ChannelAskDto> doArchiveChannel({
   required BigInt sessionId,
   required String chatIdHex,
   required bool archived,
@@ -398,6 +495,81 @@ Future<void> stopSession({required BigInt sessionId}) =>
 Future<void> closeSession({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiCloseSession(sessionId: sessionId);
 
+/// The one notification of a chat.
+class AlertDto {
+  final String chatIdHex;
+
+  /// Grows with each new message in it.
+  final PlatformInt64 number;
+  final int count;
+
+  /// The announced message that is last in the chat.
+  final String item;
+  final String authorDeviceHex;
+
+  /// Empty if it cannot be read now.
+  final String text;
+
+  const AlertDto({
+    required this.chatIdHex,
+    required this.number,
+    required this.count,
+    required this.item,
+    required this.authorDeviceHex,
+    required this.text,
+  });
+
+  @override
+  int get hashCode =>
+      chatIdHex.hashCode ^
+      number.hashCode ^
+      count.hashCode ^
+      item.hashCode ^
+      authorDeviceHex.hashCode ^
+      text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlertDto &&
+          runtimeType == other.runtimeType &&
+          chatIdHex == other.chatIdHex &&
+          number == other.number &&
+          count == other.count &&
+          item == other.item &&
+          authorDeviceHex == other.authorDeviceHex &&
+          text == other.text;
+}
+
+enum AlertLevelDto {
+  nothing,
+
+  /// What names the person or answers them.
+  mentions,
+  everything,
+}
+
+/// All that is announced now. It is not a list of events: a frame that comes
+/// twice or never changes nothing (`notifications.md`).
+class AlertsDto {
+  /// How often this session has rung.
+  final BigInt rings;
+  final List<AlertDto> chats;
+
+  const AlertsDto({required this.rings, required this.chats});
+
+  @override
+  int get hashCode => rings.hashCode ^ chats.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlertsDto &&
+          runtimeType == other.runtimeType &&
+          rings == other.rings &&
+          chats == other.chats;
+}
+
 /// The answer to every command. An error instead says nothing about
 /// whether it was saved: send it again with the same action ID.
 class AnswerDto {
@@ -430,6 +602,27 @@ class AnswerDto {
           item == other.item &&
           refusal == other.refusal &&
           reason == other.reason;
+}
+
+class AskedDto {
+  /// To be sent to the service. Absent if this device has answered itself.
+  final Uint8List? request;
+
+  /// The word of the refusal, or nothing if it holds now.
+  final String? refused;
+
+  const AskedDto({this.request, this.refused});
+
+  @override
+  int get hashCode => request.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AskedDto &&
+          runtimeType == other.runtimeType &&
+          request == other.request &&
+          refused == other.refused;
 }
 
 class AudienceDeviceDto {
@@ -479,6 +672,28 @@ class BodyDto {
           setting == other.setting;
 }
 
+/// A change of a channel: done, refused, or to be asked of the service.
+class ChannelAskDto {
+  /// To be sent to the service. Absent if the answer is final.
+  final Uint8List? request;
+
+  /// With a request, what this device expects by its own roster.
+  final AnswerDto answer;
+
+  const ChannelAskDto({this.request, required this.answer});
+
+  @override
+  int get hashCode => request.hashCode ^ answer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelAskDto &&
+          runtimeType == other.runtimeType &&
+          request == other.request &&
+          answer == other.answer;
+}
+
 class ChannelViewDto {
   final String idHex;
   final String name;
@@ -489,7 +704,13 @@ class ChannelViewDto {
   final bool archived;
   final int? unreadCount;
   final StatusDto status;
-  final bool muted;
+
+  /// The person's own choice for this chat. Absent like `alert`: what is
+  /// saved can be replaced while the settings are prepared.
+  final AlertLevelDto? ownAlert;
+
+  /// The level in force. Absent while the settings are prepared.
+  final AlertLevelDto? alert;
   final bool dimmed;
   final BigInt unconfirmed;
   final BigInt? unconfirmedAtLeave;
@@ -502,7 +723,8 @@ class ChannelViewDto {
     required this.archived,
     this.unreadCount,
     required this.status,
-    required this.muted,
+    this.ownAlert,
+    this.alert,
     required this.dimmed,
     required this.unconfirmed,
     this.unconfirmedAtLeave,
@@ -517,7 +739,8 @@ class ChannelViewDto {
       archived.hashCode ^
       unreadCount.hashCode ^
       status.hashCode ^
-      muted.hashCode ^
+      ownAlert.hashCode ^
+      alert.hashCode ^
       dimmed.hashCode ^
       unconfirmed.hashCode ^
       unconfirmedAtLeave.hashCode;
@@ -534,7 +757,8 @@ class ChannelViewDto {
           archived == other.archived &&
           unreadCount == other.unreadCount &&
           status == other.status &&
-          muted == other.muted &&
+          ownAlert == other.ownAlert &&
+          alert == other.alert &&
           dimmed == other.dimmed &&
           unconfirmed == other.unconfirmed &&
           unconfirmedAtLeave == other.unconfirmedAtLeave;
@@ -550,8 +774,13 @@ class ChannelsViewDto {
   final String personalChatIdHex;
   final List<ChannelViewDto> channels;
 
-  /// Make, rename and archive them, on this device.
+  /// The person's choice for channels without one of their own. Absent
+  /// while the settings are prepared.
+  final AlertLevelDto? channelAlert;
+
+  /// Make and archive them, on this device.
   final bool canManageChannels;
+  final bool canRenameChannels;
   final List<AudienceDeviceDto> pendingReaders;
   final List<AudienceDeviceDto> waiting;
   final List<NetworkNameDto> networkNames;
@@ -565,7 +794,9 @@ class ChannelsViewDto {
     required this.defaultChatIdHex,
     required this.personalChatIdHex,
     required this.channels,
+    this.channelAlert,
     required this.canManageChannels,
+    required this.canRenameChannels,
     required this.pendingReaders,
     required this.waiting,
     required this.networkNames,
@@ -581,7 +812,9 @@ class ChannelsViewDto {
       defaultChatIdHex.hashCode ^
       personalChatIdHex.hashCode ^
       channels.hashCode ^
+      channelAlert.hashCode ^
       canManageChannels.hashCode ^
+      canRenameChannels.hashCode ^
       pendingReaders.hashCode ^
       waiting.hashCode ^
       networkNames.hashCode ^
@@ -599,7 +832,9 @@ class ChannelsViewDto {
           defaultChatIdHex == other.defaultChatIdHex &&
           personalChatIdHex == other.personalChatIdHex &&
           channels == other.channels &&
+          channelAlert == other.channelAlert &&
           canManageChannels == other.canManageChannels &&
+          canRenameChannels == other.canRenameChannels &&
           pendingReaders == other.pendingReaders &&
           waiting == other.waiting &&
           networkNames == other.networkNames &&
@@ -655,8 +890,6 @@ class ChatBodyDto {
           reactions == other.reactions &&
           files == other.files;
 }
-
-enum ChatFlagDto { muted, dimmed }
 
 class DmCreatedDto {
   final String dmIdHex;
@@ -791,6 +1024,25 @@ class DraftDto {
           files == other.files;
 }
 
+/// A file that waits in the message field, by its number there.
+class DraftFileDto {
+  final int number;
+  final FileRefDto file;
+
+  const DraftFileDto({required this.number, required this.file});
+
+  @override
+  int get hashCode => number.hashCode ^ file.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DraftFileDto &&
+          runtimeType == other.runtimeType &&
+          number == other.number &&
+          file == other.file;
+}
+
 /// Every feature with items that the app can show.
 enum FeatureDto { chat, personal }
 
@@ -827,6 +1079,10 @@ class FileDto {
   final String? from;
   final String? reason;
   final String? savedPath;
+  final PlaceDataDto? placeData;
+
+  /// A waiting picture and its original can change places.
+  final bool originalKnown;
 
   const FileDto({
     required this.key,
@@ -836,6 +1092,8 @@ class FileDto {
     this.from,
     this.reason,
     this.savedPath,
+    this.placeData,
+    required this.originalKnown,
   });
 
   @override
@@ -846,7 +1104,9 @@ class FileDto {
       done.hashCode ^
       from.hashCode ^
       reason.hashCode ^
-      savedPath.hashCode;
+      savedPath.hashCode ^
+      placeData.hashCode ^
+      originalKnown.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -859,7 +1119,9 @@ class FileDto {
           done == other.done &&
           from == other.from &&
           reason == other.reason &&
-          savedPath == other.savedPath;
+          savedPath == other.savedPath &&
+          placeData == other.placeData &&
+          originalKnown == other.originalKnown;
 }
 
 /// One use of a file: by an item, or waiting in the message field.
@@ -901,14 +1163,25 @@ class FileRefDto {
   /// Without path signs, control and direction characters.
   final String name;
 
+  /// Of a picture, as its sender claims, within our limits. Both or none.
+  final int? width;
+  final int? height;
+
   const FileRefDto({
     required this.hashHex,
     required this.size,
     required this.name,
+    this.width,
+    this.height,
   });
 
   @override
-  int get hashCode => hashHex.hashCode ^ size.hashCode ^ name.hashCode;
+  int get hashCode =>
+      hashHex.hashCode ^
+      size.hashCode ^
+      name.hashCode ^
+      width.hashCode ^
+      height.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -917,7 +1190,31 @@ class FileRefDto {
           runtimeType == other.runtimeType &&
           hashHex == other.hashHex &&
           size == other.size &&
-          name == other.name;
+          name == other.name &&
+          width == other.width &&
+          height == other.height;
+}
+
+/// What files may take on this device, in bytes.
+class FileRoomDto {
+  /// For files of others. None: no limit.
+  final BigInt? limit;
+
+  /// What this device sent takes so much beside it, and always stays.
+  final BigInt own;
+
+  const FileRoomDto({this.limit, required this.own});
+
+  @override
+  int get hashCode => limit.hashCode ^ own.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileRoomDto &&
+          runtimeType == other.runtimeType &&
+          limit == other.limit &&
+          own == other.own;
 }
 
 enum FileStateDto {
@@ -928,6 +1225,9 @@ enum FileStateDto {
   waiting,
   nobodyHasIt,
   nobodyOnline,
+
+  /// Every device of the chat is online, and none has it.
+  nobodyLeft,
 
   /// Those who have it have something else than the message says.
   mismatch,
@@ -946,6 +1246,12 @@ enum FileStateDto {
 
   /// The bytes are here, but reading them failed. It is tried again.
   unreadable,
+
+  /// Other files are given up for it.
+  makingRoom,
+
+  /// It does not fit, as `reason` says.
+  noRoom,
 }
 
 /// One item. The head means the same for every feature.
@@ -1090,14 +1396,49 @@ class JoinRequest {
           enrollmentProofHex == other.enrollmentProofHex;
 }
 
+/// What the app asks of the network. Whoever holds the key of the roster
+/// decides.
+enum NetworkAskDto {
+  /// The newest roster. It has no target.
+  read,
+  approveDevice,
+  removeDevice,
+  removeMember,
+  letIn,
+}
+
 class NetworkNameDto {
   final String deviceHex;
+
+  /// What two people compare to know that they mean the same device.
+  final String code;
+
+  /// The first device of the person, or approved by a confirmed one.
+  final bool confirmed;
+  final String? approvedByHex;
+  final bool memberActive;
+  final bool founder;
+
+  /// May change channels and members.
+  final bool manages;
+
+  /// The person is an admin, and this computer may remove them.
+  final bool admin;
+  final bool canRemove;
   final String memberIdHex;
   final String? displayName;
   final bool active;
 
   const NetworkNameDto({
     required this.deviceHex,
+    required this.code,
+    required this.confirmed,
+    this.approvedByHex,
+    required this.memberActive,
+    required this.founder,
+    required this.manages,
+    required this.admin,
+    required this.canRemove,
     required this.memberIdHex,
     this.displayName,
     required this.active,
@@ -1106,6 +1447,14 @@ class NetworkNameDto {
   @override
   int get hashCode =>
       deviceHex.hashCode ^
+      code.hashCode ^
+      confirmed.hashCode ^
+      approvedByHex.hashCode ^
+      memberActive.hashCode ^
+      founder.hashCode ^
+      manages.hashCode ^
+      admin.hashCode ^
+      canRemove.hashCode ^
       memberIdHex.hashCode ^
       displayName.hashCode ^
       active.hashCode;
@@ -1116,6 +1465,14 @@ class NetworkNameDto {
       other is NetworkNameDto &&
           runtimeType == other.runtimeType &&
           deviceHex == other.deviceHex &&
+          code == other.code &&
+          confirmed == other.confirmed &&
+          approvedByHex == other.approvedByHex &&
+          memberActive == other.memberActive &&
+          founder == other.founder &&
+          manages == other.manages &&
+          admin == other.admin &&
+          canRemove == other.canRemove &&
           memberIdHex == other.memberIdHex &&
           displayName == other.displayName &&
           active == other.active;
@@ -1144,6 +1501,34 @@ class PeerRouteDto {
           status == other.status &&
           path == other.path;
 }
+
+/// Red, green, blue and alpha, one byte each, row by row.
+class PictureDto {
+  final int width;
+  final int height;
+  final Uint8List rgba;
+
+  const PictureDto({
+    required this.width,
+    required this.height,
+    required this.rgba,
+  });
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode ^ rgba.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PictureDto &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          rgba == other.rgba;
+}
+
+/// What is known of the place and camera data of a waiting picture.
+enum PlaceDataDto { removed, kept, unknown }
 
 class ReactionViewDto {
   final String emoji;
@@ -1221,6 +1606,12 @@ enum RefusalKindDto {
 
 enum RowStatusDto { shown, deleted, damaged }
 
+/// Why a session gives no more frames, although it was not closed.
+enum SessionEndDto {
+  /// The program has a fault. Nothing more can be read or saved.
+  mustRestart,
+}
+
 /// Everything the app shows now. It covers every commit up to `state_rev`.
 class SessionFrameDto {
   final BigInt number;
@@ -1231,6 +1622,7 @@ class SessionFrameDto {
 
   /// The files of the shown chats. Absent if they are as in the last frame.
   final List<FileDto>? files;
+  final AlertsDto alerts;
 
   const SessionFrameDto({
     required this.number,
@@ -1239,6 +1631,7 @@ class SessionFrameDto {
     required this.channels,
     required this.windows,
     this.files,
+    required this.alerts,
   });
 
   @override
@@ -1248,7 +1641,8 @@ class SessionFrameDto {
       stateRev.hashCode ^
       channels.hashCode ^
       windows.hashCode ^
-      files.hashCode;
+      files.hashCode ^
+      alerts.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1260,7 +1654,8 @@ class SessionFrameDto {
           stateRev == other.stateRev &&
           channels == other.channels &&
           windows == other.windows &&
-          files == other.files;
+          files == other.files &&
+          alerts == other.alerts;
 }
 
 class SessionOpenDto {
@@ -1306,10 +1701,11 @@ class SessionOpenDto {
           defaultChatIdHex == other.defaultChatIdHex;
 }
 
-/// A setting of one chat. One of the last three is set.
+/// A setting of one chat. At most one of the last three is set: a choice of
+/// `alert` that was taken back has none.
 class SettingBodyDto {
   final String chatIdHex;
-  final bool? muted;
+  final AlertLevelDto? alert;
   final bool? dimmed;
 
   /// How far one writer is read, by the count in their posts.
@@ -1317,14 +1713,14 @@ class SettingBodyDto {
 
   const SettingBodyDto({
     required this.chatIdHex,
-    this.muted,
+    this.alert,
     this.dimmed,
     this.read,
   });
 
   @override
   int get hashCode =>
-      chatIdHex.hashCode ^ muted.hashCode ^ dimmed.hashCode ^ read.hashCode;
+      chatIdHex.hashCode ^ alert.hashCode ^ dimmed.hashCode ^ read.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1332,7 +1728,7 @@ class SettingBodyDto {
       other is SettingBodyDto &&
           runtimeType == other.runtimeType &&
           chatIdHex == other.chatIdHex &&
-          muted == other.muted &&
+          alert == other.alert &&
           dimmed == other.dimmed &&
           read == other.read;
 }
@@ -1362,9 +1758,6 @@ enum StartStateDto {
 
   /// The app offers to join a network.
   notJoined,
-
-  /// Another Lalia has it open: the app waits with [`wait_for_profile`].
-  inUse,
 
   /// The keys are here, the database is not. The sign-in brings both back
   /// together with the newest roster.

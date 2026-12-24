@@ -72,7 +72,7 @@ fn local_error(error: anyhow::Error) -> DmRecoveryError {
 
 impl Node {
     pub fn active_principal(&self, member: MemberId) -> Result<bool> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock()?;
         Ok(!s.stopped && s.store.sync()?.trust().roster().active_principal(s.local) == Ok(member))
     }
 
@@ -83,7 +83,7 @@ impl Node {
         member: MemberId,
         closed: watch::Receiver<bool>,
     ) -> Result<RecoveryRun<'_>, DmRecoveryError> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().map_err(|_| DmRecoveryError::Closed)?;
         if s.recovery_run.upgrade().is_some() {
             return Err(DmRecoveryError::AlreadyRunning);
         }
@@ -105,7 +105,11 @@ impl RecoveryRun<'_> {
         assertions: Vec<HmacSecretOutput>,
     ) -> Result<(DeviceId, X25519Secret), DmRecoveryError> {
         // Read the head after touch. No pre-touch roster survives that wait.
-        let s = self.node.state.lock().unwrap();
+        let s = self
+            .node
+            .state
+            .lock()
+            .map_err(|_| DmRecoveryError::Closed)?;
         self.run.check(&s)?;
         let read = s.store.sync().map_err(local_error)?;
         let mut reason = DmRecoveryError::ReaderKeyMismatch;
@@ -153,7 +157,9 @@ impl RecoveryRun<'_> {
                 })
                 .await
                 .map_err(|e| {
-                    if *self.run.closed.borrow() || self.node.state.lock().unwrap().stopped {
+                    if *self.run.closed.borrow()
+                        || self.node.state.lock().map_or(true, |s| s.stopped)
+                    {
                         DmRecoveryError::Closed
                     } else {
                         local_error(e)

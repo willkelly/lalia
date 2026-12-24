@@ -356,6 +356,8 @@ impl History {
         all.keys.extend(group::seed_keys(&mut writers, "current"));
         drop(group::seed_keys(&mut prior, "prior"));
         book.keys.retain(|k| k.sender_device == seed_dev(1));
+        // The store writes every list, also an empty one.
+        book.refused_approvals = Some(Vec::new());
         let roster = head(1, Roles::default());
         let model = Model::new(
             book.clone(),
@@ -705,6 +707,7 @@ impl History {
                     }
                 }
                 next.controls.remove(&id).unwrap();
+                next.uncovered.insert(a);
             } else {
                 corrupt(
                     &self.core,
@@ -876,6 +879,10 @@ impl History {
                     r.damaged = true;
                     r.post.damage()
                 } else {
+                    let a = next.controls[id].a;
+                    if next.covering(a).any(|(c, _)| record_id(&c.env) == *id) {
+                        next.uncovered.insert(a);
+                    }
                     let c = next.controls.get_mut(id).unwrap();
                     c.inclusion = None;
                     c.damaged = true;

@@ -364,7 +364,14 @@ async fn stays_apart(ahead: Ahead, dials: usize) {
             newcomer.node.inspect_sync(|keeper, _, _, _| {
                 assert_eq!(keeper.snapshot(device.id, 0).unwrap().start, None);
             });
-            assert!(!newcomer.node.channels(&[]).routes.contains_key(&device.id));
+            assert!(
+                !newcomer
+                    .node
+                    .channels(&[], |_| Default::default())
+                    .unwrap()
+                    .routes
+                    .contains_key(&device.id)
+            );
         }
         assert_eq!(newcomer.version(), 2);
         worker::shutdown(&newcomer.node, "newcomer").await;

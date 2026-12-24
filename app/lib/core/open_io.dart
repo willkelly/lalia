@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'app_log.dart';
 import 'core.dart';
 import 'drain.dart';
-import 'frb/api.dart' show StartStateDto, waitForProfile;
+import 'frb/api.dart' show StartStateDto, isProfileInUse, waitForProfile;
 import 'frb_core.dart';
 import 'protocol.dart';
+import 'service.dart';
+import 'sign_in.dart';
 
 /// Where the profiles are on [system], one of the names of
 /// [Platform.operatingSystem]: one folder for each sign-in. On Linux the folder
@@ -29,29 +32,36 @@ String profiles(Map<String, String> environment, [String? system]) {
   return '$base/lalia-profiles';
 }
 
-/// Opens [profile], after the other Lalia that has it open, if there is one.
-/// The lock of the profile alone says when: an ending process loses other
-/// locks up to 0.1 s earlier.
-Future<Core?> _openWhenFree(
+/// The waits for other Lalias. Each keeps a thread until its profile is free,
+/// also when nobody wants it any more, so there is one for each profile.
+final _free = <String, Future<void>>{};
+
+/// Does [work] on [profile], after the other Lalia that has it open, if there
+/// is one. The lock of the profile alone says when: an ending process loses
+/// other locks up to 0.1 s earlier. [stop] ends the wait with [Unanswered].
+Future<T> whenFree<T>(
   String profile,
-  void Function()? waiting, {
-  required bool localOnly,
+  Future<T> Function() work, {
+  void Function()? waiting,
+  Future<void>? stop,
 }) async {
   for (;;) {
-    final (state, core) = await FrbCore.start(
-      dataDir: profile,
-      localOnly: localOnly,
-    );
-    if (state == StartStateDto.databaseLost) {
-      throw const CoreFailure(
-        'The database of this profile is missing or empty. What is left of it '
-        'stays in its folder. If you have a copy of lalia.sqlite3, put it back.',
-      );
+    try {
+      return await work();
+    } on String catch (reason) {
+      if (!isProfileInUse(message: reason)) rethrow;
     }
-    if (state != StartStateDto.inUse) return core;
     await cutGoodbye(profile);
     waiting?.call();
-    await waitForProfile(dataDir: profile);
+    final free = _free[profile] ??= waitForProfile(dataDir: profile)
+        .whenComplete(() {
+          _free.remove(profile);
+        });
+    final stopped = await Future.any([
+      free.then((_) => false),
+      ?stop?.then((_) => true),
+    ]);
+    if (stopped) throw const Unanswered('Stopped.');
   }
 }
 
@@ -157,7 +167,7 @@ Future<void> chooseProfile(
 }
 
 /// Opens the profile in `LALIA_V2_PROFILE`, or the last one. Null means that
-/// it has not joined a network yet.
+/// it has not joined a network yet, a [LostCore] that it has to join again.
 Future<Core?> openCore({
   Map<String, String>? environment,
   void Function()? onDraining,
@@ -169,14 +179,24 @@ Future<Core?> openCore({
     log = AppLog(logPath(profile));
     await ensureFrbInitialized();
     log.includeBackend();
-    final core = await _openWhenFree(
+    final (state, core) = await whenFree(
       profile,
-      onDraining,
-      localOnly: env['LALIA_V2_LOCAL_ONLY'] == '1',
+      () => FrbCore.start(
+        dataDir: profile,
+        localOnly: env['LALIA_V2_LOCAL_ONLY'] == '1',
+      ),
+      waiting: onDraining,
     );
-    log.line(core == null ? 'not joined' : 'open');
+    final opened = state == StartStateDto.databaseLost
+        ? LostCore(profile)
+        : core;
+    log.line(switch (opened) {
+      null => 'not joined',
+      LostCore() => 'database lost',
+      _ => 'open',
+    });
     if (core != null) _logRoutes(core, log);
-    return core;
+    return opened;
   } on CoreFailure catch (e) {
     log?.line('not opened: CoreFailure');
     return FailedCore(e.reason);

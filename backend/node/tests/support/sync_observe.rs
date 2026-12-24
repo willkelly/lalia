@@ -93,6 +93,7 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
             post_nr: u64::try_from(nr).unwrap(),
             newer: false,
             files: Vec::new(),
+            mentions_me: false,
         })
         .unwrap(),
     }
@@ -276,6 +277,7 @@ fn windows(
                     let row = WindowRow::NotShown {
                         nr,
                         entry: Some((d, e)),
+                        item_key: Vec::new(),
                         place,
                         why: lalia_node::NotShown::Damaged,
                         reason: "damaged payload".into(),
@@ -593,7 +595,10 @@ fn inspect(
         let p = &j.position;
         assert!((1..=generation).contains(&p.generation));
         let key = match (p.kind, p.audience, p.signer) {
-            (JobKind::Share, Some(_), None) => continue,
+            (JobKind::Share, Some(a), None) => {
+                assert_eq!(j.partial.records == 1, m.uncovered.contains(&a));
+                continue;
+            }
             (JobKind::Enumerate, None, Some(d)) => Due::Enumerate(d),
             (JobKind::Inclusion, Some(a), Some(d)) => Due::Inclusion(a, d),
             (JobKind::Recount, Some(a), Some(d)) => Due::Recount(a, d),
@@ -653,6 +658,7 @@ fn inspect(
             Due::Inclusion(a, _) => Some(*a),
             _ => None,
         })
+        .chain(m.uncovered.iter().copied())
         .collect();
     for (&id, r) in &rows {
         let (a, d) = (r.audience, r.signer);

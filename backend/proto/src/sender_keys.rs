@@ -391,6 +391,9 @@ pub struct PersistedKeyBook {
     pub revoked_approvals: Option<Vec<DeviceId>>,
     #[n(2)]
     pub confirmed_private_devices: Option<Vec<(AudienceId, DeviceId)>>,
+    /// Devices approved only after their approver was seen removed.
+    #[n(3)]
+    pub refused_approvals: Option<Vec<DeviceId>>,
 }
 
 /// Sender keys for an active member or bridge device.
@@ -540,6 +543,7 @@ impl SenderKeyState {
             confirmed_private_devices: Some(
                 self.confirmed_private_devices.iter().copied().collect(),
             ),
+            refused_approvals: None,
         }
     }
 

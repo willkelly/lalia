@@ -73,8 +73,17 @@ test("a missing value is named", () => {
   answers["workers secrets list --worker=lalia-registration"].pop();
   answers[ours].bindings = answers[ours].bindings.filter(b => !["DISCORD_CLIENT_SECRET", "RELAY_TOKEN_SHA256"].includes(b.name));
   const { said } = ask(answers);
-  assert.match(said, /DISCORD_CLIENT_SECRET: MISSING\n +RELAY_TOKEN_SHA256: MISSING\n +PUBLIC_ORIGIN: there/);
-  assert.match(said, /STANDS OUT:\n +DISCORD_CLIENT_SECRET: MISSING\n +RELAY_TOKEN_SHA256: MISSING\n\n.*Do not go on yet\.$/);
+  assert.match(said, /DISCORD_CLIENT_SECRET: MISSING\n +RELAY_TOKEN_SHA256: not yet\..*\n +PUBLIC_ORIGIN: there/);
+  assert.match(said, /STANDS OUT:\n +DISCORD_CLIENT_SECRET: MISSING\n\n.*Do not go on yet\.$/);
+});
+
+test("relays that do not ask yet are no reason to stop, and it says what to do", () => {
+  const answers = account();
+  answers[ours].bindings = answers[ours].bindings.filter(b => b.name !== "RELAY_TOKEN_SHA256");
+  const { open, said } = ask(answers);
+  assert.equal(open, 0);
+  assert.match(said, /RELAY_TOKEN_SHA256: not yet\..*node keys\.mjs.*node deploy\.mjs/);
+  assert.match(said, /and nothing stands out\.$/);
 });
 
 test("a value that is stored in another way is not simply there", () => {

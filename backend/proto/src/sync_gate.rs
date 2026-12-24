@@ -5,7 +5,7 @@ use minicbor::bytes::ByteVec;
 use minicbor::{Decode, Encode};
 
 use crate::ids::{AudienceId, BlobHash, DeviceId, EventId, KeyId, NetworkId, Nonce};
-use crate::wire::{Signatures, SignedEnvelope, WireError};
+use crate::wire::{SignedEnvelope, WireError};
 
 pub const DOMAIN_ENTRY: &str = "lalia/entry/v1";
 
@@ -121,10 +121,9 @@ pub enum RejectReason {
     NotAcceptedForRender,
 }
 
-/// Checks a saved record. A signature in `signatures` is not checked again. The signer, domain,
-/// network, audience and event are compared on every call.
-pub fn verify_stored_envelope_once(
-    signatures: &Signatures,
+/// Reads a record of the own store that matches its saved id. Its signature was checked on
+/// arrival. The signer, domain, network, audience and event are compared on every call.
+pub fn read_stored_envelope(
     envelope: &SignedEnvelope,
     expected_network: NetworkId,
     expected_audience: AudienceId,
@@ -135,7 +134,7 @@ pub fn verify_stored_envelope_once(
         return Err(RejectReason::UnauthorizedOrRevokedAuthor);
     }
     let body: EncryptedEntryBody = envelope
-        .verify_once(signatures, DOMAIN_ENTRY)
+        .decode_saved(DOMAIN_ENTRY)
         .map_err(RejectReason::Wire)?;
     if body.network_id != expected_network {
         return Err(RejectReason::WrongNetwork);

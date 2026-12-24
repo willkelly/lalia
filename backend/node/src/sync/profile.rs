@@ -3,6 +3,7 @@
 use super::*;
 use crate::link_io::{IoFuture, Socket, Transport};
 use crate::link_timer;
+use ed25519_dalek::Signer;
 use iroh::endpoint::{Builder, NetReportConfig, QuicTransportConfig, VarInt, presets};
 use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 pub use lalia_core::{StoreInUse, Writer};
@@ -10,9 +11,13 @@ use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::{MemberId, X25519Public};
 use lalia_proto::link::Handle;
 use lalia_proto::roster::{
-    self, DeviceKind, DeviceRecord, RosterBody, RosterEffect, RosterError, RosterEvent,
-    RosterIgnoreReason, TypedRosterRequest,
+    self, DeviceKind, DeviceProvenance, DeviceRecord, RosterBody, RosterEffect, RosterError,
+    RosterEvent, RosterIgnoreReason, TypedRosterRequest,
 };
+use lalia_proto::service::{
+    Answer, ChangeRequest, DOMAIN_CHANGE, DOMAIN_READ, Input, ReadRequest, Service,
+};
+pub use lalia_proto::service::{Change as NetworkChange, Refusal as ServiceRefusal};
 use lalia_proto::signer;
 pub use lalia_proto::signer::{ChannelChange, ChannelRefusal, Newcomer, Wish};
 use lalia_proto::wire::WireError;
@@ -191,6 +196,15 @@ pub enum Admin {
     Wish(Box<Wish>),
 }
 
+/// What a device asks of the holder of the roster's key.
+pub enum Ask {
+    /// The newest roster. The answer covers what this device brings.
+    Read,
+    Change(NetworkChange),
+    /// "Yes, this new device is mine."
+    Approve(DeviceId),
+}
+
 #[derive(Debug)]
 pub enum Refusal {
     MissingRoster,
@@ -201,6 +215,12 @@ pub enum Refusal {
     Audience(AudienceId, RosterError),
     Channel(ChannelRefusal),
     Failed(anyhow::Error),
+}
+
+impl From<Ended> for Refusal {
+    fn from(ended: Ended) -> Self {
+        Self::Failed(ended.into())
+    }
 }
 
 impl From<signer::Refusal> for Refusal {
@@ -233,7 +253,7 @@ impl From<anyhow::Error> for Refusal {
 
 impl Node {
     pub fn export_roster(&self) -> Result<Vec<u8>, Refusal> {
-        let (env, _) = self.state.lock().unwrap().saved_roster()?;
+        let (env, _) = self.state.lock()?.saved_roster()?;
         Ok(env.as_bytes().to_vec())
     }
 
@@ -250,6 +270,34 @@ impl Node {
             Ok(s.prepare(&signer, Admin::Reader(member, key)).map(drop))
         })
         .await?
+    }
+
+    /// The question for the service, signed by this device over the roster
+    /// that it has now. `NoSigner` for a network that the service did not make.
+    pub async fn ask(&self, ask: Ask) -> Result<Vec<u8>, Refusal> {
+        self.input(move |s| {
+            if !lalia_proto::service::made(s.store.sync()?.trust().roster()) {
+                return Ok(Err(Refusal::NoSigner));
+            }
+            Ok(s.ask(ask).map(|asked| asked.as_bytes().to_vec()))
+        })
+        .await?
+    }
+
+    /// What the rules say to this change on the roster that this device has:
+    /// whether it holds already. The service may know a newer roster.
+    pub async fn weigh_channel(&self, change: ChannelChange) -> Result<bool, Refusal> {
+        self.input(move |s| Ok(s.weigh(Wish::Channel(change))))
+            .await?
+    }
+
+    /// The same where this device holds the key itself.
+    pub async fn answer(
+        &self,
+        signer: SigningKey,
+        ask: Ask,
+    ) -> Result<Result<(), ServiceRefusal>, Refusal> {
+        self.input(move |s| Ok(s.answer_here(&signer, ask))).await?
     }
 
     pub async fn administer(
@@ -281,25 +329,107 @@ impl State {
         Ok((env, body))
     }
 
+    fn weigh(&self, wish: Wish) -> Result<bool, Refusal> {
+        let (saved, body) = self.saved_roster()?;
+        let me = DeviceId::from_bytes(self.signing.verifying_key().to_bytes());
+        Ok(signer::propose(&saved, &body, me, wish)?.is_none())
+    }
+
+    fn ask(&self, ask: Ask) -> Result<SignedEnvelope, Refusal> {
+        let (saved, body) = self.saved_roster()?;
+        let change = match ask {
+            Ask::Read => {
+                let request = ReadRequest {
+                    network: self.network,
+                    roster: Some(saved.as_bytes().to_vec().into()),
+                };
+                return Ok(SignedEnvelope::sign(&self.signing, DOMAIN_READ, &request)?);
+            }
+            Ask::Change(change) => change,
+            Ask::Approve(device) => self.approval(&body, device)?,
+        };
+        let request = ChangeRequest {
+            network: self.network,
+            base: body.version,
+            change,
+        };
+        Ok(SignedEnvelope::sign(
+            &self.signing,
+            DOMAIN_CHANGE,
+            &request,
+        )?)
+    }
+
+    /// The approval covers both keys of the new device, as the roster has them.
+    fn approval(&self, body: &RosterBody, device: DeviceId) -> Result<NetworkChange, Refusal> {
+        let found = body.devices.iter().find(|d| d.device_id == device);
+        let Some(DeviceKind::MemberDevice {
+            member_id, enc_key, ..
+        }) = found.map(|d| &d.kind)
+        else {
+            return Err(RosterError::DeviceDropped(device).into());
+        };
+        let approval = roster::sign_principal_approval(
+            &self.signing,
+            self.network,
+            *member_id,
+            device,
+            *enc_key,
+        )?;
+        let DeviceProvenance::PrincipalApproved { signature, .. } = approval else {
+            return Err(RosterError::UnknownVariant.into());
+        };
+        Ok(NetworkChange::Approve { device, signature })
+    }
+
+    fn answer_here(
+        &mut self,
+        signer: &SigningKey,
+        ask: Ask,
+    ) -> Result<Result<(), ServiceRefusal>, Refusal> {
+        let asked = self.ask(ask)?;
+        let (saved, _) = self.saved_roster()?;
+        let key = DeviceId::from_bytes(signer.verifying_key().to_bytes());
+        let mut service = match Service::new(self.network, key, Some(saved)) {
+            Ok(service) => service,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let next = match service.step(Input::Change(asked)) {
+            Ok(Answer::Sign(next)) => next,
+            Ok(Answer::Holds) => return Ok(Ok(())),
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let signature = signer.sign(&next.message()).to_bytes();
+        if let Err(refusal) = service.signed(next, signature) {
+            return Ok(Err(refusal));
+        }
+        let envelope = service.newest().ok_or(Refusal::MissingRoster)?.clone();
+        self.save(envelope)?;
+        Ok(Ok(()))
+    }
+
+    /// The writer side of Node::apply_roster. Do not enqueue another input
+    /// between choosing the base and applying its successor.
+    fn save(&mut self, envelope: SignedEnvelope) -> Result<(), Refusal> {
+        let event = trust::Event::Roster(envelope);
+        let change = self.authority(event, None, self.clock.now_ms())?;
+        let saved = matches!(&change, Change::Roster { effects, .. }
+            if effects.iter().any(|e| matches!(e, RosterEffect::Applied { .. })));
+        if saved {
+            Ok(())
+        } else {
+            Err(Refusal::MissingRoster)
+        }
+    }
+
     // One FIFO input holds the same state lock as an incoming Link roster
     // until authority returns. No competing head can slip in after signing.
     fn administer(&mut self, signer: &SigningKey, request: Admin) -> Result<Vec<u8>, Refusal> {
         let (envelope, changed) = self.prepare(signer, request)?;
         if changed {
-            // The writer side of Node::apply_roster. Do not enqueue another
-            // input between choosing the base and applying its successor.
-            let change = self.authority(
-                trust::Event::Roster(envelope.clone()),
-                None,
-                self.clock.now_ms(),
-            )?;
             // `prepare` refused everything that may be refused. From here on
             // the answer says only whether the roster was saved.
-            let saved = matches!(&change, Change::Roster { effects, .. }
-                if effects.iter().any(|e| matches!(e, RosterEffect::Applied { .. })));
-            if !saved {
-                return Err(Refusal::MissingRoster);
-            }
+            self.save(envelope.clone())?;
         }
         Ok(envelope.as_bytes().to_vec())
     }
@@ -322,7 +452,7 @@ impl State {
             Admin::Wish(wish) => *wish,
             Admin::Reader(member, key) => self.reader(actor, member, key)?,
         };
-        let Some(next) = signer::propose(&saved, &body, actor, wish)? else {
+        let Some(next) = signer::propose(&saved, &body, self.local, wish)? else {
             return Ok((saved, false));
         };
         let env = roster::sign_roster(signing, &next)?;

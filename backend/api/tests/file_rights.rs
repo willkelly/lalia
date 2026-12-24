@@ -42,14 +42,17 @@ fn a_member_who_leaves_gets_no_more_of_a_file() {
     let members = [&b, &c].map(|s| s.member_id_hex.clone());
     let chat = do_create_dm(a, members.to_vec()).unwrap().dm_id_hex;
     std::fs::write(sub("large.bin"), vec![7; SIZE]).unwrap();
-    let file = do_add_draft_file(a, chat.clone(), sub("large.bin")).unwrap();
+    let file = do_add_draft_file(a, chat.clone(), sub("large.bin"), false)
+        .unwrap()
+        .unwrap()
+        .file;
     let hash: iroh_blobs::Hash = file.hash_hex.parse().unwrap();
     do_send_post(a, chat.clone(), "x".into(), String::new(), None, vec![file]).unwrap();
 
     Runtime::new().unwrap().block_on(async {
         let mut last = 0;
         loop {
-            let frame = next_frame(b.session_id, last).await.unwrap();
+            let frame = next_frame(b.session_id, last).await.unwrap().unwrap();
             last = frame.number;
             if frame
                 .channels

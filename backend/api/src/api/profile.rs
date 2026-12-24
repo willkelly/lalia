@@ -4,7 +4,7 @@ use super::observe::clock;
 use super::*;
 use lalia_node::roster::{MAX_NAME_BYTES, RosterError};
 use lalia_node::sync::profile::{
-    Admin, ChannelChange, ChannelRefusal, Member, Reach, Refusal, Relays, StoreInUse, Writer,
+    Admin, Ask, ChannelChange, ChannelRefusal, Member, Reach, Refusal, Relays, StoreInUse, Writer,
 };
 use lalia_node::{
     AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, ServiceJoin, SigningKey,
@@ -16,6 +16,12 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
+
+impl From<Ended> for ApiError {
+    fn from(ended: Ended) -> Self {
+        Self::Other(ended.to_string())
+    }
+}
 
 impl From<Refusal> for ApiError {
     fn from(reason: Refusal) -> Self {
@@ -65,6 +71,17 @@ pub(super) struct Identity {
 
 fn io(error: impl std::fmt::Display) -> ApiError {
     ApiError::Other(error.to_string())
+}
+
+/// The name, or with a number if there is something of that name already.
+fn free(dir: &Path, name: &str) -> String {
+    let mut free = name.to_owned();
+    let mut n = 1;
+    while dir.join(&free).symlink_metadata().is_ok() {
+        n += 1;
+        free = format!("{name}-{n}");
+    }
+    free
 }
 
 fn exists(path: &Path) -> Result<bool, ApiError> {
@@ -165,9 +182,7 @@ impl Identity {
         } else {
             tmp.persist_noclobber(&path).map_err(io)?;
         }
-        #[cfg(unix)]
-        File::open(dir).and_then(|dir| dir.sync_all()).map_err(io)?;
-        Ok(())
+        lalia_node::flush(dir).map_err(io)
     }
 
     fn initial(&self, binding: Binding) -> Result<SignedEnvelope, ApiError> {
@@ -323,7 +338,6 @@ pub(super) fn check_name(name: &str) -> Result<(), ApiError> {
 const DATABASE: &str = "lalia.sqlite3";
 /// What SQLite can leave beside a lost database. It may hold saved data.
 const REMAINS: [&str; 3] = ["-wal", "-shm", "-journal"];
-
 /// A profile held under its writer lock. Inspecting it writes nothing else.
 pub(super) struct Profile {
     dir: PathBuf,
@@ -331,6 +345,8 @@ pub(super) struct Profile {
     saved: Option<Identity>,
     has_roster: bool,
     lost: bool,
+    /// Where what was left of a lost database is, or goes.
+    backup: Option<String>,
 }
 
 impl Profile {
@@ -358,7 +374,8 @@ impl Profile {
         if exists(&dir.join("join_identity.cbor"))? {
             return Err(ApiError::IncompatibleStore("legacy join identity".into()));
         }
-        let mut remains = false;
+        let backup = writer.lost().map_err(io)?;
+        let mut remains = backup.is_some();
         for suffix in REMAINS {
             remains |= exists(&dir.join(format!("{DATABASE}{suffix}")))?;
         }
@@ -388,40 +405,56 @@ impl Profile {
         // with a WAL.
         let wal = dir.join(format!("{DATABASE}-wal"));
         let cut = empty && exists(&wal)? && wal.metadata().map_err(io)?.len() > 0;
-        let lost = !has_roster && (opened || !present && remains || cut);
+        let lost = !has_roster && (opened || backup.is_some() || !present && remains || cut);
         Ok(Self {
             dir,
             writer,
             saved,
             has_roster,
             lost,
+            backup,
         })
     }
 
-    /// Before a new database is made, move what is left of the lost one out
-    /// of SQLite's way. Nothing here is ever deleted.
-    fn keep_remains(&self) -> Result<(), ApiError> {
+    /// Move what is left of the lost database out of SQLite's way. It would
+    /// replay that into any other one in its place, new or put back from a
+    /// copy. Nothing here is ever deleted.
+    fn set_aside(&mut self) -> Result<(), ApiError> {
         let db = self.dir.join(DATABASE);
-        if exists(&db)? && db.metadata().map_err(io)?.len() > 0 {
+        let mut left = Vec::new();
+        // One with tables but no roster still owns what is beside it.
+        if !exists(&db)? || db.metadata().map_err(io)?.len() == 0 {
+            for suffix in REMAINS {
+                let name = format!("{DATABASE}{suffix}");
+                if exists(&self.dir.join(&name))? {
+                    left.push(name);
+                }
+            }
+        }
+        if left.is_empty() {
             return Ok(());
         }
-        for suffix in REMAINS {
-            let name = format!("{DATABASE}{suffix}");
-            let from = self.dir.join(&name);
-            if !exists(&from)? {
-                continue;
+        // First the name, in a file of its own: it says from here on that a
+        // database was lost, and a stop at any point goes on in this folder.
+        let backup = match &self.backup {
+            Some(name) => name.clone(),
+            None => {
+                let now = chrono::Utc::now().format("backup-%Y-%m-%d-%H%M%S");
+                let name = free(&self.dir, &now.to_string());
+                self.writer.mark_lost(&name).map_err(io)?;
+                self.backup = Some(name.clone());
+                name
             }
-            let mut n = 1;
-            let to = loop {
-                let to = self.dir.join(format!("{name}.lost-{n}"));
-                if !exists(&to)? {
-                    break to;
-                }
-                n += 1;
-            };
-            std::fs::rename(from, to).map_err(io)?;
+        };
+        let backup = self.dir.join(backup);
+        create_private_dir(&backup)?;
+        for name in left {
+            let to = backup.join(free(&backup, &name));
+            std::fs::rename(self.dir.join(name), to).map_err(io)?;
         }
-        Ok(())
+        // Both, before anything takes the old place.
+        lalia_node::flush(&backup).map_err(io)?;
+        lalia_node::flush(&self.dir).map_err(io)
     }
 
     /// Belongs to this device alone, and stays the same with its key.
@@ -446,12 +479,15 @@ impl Profile {
         })
     }
 
-    fn reopen_at(self, reach: Reach) -> Result<SessionOpenDto, ApiError> {
+    fn reopen_at(mut self, reach: Reach) -> Result<SessionOpenDto, ApiError> {
         let id = self.saved.clone().ok_or(ApiError::ProfileNotJoined)?;
         let binding = id.binding.ok_or(ApiError::ProfileNotJoined)?;
         let offer = match (self.has_roster, id.dev_signer) {
             (true, _) => None,
-            (false, _) if self.lost => return Err(ApiError::DatabaseLost),
+            (false, _) if self.lost => {
+                self.set_aside()?;
+                return Err(ApiError::DatabaseLost);
+            }
             (false, Some(_)) => Some(id.initial(binding)?),
             (false, None) => return Err(ApiError::ProfileNotJoined),
         };
@@ -533,7 +569,11 @@ impl Profile {
         Ok(Some(encode(&request).map_err(io)?))
     }
 
-    pub(super) fn join(self, join: &Join, local_only: bool) -> Result<SessionOpenDto, ApiError> {
+    pub(super) fn join(
+        mut self,
+        join: &Join,
+        local_only: bool,
+    ) -> Result<SessionOpenDto, ApiError> {
         let reach = reach(local_only)?;
         let mut id = self.saved.clone().ok_or(ApiError::ProfileNotPrepared)?;
         let (binding, offer) = join.parse()?;
@@ -548,13 +588,7 @@ impl Profile {
             }
         };
         if self.lost {
-            // First the mark: without the remains nothing else would tell
-            // that this profile had a database.
-            if id.opened != Some(true) {
-                id.opened = Some(true);
-                id.save(&self.dir, true)?;
-            }
-            self.keep_remains()?;
+            self.set_aside()?;
         }
         self.open(id, binding, Some(offer), reach)
     }
@@ -566,15 +600,21 @@ impl Profile {
         offer: Option<SignedEnvelope>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
+        let mark = self.writer.mark_path().map_err(io)?;
         let node = runtime()
             .block_on(id.member(binding).open(self.writer, reach, offer, clock()))
             .map_err(io)?;
+        let mut marked = Ok(());
         if id.opened != Some(true) {
             id.opened = Some(true);
-            if let Err(error) = id.save(&self.dir, true) {
-                runtime().block_on(node.shutdown()).map_err(io)?;
-                return Err(error);
-            }
+            marked = id.save(&self.dir, true);
+        }
+        if self.backup.is_some() {
+            marked = marked.and_then(|()| std::fs::remove_file(mark).map_err(io));
+        }
+        if let Err(error) = marked {
+            runtime().block_on(node.shutdown()).map_err(io)?;
+            return Err(error);
         }
         let (closed_tx, _) = tokio::sync::watch::channel(false);
         let (show_tx, _) = tokio::sync::watch::channel(ShowSpec::default());
@@ -597,7 +637,7 @@ impl Profile {
             device_id_hex: hex::encode(rt.node.device_id().as_bytes()),
             network_id_hex: hex::encode(binding.network.as_bytes()),
             service_signer_hex: hex::encode(binding.service.as_bytes()),
-            default_chat_id_hex: rt.default_chat_id_hex(&rt.node.directory()),
+            default_chat_id_hex: rt.default_chat_id_hex(&rt.node.directory()?),
         };
         sessions().lock().unwrap().insert(dto.session_id, rt);
         Ok(dto)
@@ -613,13 +653,14 @@ impl SessionRuntime {
             .unwrap_or_default()
     }
 
-    pub(super) fn join_offer(&self, roster_cbor: Vec<u8>) -> Join {
-        Join {
+    pub(super) fn join_offer(&self, roster_cbor: Vec<u8>) -> Result<Join, Ended> {
+        let directory = self.node.directory()?;
+        Ok(Join {
             network_id_hex: hex::encode(self.network_id.as_bytes()),
             service_signer_hex: hex::encode(self.service_vk.as_bytes()),
-            default_chat_id_hex: self.default_chat_id_hex(&self.node.directory()),
+            default_chat_id_hex: self.default_chat_id_hex(&directory),
             roster_cbor,
-        }
+        })
     }
 
     pub(super) async fn administer(&self, request: Admin) -> Result<Vec<u8>, ApiError> {
@@ -629,8 +670,46 @@ impl SessionRuntime {
             .await?)
     }
 
+    /// The app sends the question to the service, unless this device holds
+    /// the key of the roster itself.
+    pub(super) fn ask(&self, ask: Ask) -> Result<AskedDto, ApiError> {
+        runtime().block_on(async {
+            Ok(match &self.dev_roster_signer {
+                Some(signer) if !matches!(ask, Ask::Read) => {
+                    let answer = self.node.answer(signer.clone(), ask).await?;
+                    AskedDto {
+                        request: None,
+                        refused: answer.err().map(|refusal| refusal.word().to_owned()),
+                    }
+                }
+                Some(_) | None => match self.node.ask(ask).await {
+                    Ok(request) => AskedDto {
+                        request: Some(request),
+                        refused: None,
+                    },
+                    Err(Refusal::NoSigner) => AskedDto {
+                        request: None,
+                        refused: Some("no_service".to_owned()),
+                    },
+                    Err(refusal) => return Err(refusal.into()),
+                },
+            })
+        })
+    }
+
+    /// Whether somebody is there to sign a change that this device asks for.
+    fn has_signer(&self, roster: &RosterState) -> bool {
+        self.dev_roster_signer.is_some() || lalia_node::service::made(roster)
+    }
+
     pub(super) fn can_manage_channels(&self, directory: &Directory) -> bool {
-        self.dev_roster_signer.is_some() && directory.is_admin()
+        let roster = directory.roster();
+        roster.manages(directory.local) && self.has_signer(roster)
+    }
+
+    pub(super) fn can_rename_channels(&self, directory: &Directory) -> bool {
+        let roster = directory.roster();
+        roster.renames(directory.local) && self.has_signer(roster)
     }
 
     /// Every device derives another ID from the same action.
@@ -645,15 +724,36 @@ impl SessionRuntime {
         &self,
         channel: AudienceId,
         change: ChannelChange,
-    ) -> Result<AnswerDto, ApiError> {
-        let made = matches!(change, ChannelChange::Create { .. });
-        let result = if !made && Some(channel) == self.preferred_channel {
-            Err(ApiError::Channel(ChannelRefusal::NotFound))
+    ) -> Result<ChannelAskDto, ApiError> {
+        // Everybody who joins begins in General.
+        let general = Some(channel) == self.preferred_channel
+            || channel == lalia_node::service::general(self.network_id);
+        let archive = matches!(change, ChannelChange::Archive { .. });
+        let mut request = None;
+        let result = if archive && general {
+            Err(ApiError::Channel(ChannelRefusal::General))
+        } else if self.dev_roster_signer.is_some() {
+            let wish = Admin::Wish(Box::new(Wish::Channel(change)));
+            runtime().block_on(self.administer(wish)).map(drop)
         } else {
-            runtime().block_on(self.administer(Admin::Wish(Box::new(Wish::Channel(change)))))
+            runtime().block_on(async {
+                let holds = self.node.weigh_channel(change.clone()).await;
+                // Also if it holds here: the service may have a newer roster.
+                request = Some(self.node.ask(Ask::Change(change.into())).await?);
+                holds.map(drop).map_err(ApiError::from)
+            })
         };
+        let answer = self.answered(channel, result)?;
+        Ok(ChannelAskDto { request, answer })
+    }
+
+    fn answered(
+        &self,
+        channel: AudienceId,
+        result: Result<(), ApiError>,
+    ) -> Result<AnswerDto, ApiError> {
         let (item, refusal, reason) = match result {
-            Ok(_) => (true, None, String::new()),
+            Ok(()) => (true, None, String::new()),
             // It says nothing about whether the change was saved.
             Err(error @ ApiError::Other(_)) => return Err(error),
             Err(error) => {

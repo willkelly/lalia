@@ -88,18 +88,21 @@ fn make_roster_ex(
         version,
         members: vec![
             MemberRecord {
+                first: vec![dev_id(1)],
                 member_id: mem_id(1),
                 role: Role::Founder,
                 active: true,
                 display_name: Some("Alice".to_owned()),
             },
             MemberRecord {
+                first: vec![dev_id(2)],
                 member_id: mem_id(2),
                 role: Role::Member,
                 active: bob_active,
                 display_name: Some("Bob".to_owned()),
             },
             MemberRecord {
+                first: vec![dev_id(3)],
                 member_id: mem_id(3),
                 role: if carol_admin {
                     Role::Admin
@@ -413,6 +416,8 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
                     ciphertext_hash: BlobHash::from_bytes([11; 32]),
                     key_id: lalia_proto::ids::KeyId::from_bytes([12; 16]),
                 }),
+                width: Some(3),
+                height: Some(2),
             }]),
             link_preview: Some(LinkPreview {
                 url: "https://example.org".to_owned(),
@@ -461,10 +466,19 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         assert_eq!(decoded_unknown, payload);
     }
 
-    use lalia_proto::personal::{PersonalPayload, Setting};
+    use lalia_proto::personal::{AlertLevel, PersonalPayload, Setting};
     for setting in [
         Setting::Mute(aud_id(1), tc.draw(gs::booleans())),
         Setting::Dim(aud_id(1), tc.draw(gs::booleans())),
+        Setting::Alert(
+            aud_id(1),
+            [
+                None,
+                Some(AlertLevel::Nothing),
+                Some(AlertLevel::Mentions),
+                Some(AlertLevel::Everything),
+            ][tc.draw(gs::integers::<usize>().max_value(3))],
+        ),
         Setting::Read(
             aud_id(1),
             dev_id(1),
@@ -481,6 +495,21 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             decode::<PersonalPayload>(&inject_unknown_field_in_map(&bytes)).unwrap(),
             pref
         );
+    }
+
+    // A setting of a later version is whole and not damaged, whether its tag
+    // is new or only its alert level.
+    let level = tc.draw(gs::integers::<u64>().min_value(3));
+    let tag = tc.draw(gs::integers::<u32>().min_value(6));
+    for later in [
+        encode(&(5_u32, (aud_id(1), level))).unwrap(),
+        encode(&(tag, (aud_id(1), 0_u64))).unwrap(),
+    ] {
+        let bytes = [&[0xa2, 0, 7, 1], &later[..]].concat();
+        let read = decode::<PersonalPayload>(&bytes).unwrap();
+        assert_eq!(read.stamp_ms, 7);
+        assert!(matches!(read.setting, Setting::Unknown(_)), "{read:?}");
+        assert_eq!(encode(&read).unwrap(), bytes);
     }
 
     // Retired tag `4` (former ChannelMeta) and future tags `>= 5` decode cleanly as Unknown,
@@ -565,11 +594,65 @@ fn snapshot_visible(state: &FoldChat) -> VisibleSnapshot {
     VisibleSnapshot { messages }
 }
 
+/// Who writes with this device. A bridge writes for itself.
+fn owner(device: DeviceId) -> AuthorId {
+    match [1, 10, 2, 3].map(dev_id).iter().position(|d| *d == device) {
+        Some(0 | 1) => AuthorId::Member(mem_id(1)),
+        Some(2) => AuthorId::Member(mem_id(2)),
+        Some(_) => AuthorId::Member(mem_id(3)),
+        None => AuthorId::Device(device),
+    }
+}
+
+/// What everybody must see of these entries: the last text of the author, and
+/// the last wish of each person for each emoji.
+fn expected_visible<'a>(
+    entries: impl Iterator<Item = (AudienceId, MessageRef, &'a ChatPayload)>,
+) -> VisibleSnapshot {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_by_key(|&(aud, id, payload)| (aud, payload_posted_ms(payload), id));
+    let messages = entries.iter().filter_map(|&(aud, id, payload)| {
+        let ChatPayload::Post { text, .. } = payload else {
+            return None;
+        };
+        let mut text = text;
+        let mut reactions = BTreeMap::<_, BTreeSet<_>>::new();
+        for &(on, by, payload) in &entries {
+            if on != aud || payload_target(by.device, by.event_id, payload) != Some(id) {
+                continue;
+            }
+            let (by, creator) = (owner(by.device), owner(id.device));
+            match payload {
+                ChatPayload::Withdraw { .. } if by == creator => {
+                    return Some(((aud, id), (true, None, BTreeMap::new())));
+                }
+                ChatPayload::Edit { text: new, .. } if by == creator => text = new,
+                ChatPayload::Reaction { emoji, desired, .. } => {
+                    let who = reactions.entry(emoji.clone()).or_default();
+                    match desired {
+                        ReactionState::Present => who.insert(by),
+                        ReactionState::Absent => who.remove(&by),
+                    };
+                }
+                ChatPayload::Post { .. }
+                | ChatPayload::Edit { .. }
+                | ChatPayload::Withdraw { .. }
+                | ChatPayload::Unknown(_) => {}
+            }
+        }
+        reactions.retain(|_, who| !who.is_empty());
+        Some(((aud, id), (false, Some(text.clone()), reactions)))
+    });
+    VisibleSnapshot {
+        messages: messages.collect(),
+    }
+}
+
 /// Central convergence property:
 /// Feed two replicas ANY two permutations of the same event set — with randomly placed duplicates,
 /// skewed clocks, out-of-order edits/withdrawals/reactions, multiple audiences, mid-stream roster
 /// changes and Discord bridge authors. Both replicas converge to the same messages
-/// in the same order.
+/// in the same order, and these are what the authors wrote.
 #[hegel::test]
 fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_changes(tc: TestCase) {
     let roster_v1 = make_roster_ex(1, true, true, false, true, true);
@@ -750,7 +833,20 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
         deliver(&mut replica_b, &roster_v2, item);
     }
 
-    assert_eq!(snapshot_visible(&replica_a), snapshot_visible(&replica_b));
+    let shown = snapshot_visible(&replica_a);
+    assert_eq!(shown, snapshot_visible(&replica_b));
+    // Only the first channel has a bridge.
+    let written = batch
+        .iter()
+        .filter(|e| e.dev != dev_id(50) || e.aud == aud_id(1))
+        .map(|e| {
+            let id = MessageRef {
+                device: e.dev,
+                event_id: e.ev,
+            };
+            (e.aud, id, &e.payload)
+        });
+    assert_eq!(shown, expected_visible(written));
 }
 
 /// Held reactions, edits, withdrawals and roster changes.
@@ -785,6 +881,20 @@ impl ChatMachine {
         }
     }
 
+    fn may_write(&self, device: DeviceId, aud: AudienceId) -> bool {
+        let first = aud == aud_id(1);
+        let alice = !first || self.alice_in_ch1;
+        let may = match device {
+            d if d == dev_id(1) => alice,
+            d if d == dev_id(10) => alice && self.alice_phone_active,
+            d if d == dev_id(2) => self.bob_active,
+            d if d == dev_id(3) => true,
+            _ => first && self.ch1_bridged,
+        };
+        assert_eq!(self.roster.can_author(device, aud), may);
+        may
+    }
+
     fn alloc_ev(&mut self) -> EventId {
         let e = ev_id(self.next_ev);
         self.next_ev = self.next_ev.wrapping_add(1).max(1);
@@ -807,7 +917,7 @@ impl ChatMachine {
         let ev = self.alloc_ev();
         self.now_ms += 10;
         let posted = self.now_ms + tc.draw(gs::integers::<i64>().min_value(-500).max_value(500));
-        let allowed = self.roster.can_author(dev, aud);
+        let allowed = self.may_write(dev, aud);
         let effs = self.sut.ingest(
             &self.roster,
             aud,
@@ -836,6 +946,13 @@ impl ChatMachine {
                 device: dev,
                 event_id: ev,
             };
+            assert_eq!(
+                effs,
+                vec![ChatEffect::MessageUpdated {
+                    audience_id: aud,
+                    msg_ref: mref,
+                }]
+            );
             self.known_targets.push((aud, mref));
         }
     }
@@ -913,19 +1030,8 @@ impl ChatMachine {
         let actor = devices[tc.draw(gs::integers::<usize>().max_value(devices.len() - 1))];
         let ev = self.alloc_ev();
         self.now_ms += 5;
-        let model_owner = |d: DeviceId| -> AuthorId {
-            if d == dev_id(1) || d == dev_id(10) {
-                AuthorId::Member(mem_id(1))
-            } else if d == dev_id(2) {
-                AuthorId::Member(mem_id(2))
-            } else if d == dev_id(3) {
-                AuthorId::Member(mem_id(3))
-            } else {
-                AuthorId::Device(d)
-            }
-        };
-        let can_author = self.roster.can_author(actor, aud);
-        let same_owner = model_owner(actor) == model_owner(target.device);
+        let can_author = self.may_write(actor, aud);
+        let same_owner = owner(actor) == owner(target.device);
         let already_withdrawn = self.ever_withdrawn.contains(&(aud, target));
         let effs = self.sut.ingest(
             &self.roster,
@@ -996,6 +1102,11 @@ impl ChatMachine {
         // 1. Withdrawals irreversible & timelines sorted.
         for &(aud, mref) in &self.ever_withdrawn {
             assert!(self.sut.message_state(aud, mref).is_withdrawn());
+        }
+        // An accepted post stays, whatever the roster says later.
+        for &(aud, mref) in &self.known_targets {
+            let shown = self.sut.message_state(aud, mref).live_state().is_some();
+            assert_eq!(shown, !self.ever_withdrawn.contains(&(aud, mref)));
         }
         for aud in [aud_id(1), aud_id(2)] {
             let tl = self.sut.timeline(aud);

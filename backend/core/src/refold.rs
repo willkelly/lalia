@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::db::{Connection, Transaction};
 use anyhow::{Result, ensure};
-use lalia_contract::{ItemEntry, RowFold};
+use lalia_contract::{ItemEntry, Projection, RawEntryRow, RowFold};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::AudienceId;
 use lalia_proto::sync_gate::FeatureLabel;
@@ -13,8 +13,9 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::changes::Changes;
 use crate::classify::{OwnedEntryRow, map_entry_row};
+use crate::effective::failed_item;
 use crate::fold::{FoldStmts, HISTORY_PAGE, sweep_items_tx};
-use crate::registry::FeatureRegistry;
+use crate::registry::{Failed, FeatureRegistry, guarded};
 
 mod stage;
 use stage::Winners;
@@ -371,9 +372,13 @@ impl Turn<'_> {
         }
         let raw: Vec<_> = owned.iter().map(OwnedEntryRow::as_raw).collect();
         if current.is_none() && cursor == tail {
-            let shown = self
+            let folded = self
                 .registry
                 .fold_item(label, &key.1, &raw, self.local_author);
+            let shown = match folded {
+                Ok(shown) => shown,
+                Err(Failed) => failed_item(tx, self.registry, self.chat, label, &key.1)?,
+            };
             stmts.upsert(tx, self.chat, label, &key.1, shown, changes)?;
             return Ok(true);
         }
@@ -383,37 +388,83 @@ impl Turn<'_> {
                 generation: self.generation,
                 key: key.clone(),
                 cursor: 0,
-                winners: Winners::begin(tx, self.chat, key)?,
+                winners: Winners::begin(
+                    tx,
+                    self.chat,
+                    key,
+                    self.registry
+                        .ops(label)
+                        .is_some_and(|ops| ops.shows_without_create),
+                )?,
                 reducer: None,
             },
         };
+        let shown = match self.advance(tx, key, &raw, cursor, tail, &mut work)? {
+            Ok(None) => {
+                *partial = Some(work);
+                return Ok(false);
+            }
+            Ok(Some(shown)) => {
+                work.winners.close(tx)?;
+                shown
+            }
+            Err(Failed) => {
+                // What is staged must not reach the next item.
+                abandon(tx, self.chat)?;
+                failed_item(tx, self.registry, self.chat, label, &key.1)?
+            }
+        };
+        stmts.upsert(tx, self.chat, label, &key.1, shown, changes)?;
+        Ok(true)
+    }
+
+    /// One page of an item with a long history. The projection once it is done.
+    fn advance(
+        &mut self,
+        tx: &Transaction<'_>,
+        key: &Key,
+        raw: &[RawEntryRow<'_>],
+        cursor: i64,
+        tail: i64,
+        work: &mut Partial,
+    ) -> Result<Result<Option<Option<Projection>>, Failed>> {
+        let label = FeatureLabel::from_tag(key.0);
         if work.cursor < tail {
             work.cursor = cursor;
             if let Some(ops) = self.registry.ops(label) {
-                work.winners.stage(tx, (ops.select)(&key.1, &raw))?;
+                let page = match guarded(label, &key.1, || (ops.select)(&key.1, raw)) {
+                    Ok(page) => page,
+                    Err(failed) => return Ok(Err(failed)),
+                };
+                work.winners.stage(tx, page)?;
                 if cursor == tail && work.winners.has_primary() {
-                    work.reducer = (ops.start_fold)(work.winners.create());
+                    let create = work.winners.create();
+                    work.reducer = match guarded(label, &key.1, || (ops.start_fold)(create)) {
+                        Ok(reducer) => reducer,
+                        Err(failed) => return Ok(Err(failed)),
+                    };
                 }
             }
         }
-        if cursor == tail {
-            let remaining = self.visits.remaining(self.budget)?;
-            let consumed = work.winners.drain(tx, remaining, |row: ItemEntry<'_>| {
-                if let Some(reducer) = &mut work.reducer {
-                    reducer.add(row);
-                }
-            })?;
-            self.visits.drained += u64::try_from(consumed)?;
-            if work.winners.finished() {
-                let shown = work
-                    .reducer
-                    .and_then(|f| f.finish(work.winners.changed, self.local_author));
-                stmts.upsert(tx, self.chat, label, &key.1, shown, changes)?;
-                work.winners.close(tx)?;
-                return Ok(true);
-            }
+        if cursor < tail {
+            return Ok(Ok(None));
         }
-        *partial = Some(work);
-        Ok(false)
+        let remaining = self.visits.remaining(self.budget)?;
+        let mut added = Ok(());
+        let consumed = work.winners.drain(tx, remaining, |row: ItemEntry<'_>| {
+            if let (Some(reducer), Ok(())) = (&mut work.reducer, &added) {
+                added = guarded(label, &key.1, || reducer.add(row));
+            }
+        })?;
+        self.visits.drained += u64::try_from(consumed)?;
+        if let Err(failed) = added {
+            return Ok(Err(failed));
+        }
+        if !work.winners.finished() {
+            return Ok(Ok(None));
+        }
+        let (reducer, changed) = (work.reducer.take(), work.winners.changed);
+        let finish = || reducer.and_then(|f| f.finish(changed, self.local_author));
+        Ok(guarded(label, &key.1, finish).map(Some))
     }
 }

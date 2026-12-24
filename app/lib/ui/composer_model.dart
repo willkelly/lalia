@@ -407,15 +407,18 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
     case ChangeSent(:final chat):
       final c = s.convs[chat];
       final sent = c?.sentAs;
-      final row = sent == null ? null : s._message(chat, sent);
-      if (s.dialog != null || row == null || !s.canChange(row)) return;
+      if (s.dialog != null || sent == null) return;
+      if (s._refuses(chat, sent, s.canChange) case final reason?) {
+        s.lastError = reason;
+        return;
+      }
       // The text moves from the draft into the edit.
       s.dialog = PostDialog(
         chat,
-        sent!,
+        sent,
         delete: false,
         text: c!.draft,
-        base: row.text,
+        base: s._message(chat, sent)!.text,
       );
       c.composer = Conv.empty;
     case SendAsNew(:final chat, :final nowMs):
@@ -433,8 +436,10 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
     case RetrySend():
       _retrySend(s, effects, event);
     case ToggleReaction(:final chat, :final msg, :final emoji):
-      final target = s._message(chat, msg);
-      if (target == null || !s.canReact(target)) return;
+      if (s._refuses(chat, msg, s.canReact) case final reason?) {
+        s.lastError = reason;
+        return;
+      }
       final want = !s.reacted(chat, msg, emoji);
       s.reacting[s.nextSeq] = PendingReact(chat, msg, emoji, want);
       _send(
@@ -449,10 +454,12 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
         ),
       );
     case Reply(:final chat, :final msg):
-      final target = s.replyTarget(chat, msg);
-      if (target == null || !s.canReply(target) || !_focus(s, chat)) {
+      bool can(Row row) => s.canReply(row) && s.place(chat) != null;
+      if (s._refuses(chat, msg, can) case final reason?) {
+        s.lastError = reason;
         return;
       }
+      _focus(s, chat);
       s.convs[chat]?.quote = msg;
     case CancelQuote(:final chat):
       s.convs[chat]?.quote = null;

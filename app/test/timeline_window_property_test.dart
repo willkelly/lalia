@@ -117,6 +117,7 @@ class Screen {
           defaultChatIdHex: general,
           personalChatIdHex: '08' * 32,
           canManageChannels: true,
+          canRenameChannels: true,
           channels: [
             for (final id in [general, other])
               ChannelViewDto(
@@ -127,7 +128,6 @@ class Screen {
                 unreadCount: 0,
                 status: _ready,
                 unconfirmed: BigInt.zero,
-                muted: false,
                 dimmed: false,
               ),
           ],
@@ -138,6 +138,7 @@ class Screen {
         ),
         windows: windows ?? [answer.page],
         files: const [],
+        alerts: AlertsDto(rings: BigInt.zero, chats: const []),
       ),
     ),
   );

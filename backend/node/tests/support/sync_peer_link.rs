@@ -803,7 +803,9 @@ impl Route {
 
     /// Either of the two is a removed device, and both hold the roster that
     /// removed it. A Hello without a newer roster gets no answer, only a close.
-    pub async fn rejected(from: &Node, to: &Arc<Node>) {
+    /// While an old Link is still ending, the close can come before the Hello.
+    /// Returns whether that was so.
+    pub async fn rejected(from: &Node, to: &Arc<Node>) -> bool {
         let (outgoing, incoming, cut) = Self::sockets(
             from.device_id(),
             to.device_id(),
@@ -817,9 +819,12 @@ impl Route {
             version: trust.roster().version(),
             body_hash: trust.roster().body_hash().unwrap(),
         };
+        let ending =
+            to.inspect_sync(|keeper, _, _, _| keeper.snapshot(from.device_id(), 0).is_some());
         to.accept_link(incoming);
         let (mut send, mut recv) = outgoing.network_stream(true).await.unwrap();
-        send.write_all(&hello.encode().unwrap()).await.unwrap();
+        let sent = send.write_all(&hello.encode().unwrap()).await;
+        assert!(sent.is_ok() || ending, "not heard out: {sent:?}");
         let closed = async {
             assert!(
                 recv.read_u8().await.is_err(),
@@ -832,7 +837,7 @@ impl Route {
         loop {
             moves.seen();
             tokio::select! {
-                () = &mut closed => return,
+                () = &mut closed => return ending,
                 () = moves.changed() => {}
             }
         }

@@ -521,6 +521,7 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     if plan.recounted {
         while h.peers[1].node.step_due(None).await.unwrap() {}
     }
+    let before = limits::charged(&h.peers[1].node, a, id(3));
     h.connected = Some(h.connect_edge(1, false).await);
     let full = h.walked(r).await;
     assert!(full.iter().all(|s| matches!(
@@ -540,6 +541,12 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     };
     let refused = missing(h);
     assert!(!refused.is_empty());
+    // Without the recount it cannot know yet what it has room for.
+    if plan.recounted {
+        let held = limits::charged(&h.peers[1].node, a, id(3));
+        let limit = usize::try_from(plan.limit).unwrap();
+        assert_eq!(held, limit.max(before), "it refused more than it must");
+    }
     let mark = h.peers[1].node.waiting(a, None).unwrap();
     assert!(
         matches!(mark[..], [Waiting { signer, peer, restart: None, .. }]

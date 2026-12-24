@@ -110,18 +110,21 @@ fn build_roster_body(
         version,
         members: vec![
             MemberRecord {
+                first: vec![dev_id(1)],
                 member_id: mem_id(1),
                 role: Role::Founder,
                 active: alice_active,
                 display_name: Some("Alice".to_owned()),
             },
             MemberRecord {
+                first: vec![dev_id(2)],
                 member_id: mem_id(2),
                 role: Role::Member,
                 active: true,
                 display_name: Some("Bob".to_owned()),
             },
             MemberRecord {
+                first: vec![dev_id(3)],
                 member_id: mem_id(3),
                 role: Role::Member,
                 active: true,

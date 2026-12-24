@@ -6,6 +6,7 @@ use lalia_core::{
     WorkerObservation,
 };
 use lalia_proto::ids::AudienceId;
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 // T1 v2: phase 1 classifies capped memberships. Phase 2 spends one
@@ -132,6 +133,7 @@ pub struct Work {
     pub vm_steps: u64,
     pub run_vm_steps: u64,
     max_write_lock_us: u64,
+    max_turn_percent: u64,
     pub timing: timing::Totals,
 }
 
@@ -177,6 +179,7 @@ impl Work {
         k: usize,
     ) {
         expected.check(metrics, chat, k);
+        self.max_turn_percent = self.max_turn_percent.max(metrics.check_turn_cost());
         self.marks += u64::try_from(expected.marks).unwrap();
         for (total, n) in self
             .visits
@@ -294,6 +297,12 @@ pub fn measure(
     let measurement = store.finish_wal_measurement().unwrap();
     let outside = timing::outside(&measurement, start, elapsed);
     report_plan(chat, plan);
+    let most = work.max_turn_percent;
+    writeln!(
+        std::io::stderr().lock(),
+        "rebuild turn used {most}% of its steps"
+    )
+    .unwrap();
     work.timing = timing::check(&measurement, &[(chat, turns)]);
     assert!(measurement.start.is_some());
     work.finish(store.rebuild_work(chat).unwrap());

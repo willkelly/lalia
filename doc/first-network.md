@@ -351,8 +351,7 @@ programs instead. A plain launch uses `$XDG_DATA_HOME/lalia/default`
 (normally `~/.local/share/lalia/default`). It resumes setup or reopens
 chat there. **Try the offline demo** on first launch or run
 `lalia --offline-demo` any time for an in-memory simulation.
-To run the simulator directly, set `LALIA_CORE` to the path
-of `lalia-core`; `LALIA_STATE` names its optional state file. To open a
+To open a
 [network profile](#start-a-network), stop its command-line driver and run:
 
 ```sh
@@ -377,8 +376,8 @@ including only the messages loaded in this window.
 
 Click the magnifying glass in a conversation or press Ctrl+F to search
 its messages. Use the arrows to move between matches and Escape to return
-to your draft. Right-click or long-press a channel in the sidebar to mute
-or dim it without opening it. With the keyboard, use Shift+F10.
+to your draft. Right-click or long-press a channel in the sidebar to
+choose its notifications or dim it without opening it. With the keyboard, use Shift+F10.
 
 Clicking another pane restores its draft, selection and reply. Choosing **Reply**
 also changes the destination; reacting to a message doesn't.
@@ -905,8 +904,6 @@ guix shell -m manifest.scm -m desktop.scm iproute2 libcap \
   -- app/tool/linux-test --properties "$(command -v flutter)"
 ```
 
-The paired gate exercises the pairing screen, including generated
-confirmation and retry sequences, and compares the bundled Rust core
-against the Dart reference machine. The checked build requires both
+The checked build requires both
 `ui-properties` and `bombadil` in its stamp. The browser, npm tooling
 and generated web build are test inputs only.

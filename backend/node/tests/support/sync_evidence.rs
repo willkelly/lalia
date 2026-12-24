@@ -2,7 +2,10 @@
 //! Keep the frozen requirements out of the input generator and the oracles.
 use hegel::{HealthCheck, Hegel, Settings, TestCase};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Observation = [&'static str; 5];
 
@@ -43,19 +46,23 @@ impl Trace {
 }
 
 pub fn histories(name: &str, draws: u64, mut run: impl FnMut(TestCase, &mut Trace)) {
-    batch(name, draws, 0, &mut run);
+    batch(name, draws, None, &AtomicBool::default(), &mut run);
 }
 
-fn batch(name: &str, draws: u64, number: u64, run: &mut impl FnMut(TestCase, &mut Trace)) {
+fn batch(
+    name: &str,
+    draws: u64,
+    seed: Option<u64>,
+    stopped: &AtomicBool,
+    run: &mut impl FnMut(TestCase, &mut Trace),
+) {
     // A draw runs whole nodes, so its time says nothing about generation.
     // The check would fail correct code on a slow or busy machine.
     let mut settings = Settings::new()
         .test_cases(draws)
         .suppress_health_check([HealthCheck::TooSlow]);
-    if number > 0 {
-        // The same seed would draw the same histories again.
-        let seed = std::env::var("HEGEL_SEED").ok();
-        settings = settings.seed(seed.map(|s| s.parse::<u64>().unwrap().wrapping_add(number)));
+    if seed.is_some() {
+        settings = settings.seed(seed);
     }
     let mut counts = BTreeMap::<Observation, u64>::new();
     let mut completed = 0;
@@ -69,8 +76,15 @@ fn batch(name: &str, draws: u64, number: u64, run: &mut impl FnMut(TestCase, &mu
     })
     .settings(settings)
     .run();
+    if stopped.load(Ordering::Relaxed) {
+        return;
+    }
     assert_eq!(completed, draws);
     emit(name, completed, counts);
+}
+
+fn given_seed() -> Option<u64> {
+    std::env::var("HEGEL_SEED").ok().map(|s| s.parse().unwrap())
 }
 
 /// Histories that own rows must reach each of them. A rare row can be
@@ -84,7 +98,10 @@ pub fn owning(
 ) {
     let mut missing: BTreeSet<_> = owned.iter().copied().collect();
     for number in 0..4 {
-        batch(name, draws, number, &mut |tc, t: &mut Trace| {
+        // The same seed would draw the same histories again.
+        let seed = given_seed().filter(|_| number > 0);
+        let seed = seed.map(|s| s.wrapping_add(number));
+        batch(name, draws, seed, &AtomicBool::default(), &mut |tc, t| {
             run(tc, t);
             t.0.iter().for_each(|row| {
                 missing.remove(row);
@@ -99,6 +116,9 @@ pub fn owning(
 
 /// The same as `histories`, in batches that run side by side. Each batch has
 /// its own seed and collects its own `S`. `LALIA_BATCH=n` repeats only one.
+/// The first red history ends the run. To confirm a failure, Hegel would
+/// repeat it many times, because nodes never run twice in the same way, and
+/// each time takes about a minute.
 #[allow(dead_code, reason = "only the main history is long enough")]
 pub fn side_by_side<S: Default + Send>(
     name: &str,
@@ -108,23 +128,41 @@ pub fn side_by_side<S: Default + Send>(
 ) -> Vec<S> {
     let only = std::env::var("LALIA_BATCH").ok();
     let only = only.map(|n| n.parse::<u64>().unwrap());
+    let base = given_seed().unwrap_or_else(|| RandomState::new().hash_one(0));
+    // A run that is killed names no failure, but it can still be repeated.
+    eprintln!("{name}: HEGEL_SEED={base}");
+    let red = AtomicBool::default();
     std::thread::scope(|scope| {
         let running: Vec<_> = batches
             .filter(|n| only.is_none_or(|o| o == *n))
             .map(|n| {
-                let run = &run;
+                let (run, red) = (&run, &red);
                 let work = move || {
-                    let mut own = S::default();
-                    batch(name, draws, n, &mut |tc, t: &mut Trace| {
-                        run(tc, t, &mut own);
+                    let (mut own, mut failure) = (S::default(), None);
+                    let seed = Some(base.wrapping_add(n));
+                    batch(name, draws, seed, red, &mut |tc, t| {
+                        if red.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let end = catch_unwind(AssertUnwindSafe(|| run(tc, t, &mut own)));
+                        let Err(why) = end else { return };
+                        // Hegel itself ends a draw with other payloads.
+                        if !why.is::<String>() && !why.is::<&str>() {
+                            resume_unwind(why);
+                        }
+                        red.store(true, Ordering::Relaxed);
+                        failure = Some(why);
                     });
-                    own
+                    failure.map_or(Ok(own), Err)
                 };
                 let thread = std::thread::Builder::new().name(format!("{name}-{n}"));
                 (n, thread.spawn_scoped(scope, work).unwrap())
             })
             .collect();
-        let ended: Vec<_> = running.into_iter().map(|(n, t)| (n, t.join())).collect();
+        let ended: Vec<_> = running
+            .into_iter()
+            .map(|(n, t)| (n, t.join().flatten()))
+            .collect();
         ended
             .into_iter()
             .map(|(n, end)| {
@@ -132,7 +170,8 @@ pub fn side_by_side<S: Default + Send>(
                     // Hegel ends some runs without printing why.
                     let text = why.downcast_ref::<String>().map(String::as_str);
                     let text = text.or_else(|| why.downcast_ref::<&str>().copied());
-                    panic!("{name}: LALIA_BATCH={n} failed: {}", text.unwrap_or("?"))
+                    let text = text.unwrap_or("?");
+                    panic!("{name}: HEGEL_SEED={base} LALIA_BATCH={n} failed: {text}")
                 })
             })
             .collect()

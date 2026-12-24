@@ -27,14 +27,15 @@ pub fn message(key: &[u8]) -> Option<MessageRef> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Field {
-    Mute,
+    Alert,
     Dim,
     Read(DeviceId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Value {
-    Mute(bool),
+    /// The number of the level, or no choice any more.
+    Alert(Option<u8>),
     Dim(bool),
     /// Seen up to this count of the device.
     Read(DeviceId, i64),
@@ -43,7 +44,7 @@ pub enum Value {
 impl Value {
     pub fn field(self) -> Field {
         match self {
-            Self::Mute(_) => Field::Mute,
+            Self::Alert(_) => Field::Alert,
             Self::Dim(_) => Field::Dim,
             Self::Read(device, _) => Field::Read(device),
         }
@@ -60,7 +61,7 @@ pub struct Setting {
 impl Setting {
     pub fn slot(self) -> Vec<u8> {
         let prefix = match self.value {
-            Value::Mute(_) => b"mute/".as_slice(),
+            Value::Alert(_) => b"alert/".as_slice(),
             Value::Dim(_) => b"dim/",
             Value::Read(..) => b"read/",
         };
@@ -79,7 +80,7 @@ impl Setting {
         let mut out = vec![0xa2, 0];
         out.extend(encode(&self.stamp).unwrap());
         let tag = match self.value {
-            Value::Mute(_) => 0,
+            Value::Alert(_) => 5,
             Value::Dim(_) => 1,
             Value::Read(..) => 3,
         };
@@ -87,7 +88,8 @@ impl Setting {
         out.extend([1, 0x82, tag, fields, 0x58, 32]);
         out.extend(self.chat.as_bytes());
         match self.value {
-            Value::Mute(on) | Value::Dim(on) => out.push(if on { 0xf5 } else { 0xf4 }),
+            Value::Alert(level) => out.push(level.unwrap_or(0xf6)),
+            Value::Dim(on) => out.push(if on { 0xf5 } else { 0xf4 }),
             Value::Read(device, count) => {
                 out.extend([0x58, 32]);
                 out.extend(device.as_bytes());
@@ -110,7 +112,7 @@ pub fn fold(facts: impl Iterator<Item = (MessageRef, AuthorId, Setting)>) -> Slo
         assert!(by_order.insert((setting.stamp, id), row).is_none());
     }
     let mut slots = Slots::new();
-    for (key, setting) in ordered(by_order) {
+    for (key, setting) in ordered(by_order, false) {
         assert!(
             slots.insert(key, setting).is_none(),
             "multiple Personal owners"
@@ -139,7 +141,7 @@ pub type Marks = BTreeMap<(AudienceId, DeviceId), i64>;
 pub fn marks(slots: &Slots) -> Marks {
     let seen = slots.iter().filter_map(|(&(chat, _), s)| match s.value {
         Value::Read(device, count) => Some(((chat, device), count)),
-        Value::Mute(_) | Value::Dim(_) => None,
+        Value::Alert(_) | Value::Dim(_) => None,
     });
     seen.collect()
 }

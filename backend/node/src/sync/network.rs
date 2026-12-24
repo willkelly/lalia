@@ -20,8 +20,8 @@ impl Node {
     pub(crate) fn with_links<T>(
         &self,
         apply: impl FnOnce(&mut Links, &mut Notification) -> T,
-    ) -> T {
-        let mut s = self.state.lock().unwrap();
+    ) -> Result<T, Ended> {
+        let mut s = self.state.lock()?;
         let mut change = None;
         let before = s.store.observe_state(false);
         let result = apply(&mut s.devices, &mut change);
@@ -32,7 +32,7 @@ impl Node {
             s.contact_changed(h.peer);
             s.store.finish_observation(before, true);
         }
-        result
+        Ok(result)
     }
 
     pub(crate) fn candidate_input(
@@ -40,7 +40,7 @@ impl Node {
         h: Handle,
         frame: Network,
     ) -> Result<Option<Frame>, Failure> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().map_err(|_| Failure::Inactive)?;
         let now = self.driver.clock.now();
         let step = s.devices.keeper.candidate_frame(h, frame, now)?;
         match step {
@@ -64,7 +64,7 @@ impl Node {
     ) -> Failure {
         let Some(mut wake) = weak
             .upgrade()
-            .map(|n| n.state.lock().unwrap().network_wake.subscribe())
+            .and_then(|n| Some(n.state.lock().ok()?.network_wake.subscribe()))
         else {
             return Failure::Inactive;
         };
@@ -80,7 +80,9 @@ impl Node {
                 let Some(node) = weak.upgrade() else {
                     return Failure::Inactive;
                 };
-                let mut s = node.state.lock().unwrap();
+                let Ok(mut s) = node.state.lock() else {
+                    return Failure::Inactive;
+                };
                 if cancel.is_cancelled() {
                     return Failure::Cancelled;
                 }
@@ -96,7 +98,7 @@ impl Node {
                 presence.borrow_and_update();
                 let first = poll_fn(|cx| {
                     let node = weak.upgrade().ok_or(Failure::Inactive)?;
-                    let mut s = node.state.lock().unwrap();
+                    let mut s = node.state.lock().map_err(|_| Failure::Inactive)?;
                     if cancel.is_cancelled() {
                         return Poll::Ready(Err(Failure::Cancelled));
                     }
@@ -138,14 +140,19 @@ impl Node {
                 let Some(node) = weak.upgrade() else {
                     return Failure::Inactive;
                 };
-                cursor.sent(&mut node.state.lock().unwrap(), h, &frame);
+                let Ok(mut s) = node.state.lock() else {
+                    return Failure::Inactive;
+                };
+                cursor.sent(&mut s, h, &frame);
             }
         };
         let paths = async {
             let mut routes = socket.routes();
             while let Some(route) = routes.next().await {
                 let Some(node) = weak.upgrade() else { return };
-                let mut s = node.state.lock().unwrap();
+                let Ok(mut s) = node.state.lock() else {
+                    return;
+                };
                 if cancel.is_cancelled() {
                     return;
                 }

@@ -18,6 +18,10 @@ below. The gates describe proposed work, not results.
 
 ## 1. Prove both adapters on Linux
 
+**Settled otherwise, 2026-12-23.** The app calls the Rust library in its own
+process. The separate core programs and the tests that compared them are gone,
+so the steps below are kept only as the plan that they were.
+
 Keep the shipped Linux processes as the baseline. Run `app/tool/test` with
 both [driver paths](first-network.md#linux-desktop) (`LALIA_CORE`, `LALIA_PEER`);
 skipped driver tests don't count. Keep the Rust Hegel suites, including

@@ -9,10 +9,12 @@ doc/design/membership.md, section 2.
 | `worker.mjs` | the addresses, the sign-in with Discord, the relays' question |
 | `network.mjs` | the one object that keeps the roster and the open sign-ins, and signs |
 | `rules.wasm`, `notices.mjs` | the rules, built from `backend/service`, and the licences of the packages in them; not in git |
+| `rules.mjs` | calls the rules, here and in `founder.mjs` |
 | `first.mjs` | the same service with the empty classes of the one before it |
 | `look.mjs` | reads what is live, changes nothing |
-| `keys.mjs` | makes the keys of the network, once |
+| `keys.mjs` | makes the keys of the network and the token of the relays, once |
 | `deploy.mjs` | puts this version live |
+| `founder.mjs` | removes a lost device of the founder |
 
 ## Checks
 
@@ -22,7 +24,8 @@ doc/design/membership.md, section 2.
 
 The tests run the service on Cloudflare's own runtime with a made-up Discord,
 and the deployment with the real tool `cf` against an account in memory. They
-contact nobody. `SEED` and `RUNS` choose the histories.
+contact nobody. `SEED` and `RUNS` choose the histories. With `RUNS`, the
+deployment also loses each connection before the work and not only after it.
 
 ## Deploying
 
@@ -31,22 +34,36 @@ in this folder it would ask for the settings of a deployment. Then, in this
 folder, each only if the one before ended well:
 
 1. `node look.mjs` reads what is live. It must end with "nothing stands out".
-2. `node keys.mjs` makes the keys and keeps them in `pass` as
-   `lalia/network-keys`, and says how to make a second copy. The entry stays
-   encrypted, so the GPG key needs a copy too. **Whoever loses these keys has to
-   make a new network with everybody.**
+2. `node keys.mjs` makes the keys, kept in `pass` as `lalia/network-keys`, and
+   the token of the relays, kept as `lalia/relay-token`. What is there already
+   stays. Then `node keys.mjs --copy FOLDER` makes a second copy. It refuses a
+   folder on the same disk as `pass`, as when a network folder is not mounted,
+   and compares the copy byte for byte. The entries stay encrypted, so the
+   GPG key needs a copy too. **Whoever loses the keys has to make a new network
+   with everybody.** A lost token is only made anew, and the relays set up again.
 3. `node deploy.mjs --founder DISCORD_ID` replaces the live service, whatever it
    was, under the same name and address. The ID is that of the person who makes
-   the network. All other settings, also the relays' check value, come from the
-   version that is live, and the Discord secret stays at Cloudflare. It asks
+   the network. All other settings come from the version that is live, the
+   relays' check value from the token in `pass` (or from the live version, if
+   there is none in `pass`), and the Discord secret stays at Cloudflare. It asks
    whether the keys have a second copy before it goes on. **There is no
-   way back to the old service after this.** From the moment you make the new
-   network, your relays turn away every device of the old one. Later versions need only
+   way back to the old service after this.** Later versions need only
    `node deploy.mjs`.
-4. `node deploy.mjs --delete-old-data` lists what the old service left (its
+4. The relays, in the order of [deploy/relay/README.md](../deploy/relay/README.md).
+5. `node deploy.mjs --delete-old-data` lists what the old service left (its
    objects, its database, its secrets), asks, and deletes exactly that.
 
-`--check` with the last two stops before anything changes. Each can be repeated.
+3 and 5 ask for typed words. Without a terminal they stop there, and nothing is
+changed, unless an argument says the same about exactly this case. `--check`
+shows the arguments that fit now:
+
+| Argument | agrees that | stops if |
+|---|---|---|
+| `--agree-copied SHORT_NAME` | the keys with this short name have a second copy | `pass` holds other keys |
+| `--agree-deploy COMMIT` | this commit goes live | the folder is at another commit, or has changes |
+| `--agree-delete A,B,C` | exactly these things are deleted for good | anything more or less would be deleted |
+
+`--check` with 3 and 5 stops before anything changes at Cloudflare. Each can be repeated.
 If one stops, it says what is live now and what to do.
 
 Is the Discord secret gone, make a new one in Discord's developer portal
@@ -60,3 +77,17 @@ Later uploads leave the secrets at Cloudflare as they are. Is one of them wrong
 there, delete it with
 `(p=$PWD; cd / && $p/node_modules/.bin/cf workers secrets delete NAME --worker=lalia-registration)`,
 and `node deploy.mjs` sends it again from `pass`.
+
+## If the founder has lost their only confirmed device
+
+Nobody in the network may remove a device of the founder, so the keys do it.
+Sign in with Lalia on the new computer first. Then, in this folder:
+
+1. `node founder.mjs` lists the founder's active devices with their codes, and
+   which of them are confirmed. It changes nothing.
+2. `node founder.mjs --remove CODE` removes the lost one. Lalia shows the code of
+   the computer that it runs on under "Devices": that one stays. Is one device
+   left afterwards, it is confirmed by itself.
+
+Both take the signing key from `pass`, keep it in memory only, and can be
+repeated. Nothing is deployed.

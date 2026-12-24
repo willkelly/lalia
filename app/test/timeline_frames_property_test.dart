@@ -82,6 +82,7 @@ class Reader {
     final seen = frames.last.frame;
     expect(
       SessionFrameDto(
+        alerts: full.alerts,
         number: full.number,
         showNumber: seen.showNumber,
         stateRev: full.stateRev,
@@ -153,6 +154,7 @@ Future<void> exercise(
             limit: limits[i],
           ),
       ],
+      lookingAt: const [],
     );
     shown = number;
   }
@@ -181,6 +183,7 @@ Future<void> exercise(
       sessionId: sid,
       chatIdHex: chats.first,
       path: file.path,
+      original: false,
     );
   }
 
@@ -341,6 +344,7 @@ void main() {
             limit: 1,
           ),
         ],
+        lookingAt: const [],
       );
       final first = (await nextFrame(sessionId: sid, lastNumber: BigInt.zero))!;
       expect(first.showNumber, BigInt.one);
@@ -392,6 +396,10 @@ void main() {
       for (var i = 0; i < steps; i++) tc.draw(integers(min: 0, max: 5)),
     ]);
   }, testCases: 12);
+  test('files of a frame that the app has overtaken are kept', () async {
+    await run(List.filled(12, 4));
+    expect(counts['overtaken files'], greaterThan(0));
+  });
   test(
     'a cold second window cannot hide a commit in the first',
     () => run(List.filled(8, 1), preload: 500),

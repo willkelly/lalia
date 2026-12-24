@@ -1,9 +1,11 @@
 //! App snapshots and commands that need the writer's current authority.
+use super::alerts::{Ask, Unread};
 use super::*;
 use crate::link_io::Route;
 use lalia_contract::{CommandRequest, DraftRecord};
 use lalia_proto::ids::MemberId;
-use lalia_proto::roster::audience_kind_of;
+use lalia_proto::personal::AlertLevel;
+use lalia_proto::roster::{RosterState, audience_kind_of};
 use lalia_proto::sync_gate::FeatureLabel;
 
 pub fn leave_request(a: AudienceId, member: MemberId) -> lalia_core::sync::Leave {
@@ -56,18 +58,18 @@ impl Directory {
 
     /// The preferred channel if this device can read it, else the first it can.
     pub fn default_channel(&self, preferred: Option<AudienceId>) -> Option<AudienceId> {
+        let roster = self.trust.roster();
+        // The one that the service made, in a network of the service.
+        let general = lalia_proto::service::general(roster.network_id());
         preferred
             .into_iter()
-            .chain(self.trust.roster().audience_ids())
+            .chain([general])
+            .chain(roster.audience_ids())
             .find(|&a| a.is_channel_id() && self.trust.rights(self.local, a).reads)
     }
 
-    /// Whether the person of this device may change channels and members.
-    pub fn is_admin(&self) -> bool {
-        let roster = self.trust.roster();
-        roster
-            .active_principal(self.local)
-            .is_ok_and(|member| roster.is_admin(member))
+    pub fn roster(&self) -> &RosterState {
+        self.trust.roster()
     }
 
     fn person(&self, a: AudienceId) -> Option<MemberId> {
@@ -109,6 +111,8 @@ pub struct Channel {
     pub archived: bool,
     pub status: ChatStatus,
     pub summary: lalia_core::Summary,
+    /// Absent as long as the count of unread messages is not known.
+    pub unread: Option<Unread>,
     pub unconfirmed: u64,
     pub unconfirmed_at_leave: Option<u64>,
 }
@@ -116,6 +120,9 @@ pub struct Channel {
 #[derive(Default)]
 pub struct ChatList {
     pub channels: Vec<Channel>,
+    /// For channels without a choice of their own. Absent while the settings
+    /// are prepared.
+    pub channel_alert: Option<AlertLevel>,
     /// One entry per offering peer, even if it offered several signers.
     pub waiting: BTreeSet<(AudienceId, DeviceId)>,
     /// Clicks for private audiences, including Personal.
@@ -132,17 +139,21 @@ pub struct Channels {
 }
 
 impl Node {
-    pub fn directory(&self) -> Directory {
-        self.state.lock().unwrap().directory()
+    pub fn directory(&self) -> Result<Directory, Ended> {
+        Ok(self.state.lock()?.directory())
     }
 
     /// Capture tokens for just the requested windows. A different chat
     /// advancing during pagination need not delay displaying this frame.
-    pub fn channels(&self, shown: &[AudienceId]) -> Channels {
-        let mut s = self.state.lock().unwrap();
+    pub fn channels(
+        &self,
+        shown: &[AudienceId],
+        ask: impl Fn(AudienceId) -> Ask,
+    ) -> Result<Channels, Ended> {
+        let mut s = self.state.lock()?;
         // Reading an eligibility edge can uncover a damaged wrap. Withdraw
         // and derive the entire list again from the resulting committed facts.
-        let result = s.restage(|s| s.chat_list());
+        let result = s.restage(|s| s.chat_list(&ask));
         let (list, problem) = match result {
             Ok(list) => (list, s.problem()),
             Err(e) => (ChatList::default(), Some(format!("read channels: {e:#}"))),
@@ -153,7 +164,7 @@ impl Node {
             .keys()
             .map(|&peer| (peer, s.devices.route(peer).unwrap_or_default()))
             .collect();
-        Channels {
+        Ok(Channels {
             revision: s.store.state_rev(),
             tokens: shown
                 .iter()
@@ -163,11 +174,11 @@ impl Node {
             routes,
             list,
             problem,
-        }
+        })
     }
 
     pub fn set_priority_rebuild_chat(&self, chat: Option<AudienceId>) {
-        let mut s = self.state.lock().unwrap();
+        let Ok(mut s) = self.state.lock() else { return };
         s.worker.set_priority_chat(chat);
         if chat.is_some() {
             s.work.notify.notify_one();
@@ -192,7 +203,7 @@ impl Node {
     }
 
     pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {
-        self.state.lock().unwrap().store.load_drafts(feature)
+        self.state.lock()?.store.load_drafts(feature)
     }
 
     pub async fn save_app_settings(&self, settings: Vec<u8>, keep_old: bool) -> Result<()> {
@@ -201,7 +212,7 @@ impl Node {
     }
 
     pub fn load_app_settings(&self) -> Result<Option<Vec<u8>>> {
-        self.state.lock().unwrap().store.load_app_settings()
+        self.state.lock()?.store.load_app_settings()
     }
 }
 
@@ -234,10 +245,13 @@ impl State {
             .or_else(|| self.work.problem())
     }
 
-    fn chat_list(&self) -> Result<ChatList> {
+    fn chat_list(&self, ask: &impl Fn(AudienceId) -> Ask) -> Result<ChatList> {
         let read = self.store.sync()?;
         let directory = self.directory();
-        let mut list = ChatList::default();
+        let mut list = ChatList {
+            channel_alert: self.store.alert_of_channels()?,
+            ..ChatList::default()
+        };
         for &a in self.store.listed_chats() {
             let (status, summary) = self.worker.chat_summary(&self.store, a)?;
             list.channels.push(Channel {
@@ -249,6 +263,7 @@ impl State {
                 person: directory.person(a),
                 archived: a.is_channel_id() && read.trust().roster().audience_archived(a),
                 status,
+                unread: self.unread(a, summary.unread, &ask(a))?,
                 summary,
                 unconfirmed: read.unconfirmed(a)?,
                 unconfirmed_at_leave: if a.is_group_dm_id()

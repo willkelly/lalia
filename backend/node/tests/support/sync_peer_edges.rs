@@ -48,7 +48,8 @@ impl History {
         while needed.iter().any(needs) {
             // A peer can return a lost attestation before this runs. Then
             // it signs the one of the other chat.
-            p.node.step_due(Some(Class::Attest)).await.unwrap();
+            let ran = p.node.step_due(Some(Class::Attest)).await.unwrap();
+            assert!(ran || !needed.iter().any(needs), "attestations stay due");
         }
         for r in needed {
             self.attested(i, r);

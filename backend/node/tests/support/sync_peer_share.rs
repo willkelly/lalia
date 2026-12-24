@@ -213,10 +213,16 @@ impl History {
         let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
         for row in rows.into_iter().take_while(|row| row.sequence <= through) {
             let hash = row.key.id();
-            let saved = p.node.record(r.a(), hash).unwrap().unwrap();
-            let original = self.original(r, hash, &saved);
-            if let Some(w) = original.wrap {
+            // A session can find these bad bytes at any time.
+            let unread = self.quiet.unread.contains(&(p.seed, r, hash));
+            let original = if unread {
+                &self.originals[&(r, hash)]
+            } else {
+                let saved = p.node.record(r.a(), hash).unwrap().unwrap();
                 assert_eq!(saved.damage, None);
+                self.original(r, hash, &saved)
+            };
+            if let Some(w) = original.wrap {
                 m.save(r, w.by, Some(w), original.env.clone(), row.origin, p.now);
             }
         }
@@ -252,6 +258,16 @@ impl History {
             .collect()
     }
 
+    // The wraps of this device with bad bytes that still cover.
+    fn covering_unread(&self, p: &Peer) -> Vec<(Room, EntryHash, Option<Session>)> {
+        let own = self.quiet.unread.iter().filter(|(d, ..)| *d == p.seed);
+        own.filter_map(|&(_, r, hash)| {
+            let row = p.node.record(r.a(), hash).unwrap().unwrap();
+            row.sequence.map(|_| (r, hash, row.origin))
+        })
+        .collect()
+    }
+
     pub(super) async fn step(&mut self, i: usize) -> bool {
         self.check_acks();
         self.sample(i);
@@ -260,6 +276,7 @@ impl History {
         let before = ROOMS.map(|r| (r, p.node.inclusion_page(r.a(), 0, 1).unwrap().0));
         let pending = p.node.jobs(0).unwrap();
         let pages = self.before_pages(i, &pending);
+        let unread = self.covering_unread(p);
         let ran = p.node.step_due(None).await.unwrap();
         if ran && !pages.is_empty() {
             let after = p.node.jobs(0).unwrap();
@@ -321,7 +338,14 @@ impl History {
                 })
             );
             assert_eq!(installed, p.model.keys);
-            let mut owed = self.owed(&self.view(p, r, first.sequence - 1), r);
+            let mut view = self.view(p, r, first.sequence - 1);
+            // Share opens the chat again, and a new session can then find
+            // the next bad wrap. The job itself still counted it.
+            for &(_, hash, origin) in unread.iter().filter(|(room, ..)| *room == r) {
+                let o = &self.originals[&(r, hash)];
+                view.save(r, o.wrap.unwrap().by, o.wrap, o.env.clone(), origin, p.now);
+            }
+            let mut owed = self.owed(&view, r);
             // These histories fit on one page. Every obligation is due in
             // this commit, in tuple order, without an intervening receive.
             for (offset, row) in local.iter().enumerate() {

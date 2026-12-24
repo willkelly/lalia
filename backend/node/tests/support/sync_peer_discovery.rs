@@ -672,7 +672,9 @@ fn check_peer(h: &History, p: &Peer, rooms: &[Room]) {
 }
 
 pub(super) async fn fresh(dir: &std::path::Path, clocks: [i64; 3]) -> History {
-    let head = Head::new().with(1, Blind).with(3, Member(1));
+    let mut head = Head::new().with(1, Blind).with(3, Member(1));
+    // Device 1 is the helper here, so person 1 signed in on 3 first.
+    head.first.insert(1, vec![3]);
     let mut peers = Vec::new();
     for (seed, now) in (1..).zip(clocks) {
         let mut p = History::open(dir, seed, now).await;

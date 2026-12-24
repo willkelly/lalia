@@ -10,7 +10,7 @@ use n0_future::StreamExt;
 use super::*;
 
 /// What iroh-blobs proves and stores at once.
-const PIECE: u64 = 16 << 10;
+pub(super) const PIECE: u64 = 16 << 10;
 
 /// An app that ends without notice loads at most this much again, or one
 /// percent of the file.
@@ -104,7 +104,11 @@ impl Files {
         let mut wake = self.wake.subscribe();
         let mut shown = self.changed.subscribe();
         let mut noted = 0;
-        while self.exchange().goes_on(fetch) {
+        let goes_on = || {
+            let starts = locked(&self.view).faults.store.is_none();
+            self.exchange().goes_on(fetch, starts)
+        };
+        while goes_on() {
             let done = locked(&self.view).done.get(&fetch.file).copied();
             if let Some(done) = done.filter(|&n| n >= noted + NOTE_EACH) {
                 noted = done;
@@ -146,14 +150,17 @@ impl Files {
                 .network(async move { files.dial_and_load(&*transport, fetch, reached).await })
         };
         load.await??;
-        // Its size and every byte were right, so this is no fault of the source.
-        if self.stored(hash).await? != Some(fetch.size) {
-            return Err(anyhow::anyhow!("the file store lost a file").into());
-        }
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
         self.remember(node, fetch, fetch.size).await;
         store.sync_db().await?;
+        // Its size and every byte were right, so this is no fault of the
+        // source. What is damaged now waits until the store has forgotten it.
+        // What the store does not call complete is loaded again by the next
+        // attempt, as far as it is missing.
+        if self.stored(hash).await? != Some(fetch.size) {
+            return Err(anyhow::anyhow!("the file store lost a file").into());
+        }
         let node = node.upgrade().context("closing")?;
         node.input(move |s| s.store.file_arrived(chat, hash, fetch.size))
             .await?;

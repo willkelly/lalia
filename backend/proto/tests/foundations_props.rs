@@ -246,6 +246,17 @@ fn step_roster(state: &mut RosterState, env: SignedEnvelope) -> Vec<RosterEffect
     effs
 }
 
+/// The roster counts, and exactly this about it is said.
+#[track_caller]
+fn assert_applied_but(effects: &[RosterEffect], warning: RosterError) {
+    let (applied, rest): (Vec<_>, Vec<_>) = effects
+        .iter()
+        .cloned()
+        .partition(|e| matches!(e, RosterEffect::Applied { .. }));
+    assert_eq!(applied.len(), 1, "{effects:?}");
+    assert_eq!(rest, [RosterEffect::Warning(warning)]);
+}
+
 /// Model-based stateful test matching Doc 0 & Doc 1's Roster state table.
 /// Any active member device may approve siblings, AND any device (including approvers!)
 /// may be revoked; monotonic revocation forbids reactivating revoked or dropped IDs.
@@ -325,6 +336,7 @@ impl RosterMachine {
                 .members
                 .iter()
                 .map(|(&member_id, &(role, active))| MemberRecord {
+                    first: vec![self.first(member_id)],
                     member_id,
                     role,
                     active,
@@ -342,7 +354,213 @@ impl RosterMachine {
         let env = sign_roster(&self.service_sk, &body).unwrap();
         let effs = step_roster(&mut self.sut, env.clone());
         self.history.push(env);
-        effs
+        self.beside_orphans(effs)
+    }
+
+    /// The one device by login of a person has the seed of the person.
+    fn first(&self, person: MemberId) -> DeviceId {
+        let mut seeds = 1..self.next_seed;
+        dev_id(seeds.find(|&seed| mem_id(seed) == person).unwrap())
+    }
+
+    /// Whether the approvals lead from the first device to this one.
+    fn rooted(&self, device: DeviceId) -> bool {
+        let mut at = device;
+        loop {
+            let (DeviceKind::MemberDevice {
+                member_id,
+                provenance,
+                ..
+            }
+            | DeviceKind::Fido2Reader {
+                member_id,
+                provenance,
+                ..
+            }) = &self.devices[&at].kind
+            else {
+                return true;
+            };
+            if self.first(*member_id) == at {
+                return true;
+            }
+            match provenance {
+                DeviceProvenance::PrincipalApproved { approver, .. }
+                    if self.devices.contains_key(approver) =>
+                {
+                    at = *approver;
+                }
+                DeviceProvenance::ServiceReadmitted
+                | DeviceProvenance::PrincipalApproved { .. }
+                | DeviceProvenance::Unknown(_) => return false,
+            }
+        }
+    }
+
+    /// The effects without the warnings that every roster gives here: one for
+    /// each device whose approver is no longer listed, and one for each active
+    /// device that no first one stands behind any more.
+    #[track_caller]
+    fn beside_orphans(&self, mut effects: Vec<RosterEffect>) -> Vec<RosterEffect> {
+        for (&id, device) in &self.devices {
+            if let DeviceKind::MemberDevice {
+                provenance: DeviceProvenance::PrincipalApproved { approver, .. },
+                ..
+            } = &device.kind
+                && (!self.devices.contains_key(approver) || device.active && !self.rooted(id))
+            {
+                let warning = RosterEffect::Warning(RosterError::InvalidPrincipalApproval(id));
+                let at = effects.iter().position(|e| *e == warning);
+                effects.remove(at.expect("a warning about the missing approver"));
+            }
+        }
+        effects
+    }
+
+    fn approve(&mut self, owner_mid: MemberId, approver_seed: u8, is_member_dev: bool) -> DeviceId {
+        let seed = self.next_seed;
+        self.next_seed += 1;
+        let new_dev_id = if is_member_dev {
+            dev_id(seed)
+        } else {
+            lalia_proto::dm::derive_fido2_reader_device_id(net_id(), owner_mid, enc_pub(seed))
+        };
+        let prov = sign_principal_approval(
+            &sk(approver_seed),
+            net_id(),
+            owner_mid,
+            new_dev_id,
+            enc_pub(seed),
+        )
+        .unwrap();
+        let kind = if is_member_dev {
+            DeviceKind::MemberDevice {
+                member_id: owner_mid,
+                enc_key: enc_pub(seed),
+                provenance: prov,
+                enrollment_proof: Some(
+                    lalia_proto::roster::sign_device_enrollment_with_approver(
+                        &sk(seed),
+                        net_id(),
+                        owner_mid,
+                        enc_pub(seed),
+                        Some(dev_id(approver_seed)),
+                    )
+                    .unwrap(),
+                ),
+            }
+        } else {
+            DeviceKind::Fido2Reader {
+                member_id: owner_mid,
+                enc_key: enc_pub(seed),
+                provenance: prov,
+            }
+        };
+        self.devices.insert(
+            new_dev_id,
+            DeviceRecord {
+                device_id: new_dev_id,
+                kind,
+                active: true,
+            },
+        );
+        self.device_seeds.insert(new_dev_id, seed);
+        let effs = self.commit_model_roster();
+        assert!(matches!(effs.as_slice(), [RosterEffect::Applied { .. }]));
+        let known = self.sut.device_provenance(new_dev_id);
+        assert!(
+            matches!(known, Some(DeviceProvenance::PrincipalApproved { approver, .. })
+                if *approver == dev_id(approver_seed)),
+            "{known:?}"
+        );
+        new_dev_id
+    }
+
+    fn revoke(&mut self, victim: DeviceId, drop_from_list: bool) {
+        let mut orphaned_readers = Vec::new();
+        if drop_from_list {
+            self.devices.remove(&victim);
+            // Missing approver drops any Fido2Reader whose approver was pruned,
+            // and an active one if the approver lost its own.
+            for (&did, d) in &self.devices {
+                if let DeviceKind::Fido2Reader {
+                    provenance: DeviceProvenance::PrincipalApproved { approver, .. },
+                    ..
+                } = &d.kind
+                    && (*approver == victim || d.active && !self.rooted(did))
+                {
+                    orphaned_readers.push(did);
+                }
+            }
+            for did in &orphaned_readers {
+                self.devices.remove(did);
+                self.revoked_ever.insert(*did);
+            }
+        } else {
+            self.devices.get_mut(&victim).unwrap().active = false;
+        }
+        self.revoked_ever.insert(victim);
+        let effs = self.commit_model_roster();
+        let applied = effs.iter().find_map(|e| match e {
+            RosterEffect::Applied {
+                revoked_devices, ..
+            } => Some(revoked_devices),
+            _ => None,
+        });
+        let revoked_devices = applied.expect("expected Applied");
+        assert!(revoked_devices.contains(&victim));
+        let expected_lc = if drop_from_list {
+            DeviceLifecycle::New
+        } else {
+            DeviceLifecycle::Revoked
+        };
+        assert_eq!(self.sut.device_lifecycle(victim), expected_lc);
+    }
+
+    /// Nobody makes a removed device active again unnoticed.
+    fn reactivate(&self, victim: DeviceId) {
+        let cur_body = self.build_body(self.version);
+        let mut body = self.build_body(self.version + 1);
+        body.devices
+            .iter_mut()
+            .find(|d| d.device_id == victim)
+            .unwrap()
+            .active = true;
+        // Signer-side `propose_request` rejects re-adding a revoked device!
+        if let Some(d) = cur_body.devices.iter().find(|d| d.device_id == victim) {
+            let mut reactivated = d.clone();
+            reactivated.active = true;
+            assert!(
+                roster::propose_request(
+                    &cur_body,
+                    roster::RosterActor::Member(mem_id(1)),
+                    roster::TypedRosterRequest::AddDevice {
+                        device: reactivated,
+                        enrollment_proof: None,
+                    },
+                )
+                .is_err()
+            );
+        }
+        // Client-side `step` emits Warning and matches a fresh client identically (D1: zero split!).
+        let env = sign_roster(&self.service_sk, &body).unwrap();
+        let mut probe = self.sut.clone();
+        let effs = step_roster(&mut probe, env.clone());
+        // A reader that no first device stands behind any more is left out, so
+        // it is refused for that. Any other device is taken with a warning.
+        let reader = matches!(self.devices[&victim].kind, DeviceKind::Fido2Reader { .. });
+        let left_out = reader && !self.rooted(victim);
+        let warning = if left_out {
+            RosterError::InvalidPrincipalApproval(victim)
+        } else {
+            RosterError::RevokedDeviceReactivated(victim)
+        };
+        assert!(effs.contains(&RosterEffect::Warning(warning)), "{effs:?}");
+        if left_out {
+            assert!(!probe.is_device_active(victim));
+        }
+        let mut fresh = RosterState::new(net_id(), dev_id(250));
+        step_roster(&mut fresh, env);
+        assert_eq!(probe, fresh);
     }
 
     fn model_can_author(&self, dev: DeviceId, aud: AudienceId) -> bool {
@@ -501,7 +719,7 @@ impl RosterMachine {
                 }
                 match &d.kind {
                     DeviceKind::MemberDevice { member_id, .. }
-                        if self.members.get(member_id).is_some_and(|m| m.1) =>
+                        if self.members.get(member_id).is_some_and(|m| m.1) && self.rooted(id) =>
                     {
                         self.device_seeds.get(&id).map(|&s| (id, *member_id, s))
                     }
@@ -511,57 +729,8 @@ impl RosterMachine {
             .collect();
         tc.assume(!approvers.is_empty());
         let idx = tc.draw(gs::integers::<usize>().max_value(approvers.len() - 1));
-        let (_approver_id, owner_mid, approver_seed) = approvers[idx];
-        let seed = self.next_seed;
-        self.next_seed += 1;
-        let is_member_dev = tc.draw(gs::booleans());
-        let new_dev_id = if is_member_dev {
-            dev_id(seed)
-        } else {
-            lalia_proto::dm::derive_fido2_reader_device_id(net_id(), owner_mid, enc_pub(seed))
-        };
-        let prov = sign_principal_approval(
-            &sk(approver_seed),
-            net_id(),
-            owner_mid,
-            new_dev_id,
-            enc_pub(seed),
-        )
-        .unwrap();
-        let kind = if is_member_dev {
-            DeviceKind::MemberDevice {
-                member_id: owner_mid,
-                enc_key: enc_pub(seed),
-                provenance: prov,
-                enrollment_proof: Some(
-                    lalia_proto::roster::sign_device_enrollment_with_approver(
-                        &sk(seed),
-                        net_id(),
-                        owner_mid,
-                        enc_pub(seed),
-                        Some(dev_id(approver_seed)),
-                    )
-                    .unwrap(),
-                ),
-            }
-        } else {
-            DeviceKind::Fido2Reader {
-                member_id: owner_mid,
-                enc_key: enc_pub(seed),
-                provenance: prov,
-            }
-        };
-        self.devices.insert(
-            new_dev_id,
-            DeviceRecord {
-                device_id: new_dev_id,
-                kind,
-                active: true,
-            },
-        );
-        self.device_seeds.insert(new_dev_id, seed);
-        let effs = self.commit_model_roster();
-        assert!(matches!(effs.as_slice(), [RosterEffect::Applied { .. }]));
+        let (_, owner, approver_seed) = approvers[idx];
+        self.approve(owner, approver_seed, tc.draw(gs::booleans()));
     }
 
     #[rule]
@@ -582,11 +751,13 @@ impl RosterMachine {
             )
             .unwrap(),
             1 => {
-                // Ensure a listed device belonging to a DIFFERENT member (mem_id(99)) is in `body`.
+                // Ensure a listed device belonging to a DIFFERENT member (mem_id(99)) is in `body`,
+                // confirmed itself: nothing but the other member speaks against its approval.
                 let other_m = mem_id(99);
                 let other_dev = dev_id(249);
                 if !body.members.iter().any(|m| m.member_id == other_m) {
                     body.members.push(MemberRecord {
+                        first: vec![other_dev],
                         member_id: other_m,
                         role: Role::Member,
                         active: true,
@@ -653,11 +824,70 @@ impl RosterMachine {
         });
         let env = sign_roster(&self.service_sk, &body).unwrap();
         let effs = step_roster(&mut probe, env);
-        assert!(matches!(effs.as_slice(), [RosterEffect::Applied { .. }]));
+        assert_applied_but(
+            &self.beside_orphans(effs),
+            RosterError::InvalidPrincipalApproval(dev_id(fake_seed)),
+        );
         assert_eq!(
             probe.device_provenance(dev_id(fake_seed)),
             Some(&DeviceProvenance::ServiceReadmitted)
         );
+    }
+
+    /// A device names its approver, or none if it signed in first. Neither the
+    /// signer nor a device that reads the roster takes a record that differs.
+    #[rule]
+    fn a_device_agreed_to_its_own_approver_or_to_none(&mut self, tc: TestCase) {
+        let approver = dev_id(1);
+        tc.assume(self.devices.contains_key(&approver));
+        let seed = 230;
+        let approved = tc.draw(gs::booleans());
+        let named =
+            [None, Some(approver), Some(dev_id(2))][tc.draw(gs::integers::<usize>().max_value(2))];
+        let good = named.is_none() || (approved && named == Some(approver));
+        let mut body = self.build_body(self.version + 1);
+        body.devices.push(DeviceRecord {
+            device_id: dev_id(seed),
+            kind: DeviceKind::MemberDevice {
+                member_id: mem_id(1),
+                enc_key: enc_pub(seed),
+                provenance: if approved {
+                    let key = enc_pub(seed);
+                    sign_principal_approval(&sk(1), net_id(), mem_id(1), dev_id(seed), key).unwrap()
+                } else {
+                    DeviceProvenance::ServiceReadmitted
+                },
+                enrollment_proof: Some(
+                    roster::sign_device_enrollment_with_approver(
+                        &sk(seed),
+                        net_id(),
+                        mem_id(1),
+                        enc_pub(seed),
+                        named,
+                    )
+                    .unwrap(),
+                ),
+            },
+            active: true,
+        });
+        let wrong = RosterError::InvalidEnrollmentProof(dev_id(seed));
+        let next = roster::propose_request(
+            &body,
+            roster::RosterActor::Member(mem_id(1)),
+            roster::TypedRosterRequest::AddMember {
+                member_id: mem_id(200),
+                display_name: None,
+            },
+        );
+        assert_eq!(
+            next.err() == Some(wrong.clone()),
+            !good,
+            "{approved} {named:?}"
+        );
+        let mut probe = self.sut.clone();
+        let effects = step_roster(&mut probe, sign_roster(&self.service_sk, &body).unwrap());
+        assert_eq!(effects.contains(&RosterEffect::Warning(wrong)), !good);
+        assert_eq!(probe.is_device_active(dev_id(seed)), good);
     }
 
     #[rule]
@@ -673,43 +903,7 @@ impl RosterMachine {
         let idx = tc.draw(gs::integers::<usize>().max_value(candidates.len() - 1));
         let victim = candidates[idx];
         let drop_from_list = tc.draw(gs::booleans());
-        let mut orphaned_readers = Vec::new();
-        if drop_from_list {
-            self.devices.remove(&victim);
-            // Missing approver drops any Fido2Reader whose approver was pruned.
-            for (&did, d) in &self.devices {
-                if let DeviceKind::Fido2Reader {
-                    provenance: DeviceProvenance::PrincipalApproved { approver, .. },
-                    ..
-                } = &d.kind
-                    && *approver == victim
-                {
-                    orphaned_readers.push(did);
-                }
-            }
-            for did in &orphaned_readers {
-                self.devices.remove(did);
-                self.revoked_ever.insert(*did);
-            }
-        } else {
-            self.devices.get_mut(&victim).unwrap().active = false;
-        }
-        self.revoked_ever.insert(victim);
-        let effs = self.commit_model_roster();
-        let applied = effs.iter().find_map(|e| match e {
-            RosterEffect::Applied {
-                revoked_devices, ..
-            } => Some(revoked_devices),
-            _ => None,
-        });
-        let revoked_devices = applied.expect("expected Applied");
-        assert!(revoked_devices.contains(&victim));
-        let expected_lc = if drop_from_list {
-            DeviceLifecycle::New
-        } else {
-            DeviceLifecycle::Revoked
-        };
-        assert_eq!(self.sut.device_lifecycle(victim), expected_lc);
+        self.revoke(victim, drop_from_list);
     }
 
     #[rule]
@@ -723,39 +917,7 @@ impl RosterMachine {
         tc.assume(!revoked_in_roster.is_empty());
         let idx = tc.draw(gs::integers::<usize>().max_value(revoked_in_roster.len() - 1));
         let victim = revoked_in_roster[idx];
-        let cur_body = self.build_body(self.version);
-        let mut body = self.build_body(self.version + 1);
-        body.devices
-            .iter_mut()
-            .find(|d| d.device_id == victim)
-            .unwrap()
-            .active = true;
-        // Signer-side `propose_request` rejects re-adding a revoked device!
-        if let Some(d) = cur_body.devices.iter().find(|d| d.device_id == victim) {
-            let mut reactivated = d.clone();
-            reactivated.active = true;
-            assert!(
-                roster::propose_request(
-                    &cur_body,
-                    roster::RosterActor::Member(mem_id(1)),
-                    roster::TypedRosterRequest::AddDevice {
-                        device: reactivated,
-                        enrollment_proof: None,
-                    },
-                )
-                .is_err()
-            );
-        }
-        // Client-side `step` emits Warning and matches a fresh client identically (D1: zero split!).
-        let env = sign_roster(&self.service_sk, &body).unwrap();
-        let mut probe = self.sut.clone();
-        let effs = step_roster(&mut probe, env.clone());
-        assert!(effs.contains(&RosterEffect::Warning(
-            RosterError::RevokedDeviceReactivated(victim)
-        )));
-        let mut fresh = RosterState::new(net_id(), dev_id(250));
-        step_roster(&mut fresh, env);
-        assert_eq!(probe, fresh);
+        self.reactivate(victim);
     }
 
     #[rule]
@@ -766,35 +928,60 @@ impl RosterMachine {
         let target = candidates[idx];
         let cur_body = self.build_body(self.version);
         let mut body = self.build_body(self.version + 1);
-        let d = body
-            .devices
-            .iter_mut()
-            .find(|d| d.device_id == target)
-            .unwrap();
+        // One bad record must not hold back a removal in the same roster.
+        let removed = candidates[tc.draw(gs::integers::<usize>().max_value(candidates.len() - 1))];
+        let other = body.devices.iter_mut().find(|d| d.device_id == removed);
+        other.unwrap().active = false;
+        let (members, devices) = (&mut body.members, &mut body.devices);
+        let d = devices.iter_mut().find(|d| d.device_id == target).unwrap();
         let expected_warn = match &mut d.kind {
             DeviceKind::MemberDevice {
+                member_id,
                 enc_key,
                 provenance,
                 ..
             } => {
-                if tc.draw(gs::booleans()) {
+                let change = tc.draw(gs::integers::<u8>().max_value(3));
+                if change == 0 {
                     *enc_key = enc_pub(240);
                     RosterError::InvalidEnrollmentProof(target)
+                } else if change == 1 {
+                    // The device never agreed to belong to this person.
+                    let person = members.iter().map(|m| m.member_id).find(|m| m != member_id);
+                    *member_id = person.unwrap_or_else(|| {
+                        members.push(MemberRecord {
+                            first: Vec::new(),
+                            member_id: mem_id(251),
+                            role: Role::Member,
+                            active: true,
+                            display_name: None,
+                        });
+                        mem_id(251)
+                    });
+                    RosterError::InvalidEnrollmentProof(target)
+                } else if change == 2 {
+                    members.retain(|m| m.member_id != *member_id);
+                    RosterError::UnknownMember(*member_id)
                 } else {
-                    let prev_other_approver = matches!(
-                        provenance,
+                    let warning = match provenance {
                         DeviceProvenance::PrincipalApproved { approver, .. }
-                            if *approver != dev_id(1)
-                    );
+                            if *approver != dev_id(1) =>
+                        {
+                            RosterError::InvalidEnrollmentProof(target)
+                        }
+                        DeviceProvenance::PrincipalApproved { .. } => {
+                            RosterError::DeviceRecordChanged(target)
+                        }
+                        // A yes may come later, but this one is wrong.
+                        DeviceProvenance::ServiceReadmitted | DeviceProvenance::Unknown(_) => {
+                            RosterError::InvalidPrincipalApproval(target)
+                        }
+                    };
                     *provenance = DeviceProvenance::PrincipalApproved {
                         approver: dev_id(1),
                         signature: ByteArray::from([0u8; 64]),
                     };
-                    if prev_other_approver {
-                        RosterError::InvalidEnrollmentProof(target)
-                    } else {
-                        RosterError::DeviceRecordChanged(target)
-                    }
+                    warning
                 }
             }
             DeviceKind::Fido2Reader {
@@ -829,7 +1016,16 @@ impl RosterMachine {
         let env = sign_roster(&self.service_sk, &body).unwrap();
         let mut probe = self.sut.clone();
         let effs = step_roster(&mut probe, env.clone());
-        assert!(effs.contains(&RosterEffect::Warning(expected_warn)));
+        assert!(effs.contains(&RosterEffect::Warning(expected_warn.clone())));
+        assert!(!probe.is_device_active(removed));
+        if matches!(
+            expected_warn,
+            RosterError::InvalidEnrollmentProof(_) | RosterError::UnknownMember(_)
+        ) {
+            assert!(!probe.is_device_active(target));
+            assert_eq!(probe.device_owner(target), None);
+            assert_eq!(probe.device_enc_key(target), None);
+        }
         let mut fresh = RosterState::new(net_id(), dev_id(250));
         step_roster(&mut fresh, env);
         assert_eq!(probe, fresh);
@@ -850,6 +1046,7 @@ impl RosterMachine {
         let mut body = self.build_body(self.version + 1);
         if !body.members.iter().any(|m| m.member_id == mem_id(251)) {
             body.members.push(MemberRecord {
+                first: Vec::new(),
                 member_id: mem_id(251),
                 role: Role::Member,
                 active: true,
@@ -1080,6 +1277,21 @@ fn roster_state_machine_matches_doc1(tc: TestCase) {
     hegel::stateful::machine(RosterMachine::new()).run(tc);
 }
 
+/// A drawn case of the state machine above, found once in many runs.
+#[test]
+fn a_removed_reader_without_a_first_device_stays_out() {
+    let mut machine = RosterMachine::new();
+    let phone = machine.approve(mem_id(1), 1, true);
+    let phone_seed = machine.device_seeds[&phone];
+    let reader = machine.approve(mem_id(1), phone_seed, false);
+    machine.revoke(reader, false);
+    machine.reactivate(reader);
+    // Now nothing leads from the first device to the phone that approved it.
+    machine.revoke(dev_id(1), true);
+    assert!(!machine.rooted(reader));
+    machine.reactivate(reader);
+}
+
 /// v1 ok, v2 laptop approves phone,
 /// v3 laptop revoked, v4 further roster change MUST succeed (never stuck!).
 #[test]
@@ -1091,6 +1303,7 @@ fn revoking_approver_never_stalls_subsequent_rosters() {
         network_id: net_id(),
         version: 1,
         members: vec![MemberRecord {
+            first: vec![dev_id(1)],
             member_id: alice,
             role: Role::Founder,
             active: true,
@@ -1194,12 +1407,14 @@ fn compromised_service_cannot_rewrite_provenance_or_readd_dm_member() {
         version: 1,
         members: vec![
             MemberRecord {
+                first: vec![dev_id(1)],
                 member_id: alice,
                 role: Role::Founder,
                 active: true,
                 display_name: None,
             },
             MemberRecord {
+                first: vec![dev_id(2)],
                 member_id: bob,
                 role: Role::Member,
                 active: true,
@@ -1298,10 +1513,9 @@ fn compromised_service_cannot_rewrite_provenance_or_readd_dm_member() {
     let bad_prov_env = sign_roster(&service_sk, &bad_prov).unwrap();
     let mut probe = sut.clone();
     let probe_effs = step_roster(&mut probe, bad_prov_env.clone());
-    assert!(
-        probe_effs.contains(&RosterEffect::Warning(RosterError::DeviceRecordChanged(
-            dev_id(12)
-        )))
+    assert_applied_but(
+        &probe_effs,
+        RosterError::InvalidPrincipalApproval(dev_id(12)),
     );
     // Invalid signature still downgrades provenance to ServiceReadmitted statelessly on both!
     assert_eq!(
@@ -1367,12 +1581,14 @@ fn late_joiner_accepts_roster_after_approver_revoked_or_pruned() {
         version: 3,
         members: vec![
             MemberRecord {
+                first: vec![laptop],
                 member_id: alice_m,
                 role: Role::Founder,
                 active: true,
                 display_name: None,
             },
             MemberRecord {
+                first: vec![carol_dev],
                 member_id: carol_m,
                 role: Role::Member,
                 active: true,
@@ -1462,10 +1678,8 @@ fn late_joiner_accepts_roster_after_approver_revoked_or_pruned() {
     v4_pruned.devices.retain(|d| d.device_id != laptop);
     let mut carol_b = RosterState::new(net_id(), dev_id(250));
     let effs = step_roster(&mut carol_b, sign_roster(&service_sk, &v4_pruned).unwrap());
-    assert!(matches!(
-        effs.as_slice(),
-        [RosterEffect::Applied { version: 4, .. }]
-    ));
+    assert_applied_but(&effs, RosterError::InvalidPrincipalApproval(phone));
+    assert_eq!(carol_b.version(), 4);
     assert!(carol_b.is_device_active(phone));
     assert_eq!(
         carol_b.device_provenance(phone),
@@ -1499,6 +1713,7 @@ fn member_record_display_name_cbor_compat() {
 
     // New MemberRecord with key 3 round-trips cleanly.
     let named = MemberRecord {
+        first: Vec::new(),
         member_id: mem_id(1),
         role: Role::Founder,
         active: true,
@@ -1717,7 +1932,7 @@ fn the_number_of_an_unknown_key_says_whether_it_may_be_ignored() {
     };
     assert!(understands(&file("a3", "")));
     assert!(!understands(&file("a4", "181ff5")));
-    assert!(understands(&file("a4", "1820f5")));
+    assert!(understands(&file("a4", "1822f5")));
 }
 
 #[test]

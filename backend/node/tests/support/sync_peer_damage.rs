@@ -74,7 +74,9 @@ impl Witness {
         );
         assert!(p.clocks.contains(&row.received_ms));
         let (_, ready, rows) = p.node.inclusion_page(a, 0, 1000).unwrap();
-        assert!(ready);
+        // Until Share has replaced the lost wrap, no new session may open.
+        let waits = row.damage.is_some() && history.replaces(i, self.room);
+        assert_eq!(ready, !waits);
         assert_eq!(
             rows.iter()
                 .find(|r| r.key.id() == self.wrap)
@@ -86,6 +88,15 @@ impl Witness {
 }
 
 impl History {
+    /// Does a Share job wait here that has to replace a lost wrap?
+    pub(super) fn replaces(&self, i: usize, r: Room) -> bool {
+        let jobs = self.peers[i].node.jobs(0).unwrap();
+        let mut shares = jobs
+            .iter()
+            .filter(|j| (j.position.kind, j.position.audience) == (JobKind::Share, Some(r.a())));
+        shares.any(|j| j.partial.records == 1)
+    }
+
     /// Change one saved record of a closed store, then open it again.
     pub(super) async fn corrupt(&mut self, i: usize, a: AudienceId, hash: EntryHash) -> Vec<u8> {
         self.peers[i].node.shutdown().await.unwrap();
@@ -147,6 +158,7 @@ impl History {
             );
         };
         assert_eq!(marked.raw, bytes);
+        assert!(self.replaces(i, r));
         assert_eq!(
             (marked.damage, marked.sequence, marked.origin),
             (mark, None, None)

@@ -41,6 +41,10 @@ export function look(run, print) {
     const lines = Object.entries(kept).map(([key, type]) => {
       const binding = bindings.find(b => b.name === key);
       const there = binding?.type === type && (type !== "secret_text" || secrets.includes(key));
+      // Before this version the relays did not ask the service.
+      if (key === "RELAY_TOKEN_SHA256" && !binding && !secrets.includes(key)) {
+        return `${key}: not yet. The relays do not ask this service. node keys.mjs makes their token, and node deploy.mjs sets this.`;
+      }
       return there ? `${key}: there`
         : mark(`${key}: ${binding || secrets.includes(key) ? "there, but not as expected" : "MISSING"}`);
     });

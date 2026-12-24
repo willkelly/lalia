@@ -2,11 +2,11 @@
 //! signed order; the last winner supplies the row and its summary effect.
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
-    ItemStatus, Reduction, ReductionPlan, SummaryEffect, SummaryEffectFn, SummaryFlag,
+    ItemStatus, Reduction, ReductionPlan, SummaryEffect, SummaryEffectFn,
 };
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId};
-use lalia_proto::personal::{PersonalPayload, Setting};
+use lalia_proto::personal::{AlertLevel, PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode, understood};
 
@@ -14,7 +14,8 @@ pub struct PersonalFeature;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersonalCommand {
-    SetMute(AudienceId, bool),
+    /// `Setting::Alert`
+    SetAlert(AudienceId, Option<AlertLevel>),
     SetDim(AudienceId, bool),
     /// Seen up to this count of the device.
     MarkRead(AudienceId, DeviceId, i64),
@@ -40,7 +41,7 @@ pub struct PersonalState {
     effect: Option<SummaryEffect>,
 }
 
-const MUTE: &str = "mute";
+const ALERT: &str = "alert";
 const DIM: &str = "dim";
 const READ: &str = "read";
 
@@ -60,7 +61,7 @@ impl FeatureDef for PersonalFeature {
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 0x54d0c989;
+    const VIEW_VERSION: u32 = 0x1df1ba2e;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -81,14 +82,12 @@ impl FeatureDef for PersonalFeature {
             }
         };
         let (name, effect) = match setting {
-            Setting::Mute(chat, value) => (
-                slot(MUTE, chat),
-                SummaryEffect::Flag(chat, SummaryFlag::Muted, value),
+            Setting::Alert(chat, level) => (slot(ALERT, chat), SummaryEffect::Alert(chat, level)),
+            Setting::Mute(chat, on) => (
+                slot(ALERT, chat),
+                SummaryEffect::Alert(chat, on.then_some(AlertLevel::Nothing)),
             ),
-            Setting::Dim(chat, value) => (
-                slot(DIM, chat),
-                SummaryEffect::Flag(chat, SummaryFlag::Dimmed, value),
-            ),
+            Setting::Dim(chat, value) => (slot(DIM, chat), SummaryEffect::Dim(chat, value)),
             Setting::Read(chat, device, count) => (
                 read_slot(chat, device),
                 SummaryEffect::ReadUpTo(chat, device, count),
@@ -132,7 +131,7 @@ impl FeatureDef for PersonalFeature {
 
     fn command_op(cmd: &Self::Command) -> &'static str {
         match cmd {
-            PersonalCommand::SetMute(..) => MUTE,
+            PersonalCommand::SetAlert(..) => ALERT,
             PersonalCommand::SetDim(..) => DIM,
             PersonalCommand::MarkRead(..) => READ,
         }
@@ -140,7 +139,7 @@ impl FeatureDef for PersonalFeature {
 
     fn command_target(cmd: &Self::Command) -> CommandTarget {
         CommandTarget::Slot(match cmd {
-            PersonalCommand::SetMute(chat, _) | PersonalCommand::SetDim(chat, _) => {
+            PersonalCommand::SetAlert(chat, _) | PersonalCommand::SetDim(chat, _) => {
                 slot(Self::command_op(cmd), *chat)
             }
             PersonalCommand::MarkRead(chat, device, _) => read_slot(*chat, *device),
@@ -149,9 +148,10 @@ impl FeatureDef for PersonalFeature {
 
     fn command_fingerprint(cmd: &Self::Command) -> Result<Vec<u8>, Self::Refuse> {
         match cmd {
-            PersonalCommand::SetMute(_, value) | PersonalCommand::SetDim(_, value) => {
-                Ok(vec![u8::from(*value)])
+            PersonalCommand::SetAlert(_, level) => {
+                encode(level).map_err(|_| PersonalRefuse::Encoding)
             }
+            PersonalCommand::SetDim(_, value) => Ok(vec![u8::from(*value)]),
             PersonalCommand::MarkRead(_, _, count) => Ok(count.to_be_bytes().to_vec()),
         }
     }
@@ -171,7 +171,7 @@ impl FeatureDef for PersonalFeature {
                 };
                 Setting::Read(*chat, *device, seen.max(*count))
             }
-            PersonalCommand::SetMute(chat, value) => Setting::Mute(*chat, *value),
+            PersonalCommand::SetAlert(chat, level) => Setting::Alert(*chat, *level),
             PersonalCommand::SetDim(chat, value) => Setting::Dim(*chat, *value),
         };
         match encode(&PersonalPayload {

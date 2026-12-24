@@ -142,6 +142,8 @@ pub(super) struct Model {
     pub receipts: BTreeMap<(AudienceId, String), (EventId, i64)>,
     pub proofs: BTreeMap<AudienceId, (Proof, Option<Proof>)>,
     pub waiting: BTreeMap<(AudienceId, DeviceId, DeviceId), bool>,
+    /// A covering wrap was lost here, and Share has not replaced it yet.
+    pub uncovered: BTreeSet<AudienceId>,
 }
 
 impl Model {
@@ -169,6 +171,7 @@ impl Model {
             receipts: BTreeMap::new(),
             proofs: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            uncovered: BTreeSet::new(),
         }
     }
 

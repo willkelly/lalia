@@ -23,6 +23,7 @@ pub(super) fn command<R: std::fmt::Display>(refusal: &CommandRefusal<R>) -> (Kin
         | C::BaseGone { .. }
         | C::FingerprintMismatch
         | C::StampOverflow
+        | C::Failed
         | C::Staging(_) => (Kind::Other, "This could not be saved."),
     };
     (kind, sentence.into())
@@ -34,14 +35,21 @@ pub(super) fn channel(error: &ApiError) -> (Kind, String) {
         ApiError::Channel(reason) => {
             let kind = match reason {
                 ChannelRefusal::Made(_) => Kind::Conflict,
-                ChannelRefusal::Name | ChannelRefusal::NotFound | ChannelRefusal::Renamed(_) => {
-                    Kind::Feature
-                }
+                ChannelRefusal::Name
+                | ChannelRefusal::NotFound
+                | ChannelRefusal::General
+                | ChannelRefusal::Renamed(_) => Kind::Feature,
             };
             return (kind, error.to_string());
         }
-        ApiError::NoRosterSigner
-        | ApiError::Rejected(RosterError::UnauthorizedActor | RosterError::WrongSigner) => {
+        ApiError::Rejected(RosterError::UnauthorizedActor) => {
+            "Only the person who made this network and its admins can change \
+             its channels."
+        }
+        ApiError::Rejected(RosterError::UnconfirmedDevice) => {
+            "Confirm this device on your other one first."
+        }
+        ApiError::NoRosterSigner | ApiError::Rejected(RosterError::WrongSigner) => {
             "Only the person who made this network can change its channels, \
              and only on the device where they made it."
         }
@@ -96,6 +104,7 @@ mod tests {
             C::NotOpenYet { done: 1, total: 2 },
             C::NotFound,
             C::StampOverflow,
+            C::Failed,
             C::Conflict(None),
             C::Conflict(Some(vec![1])),
             C::FromFuture {
@@ -107,6 +116,7 @@ mod tests {
             C::Feature(ChatRefuse::TargetMissing),
             C::Feature(ChatRefuse::Deleted),
             C::Feature(ChatRefuse::NotCreator),
+            C::Feature(ChatRefuse::Reaction),
             C::Feature(ChatRefuse::EncodeFailed),
             C::RecordTooLarge(large),
             C::Staging(StageError::EntropyUnavailable),
@@ -117,11 +127,13 @@ mod tests {
         let channels = [
             ApiError::Channel(ChannelRefusal::Name),
             ApiError::Channel(ChannelRefusal::NotFound),
+            ApiError::Channel(ChannelRefusal::General),
             ApiError::Channel(ChannelRefusal::Made("tea".into())),
             ApiError::Channel(ChannelRefusal::Renamed("tea".into())),
             ApiError::NoRosterSigner,
             ApiError::Rejected(RosterError::UnauthorizedActor),
             ApiError::Rejected(RosterError::WrongSigner),
+            ApiError::Rejected(RosterError::UnconfirmedDevice),
             ApiError::Rejected(RosterError::LimitExceeded),
             ApiError::Rejected(RosterError::UnknownVariant),
             ApiError::Rejected(RosterError::VersionOverflow),

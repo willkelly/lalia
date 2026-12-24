@@ -1,12 +1,13 @@
 // The real window with a core that only writes down what it is asked to take.
-// It shows on each system that files come in by paste, drop and the paperclip,
-// and that a picture without a file is refused:
-// flutter build SYSTEM -t tool/files_check.dart
+// It shows on each system that files and pictures come in by paste, drop and
+// the paperclip: flutter build SYSTEM -t tool/files_check.dart
 //
 // LALIA_FILES_LOG names a file that gets one line for each: "file PATH", or
-// "picture NAME", which must never come so far. The first line is "ready".
+// "picture NAME LENGTH SHA-256". The first line is "ready".
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/material.dart' hide Row;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
@@ -14,9 +15,9 @@ import 'package:lalia/ui/key_fence.dart' show answerKeyFence;
 import 'package:lalia/ui/path.dart' show splitPath;
 import 'package:lalia/ui/store.dart';
 
-import '../test/support/files_core.dart';
+import '../test/support/picture_core.dart';
 
-class _Writer extends FilesCore {
+class _Writer extends PictureCore {
   final _log = File(Platform.environment['LALIA_FILES_LOG']!);
 
   void line(String line) =>
@@ -32,17 +33,24 @@ class _Writer extends FilesCore {
         name = '${args['path']}';
         line('file $name');
       case 'add_picture':
-        line('picture ${args['name']}');
-        return;
+        name = '${args['name']}';
+        final bytes = args['bytes']! as Uint8List;
+        line('picture $name ${bytes.length} ${sha256.convert(bytes)}');
       case 'remove_file':
         break;
       default:
         return;
     }
-    if (name != null) {
-      wait(command, NamedFile(hash: name, size: 1, name: splitPath(name).$2));
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) => answer());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => answer(
+        waits: name == null
+            ? null
+            : wait(
+                command,
+                NamedFile(hash: name, size: 1, name: splitPath(name).$2),
+              ),
+      ),
+    );
   }
 }
 

@@ -16,7 +16,9 @@ enum What {
   badName,
 }
 
-/// Something on the clipboard or under the pointer. [names] are full paths.
+/// Something on the clipboard or under the pointer. [names] are full paths,
+/// or the names of what is no file: one that begins with `huge` or `lost`
+/// comes without bytes.
 class Thing {
   const Thing(this.what, {this.names = const [], this.text});
   final What what;
@@ -27,22 +29,71 @@ class Thing {
   String toString() => '${what.name}$names';
 }
 
-/// The file that the core is asked for, by its path.
-typedef Asked = ({String chat, String name});
+/// What the core is asked for: a file by its path, or a picture by its name.
+typedef Asked = ({String chat, String name, bool picture, bool original});
+
+/// What the core did with a file, or with a wish to exchange it.
+enum Took { plain, removed, kept, unknown, stays, refused, forgotten }
 
 const folder = 'This is a folder.';
-const noFile =
-    'Only files can be attached so far. Save this as a file first, then '
-    'attach that.';
+const changed = 'This file has changed. To send the original, choose it again.';
+const tooLarge =
+    'This is too large to take without a file. Save it first, then attach the '
+    'file.';
+const unreadable = 'This cannot be read.';
+
+/// What stands above the message field when nothing was taken.
+const none = {
+  manyFiles,
+  nothingAdded,
+  notHere,
+  nothingThere,
+  notRead,
+  noFileDropped,
+  cannotBeSent,
+};
+const manyFiles = 'Choose up to 32 files at a time.';
+const notHere = 'Files cannot be shared in this conversation.';
+const nothingThere = 'There is nothing to paste.';
+const notRead = 'The clipboard cannot be read.';
+const noFileDropped = 'Only files and pictures can be dropped here.';
+const cannotBeSent = 'There is no file here that can be sent.';
+
+/// What stands there behind the name of one file.
+const reasons = [folder, changed, tooLarge, unreadable];
 
 /// A file that waits above the message field.
 class Waits {
-  Waits(this.chat, this.name, this.source);
+  Waits(this.chat, this.name, this.source, this.took, {required this.known});
   final String chat, name;
 
-  /// The path that was asked for. It stands for the content too.
+  /// The path or the name that was asked for.
   final String source;
+  Took took;
+
+  /// The core remembers the original.
+  bool known;
   var going = false, leaves = false;
+
+  /// What the core tells contents apart by.
+  String get content => '${took == Took.kept} $source';
+
+  /// What stands behind its size, and what its second button does.
+  (String?, String?) shown({required bool busy}) => (
+    switch (took) {
+      Took.removed when known =>
+        'Place and camera data removed. The original keeps them.',
+      Took.removed => 'Place and camera data removed',
+      Took.kept => 'With place and camera data',
+      Took.unknown => 'May contain the place where it was taken',
+      _ => null,
+    },
+    !known || busy
+        ? null
+        : took == Took.removed
+        ? 'Send the original'
+        : 'Remove place and camera data',
+  );
 }
 
 /// A message that is on its way with these files.
@@ -52,47 +103,32 @@ class Sent {
   final List<Waits> files;
 }
 
-/// A question to the core: for a file, to remove the one that waits, or to
-/// send a message.
+/// A question to the core: for a file, to remove the one that waits, to
+/// exchange it with its original, or to send a message.
 class Question {
-  Question({this.add, this.remove, this.send});
+  Question({this.add, this.remove, this.exchange, this.send});
   final Asked? add;
-  final Waits? remove;
+  final Waits? remove, exchange;
   final Sent? send;
 }
-
-const manyFiles = 'Choose up to 32 files at a time.';
-const notHere = 'Files cannot be shared in this conversation.';
-const nothingThere = 'There is nothing to paste.';
-const unreadable = 'The clipboard cannot be read.';
-const noFileDropped = 'Only files can be dropped here.';
-const cannotBeSent = 'There is no file here that can be sent.';
-
-/// What stands above the message field when nothing was taken.
-const reasons = {
-  manyFiles,
-  nothingAdded,
-  notHere,
-  noFile,
-  nothingThere,
-  unreadable,
-  noFileDropped,
-  cannotBeSent,
-};
 
 const nothingAdded =
     'Nothing was added. The name or the place of a file has characters that '
     'cannot be sent.';
 
 class ChooseModel {
-  ChooseModel(this.active);
+  ChooseModel(this.active, {required this.at});
 
+  /// The time in the name of what came without a valid one.
+  final String at;
   String active;
   var mayWrite = true;
   final Map<String, String> draft = {};
   final List<Waits> all = [];
   final List<Question> open = [];
 
+  /// Files whose place data cannot be removed.
+  final List<Asked> undecided = [];
   final List<Asked> asked = [];
 
   /// The line at the bottom, for what belongs to no chat.
@@ -106,10 +142,27 @@ class ChooseModel {
       if (w.chat == active && !w.going && !w.leaves) w,
   ];
 
+  bool exchanges(Waits w) => open.any((q) => q.exchange == w);
+
   bool get canSend =>
       mayWrite &&
       (waiting.isNotEmpty || (draft[active] ?? '').trim().isNotEmpty) &&
-      open.every((q) => q.add?.chat != active);
+      hold == null;
+
+  /// Why the files hold the message back.
+  String? get hold => undecided.any((a) => a.chat == active)
+      ? 'Choose first: send the original or leave it out.'
+      : open.any((q) => q.add?.chat == active || q.exchange?.chat == active)
+      ? 'A file is being prepared.'
+      : open.any((q) => q.remove?.chat == active)
+      ? 'A file is being removed.'
+      : null;
+
+  void _ask(Asked ask) {
+    open.add(Question(add: ask));
+    asked.add(ask);
+    refused.remove(ask.chat);
+  }
 
   void _refuse(String chat, String name, String reason) =>
       (refused[chat] ??= []).add('$name: $reason');
@@ -124,16 +177,34 @@ class ChooseModel {
       What.tooMany => manyFiles,
       What.badName => nothingAdded,
       _ when !mayWrite => notHere,
-      What.picture => noFile,
       _ => null,
     };
     if (problem != null) return _none(chat, problem);
     active = chat;
     refused.remove(chat);
-    for (final name in {...thing.names}) {
-      final ask = (chat: chat, name: name);
-      open.add(Question(add: ask));
-      asked.add(ask);
+    final lost = <(String, String)>[];
+    if (thing.what == What.picture) {
+      for (final given in thing.names) {
+        final name = given.isEmpty
+            ? 'Picture $at.png'
+            : given.contains('/')
+            ? 'File $at'
+            : given;
+        if (given.startsWith('huge')) {
+          lost.add((name, tooLarge));
+        } else if (given.startsWith('lost')) {
+          lost.add((name, unreadable));
+        } else {
+          _ask((chat: chat, name: name, picture: true, original: false));
+        }
+      }
+    } else {
+      for (final name in {...thing.names}) {
+        _ask((chat: chat, name: name, picture: false, original: false));
+      }
+    }
+    for (final (name, reason) in lost) {
+      _refuse(chat, name, reason);
     }
   }
 
@@ -146,7 +217,7 @@ class ChooseModel {
       case What.nothing:
         if (menu) _none(active, nothingThere);
       case What.broken:
-        _none(active, unreadable);
+        _none(active, notRead);
       default:
         _add(active, thing);
     }
@@ -155,7 +226,7 @@ class ChooseModel {
   /// [chat] is null beside every open chat.
   void drop(String? chat, Thing thing) {
     if (chat == null) {
-      said = 'Files can be dropped on an open chat.';
+      said = 'Files and pictures can be dropped on an open chat.';
     } else if (thing.what == What.link) {
       _none(chat, noFileDropped);
     } else if (thing.what == What.nothing) {
@@ -173,18 +244,44 @@ class ChooseModel {
   void type(String text) => draft[active] = text;
 
   /// The core answers [q], which is one of [open].
-  void answer(Question q, {required bool refuses}) {
+  void answer(Question q, Took took) {
     open.remove(q);
+    final refuses = took == Took.refused;
     if (q.add case final add?) {
-      refuses
-          ? _refuse(add.chat, shownName(add.name), folder)
-          : all.add(Waits(add.chat, shownName(add.name), add.name));
+      switch (took) {
+        case Took.refused:
+          _refuse(add.chat, shownName(add.name), folder);
+        case Took.stays:
+          undecided.add(add);
+        default:
+          all.add(
+            Waits(
+              add.chat,
+              shownName(add.name),
+              add.name,
+              took,
+              known: took == Took.removed && !add.picture,
+            ),
+          );
+      }
     } else if (q.remove case final w?) {
       if (!refuses) {
         all.remove(w);
-      } else if (all.contains(w)) {
+      } else {
         w.going = false;
         _refuse(w.chat, w.name, folder);
+      }
+    } else if (q.exchange case final w?) {
+      // Nothing is said of a file that is gone.
+      if (!all.contains(w)) return;
+      switch (took) {
+        case Took.refused:
+          _refuse(w.chat, w.name, folder);
+        case Took.forgotten:
+          w.known = false;
+          _refuse(w.chat, w.name, changed);
+        default:
+          w.took = took;
       }
     } else if (q.send case final sent?) {
       if (refuses) {
@@ -195,9 +292,9 @@ class ChooseModel {
         return;
       }
       // By content, as the core does.
-      for (final content in [for (final w in sent.files) w.source]) {
+      for (final content in [for (final w in sent.files) w.content]) {
         all.remove(
-          all.firstWhere((w) => w.chat == sent.chat && w.source == content),
+          all.firstWhere((w) => w.chat == sent.chat && w.content == content),
         );
       }
     }
@@ -218,10 +315,25 @@ class ChooseModel {
     open.add(Question(remove: w));
   }
 
+  void exchange(Waits w) {
+    refused.remove(w.chat);
+    open.add(Question(exchange: w));
+  }
+
+  void decide(Asked file, {required bool send}) {
+    undecided.remove(file);
+    if (send) {
+      _ask((chat: file.chat, name: file.name, picture: false, original: true));
+    }
+  }
+
   List<String> get preparingLines => [
     for (final q in open)
       if (q.add case final add? when add.chat == active)
         'Preparing ${shownName(add.name)}…',
+    for (final q in open)
+      if (q.exchange case final w? when w.chat == active)
+        'Preparing ${w.name}…',
   ];
 }
 

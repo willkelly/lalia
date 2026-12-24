@@ -321,9 +321,12 @@ fn equal_version_winner_and_establishment_time() {
         assert!(!h.seen.saved(Group, 4));
         h.drain();
     }
-    for inactive in [false, true] {
+    for (inactive, named) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut h = History::new(&mut trace);
         let mut head = Head::new().with(4, Member(2));
+        if !named {
+            head = head.unnamed();
+        }
         if inactive {
             head = head.revoke(4);
         }
@@ -336,7 +339,9 @@ fn equal_version_winner_and_establishment_time() {
         h.step(Roster(head.next().with(4, Missing)));
         h.step(Join(Direct, 2));
         h.step(Join(Group, 2));
-        assert!(!h.seen.saved(Direct, 2) && h.seen.saved(Group, 2));
+        // Without a first device neither of the two is confirmed, alone or not.
+        assert_eq!(h.seen.saved(Direct, 2), named);
+        assert_eq!(h.seen.saved(Group, 2), named);
         h.step(Roster(head.next().next().with(4, Approved(2, 2))));
         h.step(Reopen);
         h.step(Roster(h.m.head.next().with(2, Missing).with(4, Member(2))));
@@ -414,7 +419,7 @@ fn approvals_and_unspent_fido_beyond_a_returning_approver() {
 #[test]
 fn enrollment_warnings_keep_good_peers_and_cannot_create_a_path() {
     let mut trace = Trace::default();
-    for (d, claim) in [(FIDO, Reader(8)), (5, Approved(1, 8)), (6, Downgraded)] {
+    for (d, claim) in [(FIDO, Reader(8)), (5, Approved(1, 8)), (6, ApprovedLater)] {
         let mut h = History::new(&mut trace);
         h.step(Roster(Head::new()));
         h.step(Join(Direct, W));
@@ -462,6 +467,11 @@ fn historical_roles_and_inclusions_are_independent() {
     let historical = Key(2, 33);
     h.step(Receive(Direct, vec![Wrap::new(5, W, historical, 75)], 2));
     h.step(Install(vec![(Direct, historical, false)]));
+    // A wrap by a revoked device covers nothing until the device is back.
+    assert!(h.seen.missing[&Direct].contains(&historical.need(W)));
+    h.step(Roster(h.m.head.next().with(5, Member(1))));
+    h.metadata();
+    assert!(!h.seen.missing[&Direct].contains(&historical.need(W)));
     h.drain();
     h.step(Roster(h.m.head.next().with(5, Missing)));
     h.step(Reopen);
@@ -473,6 +483,9 @@ fn historical_roles_and_inclusions_are_independent() {
     let another = Key(2, 34);
     h.step(Receive(Direct, vec![Wrap::new(5, W, another, 76)], 2));
     h.step(Install(vec![(Direct, another, false)]));
+    assert!(h.seen.missing[&Direct].contains(&another.need(W)));
+    h.step(Roster(h.m.head.next().with(5, Member(1))));
+    h.metadata();
     h.drain();
     h.step(Roster(h.m.head.next().with(5, Blind)));
     assert!(h.seen.missing[&Direct].contains(&another.need(W)));
@@ -496,6 +509,20 @@ fn historical_roles_and_inclusions_are_independent() {
         h.m.effective(Group)
             .any(|(_, w)| (w.by, w.key, w.to) == (W, past, 10))
     );
+    // A leaver's wraps still cover. Its revocation ends that, although the
+    // device loses no right with it.
+    let own = Key(2, 36);
+    h.step(Receive(Group, vec![Wrap::new(2, W, own, 77)], 7));
+    h.step(Install(vec![(Group, own, false)]));
+    h.drain();
+    assert!(
+        h.m.covering(Group)
+            .all(|(_, w)| (w.by, w.key, w.to) != (W, own, W))
+    );
+    h.step(Roster(h.m.head.next().revoke(2)));
+    assert!(h.seen.missing[&Group].contains(&own.need(W)));
+    h.metadata();
+    h.drain();
     trace.emit("share-roles");
 }
 
@@ -953,15 +980,40 @@ fn a_member_who_leaves_one_channel_ends_its_key_only() {
     assert!(out.eq([(Channel, false), (Bridged, true)]));
     h.step(Reopen);
     h.drain();
+    // Back in and out again, before the wraps from their first absence are
+    // counted. Until then no further one is saved.
+    let wrap = |salt| Wrap::new(8, W, Key(8, 13), salt);
+    h.step(Receive(Channel, vec![wrap(1)], 2));
+    for guest in [true, false] {
+        let mut head = h.m.head.next();
+        head.guest = guest;
+        h.step(Roster(head));
+    }
+    let late = Receive(Channel, vec![wrap(2), wrap(3)], 2);
+    h.step(late.clone());
+    assert_eq!(h.m.refused, BTreeSet::from([(Channel, 8, 2)]));
+    h.step(Reopen);
+    h.metadata();
+    h.step(late);
+    assert_eq!(h.m.wraps(Channel).filter(|(_, w)| w.by == 8).count(), 3);
+    h.drain();
 }
 
 #[test]
 fn mixed_signed_histories() {
-    evidence::histories("share-mixed", 64, |tc, trace| {
+    let owned = [
+        ["N", "recount", "pending", "newWrap", "refused"],
+        ["N", "recount", "pending", "counted", "asksAgain"],
+        ["N", "recount", "counted", "offeredAgain", "saved"],
+    ];
+    evidence::owning("share-mixed", 64, &owned, |tc, trace| {
         let mut h = History::new(trace);
         // 2 and 7 remain valid contacts throughout. W and 7 share an
         // owner. Other devices may change owner, kind and listing.
         let mut head = Head::new().with(7, Member(1)).with(8, Member(4));
+        if tc.draw(gs::booleans()) {
+            head = head.unnamed();
+        }
         for i in 1..usize::from(FIDO) {
             head.order
                 .swap(i, tc.draw(gs::integers::<usize>().max_value(i)));
@@ -1015,9 +1067,23 @@ fn mixed_signed_histories() {
                 choose(&tc, &[2, 7])
             };
             let key = || Key(choose(&tc, &[W, 2, 4, 7]), choose(&tc, &[11, 12, 13]));
-            let input = match tc.draw(gs::integers::<u8>().max_value(12)) {
+            // While a signer's charges are counted again, nothing new by them
+            // is saved. The guest gets there by writing before they leave.
+            let mut signers: Vec<_> = h.m.recounts.iter().copied().collect();
+            signers.retain(|&(r, by)| h.m.distrusted(r, by));
+            if h.m.head.guest {
+                signers.push((Channel, 8));
+            }
+            let input = match tc.draw(gs::integers::<u8>().max_value(14)) {
                 0..=2 => {
                     let mut next = h.m.head.next().with(d, kind());
+                    // Any person may get another first device or a new list.
+                    let person = choose(&tc, &[1, 2, 3, 4]);
+                    match tc.draw(gs::integers::<u8>().max_value(7)) {
+                        0 => next.first.entry(person).or_default().push(d),
+                        1 => _ = next.first.remove(&person),
+                        _ => {}
+                    }
                     if tc.draw(gs::booleans()) {
                         next = next.revoke(d);
                     }
@@ -1037,6 +1103,11 @@ fn mixed_signed_histories() {
                     choose(&tc, &h.m.wraps(r).map(|(_, w)| w).collect::<Vec<_>>()),
                 ),
                 9 if r.dm() => Join(r, peer),
+                10 | 11 if !signers.is_empty() => {
+                    let (r, by) = choose(&tc, &signers);
+                    let salt = 100 + 3 * u8::try_from(turn).unwrap();
+                    Receive(r, vec![Wrap::new(by, d, key(), salt)], 7)
+                }
                 _ => {
                     let n = tc.draw(gs::integers::<u8>().min_value(1).max_value(3));
                     let by = choose(&tc, &[W, 2, 7, 8]);
@@ -1067,6 +1138,7 @@ fn mixed_signed_histories() {
             }
         }
         h.metadata();
+        h.offer_again();
         h.step(Reopen);
         h.drain();
     });

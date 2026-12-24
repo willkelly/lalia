@@ -28,7 +28,8 @@ pub fn run(test: impl Future<Output = ()>) {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
-            eprintln!("{}", Backtrace::force_capture());
+            // Hegel keeps the message of a panic on its own thread to itself.
+            eprintln!("{info}\n{}", Backtrace::force_capture());
             let owned = OWNER.try_with(|o| {
                 let owner = o.try_borrow().ok()?;
                 owner.as_ref().map(|tx| tx.send(()).is_ok())

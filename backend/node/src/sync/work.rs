@@ -15,6 +15,13 @@ pub enum Class {
     Rebuild,
 }
 
+/// How a read that met damage reads again.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Again {
+    Whole,
+    ShowDamaged,
+}
+
 const CLASSES: [Class; 3] = [Class::Attest, Class::Job, Class::Rebuild];
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,7 +61,9 @@ impl Work {
 impl Node {
     pub(super) fn start_worker(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let notify = self.state.lock().unwrap().work.notify.clone();
+        let Ok(state) = self.state.lock() else { return };
+        let notify = state.work.notify.clone();
+        drop(state);
         let clock = self.clock.clone();
         self.tasks.spawn(async move {
             loop {
@@ -69,11 +78,14 @@ impl Node {
                     // The next turn waits for the writer, which runs elsewhere.
                     Ok((true, _)) => {}
                     Err(error) => {
+                        let Some(node) = weak.upgrade() else { return };
+                        // A stop refuses the next turn too. That is no failure.
+                        let stopped = node.state.lock().map(|s| s.stopped);
+                        if matches!(stopped, Ok(true)) {
+                            return;
+                        }
                         tracing::error!(?error, "sync work failed");
-                        if weak
-                            .upgrade()
-                            .is_none_or(|n| n.inputs.is_closed() || n.state.lock().unwrap().stopped)
-                        {
+                        if stopped.is_err() || node.inputs.is_closed() {
                             return;
                         }
                     }
@@ -91,7 +103,8 @@ impl Node {
     }
 
     pub fn stalled_work(&self) -> BTreeMap<WorkItem, String> {
-        self.state.lock().unwrap().work.stalled.clone()
+        let state = self.state.lock().expect("the node runs");
+        state.work.stalled.clone()
     }
 }
 
@@ -114,37 +127,49 @@ impl State {
         self.work.notify.notify_one();
     }
 
-    /// Signed entries that a read found different from the view. True if they
-    /// are intact although the view was already rebuilt.
+    /// Signed entries that a read found different from the view. The read has
+    /// to be repeated if this repaired one, or, showing what is damaged, if
+    /// they are intact although the view was already rebuilt.
     pub(super) fn view_damaged(
         &mut self,
         chat: AudienceId,
         rows: &[StoreDamageRow],
-    ) -> Result<bool> {
+    ) -> Result<Option<Again>> {
         let mut intact = true;
+        let mut repaired = false;
         for row in rows {
             if let (Ok(d), Ok(e)) = (
                 row.device_raw.as_slice().try_into(),
                 row.event_raw.as_slice().try_into(),
             ) {
+                let (device, event) = (DeviceId::from_bytes(d), EventId::from_bytes(e));
                 let mut passes = 0;
-                self.restage(|s| {
+                let original = self.restage(|s| {
                     passes += 1;
-                    s.check_winner(chat, DeviceId::from_bytes(d), EventId::from_bytes(e))
+                    s.check_winner(chat, device, event)
                 })?;
                 // A second pass follows only on a withdrawal, which also
                 // folds the item again.
                 intact &= passes == 1;
+                if let Some(original) = original {
+                    repaired |= self.repair_payload(chat, event, original)?;
+                }
             }
         }
-        if !intact || self.work.rebuilt.contains(&chat) {
-            return Ok(intact);
+        if repaired {
+            return Ok(Some(Again::Whole));
+        }
+        if !intact {
+            return Ok(None);
+        }
+        if self.work.rebuilt.contains(&chat) {
+            return Ok(Some(Again::ShowDamaged));
         }
         self.store.rebuild_view(chat, self.store.view_version())?;
         self.work.rebuilt.insert(chat);
         self.reconcile(WorkItem::Rebuild(chat));
         self.work.notify.notify_one();
-        Ok(false)
+        Ok(None)
     }
 
     // Failure here cannot undo the committed access change or rebuild.
@@ -381,7 +406,12 @@ impl State {
             opened,
             seal,
         });
+        let before = self.store.arrival()?;
         self.commit(plan)?;
+        // What the catch-up brought can become readable here.
+        if self.catch_up.runs() {
+            self.catch_up.brought(before, self.store.arrival()?);
+        }
         Ok(())
     }
 }

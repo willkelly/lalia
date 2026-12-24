@@ -8,6 +8,7 @@ use lalia_contract::{
     DraftRecord, FeatureDef, FeatureOps, StoreDamageRow, WindowCursor, WindowPage, WindowReadError,
 };
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
+use lalia_proto::personal::AlertLevel;
 use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{
     MAIN_DB, OpenFlags, OptionalExtension, Row, params, params_from_iter, types::Value,
@@ -268,7 +269,7 @@ pub struct CoreSnapshot {
     pub drafts: Vec<DraftRecord>,
     pub store_damage: Vec<StoreDamageRow>,
     pub read_marks: BTreeMap<(AudienceId, DeviceId), i64>,
-    pub muted: BTreeMap<AudienceId, bool>,
+    pub alerts: BTreeMap<AudienceId, AlertLevel>,
     pub dimmed: BTreeMap<AudienceId, bool>,
     pub next_author_seq: BTreeMap<(AudienceId, DeviceId), u64>,
     pub last_counts: BTreeMap<(AudienceId, DeviceId), i64>,
@@ -711,13 +712,13 @@ impl SnapshotCursor {
             |r| Ok(AudienceId::from_bytes(r.get(0)?)),
         )?;
         let mut read_marks = BTreeMap::new();
-        let mut muted = BTreeMap::new();
+        let mut alerts = BTreeMap::new();
         let mut dimmed = BTreeMap::new();
         for chat in targets {
             let settings = crate::summary::Settings::read(db, chat)?;
             read_marks.extend(settings.seen.into_iter().map(|(d, n)| ((chat, d), n)));
-            if let Some(value) = settings.muted {
-                muted.insert(chat, value);
+            if let Some(value) = settings.alert {
+                alerts.insert(chat, value);
             }
             if let Some(value) = settings.dimmed {
                 dimmed.insert(chat, value);
@@ -801,7 +802,7 @@ impl SnapshotCursor {
             drafts,
             store_damage,
             read_marks,
-            muted,
+            alerts,
             dimmed,
             next_author_seq,
             last_counts,

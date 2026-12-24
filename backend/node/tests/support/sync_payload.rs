@@ -354,6 +354,7 @@ fn upgrade(mut h: History, store: CoreStore, a: AudienceId, t: &mut Trace) {
             WindowRow::NotShown {
                 nr: e.nr,
                 entry: Some((p.input.device, p.input.event_id)),
+                item_key: Vec::new(),
                 place: stamp,
                 why: lalia_node::NotShown::Damaged,
                 reason: "damaged payload".into(),

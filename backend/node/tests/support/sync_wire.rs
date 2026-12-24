@@ -207,11 +207,22 @@ pub(super) fn check_ended(history: &History, t: &mut Trace) {
     }
 }
 
+impl History {
+    /// Only a device whose limits a history has lowered may answer that it
+    /// has no room.
+    pub(super) fn has_room(&self, local: DeviceId) -> bool {
+        let p = self.peers.iter().find(|p| id(p.seed) == local).unwrap();
+        let of = |l: Limits| (l.records, l.bytes, l.per_event);
+        of(p.limits) == of(Limits::default())
+    }
+}
+
 fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &History, t: &mut Trace) {
     let mut before = None;
     let mut previous = BTreeMap::new();
     let mut fresh = BTreeMap::new();
     let mut accepted = BTreeMap::new();
+    let mut newest = BTreeMap::new();
     let mut wake = BTreeMap::new();
     let mut sent = BTreeSet::new();
     let mut incoming = None;
@@ -266,6 +277,19 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
         let b = before.take().unwrap();
         assert_eq!(b.key, key);
         let (peer, a) = key;
+        // The answer to an Open follows from what this device knew then.
+        if let Input::Open(h, o) = b.event {
+            let at = (o.start, o.counter);
+            let old = newest.insert(key, at);
+            let newer = old.is_none_or(|(start, counter)| start != o.start || counter < o.counter);
+            let accept = newer
+                && b.agreed.contains(&h)
+                && b.ready
+                && b.head.is_some()
+                && b.scope != SyncScope::None;
+            let taken = effects.iter().any(|e| matches!(e, Effect::Accept(_)));
+            assert_eq!(taken, accept, "{o:?} from {h:?}");
+        }
         let prior = previous.insert(key, (state, b.agreed.clone()));
         if let Some((last, _)) = &prior {
             assert_eq!(*last, b.state);

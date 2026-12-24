@@ -327,6 +327,8 @@ impl Walk<'_> {
                     };
                     assert_eq!(outcomes.len(), batch.records().len());
                     assert_eq!(acks.len(), outcomes.len());
+                    let refused = outcomes.contains(&Outcome::RefusedCap);
+                    assert!(!refused || !self.history.has_room(self.local));
                     // A duplicate can be Stored under an earlier origin.
                     // Require this exact transmission for the whole batch
                     // and wait for its Ack to finish before taking credit.

@@ -1,6 +1,8 @@
 //! One observation of the saved rows, independent of the production fold
 //! and of the expected state. Preserve duplicates and ordering.
-use lalia_node::{ChatItemData, CoreSnapshot, ItemRowView, ItemStatus, SnapshotItem, WindowRow};
+use lalia_node::{
+    AlertLevel, ChatItemData, CoreSnapshot, ItemRowView, ItemStatus, SnapshotItem, WindowRow,
+};
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -24,7 +26,7 @@ fn check_page(page: &CoreSnapshot, limit: usize) {
         page.drafts.len(),
         page.store_damage.len(),
         page.read_marks.len(),
-        page.muted.len(),
+        page.alerts.len(),
         page.dimmed.len(),
         page.next_author_seq.len(),
         page.last_counts.len(),
@@ -62,7 +64,7 @@ pub fn pages(
         append(&mut all.next_author_seq, page.next_author_seq);
         append(&mut all.last_counts, page.last_counts);
         append(&mut all.read_marks, page.read_marks);
-        append(&mut all.muted, page.muted);
+        append(&mut all.alerts, page.alerts);
         append(&mut all.dimmed, page.dimmed);
         match (&mut all.worker, page.worker) {
             (Some(first), Some(mut next)) => {
@@ -212,8 +214,16 @@ impl Item {
         }
     }
 
+    /// The rules of the feature failed on the whole item. If they fail on
+    /// one entry, that entry has a damage row of its own.
+    pub fn failed(&self) -> bool {
+        self.status == ItemStatus::Failed && self.data.is_empty()
+    }
+
     pub fn damage(&self) -> Option<(u64, i64)> {
-        if self.status != ItemStatus::Damaged {
+        if self.status != ItemStatus::Damaged
+            && (self.status != ItemStatus::Failed || self.failed())
+        {
             return None;
         }
         assert_eq!(self.unread, 0);
@@ -230,7 +240,7 @@ impl Item {
         let deleted = match self.status {
             ItemStatus::Shown => false,
             ItemStatus::Deleted => true,
-            other @ ItemStatus::Damaged => {
+            other @ (ItemStatus::Damaged | ItemStatus::Failed) => {
                 panic!("unexpected status {other:?}")
             }
         };
@@ -279,9 +289,17 @@ pub fn window_rows<'a>(
         let row = displayed.next().expect("window omitted a saved row");
         if let Some((nr, place)) = item.damage() {
             assert!(
-                matches!(row, WindowRow::NotShown { nr: n, place: p, ref reason, .. }
-                if number(n) == nr && p == place && !reason.is_empty()),
+                matches!(row, WindowRow::NotShown { nr: n, place: p, why, ref reason, .. }
+                if number(n) == nr && p == place && why.status() == item.status
+                    && !reason.is_empty()),
                 "T3 {chat:?} {feature:?}: expected saved damage nr {nr} at {place}"
+            );
+        } else if item.failed() {
+            assert!(
+                matches!(row, WindowRow::NotShown { nr, entry: Some(_), place, why, .. }
+                if number(nr) == item.changed && place == item.place
+                    && why == lalia_node::NotShown::Failed),
+                "T3 {chat:?} {feature:?}: a failed item became {row:?}"
             );
         } else {
             if let WindowRow::Item { client_id, .. } = &row {
@@ -320,19 +338,8 @@ pub struct Chat {
 #[derive(Default, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub marks: BTreeMap<(AudienceId, DeviceId), i64>,
-    pub muted: BTreeMap<AudienceId, bool>,
+    pub alerts: BTreeMap<AudienceId, AlertLevel>,
     pub dimmed: BTreeMap<AudienceId, bool>,
-}
-
-impl Settings {
-    // Preserve explicit false in the snapshot, but compare the flags
-    // displayed to the user with their defaults applied.
-    pub fn flags(&self, chat: AudienceId) -> (bool, bool) {
-        (
-            self.muted.get(&chat).copied().unwrap_or_default(),
-            self.dimmed.get(&chat).copied().unwrap_or_default(),
-        )
-    }
 }
 
 pub struct Saved {
@@ -454,7 +461,7 @@ pub fn snapshot(raw: CoreSnapshot) -> (Saved, Vec<Global>) {
             chats,
             settings: Settings {
                 marks: raw.read_marks,
-                muted: raw.muted,
+                alerts: raw.alerts,
                 dimmed: raw.dimmed,
             },
             sent,
@@ -470,8 +477,7 @@ pub fn items(raw: Vec<SnapshotItem>) -> Vec<Item> {
     raw.into_iter()
         .map(|r| {
             let status = ItemStatus::from_i64(r.status).unwrap();
-            assert_eq!(r.is_damage, status == ItemStatus::Damaged);
-            Item {
+            let item = Item {
                 chat: AudienceId::from_bytes(r.chat.try_into().unwrap()),
                 feature: FeatureLabel::from_tag(r.feature.try_into().unwrap()),
                 key: r.item,
@@ -485,7 +491,9 @@ pub fn items(raw: Vec<SnapshotItem>) -> Vec<Item> {
                 parent: r.after,
                 stamp: r.stamp,
                 time: r.time,
-            }
+            };
+            assert_eq!(r.is_damage, item.damage().is_some());
+            item
         })
         .collect()
 }

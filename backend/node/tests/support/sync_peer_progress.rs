@@ -161,11 +161,13 @@ impl Moves {
         }
     }
 
-    fn state(&self) -> String {
+    pub(super) fn state(&self) -> String {
         let mut out = String::new();
-        for (n, _) in &self.0 {
+        for (n, watch) in &self.0 {
+            let moved = watch.has_changed().unwrap();
             let streams = n.live_streams();
-            writeln!(out, "{:?} jobs {:?}", n.device_id(), n.jobs(0).unwrap()).unwrap();
+            let (device, jobs) = (n.device_id(), n.jobs(0).unwrap());
+            writeln!(out, "{device:?} moved={moved} jobs {jobs:?}").unwrap();
             n.inspect_sync(|keeper, trust, _, pairs| {
                 for (&(peer, a), pair) in pairs {
                     let (scope, synced) = (trust.session(peer, a), pair.in_sync(keeper, trust));

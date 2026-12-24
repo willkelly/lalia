@@ -146,6 +146,11 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 
+/// As in the app.
+fn local_only() -> bool {
+    std::env::var("LALIA_V2_LOCAL_ONLY").is_ok_and(|v| v == "1")
+}
+
 fn flag(s: &str) -> Result<bool> {
     s.parse().map_err(err)
 }
@@ -215,13 +220,13 @@ impl Peer {
         match command {
             ["ping"] => Ok("null".to_owned()),
             ["create", dir, name] => {
-                self.opened(create_profile(own(dir), own(name), false).map_err(err)?)
+                self.opened(create_profile(own(dir), own(name), local_only()).map_err(err)?)
             }
-            ["open", dir] => self.opened(open_local_session(own(dir), false).map_err(err)?),
+            ["open", dir] => self.opened(open_local_session(own(dir), local_only()).map_err(err)?),
             // Contacts no relay, for checks that stay on one machine.
             ["open-local", dir] => self.opened(open_local_session(own(dir), true).map_err(err)?),
             ["join", dir, join] => {
-                self.opened(open_joined_session(own(dir), value(join)?, false).map_err(err)?)
+                self.opened(open_joined_session(own(dir), value(join)?, local_only()).map_err(err)?)
             }
             ["prepare", dir, name, join] => {
                 let request = prepare_join(own(dir), own(name), None, value(join)?).map_err(err)?;
@@ -244,7 +249,7 @@ impl Peer {
                     })
                 });
                 self.shows += 1;
-                show_windows(id, self.shows, windows.collect::<Result<_>>()?)?;
+                show_windows(id, self.shows, windows.collect::<Result<_>>()?, vec![])?;
                 Ok(self.shows.to_string())
             }
             ["post", chat, client, body, reply] => self.post(chat, client, body, reply),

@@ -86,6 +86,13 @@ enum Shown {
     Damaged,
 }
 
+const LEVELS: [Option<AlertLevelDto>; 4] = [
+    None,
+    Some(AlertLevelDto::Nothing),
+    Some(AlertLevelDto::Mentions),
+    Some(AlertLevelDto::Everything),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Post(String, Option<String>),
@@ -93,7 +100,7 @@ enum Ask {
     Withdraw(String),
     React(String, bool),
     Read(String),
-    Mute(bool),
+    Alert(Option<AlertLevelDto>),
     Dim(bool),
 }
 
@@ -122,8 +129,8 @@ struct World {
     general: String,
     devices: [Device; 2],
     rows: BTreeMap<String, Shown>,
-    /// Muted and dimmed.
-    flags: (bool, bool),
+    /// The choice of what is announced, and dimmed.
+    flags: (Option<AlertLevelDto>, bool),
     actions: u64,
 }
 
@@ -139,7 +146,7 @@ fn watch(id: u64, general: &str, personal: &str) -> (App, SessionFrameDto) {
         item: None,
         limit: LIMIT,
     };
-    show_windows(id, 1, windows.map(window).to_vec()).unwrap();
+    show_windows(id, 1, windows.map(window).to_vec(), vec![]).unwrap();
     let mut frames = App::open(id);
     let first = frames.next().unwrap();
     (frames, first)
@@ -201,7 +208,7 @@ impl World {
             general,
             personal,
             rows: BTreeMap::new(),
-            flags: (false, false),
+            flags: (None, false),
             actions: 0,
         };
         world.exchange();
@@ -391,19 +398,32 @@ impl World {
     }
 
     fn send(&self, at: usize, action: &str, ask: &Ask) -> Result<AnswerDto, ApiError> {
+        self.sender(at, action, ask)()
+    }
+
+    /// The same as a call that another thread can make.
+    fn sender(
+        &self,
+        at: usize,
+        action: &str,
+        ask: &Ask,
+    ) -> impl FnOnce() -> Result<AnswerDto, ApiError> + Send + 'static {
         let (id, chat, action) = (self.devices[at].id, self.general.clone(), action.to_owned());
         let personal = self.personal.clone();
-        match ask.clone() {
+        // A read names the page that is on the screen when it is asked for.
+        let page = match ask {
+            Ask::Read(_) => window(&self.devices[at].latest, FeatureDto::Chat).arrival,
+            _ => 0,
+        };
+        let ask = ask.clone();
+        move || match ask {
             Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, Vec::new()),
             Ask::Edit(item, text) => do_edit_post(id, chat, action, item, text),
             Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
-            Ask::Read(item) => {
-                let page = window(&self.devices[at].latest, FeatureDto::Chat).arrival;
-                do_mark_read(id, personal, chat, action, item, page)
-            }
-            Ask::Mute(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Muted, on),
-            Ask::Dim(on) => do_set_flag(id, personal, chat, action, ChatFlagDto::Dimmed, on),
+            Ask::Read(item) => do_mark_read(id, personal, chat, action, item, page),
+            Ask::Alert(level) => do_set_alert(id, personal, Some(chat), action, level),
+            Ask::Dim(on) => do_set_dim(id, personal, chat, action, on),
         }
     }
 
@@ -458,16 +478,16 @@ impl World {
                 }
             }
             Ask::Read(_) => unreachable!("answered above"),
-            Ask::Mute(on) => {
-                assert_eq!(item, slot("mute/"));
-                self.flags.0 = *on;
+            Ask::Alert(level) => {
+                assert_eq!(item, slot("alert/"));
+                self.flags.0 = *level;
             }
             Ask::Dim(on) => {
                 assert_eq!(item, slot("dim/"));
                 self.flags.1 = *on;
             }
         }
-        if matches!(ask, Ask::Mute(_) | Ask::Dim(_)) {
+        if matches!(ask, Ask::Alert(_) | Ask::Dim(_)) {
             self.devices[at].settings.insert(item.clone());
         }
         Saved { action, ask, item }
@@ -547,7 +567,7 @@ impl World {
             2 => Ask::Withdraw(id),
             3 => Ask::React(id, tc.draw(gs::booleans())),
             4 => Ask::Read(id),
-            5 => Ask::Mute(tc.draw(gs::booleans())),
+            5 => Ask::Alert(LEVELS[pick(tc, 4)]),
             _ => Ask::Dim(tc.draw(gs::booleans())),
         }
     }
@@ -664,7 +684,10 @@ fn altered(ask: &Ask, other: &str) -> Ask {
         Ask::Withdraw(_) => Ask::Withdraw(other),
         Ask::React(id, on) => Ask::React(id, !on),
         Ask::Read(_) => unreachable!("a read is not saved as a command"),
-        Ask::Mute(on) => Ask::Mute(!on),
+        Ask::Alert(level) => Ask::Alert(match level {
+            None => Some(AlertLevelDto::Nothing),
+            Some(_) => None,
+        }),
         Ask::Dim(on) => Ask::Dim(!on),
     }
 }
@@ -705,7 +728,7 @@ fn a_command_has_one_answer(tc: TestCase) {
             w.read(0, &action, &ask);
             continue;
         }
-        let setting = matches!(ask, Ask::Mute(_) | Ask::Dim(_));
+        let setting = matches!(ask, Ask::Alert(_) | Ask::Dim(_));
         let deleted = w.deleted(&ask);
         match pick(&tc, 8) {
             0 => {
@@ -738,6 +761,24 @@ fn a_command_has_one_answer(tc: TestCase) {
                 w.compare_at(0);
                 saved.push(w.ask(0, action, ask));
             }
+            5 if !deleted => {
+                tc.event("at once");
+                // Twice the same and a post beside it. Any order gives this.
+                let post = (w.action(), Ask::Post("beside".into(), None));
+                let calls = [
+                    w.sender(0, &action, &ask),
+                    w.sender(0, &post.0, &post.1),
+                    w.sender(0, &action, &ask),
+                ];
+                let [one, _, two] = calls
+                    .map(std::thread::spawn)
+                    .map(|call| call.join().unwrap().unwrap());
+                assert_eq!((&one.item, &one.refusal), (&two.item, &two.refusal));
+                for (action, ask) in [(action, ask), post] {
+                    saved.push(w.ask(0, action, ask));
+                }
+                assert_eq!(one.item.as_ref(), Some(&saved[saved.len() - 2].item));
+            }
             _ if deleted => drop(w.refused(0, &action, &ask, RefusalKindDto::Feature)),
             _ => saved.push(w.ask(0, action, ask)),
         }
@@ -745,12 +786,13 @@ fn a_command_has_one_answer(tc: TestCase) {
         w.compare_at(0);
         let chats = &w.devices[0].latest.channels.channels;
         let chat = chats.iter().find(|c| c.id_hex == w.general).unwrap();
-        assert_eq!((chat.muted, chat.dimmed), w.flags);
+        assert_eq!((chat.own_alert, chat.dimmed), w.flags);
         let settings = rows(window(&w.devices[0].latest, FeatureDto::Personal));
-        let on = |flag: fn(&SettingBodyDto) -> Option<bool>| {
-            let mut settings = settings.iter().filter_map(|row| row.body.setting.as_ref());
-            settings.find_map(flag).unwrap_or(false)
-        };
-        assert_eq!((on(|s| s.muted), on(|s| s.dimmed)), w.flags);
+        let settings = || settings.iter().filter_map(|row| row.body.setting.as_ref());
+        let shown = (
+            settings().find_map(|s| s.alert),
+            settings().find_map(|s| s.dimmed).unwrap_or(false),
+        );
+        assert_eq!(shown, w.flags);
     }
 }

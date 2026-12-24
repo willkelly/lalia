@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'core.dart';
+import 'devices.dart';
 import 'frb/api.dart';
 import 'frb/frb_generated.dart';
 import 'protocol.dart';
+import 'service.dart';
+import 'service_io.dart';
 
 /// Ops currently implemented on the Doc 2 `FrbCore` seam. Every other op MUST
 /// fail loudly via `CommandFailed` (never silent `CommandAnswered`!).
@@ -17,19 +21,24 @@ const Set<String> supportedFrbOps = {
   'withdraw_post',
   'react',
   'displayed',
-  'set_flag',
+  'set_dim',
+  'set_alert',
   'create_dm',
   'leave_dm',
   'enroll_fido2',
   'recover_dms',
   'reshare_dm',
   'add_file',
+  'add_picture',
   'remove_file',
+  'use_original',
   'save_file',
+  'show_file',
   'cancel_file',
   'create_channel',
   'rename_channel',
   'archive_channel',
+  'stop_channel',
 };
 
 bool isSupportedFrbOp(String op) => supportedFrbOps.contains(op);
@@ -196,6 +205,7 @@ SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
       showNumber: now.showNumber,
       stateRev: now.stateRev,
       channels: now.channels,
+      alerts: now.alerts,
       files: now.files ?? before!.files,
       windows: [
         for (final w in now.windows)
@@ -221,9 +231,17 @@ final class CommandAnswered extends FrbAdapterEvent {
     this.seq, {
     this.dmRecovery,
     this.leave,
+    this.waitingFile,
+    this.placeDataStays = false,
     this.createdChannel,
   });
   final int seq;
+
+  /// See [Snapshot.waitingFile].
+  final int? waitingFile;
+
+  /// See [Snapshot.placeDataStays].
+  final bool placeDataStays;
 
   /// Its AudienceId.
   final String? createdChannel;
@@ -313,8 +331,21 @@ Item itemOf(FeatureDto feature, ItemRowDto row) => switch (row.status) {
   },
 };
 
-NamedFile _named(FileRefDto file) =>
-    NamedFile(hash: file.hashHex, size: file.size.toInt(), name: file.name);
+NamedFile _named(FileRefDto file) => NamedFile(
+  hash: file.hashHex,
+  size: file.size.toInt(),
+  name: file.name,
+  width: file.width,
+  height: file.height,
+);
+
+FileRefDto _reference(NamedFile file) => FileRefDto(
+  hashHex: file.hash,
+  size: BigInt.from(file.size),
+  name: file.name,
+  width: file.width,
+  height: file.height,
+);
 
 List<FileUse> _filesOf(List<FileDto> files, String Function(String) chat) =>
     List.unmodifiable([
@@ -338,11 +369,21 @@ List<FileUse> _filesOf(List<FileDto> files, String Function(String) chat) =>
             FileStateDto.saved => FileUseState.saved,
             FileStateDto.noAccess => FileUseState.noAccess,
             FileStateDto.unreadable => FileUseState.unreadable,
+            FileStateDto.nobodyLeft => FileUseState.nobodyLeft,
+            FileStateDto.makingRoom => FileUseState.makingRoom,
+            FileStateDto.noRoom => FileUseState.noRoom,
           },
           done: f.done.toInt(),
           from: f.from,
           reason: f.reason,
           savedPath: f.savedPath,
+          originalKnown: f.originalKnown,
+          placeData: switch (f.placeData) {
+            null => null,
+            PlaceDataDto.removed => PlaceData.removed,
+            PlaceDataDto.kept => PlaceData.kept,
+            PlaceDataDto.unknown => PlaceData.unknown,
+          },
         ),
     ]);
 
@@ -469,7 +510,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
           kind: c.kind,
           person: c.personHex,
           encrypted: true,
-          muted: c.muted,
+          ownAlert: alertLevelFrom(c.ownAlert?.name),
+          alert: alertLevelFrom(c.alert?.name),
           dimmed: c.dimmed,
           archived: c.archived,
           unread: c.unreadCount,
@@ -510,7 +552,23 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     });
     final baseExtensions = Map<String, Object?>.unmodifiable({
       ..._features,
+      'alerts': {
+        'rings': frame.alerts.rings.toInt(),
+        'chats': [
+          for (final a in frame.alerts.chats)
+            {
+              'chat': mapChat(a.chatIdHex),
+              'number': a.number,
+              'count': a.count,
+              'item': a.item,
+              'author': a.authorDeviceHex,
+              'text': a.text,
+            },
+        ],
+      },
+      'channel_alert': dto.channelAlert?.name,
       'manages_channels': dto.canManageChannels,
+      'renames_channels': dto.canRenameChannels,
       'messages_waiting': [
         for (final w in dto.waiting)
           {
@@ -548,6 +606,23 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       networkId: dto.networkIdHex,
       networkNames: networkNames,
       networkMembers: networkMembers,
+      devices: [
+        for (final n in dto.networkNames)
+          NetworkDevice(
+            id: n.deviceHex,
+            code: n.code,
+            member: n.memberIdHex,
+            active: n.active && n.memberActive,
+            here: n.memberActive,
+            confirmed: n.confirmed,
+            approvedBy: n.approvedByHex,
+            name: n.displayName,
+            founder: n.founder,
+            manages: n.manages,
+            admin: n.admin,
+            removable: n.canRemove,
+          ),
+      ],
       networkReadOnly: networkMembers.containsKey(dto.localEndpoint)
           ? null
           : notInNetwork,
@@ -581,6 +656,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       :final seq,
       :final dmRecovery,
       :final leave,
+      :final waitingFile,
+      :final placeDataStays,
       :final createdChannel,
     ),
   ) =>
@@ -607,11 +684,14 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
         networkId: base.networkId,
         networkNames: base.networkNames,
         networkMembers: base.networkMembers,
+        devices: base.devices,
         networkReadOnly: base.networkReadOnly,
         routes: base.routes,
         fileUses: base.fileUses,
         extensions: {
           ...baseExt,
+          'waiting_file': ?waitingFile,
+          if (placeDataStays) 'place_data_stays': true,
           if (createdChannel != null)
             'created_channel': state.toUiChatId(createdChannel),
           if (leave case (final chat, final receipt))
@@ -689,6 +769,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     networkId: base.networkId,
     networkNames: base.networkNames,
     networkMembers: base.networkMembers,
+    devices: base.devices,
     networkReadOnly: base.networkReadOnly,
     routes: base.routes,
     fileUses: base.fileUses,
@@ -719,8 +800,23 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
   return (nextState, snap);
 }
 
-/// Said when a change of a channel ended without an answer.
+/// Said when the service has not heard of a change of a channel.
+const offline = 'Changing a channel needs the internet. Nothing was changed.';
+
+/// Said when the change ended without an answer.
 const unconfirmed = 'Lalia could not tell whether this worked. Try again.';
+
+/// Why the service refused a change of a channel that this device, with the
+/// newest roster, would allow: it was deployed with other rules.
+String _byService(String word) => switch (word) {
+  'not_allowed' =>
+    'For now the sign-in service lets only the founder and the admins of the '
+        'network change this. Nothing was changed.',
+  'channel_name' =>
+    'The sign-in service does not take this name yet. Nothing was changed. '
+        'Try another one.',
+  _ => unknownRefusal(word),
+};
 
 /// The node words every refusal for the person.
 CommandFailed refusedCommand(int seq, AnswerDto answer) => CommandFailed(
@@ -755,9 +851,10 @@ String? _resolveApiLibraryPath() {
   return null;
 }
 
-Future<void> ensureFrbInitialized({ExternalLibrary? externalLibrary}) {
-  return _rustInitFuture ??= () async {
-    if (RustLib.instance.initialized) return;
+Future<void> ensureFrbInitialized({ExternalLibrary? externalLibrary}) async {
+  // While our own start is going on, `initialized` can be true too early.
+  if (_rustInitFuture == null && RustLib.instance.initialized) return;
+  await (_rustInitFuture ??= () async {
     if (externalLibrary != null) {
       await RustLib.init(externalLibrary: externalLibrary);
       return;
@@ -768,7 +865,7 @@ Future<void> ensureFrbInitialized({ExternalLibrary? externalLibrary}) {
     } else {
       await RustLib.init();
     }
-  }();
+  }());
 }
 
 class _FrameWaiter {
@@ -780,7 +877,7 @@ class _FrameWaiter {
 /// Non-visual Doc 2 `Core` adapter speaking in-process `flutter_rust_bridge` to
 /// `lalia-api` / `lalia-node` by reading one frame after the other
 /// without touching any widget in `app/lib/ui/`.
-class FrbCore implements DraftStore {
+class FrbCore implements DraftStore, PictureStore, FileRoom {
   FrbCore._(this.dataDir, this.opened, {int limit = 200, this.downloads})
     : _defaultLimit = limit,
       _state = FrbAdapterState.initial(
@@ -791,8 +888,15 @@ class FrbCore implements DraftStore {
     if (opened.defaultChatIdHex.isNotEmpty) {
       _limits[_messagesOf(opened.defaultChatIdHex)] = _defaultLimit;
     }
-    _reading = _read().catchError(_out.addError);
+    _reading = _read().catchError(_failed);
     _show();
+  }
+
+  /// Any fault here is a bug, and nothing can go on after it. Its own words
+  /// are not for the person.
+  void _failed(Object error, StackTrace trace) {
+    stderr.writeln('Lalia: $error\n$trace');
+    _out.addError('Lalia has to be started again.', trace);
   }
 
   /// Asks for one frame after the other until the session closes. Taking a
@@ -816,7 +920,7 @@ class FrbCore implements DraftStore {
         _apply(event);
         _followDefaultChat(chat);
       } on Object catch (error, trace) {
-        _out.addError(error, trace);
+        _failed(error, trace);
       }
     }
   }
@@ -838,7 +942,7 @@ class FrbCore implements DraftStore {
   }
 
   /// As [openLocal], but without a core if the profile has not joined a
-  /// network, has lost its database or is open in another Lalia.
+  /// network or has lost its database.
   static Future<(StartStateDto, FrbCore?)> start({
     required String dataDir,
     required bool localOnly,
@@ -880,6 +984,7 @@ class FrbCore implements DraftStore {
   }
 
   final Map<WindowAddress, int> _limits = {};
+  List<String> _lookingAt = const [];
   FrbAdapterState _state;
 
   /// Frames come from the moment that the profile is open. Whoever starts to
@@ -923,7 +1028,7 @@ class FrbCore implements DraftStore {
   Future<void> _showing = Future.value();
 
   void _show() {
-    final shown = _pushShow().then<void>((_) {}, onError: _out.addError);
+    final shown = _pushShow().then<void>((_) {}, onError: _failed);
     _showing = Future.wait([_showing, shown]);
   }
 
@@ -945,6 +1050,7 @@ class FrbCore implements DraftStore {
             limit: limit,
           ),
       ],
+      lookingAt: [for (final c in _lookingAt) _state.toBackendChatId(c)],
     );
     return num;
   }
@@ -1011,16 +1117,28 @@ class FrbCore implements DraftStore {
   @override
   void send(Command command, int seq) {
     if (_state.phase == FrbAdapterPhase.closed) return;
-    unawaited(
-      command.op == 'add_file'
-          ? _adding = _adding.then((_) => _dispatch(command, seq))
-          : _dispatch(command, seq),
-    );
+    final done = switch (command.op) {
+      'add_file' ||
+      'add_picture' => _adding = _adding.then((_) => _dispatch(command, seq)),
+      _ => _dispatch(command, seq),
+    };
+    unawaited(done);
   }
 
   /// Files wait in the message field in the order in which they were chosen.
   /// Calls that run at the same time can overtake each other.
   Future<void> _adding = Future.value();
+
+  @override
+  Future<Picture?> picture(NamedFile file, {required int side}) async {
+    final found = await doPicture(
+      sessionId: opened.sessionId,
+      file: _reference(file),
+      side: side,
+    );
+    if (found == null) return null;
+    return (width: found.width, height: found.height, rgba: found.rgba);
+  }
 
   FileKeyDto _fileKey(Command command) => FileKeyDto(
     chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
@@ -1091,11 +1209,7 @@ class FrbCore implements DraftStore {
           final files = [
             for (final f
                 in command.args['files'] as List<NamedFile>? ?? const [])
-              FileRefDto(
-                hashHex: f.hash,
-                size: BigInt.from(f.size),
-                name: f.name,
-              ),
+              _reference(f),
           ];
           if (files.isNotEmpty) _sentFiles[clientId] = files;
           final answer = await _saving(
@@ -1169,23 +1283,49 @@ class FrbCore implements DraftStore {
           );
           await _finishSaved(seq, answer);
         case 'add_file':
-          await doAddDraftFile(
+          final added = await doAddDraftFile(
             sessionId: opened.sessionId,
             chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
             path: command.args['path']! as String,
+            original: command.args['original']! as bool,
           );
-          _apply(CommandAnswered(seq));
+          _apply(
+            CommandAnswered(
+              seq,
+              waitingFile: added?.number,
+              placeDataStays: added == null,
+            ),
+          );
+        case 'add_picture':
+          final added = await doAddDraftPicture(
+            sessionId: opened.sessionId,
+            chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
+            name: command.args['name']! as String,
+            bytes: command.args['bytes']! as Uint8List,
+          );
+          _apply(CommandAnswered(seq, waitingFile: added.number));
         case 'remove_file':
           await doRemoveDraftFile(
             sessionId: opened.sessionId,
             number: command.args['number']! as int,
           );
           _apply(CommandAnswered(seq));
-        case 'save_file':
+        case 'use_original':
+          await doUseOriginal(
+            sessionId: opened.sessionId,
+            number: command.args['number']! as int,
+            original: command.args['original']! as bool,
+          );
+          _apply(CommandAnswered(seq));
+        case 'save_file' || 'show_file':
           final found = await doWantFile(
             sessionId: opened.sessionId,
             key: _fileKey(command),
-            folder: downloads ?? _downloads(),
+            folder: command.op == 'show_file'
+                ? null
+                : command.args['folder'] as String? ??
+                      downloads ??
+                      _downloads(),
           );
           _apply(
             found
@@ -1197,20 +1337,34 @@ class FrbCore implements DraftStore {
             sessionId: opened.sessionId,
             key: _fileKey(command),
           );
+        case 'looking':
+          _lookingAt = (command.args['chats']! as List<Object?>).cast();
+          await _pushShow();
           _apply(CommandAnswered(seq));
-        case 'set_flag':
-          Future<AnswerDto> set() async => doSetFlag(
+        case 'set_alert':
+          final chat = command.args['chat'] as String?;
+          final level = command.args['level'] as String?;
+          Future<AnswerDto> choose() async => doSetAlert(
+            sessionId: opened.sessionId,
+            personalChatIdHex: await _personalChat,
+            chatIdHex: chat == null ? null : _state.toBackendChatId(chat),
+            opId: newActionId(),
+            level: level == null ? null : AlertLevelDto.values.byName(level),
+          );
+          await _finishSaved(seq, await _saving(choose()));
+        case 'set_dim':
+          Future<AnswerDto> set() async => doSetDim(
             sessionId: opened.sessionId,
             personalChatIdHex: await _personalChat,
             chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
             opId: newActionId(),
-            flag: ChatFlagDto.values.byName(command.args['flag']! as String),
             on_: command.args['on']! as bool,
           );
           await _finishSaved(seq, await _saving(set()));
         case 'create_channel':
           final answer = await _changingChannel(
-            doCreateChannel(
+            seq,
+            () => doCreateChannel(
               sessionId: opened.sessionId,
               actionId: command.args['id']! as String,
               name: command.args['name']! as String,
@@ -1219,7 +1373,8 @@ class FrbCore implements DraftStore {
           await _finishSaved(seq, answer, createsChannel: true);
         case 'rename_channel':
           final answer = await _changingChannel(
-            doRenameChannel(
+            seq,
+            () => doRenameChannel(
               sessionId: opened.sessionId,
               chatIdHex: _state.toBackendChatId(
                 command.args['chat']! as String,
@@ -1231,7 +1386,8 @@ class FrbCore implements DraftStore {
           await _finishSaved(seq, answer);
         case 'archive_channel':
           final answer = await _changingChannel(
-            doArchiveChannel(
+            seq,
+            () => doArchiveChannel(
               sessionId: opened.sessionId,
               chatIdHex: _state.toBackendChatId(
                 command.args['chat']! as String,
@@ -1240,6 +1396,9 @@ class FrbCore implements DraftStore {
             ),
           );
           await _finishSaved(seq, answer);
+        case 'stop_channel':
+          _stopAsking(command.args['seq']! as int);
+          _apply(CommandAnswered(seq));
         case 'create_dm':
           final members = [
             for (final m in (command.args['members']! as List<Object?>))
@@ -1303,6 +1462,18 @@ class FrbCore implements DraftStore {
   }
 
   @override
+  Future<({int? limit, int own})> fileRoom() async {
+    final room = await doFileRoom(sessionId: opened.sessionId);
+    return (limit: room.limit?.toInt(), own: room.own.toInt());
+  }
+
+  @override
+  Future<void> setFileLimit(int? bytes) => doSetFileLimit(
+    sessionId: opened.sessionId,
+    limit: bytes == null ? null : BigInt.from(bytes),
+  );
+
+  @override
   Future<List<int>?> loadSettings() =>
       doLoadAppSettings(sessionId: opened.sessionId);
 
@@ -1354,19 +1525,76 @@ class FrbCore implements DraftStore {
   final Set<Future<bool>> _saves = {};
   String? _unsaved;
 
-  /// Remember that [answer] is awaited, and [text] if nobody else learns
-  /// that it was not saved.
-  /// The node words each refusal. If it gives no answer, its error is not for
-  /// a person, and the change may have been saved.
-  Future<AnswerDto> _changingChannel(Future<AnswerDto> answer) async {
+  /// The changes of channels that the service is asked about, by command.
+  final Map<int, ServicePort> _asking = {};
+
+  /// How this asks the service of its network.
+  @visibleForTesting
+  ServicePort Function() service = ServiceIo.new;
+
+  /// The node says what becomes of the change. In a network of the service it
+  /// first gives a question for the service, and takes the roster of the
+  /// answer. After that it can say more, so it is asked again.
+  Future<AnswerDto> _changingChannel(
+    int seq,
+    Future<ChannelAskDto> Function() ask,
+  ) async {
+    final service = _asking[seq] = this.service();
+    late ChannelAskDto own;
+    Future<AnswerDto> change() async {
+      final word = await askService(
+        service,
+        'change',
+        ask: () async {
+          own = await ask();
+          return (request: own.request, refused: null);
+        },
+        take: (roster) =>
+            takeRoster(sessionId: opened.sessionId, rosterCbor: roster),
+        check: () {
+          if (!_asking.containsKey(seq)) throw const Unanswered('Stopped.');
+        },
+      );
+      if (own.request != null) own = await ask();
+      final answer = own.answer;
+      if (word == null) return answer;
+      final asker = askerRefused(word);
+      if (asker == null && answer.refusal != null) return answer;
+      return AnswerDto(
+        stateRev: answer.stateRev,
+        refusal: RefusalKindDto.feature,
+        reason: asker ?? _byService(word),
+      );
+    }
+
     try {
-      return await _saving(answer);
+      return await _saving(change());
+    } on Unanswered catch (e) {
+      throw CoreFailure(switch ((e, _asking.containsKey(seq))) {
+        (Unreached(), true) => '${e.reason} $offline',
+        (Unreached(), false) => 'Stopped. Nothing was changed.',
+        (_, true) => '${e.reason} $unconfirmed',
+        (_, false) => 'Stopped. $unconfirmed',
+      });
     } on Object catch (e) {
+      // Without an answer of the node its error is not for a person, and the
+      // change may have been saved.
       stderr.writeln('Lalia: $e');
       throw const CoreFailure(unconfirmed);
+    } finally {
+      _asking.remove(seq);
     }
   }
 
+  /// Whether a change was made shows in the list of channels.
+  void _stopAsking([int? seq]) {
+    for (final asked in seq == null ? [..._asking.keys] : [seq]) {
+      _asking.remove(asked)?.abort();
+    }
+  }
+
+  /// Remember that [answer] is awaited, and [text] if nobody else learns
+  /// that it was not saved.
   Future<AnswerDto> _saving(Future<AnswerDto> answer, {String? text}) async {
     final done = Completer<bool>();
     _saves.add(done.future);
@@ -1384,12 +1612,15 @@ class FrbCore implements DraftStore {
   }
 
   @override
-  Future<bool> settled() async =>
-      !(await Future.wait([..._saves])).contains(false);
+  Future<bool> settled() async {
+    _stopAsking();
+    return !(await Future.wait([..._saves])).contains(false);
+  }
 
   /// Everything the person did is saved when this returns, and nothing
   /// more is taken: the process may end at any moment. Needs no network.
   Future<void> save() async {
+    _stopAsking();
     await Future.wait([..._saves]);
     if (_unsaved case final text?) {
       throw CoreFailure('This could not be saved:\n\n$text');
@@ -1408,6 +1639,7 @@ class FrbCore implements DraftStore {
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
+    _stopAsking();
     _apply(const AdapterClosed());
     await _showing;
     await closeSession(sessionId: opened.sessionId);

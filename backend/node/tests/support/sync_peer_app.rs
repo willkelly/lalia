@@ -41,7 +41,7 @@ impl App {
         }
         let page = self.pages.get(&r)?.1.get(&FeatureLabel::Chat)?;
         let ready = matches!(page.status, ChatStatus::Ready { .. });
-        Some((page.arrival, self.held.get(&r)?)).filter(|_| ready)
+        ready.then_some((page.arrival, self.held.get(&r)?))
     }
 }
 

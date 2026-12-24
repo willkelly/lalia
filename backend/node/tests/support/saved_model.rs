@@ -116,8 +116,11 @@ pub enum Aim<K> {
 // own feature, even if a sibling feature has identical key bytes.
 // A missing same-feature Create may arrive later: re-evaluate the whole
 // set every time. Local revisions and arrival order play no part here.
+// `alone` = the feature shows an item also without its Create. Nobody can
+// then say who the creator is, so what only they may do still waits.
 pub fn ordered<K: Ord, I: Ord, A: Ord, V>(
     facts: BTreeMap<(i64, I), (Aim<K>, A, V)>,
+    alone: bool,
 ) -> impl Iterator<Item = V> {
     let mut creators = BTreeMap::new();
     let mut creates = vec![];
@@ -137,9 +140,11 @@ pub fn ordered<K: Ord, I: Ord, A: Ord, V>(
     }
     let mut selected: BTreeMap<_, _> = slots.into_values().collect();
     for (order, k, who, author, value) in changes {
-        if let Some(creator) = creators.get(&k)
-            && (who == Who::Anyone || *creator == author)
-        {
+        let allowed = match creators.get(&k) {
+            Some(creator) => who == Who::Anyone || *creator == author,
+            None => alone && who == Who::Anyone,
+        };
+        if allowed {
             selected.insert(order, value);
         }
     }
@@ -537,6 +542,7 @@ pub enum Refusal {
     Fingerprint,
     Deleted,
     NotCreator,
+    Reaction,
     Save,
     StampOverflow,
 }

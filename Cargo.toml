@@ -9,6 +9,7 @@ members = [
     "backend/api",
     "backend/service",
     "backend/voice",
+    "backend/pictures",
     "backend/test-fixtures",
 ]
 default-members = [

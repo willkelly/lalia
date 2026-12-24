@@ -1,5 +1,6 @@
-// Puts files and pictures on the clipboard as other programs do and sees what
-// comes back. Also says when the window closes and when it asks. Not part of the app; doc/design/files.md 7 says how it is run.
+// Puts files and pictures on the clipboard as other programs do and reads
+// them back. Also says when the window closes and when it asks.
+// Not part of the app; doc/design/files.md 7 says how it is run.
 #include "desktop_data.h"
 
 #include "close_question.h"
@@ -12,6 +13,8 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <string>
+#include <thread>
 
 namespace {
 
@@ -31,26 +34,50 @@ HGLOBAL Global(const Bytes& bytes) {
   return memory;
 }
 
+// A file that only exists in the other program.
+struct Only {
+  std::wstring name;
+  Bytes bytes;
+  enum { kStream, kMemory, kBroken } how;
+  uint64_t claim;  // The size that it is said to have, or 0.
+};
+
 // Another program that lets things be dragged or copied.
 class Source : public IDataObject {
  public:
   std::map<UINT, Bytes> memory;
-  bool only_here = false;  // It offers a file that exists nowhere else.
-  unsigned asked = 0;      // How often it had to hand over a content.
+  std::vector<Only> only;
 
   HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format,
                                     STGMEDIUM* medium) override {
     *medium = {};
     if (QueryGetData(format) != S_OK) return DV_E_FORMATETC;
-    if (format->cfFormat != CF_HDROP) ++asked;
-    if (format->cfFormat == Contents()) return E_FAIL;
+    if (format->cfFormat == Contents()) {
+      const Only& file = only[format->lindex];
+      if (file.how == Only::kMemory) {
+        medium->tymed = TYMED_HGLOBAL;
+        medium->hGlobal = Global(file.bytes);
+        return S_OK;
+      }
+      medium->tymed = TYMED_ISTREAM;
+      HRESULT made =
+          CreateStreamOnHGlobal(Global(file.bytes), TRUE, &medium->pstm);
+      ULARGE_INTEGER size;
+      size.QuadPart = file.bytes.size();
+      medium->pstm->SetSize(size);
+      // Left at its end, as some programs do.
+      medium->pstm->Seek({}, STREAM_SEEK_END, nullptr);
+      return made;
+    }
     medium->tymed = TYMED_HGLOBAL;
     medium->hGlobal = Global(memory[format->cfFormat]);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* format) override {
     if (format->cfFormat == Contents()) {
-      return only_here && (format->tymed & TYMED_ISTREAM)
+      return format->lindex >= 0 &&
+                     format->lindex < static_cast<LONG>(only.size()) &&
+                     only[format->lindex].how != Only::kBroken
                  ? S_OK
                  : DV_E_FORMATETC;
     }
@@ -58,7 +85,9 @@ class Source : public IDataObject {
                ? S_OK
                : DV_E_FORMATETC;
   }
-  static UINT Contents() { return RegisterClipboardFormatW(CFSTR_FILECONTENTS); }
+  static UINT Contents() {
+    return RegisterClipboardFormatW(CFSTR_FILECONTENTS);
+  }
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override {
     return E_NOINTERFACE;
@@ -87,6 +116,23 @@ class Source : public IDataObject {
     return E_NOTIMPL;
   }
 };
+
+// Reads the streams on another thread, as the app does, while this one goes
+// on with its messages: the streams live here.
+LooseFiles ReadAll(IDataObject* data, uint64_t limit) {
+  auto loose = TakeLoose(data, limit);
+  std::thread reader([&loose] { ReadStreams(&loose); });
+  HANDLE done = reader.native_handle();
+  while (MsgWaitForMultipleObjects(1, &done, FALSE, INFINITE, QS_ALLINPUT) ==
+         WAIT_OBJECT_0 + 1) {
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      DispatchMessageW(&message);
+    }
+  }
+  reader.join();
+  return loose;
+}
 
 template <typename T>
 void Add(Bytes* to, const T* from, size_t count) {
@@ -132,9 +178,10 @@ int main() {
     return from + random() % (to - from + 1);
   };
   const UINT png = RegisterClipboardFormatW(L"PNG");
+  const UINT descriptor = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW);
   const bool wine =
       GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
-  const unsigned draws = 300;
+  const unsigned draws = 1000;
   for (unsigned draw = 0; draw < draws; ++draw) {
     Source source;
     // Paths of all lengths up to what Windows can name.
@@ -151,29 +198,163 @@ int main() {
     }
     if (!paths.empty()) source.memory[CF_HDROP] = DropFiles(paths);
 
-    // Kinds of what is no file.
-    const bool dib = pick(0, 2) == 0;
-    if (dib) {
-      BITMAPINFOHEADER header = {sizeof(header), 1, 1, 1, 32, BI_RGB};
-      Bytes bitmap;
-      Add(&bitmap, &header, 1);
-      bitmap.resize(bitmap.size() + 4);
-      source.memory[CF_DIB] = bitmap;
-    }
+    // A bitmap: its kind of header, colors, and pixels that can be found.
+    BITMAPINFOHEADER header = {};
+    const bool newer = pick(0, 1);
+    header.biSize = newer ? sizeof(BITMAPV5HEADER) : sizeof(header);
+    const WORD depths[] = {1, 4, 8, 16, 24, 32};
+    header.biBitCount = depths[pick(0, 5)];
+    const bool masks = header.biBitCount == 16 || header.biBitCount == 32;
+    header.biCompression = masks && pick(0, 1) ? BI_BITFIELDS : BI_RGB;
+    header.biWidth = 2;
+    header.biHeight = 1;
+    header.biPlanes = 1;
+    unsigned colors = header.biBitCount <= 8 ? 1u << header.biBitCount : 0;
+    if (colors > 2 && pick(0, 1)) colors = header.biClrUsed = pick(2, colors);
+    Bytes bitmap;
+    Add(&bitmap, &header, 1);
+    bitmap.resize(header.biSize +
+                  (!newer && header.biCompression == BI_BITFIELDS ? 12 : 0) +
+                  colors * 4);
+    const uint8_t pixels[] = {'p', 'i', 'x', 'e', 'l', 's', '!', '!'};
+    const size_t start = bitmap.size();
+    Add(&bitmap, pixels, sizeof(pixels));
+    const bool cut = pick(0, 9) == 0;  // A broken one, with its end missing.
+    if (cut) bitmap.resize(pick(0, static_cast<unsigned>(start) - 1));
+    const bool dib = pick(0, 1) && !bitmap.empty();
+    if (dib) source.memory[CF_DIB] = bitmap;
+    const Bytes encoded(pick(1, 5000), static_cast<uint8_t>(pick(0, 255)));
     const bool has_png = pick(0, 2) == 0;
-    if (has_png) source.memory[png] = Bytes(pick(1, 5000), 'p');
-    source.only_here = pick(0, 2) == 0;
-    const bool picture = dib || has_png || source.only_here;
+    if (has_png) source.memory[png] = encoded;
+    for (unsigned i = pick(0, 2)          ? 0
+                      : pick(1, 100) == 1 ? 40
+                                          : pick(1, 4);
+         i > 0; --i) {
+      Only file;
+      file.name = std::wstring(pick(0, MAX_PATH - 1), L'n');
+      file.how = pick(0, 4) == 0   ? Only::kBroken
+                 : pick(0, 1) == 0 ? Only::kMemory
+                                   : Only::kStream;
+      // Memory only comes in blocks of 16.
+      file.bytes =
+          Bytes(16 * pick(1, 12000), static_cast<uint8_t>(pick(0, 255)));
+      if (file.how == Only::kStream)
+        file.bytes.resize(file.bytes.size() - pick(0, 16));
+      const uint64_t claims[] = {0, file.bytes.size(), pick(1, 1000),
+                                 pick(1, 400000)};
+      file.claim = claims[pick(0, 3)];
+      source.only.push_back(file);
+    }
+    const auto& only = source.only;
+    if (!only.empty()) {
+      FILEGROUPDESCRIPTORW first = {};
+      first.cItems = static_cast<UINT>(only.size());
+      Bytes bytes;
+      Add(&bytes, &first.cItems, 1);
+      for (const auto& file : only) {
+        FILEDESCRIPTORW about = {};
+        memcpy(about.cFileName, file.name.data(), file.name.size() * 2);
+        if (file.claim) about.dwFlags = FD_FILESIZE;
+        about.nFileSizeLow = static_cast<DWORD>(file.claim);
+        Add(&bytes, &about, 1);
+      }
+      source.memory[descriptor] = bytes;
+    }
+
+    // What must come of them, by the table in the design.
+    const uint64_t limit = pick(0, 1) ? 1u << 26 : pick(1, 200000);
+    uint64_t left = limit;
+    struct Expected {
+      std::string problem;
+      Bytes bytes;
+      uint64_t counted = 0;
+    };
+    std::vector<Expected> expected(only.size());
+    bool any = only.size() > 32;
+    for (size_t i = 0; i < only.size() && only.size() <= 32; ++i) {
+      const auto& file = only[i];
+      auto& out = expected[i];
+      uint64_t size = file.claim;
+      if (size <= left && file.how != Only::kBroken) {
+        if (!size || (file.how == Only::kMemory && size > file.bytes.size())) {
+          size = file.bytes.size();
+        }
+      }
+      if (size > left) {
+        out.problem = "size";
+      } else if (file.how == Only::kBroken) {
+        out.problem = "read";
+      } else {
+        left -= out.counted = size;
+        out.bytes = file.bytes;
+        if (file.how == Only::kMemory) out.bytes.resize(size);
+      }
+      any = any || out.problem != "read";
+    }
+    for (size_t i = 0; i < only.size() && only.size() <= 32; ++i) {
+      auto& out = expected[i];
+      if (!out.problem.empty() || only[i].how != Only::kStream) continue;
+      left += out.counted;
+      if (out.bytes.size() > left) {
+        out = {"size", {}, 0};
+      } else {
+        left -= out.bytes.size();
+      }
+    }
 
     Check(HasFiles(&source) == !paths.empty(), "files are seen", draw);
     Check(ReadFiles(&source) == paths, "paths come back whole", draw);
-    Check(HasPicture(&source) == picture, "a picture is seen", draw);
-    Check(source.asked == 0, "no content is asked for", draw);
+    Check(HasPicture(&source) == (dib || has_png || !only.empty()),
+          "a picture is seen", draw);
+    const auto loose = ReadAll(&source, limit).files;
+    uint64_t total = 0;
+    for (const auto& file : loose) total += file.bytes.size();
+    Check(total <= limit + 14, "no more than there is room for", draw);
+    if (any) {
+      bool same = loose.size() == std::min<size_t>(only.size(), 33);
+      for (size_t i = 0; same && i < loose.size(); ++i) {
+        const std::string problem = loose[i].problem ? loose[i].problem : "";
+        same = loose[i].name == only[i].name &&
+               (only.size() > 32 || (problem == expected[i].problem &&
+                                     loose[i].bytes == expected[i].bytes));
+      }
+      Check(same, "files that only exist there", draw);
+    } else if (has_png || dib) {
+      const uint64_t size = has_png ? encoded.size() : bitmap.size();
+      const bool picture = loose.size() == 1 && loose[0].name.empty();
+      const Bytes got = picture ? loose[0].bytes : Bytes();
+      if (size > limit) {
+        Check(picture && loose[0].problem && got.empty(), "too large", draw);
+      } else if (has_png) {
+        // Memory may be a little longer than asked for.
+        Check(size + 16 > limit ||
+                  (got.size() >= size &&
+                   std::equal(encoded.begin(), encoded.end(), got.begin())),
+              "a PNG", draw);
+      } else if (!cut) {
+        DWORD at = 0;
+        if (got.size() > 14) memcpy(&at, &got[10], 4);
+        Check(size + 16 > limit ||
+                  (got.size() > 14 && got[0] == 'B' && got[1] == 'M' &&
+                   at + sizeof(pixels) <= got.size() &&
+                   memcmp(&got[at], pixels, sizeof(pixels)) == 0),
+              "the pixels of a bitmap", draw);
+      } else {
+        Check(got.empty(), "a broken bitmap is not made up", draw);
+      }
+    } else {
+      Check(loose.size() == only.size() &&
+                std::all_of(loose.begin(), loose.end(),
+                            [](const auto& f) { return f.problem; }),
+            "nothing is made up", draw);
+    }
 
     // The same through the clipboard, where Windows stands in between.
     if (draw % 10 == 0 && OpenClipboard(nullptr)) {
       EmptyClipboard();
-      for (const auto& [format, bytes] : source.memory) Set(format, bytes);
+      for (const auto& [format, bytes] : source.memory) {
+        if (format != descriptor) Set(format, bytes);
+      }
       CloseClipboard();
       IDataObject* data = nullptr;
       Check(OleGetClipboard(&data) == S_OK, "the clipboard opens", draw);
@@ -181,8 +362,10 @@ int main() {
         Check(ReadFiles(data) == paths, "paths from the clipboard", draw);
         // Wine never hands over a bitmap this way.
         if (!wine || has_png || !dib) {
-          Check(HasPicture(data) == (dib || has_png),
-                "a picture on the clipboard", draw);
+          const auto files = ReadAll(data, 1u << 26).files;
+          Check((!files.empty() && !files[0].bytes.empty()) ==
+                    (has_png || (dib && !cut)),
+                "a picture from the clipboard", draw);
         }
         data->Release();
       }
@@ -190,6 +373,7 @@ int main() {
   }
   OleUninitialize();
   printf("%s: %u draws, %d failures%s\n", failures ? "RED" : "GREEN", draws,
-         failures, wine ? ", bitmaps from the clipboard NOT CHECKED (Wine)" : "");
+         failures,
+         wine ? ", bitmaps from the clipboard NOT CHECKED (Wine)" : "");
   return failures ? 1 : 0;
 }

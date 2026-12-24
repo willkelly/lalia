@@ -66,6 +66,15 @@ class SignInService {
   void expire() => _logins.clear();
 
   Map<String, Object?> post(String what, Map<String, String> body) {
+    if (what == 'read' || what == 'change') {
+      final request = base64Decode(body['request']!);
+      final refused = _step(what == 'read' ? 4 : 3, request);
+      return {
+        'refused': ?refused,
+        if (refused == null || refused == 'stale')
+          'roster': base64Encode(roster),
+      };
+    }
     final login = _logins[body['code']];
     if (login == null || login.challenge != _word(body['secret']!)) {
       return {'refused': 'expired'};
@@ -112,15 +121,15 @@ class SignInService {
   }
 
   /// The founder removes a person, or lets them in again.
-  void change(int person, {required bool letIn}) {
+  void change(int person, {required bool letIn}) =>
+      _founder(2, [letIn ? 1 : 0, ...member(person)]);
+
+  /// The founder removes a device that somebody has lost.
+  void lost(String device) => _founder(9, _unhex(device));
+
+  void _founder(int op, List<int> what) {
     final base = _number(_lines('version').single.single);
-    final request = _devices.call(2, [
-      0,
-      ...network,
-      ...base,
-      letIn ? 1 : 0,
-      ...member(person),
-    ]).$3;
+    final request = _devices.call(op, [0, ...network, ...base, ...what]).$3;
     final refused = _step(3, request);
     if (refused != null) throw StateError(refused);
   }
@@ -129,6 +138,12 @@ class SignInService {
   Map<String, String> get devices => {
     for (final [id, active, owner] in _lines('device'))
       if (active == 'true') id: owner,
+  };
+
+  /// Every channel by its ID.
+  Map<String, ({String name, bool archived})> get channels => {
+    for (final [id, archived, ...name] in _lines('channel'))
+      id: (name: name.join(' '), archived: archived == 'true'),
   };
 
   bool? active(int person) {

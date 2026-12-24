@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { same } from "./bytes.mjs";
 import rules from "./rules.wasm";
+import { load } from "./rules.mjs";
 
-const ops = ["start", "ask", "join", "change", "read", "signed", "newest", "listed", "device"];
 const access = ["founder", "role", "none"];
 const tenMinutes = 600_000;
 const unhex = text => Uint8Array.fromHex(text);
@@ -25,24 +25,15 @@ export class Network extends DurableObject {
     return this.ctx.blockConcurrencyWhile(work);
   }
 
-  // One call of the rules in Rust. They check the stored roster at the start,
-  // like every device does.
+  // The rules check the stored roster at the start, like every device does.
   #call(op, ...parts) {
     if (!this.rules) {
-      this.rules = new WebAssembly.Instance(rules).exports;
+      this.rules = load(rules);
       const saved = this.sql.exec("SELECT bytes FROM roster").toArray()[0];
       const start = [unhex(this.env.NETWORK_ID), unhex(this.env.SIGNER), new Uint8Array(saved?.bytes ?? 0)];
       if (this.#call("start", ...start).kind !== "holds") throw new Error("The stored roster is not valid");
     }
-    const size = parts.reduce((sum, part) => sum + part.length, 0);
-    let at = this.rules.input(size);
-    for (const part of parts) {
-      new Uint8Array(this.rules.memory.buffer, at, part.length).set(part);
-      at += part.length;
-    }
-    const length = this.rules.call(ops.indexOf(op));
-    const output = new Uint8Array(this.rules.memory.buffer, this.rules.output(), length).slice();
-    return { kind: ["holds", "sign", "refused"][output[0]], data: output.subarray(1) };
+    return this.rules(op, ...parts);
   }
 
   async #member(id) {

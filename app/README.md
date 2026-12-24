@@ -237,17 +237,17 @@ without opening the channel. Use the same menu to undo it.
 
 - **Dim in sidebar** greys the name in the sidebar and picker. The
   channel keeps its place, number and shortcuts.
-- **Mute notifications** replaces unread badges with a crossed bell in
-  the sidebar, picker, Overview and pane headers. Muted messages do not
-  contribute to the collapsed **More channels** total, the space activity
-  dot in Overview or other-space buttons in the title bar. When reading
-  history, **Jump to latest** stays available without a count. Drafts and
-  send failures remain visible.
+- **Notifications** says what is announced: nothing, mentions and replies,
+  or everything. Private chats have the choice as well. A channel without
+  its own choice follows the one in Settings. A chat that you set to
+  **Nothing** has a crossed bell in the sidebar, picker, Overview and pane
+  headers.
 
-Mute changes only the activity indicators. Messages keep arriving and
-counting as unread until the usual reading conditions hold. Alt+A visits
-muted and unmuted unread conversations alike. Unmuting shows any remaining
-count immediately. Dimming alone never suppresses activity.
+Where nothing is announced, the unread number is grey. It does not count
+in the collapsed **More channels** total, the space activity dot in
+Overview or the other-space buttons in the title bar. Drafts and send
+failures remain visible, and Alt+A visits these chats like all others.
+Dimming alone never suppresses activity.
 
 These choices are local to the device. They never change membership or
 routing. The chat font and the picker’s per-channel choices share `LOCAL-REMOTE.channels`
@@ -1272,12 +1272,10 @@ character the bundled fonts lack draws as a box.
 
 ## Tests
 
-    LALIA_CORE=/path/to/lalia-core LALIA_PEER=/path/to/lalia-peer tool/test
+    tool/test
 
 `tool/test` is `flutter test` with `libgcc_s` on the library path, which
-the Hegel engine needs under a Guix-provided Flutter. Without
-`LALIA_CORE` the differential test is skipped, and without `LALIA_PEER`
-the paired tests are skipped.
+the Hegel engine needs under a Guix-provided Flutter.
 
 Run **one Flutter command at a time per checkout**. Flutter 3.41.4
 copies Linux native assets in place. A second test or build can overwrite
@@ -1286,21 +1284,6 @@ copies Linux native assets in place. A second test or build can overwrite
 take the same advisory lock on the `app` directory. From `app/`, use
 `flock . flutter test …` or `flock . flutter build …` for direct
 invocations. Use separate checkouts for concurrent Flutter commands.
-
-`tool/linux-test --paired BUNDLE [FLUTTER [NEXT_PEER]]` runs the chat
-and calendar suites headlessly on private loopback. It sets `LALIA_PEER`
-to the bundle's executable and forces skipped tests to run. Use the
-[Linux build environment](../doc/first-network.md#linux-desktop) and the bundle
-from the same checkout; dependencies must already be resolved.
-
-- `peers_test.dart` — two stores, each on its own real `lalia-peer`
-  paired over loopback: a message, a reply, and one sent while the
-  other side is away.
-- `calendar_peers_test.dart` — distinct organizers with the same event
-  ID, rescheduling, stale replies, cancellation and replay of saved
-  answers after a downgrade.
-- `text_peers_test.dart` — with `NEXT_PEER`, exercise the
-  [safe text fallback and upgrade](../doc/safe-mode-ui.md#upgrade-check).
 
 - `reference_core_test.dart` — the contract's delivery and shared-note
   invariants on the reference machine, and its windowed answers
@@ -1317,19 +1300,14 @@ from the same checkout; dependencies must already be resolved.
   a lost answer or a core started again asks for a new subscription.
 - `notes_test.dart` — the rule for merging edits to a shared note,
   with the examples in `doc/vectors/notes.json`.
-- `notes_wiring_test.dart`, `notes_real_test.dart` — lost submissions
-  and replies across a new connection, including a restarted core,
-  and concurrent editing against the real driver.
+- `notes_wiring_test.dart` — lost submissions and replies across a new
+  connection, including a restarted core.
 - `keyboard_test.dart`, `notes_app_test.dart` — focus changes with and
   without a tap, typing between frames, and editing while a peer types,
   including undo, retrying a refusal and discarding an unsent copy.
 - `notes_durable_test.dart` — generated checkpoint round trips and
-  restarts, desktop and paired recovery, old drivers, competing writers,
+  restarts, recovery, old drivers, competing writers,
   displaced or corrupt state, unavailable notes and failed writes.
-- `differential_test.dart` — the same random commands through the real
-  core and the reference machine, history windows, pages and shared
-  notes among them; snapshots must be identical, but for the splices
-  that lead to a note's text, which need only lead there.
 - `model_test.dart` — random events against the window state machine,
   with the core's answers delayed and replayed, plus each "Check" from
   the interaction reference and each row of N02 (stacks) and N03
@@ -1352,9 +1330,6 @@ from the same checkout; dependencies must already be resolved.
   machine: each story of `support/watch.dart` with the outcome of every
   step, what holds of every room random commands lead to, that a listed
   control is taken, and what the app accepts as a `watch`.
-- `watch_differential_test.dart` — the same stories and random watch
-  commands among chat ones through the real core and the reference
-  machine; snapshots must be identical.
 - `watch_test.dart` — the room's view for any room a core could show,
   known to this version or not: buttons only from `controls`, a state
   always said, the playhead within the media and never backwards; the

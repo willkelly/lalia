@@ -76,9 +76,24 @@ impl Group {
         i == self.leaver || (i == 3 && self.owner == self.leaver)
     }
 
+    /// Whether this store knows that its own person has left.
+    fn gone(&self, i: usize) -> bool {
+        let held = self.ids(i, Some(Set::Membership));
+        self.leaves(i) && self.left.is_some_and(|hash| held.contains(&hash))
+    }
+
+    /// Everybody may write until their departure is in their store. It can
+    /// arrive over a Link while this looks.
     fn writes(&self, i: usize) -> bool {
+        let before = self.gone(i);
         let trust = self.node(i).trust().unwrap();
-        trust.rights(id(SEEDS[i]), Room::Group.a()).writes
+        let writes = trust.rights(id(SEEDS[i]), Room::Group.a()).writes;
+        if writes {
+            assert!(!before, "device {} writes after it left", SEEDS[i]);
+        } else {
+            assert!(self.gone(i), "device {} may not write", SEEDS[i]);
+        }
+        writes
     }
 
     fn ids(&self, i: usize, set: Option<Set>) -> BTreeSet<EntryHash> {
@@ -167,13 +182,13 @@ impl Group {
         };
         let receipt = self.node(self.leaver).leave(Room::Group.a(), request).await;
         let id = receipt.unwrap().id;
-        assert!(!self.writes(self.leaver));
         if let Some(first) = self.left {
             // A device that forgot its departure signs the same one again.
             assert_eq!(id, first);
             t.observed("N", "left", "open", "leaveAfterRestore", "closed");
         }
         self.left = Some(id);
+        assert!(!self.writes(self.leaver));
     }
 
     async fn together(&mut self) {

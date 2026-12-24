@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 import desktop_notices
@@ -201,6 +202,8 @@ def pack(system, out):
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
     shutil.copy(desktop_notices.rust_notices() / "COPYRIGHT-library.html", beside / "RUST-LIBRARY.html")
     (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(system, app)), "utf-8")
+    (beside / "SOURCES.txt").write_text(
+        "".join(f"{part}: {address}\n" for part, address in desktop_notices.sources(system)), "utf-8")
     archive = out / f"lalia-{system}{suffix}"
     if system == "linux":
         archive_linux(app, archive)
@@ -217,6 +220,9 @@ def pack(system, out):
         shutil.copy(TARGET / "release" / name, tools / name)
     shutil.rmtree(stage)
     write_sum(archive)
+    with tempfile.TemporaryDirectory() as folder:
+        unpack(out, Path(folder) / "unpacked")
+        desktop_notices.check(system, Path(folder) / "unpacked")
 
 
 def unpack(folder, out):

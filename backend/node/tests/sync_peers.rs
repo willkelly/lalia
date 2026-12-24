@@ -133,6 +133,8 @@ struct Peer {
     // Every value this clock had. Receipts are one of them.
     clocks: BTreeSet<i64>,
     core: CoreConfig,
+    // Rules of its version that panic.
+    fault: Option<features::faulty::Fault>,
     limits: Limits,
     route: Arc<link::Route>,
     node: Arc<Node>,
@@ -145,6 +147,15 @@ impl Peer {
         Self::open_with(seed, core, now, Limits::default()).await
     }
     async fn open_with(seed: u8, core: CoreConfig, now: i64, limits: Limits) -> Self {
+        Self::open_as(seed, core, now, limits, None).await
+    }
+    async fn open_as(
+        seed: u8,
+        core: CoreConfig,
+        now: i64,
+        limits: Limits,
+        fault: Option<features::faulty::Fault>,
+    ) -> Self {
         // The second Link is dialled by the newcomer: 3 -> 1 -> 2. Device
         // 2 dials too, but gets a socket only for one more Link to 1.
         let route = link::Route::new(if seed == 1 { 2 } else { 1 });
@@ -154,7 +165,10 @@ impl Peer {
         setup.clock = clock.clone();
         setup.deadlines = route.clone();
         setup.limits = limits;
-        live::forget_features(seed, &mut setup.store.features);
+        // Rules that panic are not the built-in ones, which the node would add.
+        if fault.is_none() {
+            live::forget_features(seed, &mut setup.store.features);
+        }
         let node = Node::manual(setup).await.unwrap();
         Self {
             wiring: wire::Process::start(&node),
@@ -169,6 +183,7 @@ impl Peer {
             clock,
             clocks: BTreeSet::from([now]),
             core,
+            fault,
             limits,
             route,
             node,
@@ -331,16 +346,20 @@ enum Change {
     TakeFiles(usize, usize),
     /// The disk of a device refuses the next file that arrives, and with
     /// `true` also the note that it has come in full.
-    FileFault(usize, bool),
+    FileFault(usize, bool, Pick),
     /// A device cannot read its files the next time it is asked for one.
     UnreadFile(usize),
+    /// A device has a small limit for files, or none.
+    FileLimit(usize, bool),
+    /// Its disk has little free room, or enough.
+    FreeRoom(usize, usize),
     /// The files of a device are gone at its next start.
     LoseFiles(usize),
     Overtake(overtake::Overtake),
     Later(features::Pick),
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Default, Debug)]
 struct Totals {
     posts: usize,
     jumps: usize,
@@ -375,12 +394,32 @@ struct Totals {
     quiet_damage: [usize; 5],
     quiet_inclusions: usize,
     quiet_leaves: usize,
-    quiet_shown: usize,
+    /// Posts as they were written, and edited ones.
+    quiet_shown: [usize; 2],
     quiet_outdated: usize,
+    quiet_faults: features::faulty::Reached,
     refused: usize,
     sealed: usize,
     returned: usize,
     live: live::Counts,
+    // A Hello that was heard out, or that met an old Link still ending.
+    rejected: [usize; 2],
+}
+
+impl Totals {
+    /// What a run must have seen happen, and not only have tried.
+    fn required(&self) -> [(&'static str, usize); 8] {
+        [
+            ("a reader confirmed", self.confirmations),
+            ("a record refused for want of room", self.refused),
+            ("a refused record taken once sealed", self.sealed),
+            ("a refused record taken later", self.returned),
+            ("a member left", self.quiet_leaves),
+            ("a damaged post found", self.quiet_shown[0]),
+            ("a damaged edited post found", self.quiet_shown[1]),
+            ("the settings prepared alone", self.quiet_outdated),
+        ]
+    }
 }
 
 struct History {
@@ -671,11 +710,15 @@ impl History {
     }
 
     async fn restart(&mut self, i: usize, t: &mut Trace) {
+        let core = self.features.next_version(&self.peers[i], self.peers.len());
+        self.restart_as(i, core, t).await;
+    }
+
+    async fn restart_as(&mut self, i: usize, core: CoreConfig, t: &mut Trace) {
         if i == 1 {
             self.disconnect_secondary(t).await;
         }
         let p = &self.peers[i];
-        let core = self.features.next_version(p, self.peers.len());
         p.node.shutdown().await.unwrap();
         if i != 2
             && let Some(cut) = self.connected.take()
@@ -721,7 +764,7 @@ impl History {
                 self.restored.lost_files(p.seed);
             }
         }
-        let mut reopened = Peer::open_with(p.seed, p.core.clone(), p.now, p.limits).await;
+        let mut reopened = Peer::open_as(p.seed, p.core.clone(), p.now, p.limits, p.fault).await;
         let rows = reopened.node.file_table().unwrap();
         self.features.seen.wanted_at_start +=
             usize::from(rows.iter().any(|r| r.bytes == lalia_core::Bytes::Wanted));
@@ -1073,6 +1116,11 @@ impl History {
                     _ => false,
                 };
                 assert_eq!(p.handle(id(other.seed)).is_some(), linked);
+                let trust = n.trust().unwrap();
+                for r in ROOMS {
+                    let expected = edges::scope(&p.model, r, [p.seed, other.seed]);
+                    assert_eq!(trust.session(id(other.seed), r.a()), expected, "{r:?}");
+                }
             }
             assert!(n.stalled_work().is_empty());
             let trust = n.trust().unwrap();
@@ -1117,7 +1165,14 @@ impl History {
                     .into_iter()
                     .flatten()
                     .collect::<BTreeSet<_>>(),
-                p.model.revoked()
+                p.model.witnessed().removed
+            );
+            assert_eq!(
+                book.refused_approvals
+                    .into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>(),
+                p.model.witnessed().refused
             );
             for &(r, k) in self.keys.keys() {
                 let gone = self.gone_key(p.seed, r, k);
@@ -1432,7 +1487,7 @@ impl History {
         t: &mut Trace,
         totals: &mut Totals,
     ) {
-        let start = *totals;
+        let start = totals.clone();
         let mut resumed = None;
         let mut repair_cut = None;
         let mut awaiting = None;
@@ -1532,9 +1587,11 @@ impl History {
                 Change::Only(leaf) => self.meet_only(leaf, t).await,
                 Change::File(i, pick) => self.click_file(i, pick).await,
                 Change::TakeFiles(i, j) => self.take_files(i, j).await,
-                Change::FileFault(i, notes) => self.fail_file(i, notes),
+                Change::FileFault(i, notes, pick) => self.fail_file(i, notes, pick).await,
                 Change::LoseFiles(i) => self.lose_files(i),
                 Change::UnreadFile(i) => self.unread_file(i),
+                Change::FileLimit(i, small) => self.limit_files(i, small).await,
+                Change::FreeRoom(i, little) => self.free_room(i, little),
                 Change::Later(pick) => self.later(pick, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
                 Change::Overtake(plan) => self.overtake(plan, first, t, totals).await,
@@ -1758,7 +1815,9 @@ fn commands_loss_and_restart() {
                 .chain(limits::OWNED),
         ),
     );
-    let (mut ran, mut shown, mut outdated) = (0, 0, 0);
+    let (mut ran, mut heard) = (0, 0);
+    let mut required = BTreeMap::new();
+    let mut faults = features::faulty::Reached::new();
     let mut live: BTreeMap<_, _> = live::KINDS.map(|kind| (kind, [0, 0])).into();
     // A rare cell can be missing by chance. Then a few more batches run.
     for batches in [0..7, 7..10, 10..13] {
@@ -1767,20 +1826,26 @@ fn commands_loss_and_restart() {
             seen.add(&own);
             unseen.retain(|row| !rows.contains(row));
             ran += 1;
-            shown += totals.quiet_shown;
-            outdated += totals.quiet_outdated;
+            for (what, n) in totals.required() {
+                *required.entry(what).or_insert(0) += n;
+            }
+            for (cell, n) in totals.quiet_faults {
+                *faults.entry(cell).or_default() += n;
+            }
             for (kind, own) in live::KINDS.iter().zip(totals.live) {
                 let sum = live.get_mut(kind).unwrap();
                 *sum = [sum[0] + own[0], sum[1] + own[1]];
             }
+            heard += totals.rejected[0];
         }
-        let missed = live.values().any(|&[_, whole]| whole == 0);
-        let quiet = shown.min(outdated) > 0;
-        if seen.missing().is_empty() && unseen.is_empty() && quiet && !missed {
+        let missed = live.values().any(|&[_, whole]| whole == 0)
+            || required.values().any(|&count| count == 0);
+        let failed = quiet::faults_missing(&faults);
+        if seen.missing().is_empty() && unseen.is_empty() && failed.is_empty() && !missed {
             break;
         }
         eprintln!(
-            "peer-history: not yet reached {:?} {unseen:?} {live:?}",
+            "peer-history: not yet reached {:?} {unseen:?} {live:?} {required:?} {failed:?}",
             seen.missing()
         );
     }
@@ -1789,10 +1854,15 @@ fn commands_loss_and_restart() {
     if ran > 1 {
         seen.check();
         assert!(unseen.is_empty(), "the histories never reached {unseen:?}");
-        assert!(shown > 0, "no history damaged a view");
-        assert!(outdated > 0, "in no history did the settings prepare alone");
+        for (what, count) in required {
+            assert!(count > 0, "never happened: {what}");
+        }
+        eprintln!("peer-faults {faults:?}");
+        let failed = quiet::faults_missing(&faults);
+        assert!(failed.is_empty(), "no faulty version met {failed:?}");
         for (kind, [_, whole]) in live {
             assert!(whole > 0, "no live step did this: {kind}");
         }
+        assert!(heard > 0, "no removed device was heard out");
     }
 }

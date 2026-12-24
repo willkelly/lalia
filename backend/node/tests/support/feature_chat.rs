@@ -87,6 +87,8 @@ pub fn attachment(name: &str) -> lalia_proto::chat::AttachmentRef {
         name: name.into(),
         mime: None,
         blind_ref: None,
+        width: None,
+        height: None,
     }
 }
 
@@ -622,7 +624,12 @@ impl Exchange for ChatFeature {
             (5 | 6, Some(target)) => Reaction {
                 posted_time_ms,
                 target,
-                emoji: ["a", "b"][pick.next(2)].into(),
+                emoji: match pick.next(8) {
+                    0 => "a".repeat(129),
+                    1 => " ".into(),
+                    2 => "a".repeat(128),
+                    n => ["a", "b"][n % 2].into(),
+                },
                 desired: [ReactionState::Present, ReactionState::Absent][pick.next(2)],
             },
             (7 | 8, Some(target)) => Withdraw {
@@ -796,6 +803,7 @@ impl Exchange for ChatFeature {
                     post_nr: m.arrival,
                     newer: m.newer.contains(&true),
                     files: m.files.clone(),
+                    mentions_me: m.mentions.contains(&by.author),
                 })
                 .unwrap();
                 Some(Self::view_fingerprint(&lalia_node::ItemRowView {
@@ -835,7 +843,13 @@ impl Exchange for ChatFeature {
                 value: encode(&payload).unwrap(),
             },
             stamp: signed,
-            overflow: next.is_none(),
+            write_error: match &req.payload {
+                _ if next.is_none() => Some(saved::Refusal::StampOverflow),
+                Reaction { emoji, .. } if !plain::can_stand_below(emoji) => {
+                    Some(saved::Refusal::Reaction)
+                }
+                Post { .. } | Edit { .. } | Withdraw { .. } | Reaction { .. } | Unknown(_) => None,
+            },
         }
     }
     fn changes(fact: &Fact<Payload>) -> bool {

@@ -148,14 +148,27 @@ pub enum Eligibility {
     NoAccess,
 }
 
+/// Why the signer of a record is believed.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Proof {
+    /// The signature is checked here. Everything from outside needs this.
+    Signature,
+    /// The record is from the own store and matches the id it was saved under.
+    SavedId,
+}
+
 impl Trust {
     pub(super) fn verified<T: for<'a> Decode<'a, ()>>(
         &self,
         envelope: &SignedEnvelope,
         domain: &str,
+        proof: Proof,
     ) -> Result<T, TrustError> {
         envelope.check_size()?;
-        let body = envelope.verify_once(&self.signatures, domain)?;
+        let body = match proof {
+            Proof::Signature => envelope.verify_once(&self.signatures, domain)?,
+            Proof::SavedId => envelope.decode_saved(domain)?,
+        };
         for raw in [envelope.as_bytes(), envelope.payload.as_slice()] {
             single_map(raw).map_err(|err| WireError::Decode(err.to_string()))?;
         }
@@ -192,7 +205,26 @@ impl Trust {
         audience: AudienceId,
         envelope: &SignedEnvelope,
     ) -> Result<VerifiedEntry, TrustError> {
-        let body: EncryptedEntryBody = self.verified(envelope, DOMAIN_ENTRY)?;
+        self.read_entry(audience, envelope, Proof::Signature)
+    }
+
+    /// The same for a record of the own store that matches its saved id. Its
+    /// signature was checked before it was saved.
+    pub fn saved_entry(
+        &self,
+        audience: AudienceId,
+        envelope: &SignedEnvelope,
+    ) -> Result<VerifiedEntry, TrustError> {
+        self.read_entry(audience, envelope, Proof::SavedId)
+    }
+
+    fn read_entry(
+        &self,
+        audience: AudienceId,
+        envelope: &SignedEnvelope,
+        proof: Proof,
+    ) -> Result<VerifiedEntry, TrustError> {
+        let body: EncryptedEntryBody = self.verified(envelope, DOMAIN_ENTRY, proof)?;
         self.check_binding(audience, body.network_id, body.audience_id)?;
         let sequence = body
             .author_seq
@@ -280,14 +312,34 @@ impl Trust {
         envelope: &SignedEnvelope,
         dm: Option<&DmBody>,
     ) -> Result<VerifiedControl, TrustError> {
+        self.read_control(audience, envelope, dm, Proof::Signature)
+    }
+
+    /// The same for a record of the own store, as in `saved_entry`.
+    pub fn saved_control(
+        &self,
+        audience: AudienceId,
+        envelope: &SignedEnvelope,
+        dm: Option<&DmBody>,
+    ) -> Result<VerifiedControl, TrustError> {
+        self.read_control(audience, envelope, dm, Proof::SavedId)
+    }
+
+    fn read_control(
+        &self,
+        audience: AudienceId,
+        envelope: &SignedEnvelope,
+        dm: Option<&DmBody>,
+        proof: Proof,
+    ) -> Result<VerifiedControl, TrustError> {
         let body = match envelope.domain.as_str() {
             DOMAIN_ATTESTATION => {
                 dm.ok_or(TrustError::WrongAudience)?;
-                self.check_attestation(audience, envelope)?;
+                self.check_attestation(audience, envelope, proof)?;
                 Control::Attestation
             }
             DOMAIN_LEFT => {
-                let left: Left = self.verified(envelope, DOMAIN_LEFT)?;
+                let left: Left = self.verified(envelope, DOMAIN_LEFT, proof)?;
                 left.check(audience)?;
                 if !dm.is_some_and(|body| body.contains(left.person)) {
                     return Err(TrustError::WrongAudience);
@@ -295,7 +347,7 @@ impl Trust {
                 Control::Left(left)
             }
             DOMAIN_HISTORY_SEAL => {
-                let seal: HistorySealBody = self.verified(envelope, DOMAIN_HISTORY_SEAL)?;
+                let seal: HistorySealBody = self.verified(envelope, DOMAIN_HISTORY_SEAL, proof)?;
                 self.check_binding(audience, seal.network_id, seal.audience_id)?;
                 if seal.sealed_entries.is_empty() {
                     return Err(TrustError::EmptySeal);
@@ -303,7 +355,7 @@ impl Trust {
                 Control::Seal(seal)
             }
             DOMAIN_KEY_WRAP => {
-                let wrap: KeyWrapBody = self.verified(envelope, DOMAIN_KEY_WRAP)?;
+                let wrap: KeyWrapBody = self.verified(envelope, DOMAIN_KEY_WRAP, proof)?;
                 self.check_binding(audience, wrap.network_id, wrap.audience_id)?;
                 Control::Wrap(wrap)
             }
@@ -362,6 +414,18 @@ impl Trust {
                 self.wrap_roles(audience, signer, wrap.sender_device, wrap.recipient_device)
             }
         }
+    }
+
+    /// Whether a saved wrap spares others from sharing its key. A charged one
+    /// does not: a peer whose room for this signer is full refuses it.
+    pub fn covers(
+        &self,
+        audience: AudienceId,
+        signer: DeviceId,
+        sender: DeviceId,
+        recipient: DeviceId,
+    ) -> bool {
+        self.wrap_roles(audience, signer, sender, recipient) && !self.needs_seal(audience, signer)
     }
 
     /// Same authority for received and prospective wraps. The sender's

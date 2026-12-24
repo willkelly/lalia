@@ -16,19 +16,19 @@ features = ["*/test-support", "lalia-voice/opus"]
 # All of the workspace but the two suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice"
-passed = 112
+passed = 122
 skipped = 0
 
 # Every test file of the crate but the two that the seeds run.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 82
+passed = 84
 skipped = 1
 
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 123
+passed = 126
 skipped = 0
 
 # Needs libopus: the shell of desktop.scm has it.
@@ -37,13 +37,20 @@ command = "cargo test --offline --locked --release --no-fail-fast -p lalia-voice
 passed = 57
 skipped = 0
 
+# The same shell: its libraries are compared with those of the download.
+[suite.voicelibs]
+command = "python3 -B tool/voice-libs-test.py -v"
+files = ["tool/voice-libs-test.py"]
+passed = 2
+skipped = 0
+
 # LALIA_API_LIB names the library of lalia-api with test-support. liblalia_service.so
 # and libdevices.so (its example `devices`) stand next to it.
 [suite.app]
 command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded $(find test -name '*_test.dart' | sort | grep -v '/notes_\\(authors\\|model\\)_test')"
 files = ["app/test/*_test.dart"]
-passed = 2028
-skipped = 95
+passed = 2042
+skipped = 1
 
 [suite.notes]
 command = "cd app && flutter test --no-pub --concurrency=2 --reporter expanded test/notes_authors_test.dart test/notes_model_test.dart"
@@ -63,26 +70,23 @@ passed = 127
 skipped = 3
 
 [suite.tool]
-command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
-files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py"]
-passed = 16
+command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
+files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py"]
+passed = 20
 skipped = 0
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.
 [suite.cloudflare]
 command = "cd cloudflare && node --test"
 files = ["cloudflare/*.test.mjs"]
-passed = 42
+passed = 48
 skipped = 0
 
 [not_run]
 "skip started by a_killed_device_is_noticed" = "that test runs it, as a process to kill"
-"skip set LALIA_PEER" = "OPEN"
-"skip set LALIA_PEER and LALIA_DISCORD" = "OPEN"
-"skip LALIA_PEER is not set" = "OPEN"
-"skip LALIA_CORE is not set" = "OPEN"
+"skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
+"skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip LALIA_WEB is not set" = "OPEN: needs a web build"
-"skip Requires LALIA_PEER and an incompatible LALIA_NEXT_PEER" = "OPEN"
 "feature */bundled-sqlite" = "chooses the SQLite of the phone and desktop builds, hides no test"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
 "file old-sync-tests/*" = "tests of the old sync, outside the workspace, see old-sync-tests/README.md"
@@ -90,6 +94,7 @@ skipped = 0
 "file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing builds the runner of the desktop app"
+"file app/linux/runner/notifier_test.cc" = "OPEN: no landing builds the runner of the desktop app"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"
 "file tool/linux-player-test.py" = "OPEN: needs a shell with GStreamer and a matching clang"

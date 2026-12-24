@@ -70,6 +70,20 @@ fn message(op: u32, input: &[u8]) -> Vec<u8> {
                 },
             )
         }
+        // Number of the roster, the device to remove.
+        9 => {
+            let base = u64::from_le_bytes(rest[..8].try_into().unwrap());
+            let device = DeviceId::from_bytes(id(rest, 8));
+            let change = Change::RemoveDevice { device };
+            ask(
+                DOMAIN_CHANGE,
+                &ChangeRequest {
+                    network,
+                    base,
+                    change,
+                },
+            )
+        }
         // Number of the roster, number of the new channel.
         5 => {
             let base = u64::from_le_bytes(rest[..8].try_into().unwrap());
@@ -88,18 +102,43 @@ fn message(op: u32, input: &[u8]) -> Vec<u8> {
                 },
             )
         }
+        // Number of the roster, the device, its member, its number: "Yes".
+        7 => {
+            let base = u64::from_le_bytes(rest[..8].try_into().unwrap());
+            let member = MemberId::from_bytes(id(rest, 8));
+            let point = curve25519_dalek::MontgomeryPoint::mul_base_clamped([rest[40] + 1; 32]);
+            let encryption = X25519Public::from_bytes(point.to_bytes());
+            let target = DeviceId::from_bytes(self::key(rest[40]).verifying_key().to_bytes());
+            let approval = sign_principal_approval(&key, network, member, target, encryption);
+            let DeviceProvenance::PrincipalApproved { signature, .. } = approval.unwrap() else {
+                panic!("not an approval")
+            };
+            let change = Change::Approve {
+                device: target,
+                signature,
+            };
+            ask(
+                DOMAIN_CHANGE,
+                &ChangeRequest {
+                    network,
+                    base,
+                    change,
+                },
+            )
+        }
         // A signature of the service in tests, over the rest.
         6 => SigningKey::from_bytes(&[0; 32])
             .sign(rest)
             .to_bytes()
             .to_vec(),
+        8 => device_code(device).into_bytes(),
         // The key alone.
         _ => device.as_bytes().to_vec(),
     }
 }
 
 /// The signer, then a roster: one line for the number and for each member,
-/// device and reader of a channel. Nothing if a device would refuse it.
+/// device, channel and reader of a channel. Nothing if a device would refuse it.
 fn describe(input: &[u8]) -> Vec<u8> {
     let network = NetworkId::from_bytes(id(input, 1));
     let signer = DeviceId::from_bytes(id(input, 33));
@@ -134,6 +173,9 @@ fn describe(input: &[u8]) -> Vec<u8> {
         }
     }
     for a in &body.audiences {
+        let name = a.initial_name.as_deref().unwrap_or("");
+        let id = hex(a.audience_id.as_bytes());
+        lines.push(format!("channel {id} {} {name}", a.is_archived()));
         for m in &a.members {
             lines.push(format!("reader {}", hex(m.as_bytes())));
         }

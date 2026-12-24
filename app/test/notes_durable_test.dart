@@ -8,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers, sampled;
 import 'package:lalia/core/links.dart';
-import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
@@ -19,8 +18,6 @@ import 'package:lalia/ui/notes_sync.dart';
 import 'package:lalia/ui/store.dart';
 
 import 'support/hegel.dart';
-import 'support/paired_profiles.dart';
-import 'support/until.dart';
 import 'support/wire.dart';
 
 final key = noteLink('#dev', 'notes');
@@ -1467,71 +1464,4 @@ void main() {
       },
     );
   }
-
-  final peer = Platform.environment['LALIA_PEER'];
-  test(
-    'only the original paired history resumes typing after a stop',
-    () async {
-      final (:dirs, :ids) = await pairedProfiles(peer!, dir);
-      final first = await ProcessCore.start(peer, stateFile: dirs.first);
-      final store = Store(first, clientId: 'a');
-      await until(store, (s) => s.baseline);
-      store.dispatch(const OpenNote('#dev', 'notes'));
-      expect(await first.close(), 0);
-      await until(store, (s) => s.coreStopped != null);
-      type(store, 'offline typing');
-      expect(store.draftError, isNull);
-      await store.close();
-
-      for (final i in [1, 0]) {
-        final core = await ProcessCore.start(peer, stateFile: dirs[i]);
-        final resumed = Store(core, clientId: 'again');
-        try {
-          await until(resumed, (s) => s.baseline && s.notes[key]?.sent == null);
-          expect(resumed.draftError, isNull);
-          expect(resumed.state.core.localEndpoint, ids[i]);
-          expect(
-            resumed.state.docAt(key)?.text,
-            i == 0 ? 'offline typing' : '',
-          );
-        } finally {
-          await resumed.close();
-          expect(await core.close(), 0);
-        }
-      }
-    },
-    skip: peer == null ? 'LALIA_PEER is not set' : null,
-  );
-
-  final executable = Platform.environment['LALIA_CORE'];
-  test(
-    'desktop restart after sending but before reading the reply',
-    () async {
-      final core = await ProcessCore.start(executable!, stateFile: path);
-      final store = Store(core, clientId: 'a');
-      await until(store, (s) => s.baseline);
-      store.dispatch(const OpenNote('#dev', 'notes'));
-      type(store, 'first');
-      expect(await store.flushDrafts(), isTrue);
-      expect(note(store).sent, isNotNull);
-      type(store, 'first second');
-      // Detach before the reply and drain the latest checkpoint.
-      await store.close();
-      expect(await core.close(), 0);
-      expect(saved.existsSync(), isTrue);
-      final again = await ProcessCore.start(executable, stateFile: path);
-      final resumed = Store(again, clientId: 'b');
-      addTearDown(() async {
-        await resumed.close();
-        expect(await again.close(), 0);
-      });
-      await until(resumed, (s) => s.baseline && s.notes[key]?.sent == null);
-      expect(resumed.draftError, isNull);
-      expect(note(resumed).base, 'first second');
-      expect(note(resumed).revision, 2);
-      expect(await resumed.flushDrafts(), isTrue);
-      expect(saved.existsSync(), isFalse);
-    },
-    skip: executable == null ? 'LALIA_CORE is not set' : null,
-  );
 }

@@ -212,14 +212,16 @@ impl Driver {
         node.tasks.spawn(async move {
             loop {
                 let Some(node) = weak.upgrade() else { return };
-                let due = node.with_links(|links, _| {
+                let Ok(due) = node.with_links(|links, _| {
                     let now = clock.now();
                     links.expire(now, clock.as_ref());
                     for handle in links.keeper.take_ready(now) {
                         Self::start_link(&node, links, handle, None);
                     }
                     links.keeper.next_due()
-                });
+                }) else {
+                    return;
+                };
                 drop(node);
                 if let Some(at) = due {
                     tokio::select! {
@@ -290,6 +292,7 @@ impl Driver {
             };
             if let Some(node) = weak.upgrade() {
                 let driver = &node.driver;
+                // Nothing is left to settle in a node that has ended.
                 node.with_links(|links, change| {
                     links.tasks.remove(&handle);
                     if unreachable && !cancel.is_cancelled() {
@@ -311,14 +314,16 @@ impl Driver {
                         .ended(handle, now, driver.clock.jitter(), failure);
                     links.publish();
                     driver.wake.notify_one();
-                });
+                })
+                .ok();
             }
         });
     }
 }
 
 pub(crate) fn accept_link(node: &Arc<Node>, socket: Arc<dyn Socket>) {
-    node.with_links(|links, _| {
+    let refused = socket.clone();
+    let accepted = node.with_links(|links, _| {
         let (peer, now) = (socket.remote(), node.driver.clock.now());
         let handle = if let Some(handle) = links.keeper.incoming(peer) {
             links
@@ -335,6 +340,9 @@ pub(crate) fn accept_link(node: &Arc<Node>, socket: Arc<dyn Socket>) {
         node.driver.wake.notify_one();
         Driver::start_link(node, links, handle, Some(socket));
     });
+    if accepted.is_err() {
+        refused.close();
+    }
 }
 
 async fn run_link(
@@ -352,22 +360,22 @@ async fn run_link(
             return Failure::Inactive;
         };
         let driver = &node.driver;
-        if let Err(reason) = node.with_links(|links, _| {
+        let up = node.with_links(|links, _| {
             links.keeper.quic_up(handle, driver.clock.now())?;
             links.tasks.get_mut(&handle).unwrap().socket = Some(Arc::downgrade(socket));
             driver.wake.notify_one();
             Ok(())
-        }) {
+        });
+        if let Err(reason) = up.unwrap_or(Err(Failure::Inactive)) {
             return reason;
         }
     }
     let Ok((mut send, mut recv)) = socket.network_stream(outgoing).await else {
         return Failure::Transport;
     };
-    if weak
-        .upgrade()
-        .is_some_and(|node| node.with_links(|links, _| links.keeper.is_candidate(handle)))
-    {
+    if weak.upgrade().is_some_and(|node| {
+        node.with_links(|links, _| links.keeper.is_candidate(handle)) == Ok(true)
+    }) {
         let Err(reason) = run_candidate(weak, handle, (send, recv), cancel).await;
         return reason;
     }
@@ -377,6 +385,7 @@ async fn run_link(
             Some(hello) => links.keeper.reply(handle, hello, node.driver.clock.now()),
             None => links.keeper.hello(handle),
         })
+        .unwrap_or(Err(Failure::Inactive))
     };
     if outgoing {
         let hello = match local(None) {
@@ -415,6 +424,7 @@ async fn run_link(
             driver.wake.notify_one();
             Ok(links.presence.subscribe())
         })
+        .unwrap_or(Err(Failure::Inactive))
     };
     let presence = match presence {
         Ok(rx) => rx,
