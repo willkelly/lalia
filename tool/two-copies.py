@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Start a finished app twice on this machine and let the copies talk.
 
-    python3 tool/two-copies.py APP PROFILE_TOOL OUT
+    python3 tool/two-copies.py APP PROFILE_TOOL OUT [--old APP PROFILE_TOOL]
 
 APP is the program of the app, PROFILE_TOOL the matching lalia-profile. OUT is
 a new folder: it gets the screenshots, the logs and result.json. Everything in
 the profiles is synthetic, and the copies only use 127.0.0.1.
+
+With --old an older app and its tool make the profiles and write in them first.
+Then one copy is new and talks to the old one, and at the end both are new. Each
+new app must open the profile of the old one and have all its messages. The new
+one of the second copy starts while the old one still runs.
 
 On Linux this needs DISPLAY, xdotool, xclip, wmctrl, ImageMagick and openbox. A
 program that ends in .exe is started there with Wine. On Windows and macOS it
@@ -449,6 +454,7 @@ def main():
     parser.add_argument("app", type=lambda p: Path(p).resolve())
     parser.add_argument("tool", type=lambda p: Path(p).resolve())
     parser.add_argument("out", type=lambda p: Path(p).resolve())
+    parser.add_argument("--old", nargs=2, type=lambda p: Path(p).resolve(), metavar=("APP", "PROFILE_TOOL"))
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     wine = ["wine"] if sys.platform == "linux" and args.app.suffix == ".exe" else []
@@ -493,8 +499,10 @@ def main():
             raise SystemExit("FAILED: the window is not fully on the screen")
         first.stop()
 
+        old_app, old_tool = args.old or (args.app, args.tool)
+
         def tool(*words):
-            done = subprocess.run([*wine, str(args.tool), *words], stdout=subprocess.PIPE, text=True)
+            done = subprocess.run([*wine, str(old_tool), *words], stdout=subprocess.PIPE, text=True)
             if done.returncode:
                 raise SystemExit(f"FAILED: lalia-profile {words[0]} ended with {done.returncode}")
             return done.stdout.strip()
@@ -511,7 +519,7 @@ def main():
             others = ",".join(str(p) for name, p in ports.items() if name != path.name)
             env = {**clean, "LALIA_V2_PROFILE": native(path),
                    "LALIA_V2_PORT": str(ports[path.name]), "LALIA_V2_PEER_PORTS": others}
-            copies.append(Copy(desk, [*wine, str(args.app)], args.out, path.name, env, path))
+            copies.append(Copy(desk, [*wine, str(old_app)], args.out, path.name, env, path))
         pair = copies[1:]
         said = {"anna": "hello from the first copy", "ben": "hello from the second copy"}
         written = list(said.values())
@@ -564,8 +572,10 @@ def main():
             if run == 1:
                 for copy in pair:
                     copy.stop()
+            pair[1].app = [*wine, str(args.app)]
         # A second start of a profile waits, and opens it when the first has ended.
         first_app = pair[0].process
+        pair[0].app = [*wine, str(args.app)]
         pair[0].start()
         pair[0].logged("app start")
         time.sleep(3)
@@ -574,6 +584,11 @@ def main():
         first_app.kill()
         first_app.wait()
         pair[0].logged("connected 1 direct 1")
+        time.sleep(2)  # Nothing says when the picture shows the messages.
+        desk.show(pair[0].window)
+        desk.picture(args.out / "taken-over-anna.png")
+        if (texts := pair[0].texts()) != sorted(written):
+            raise SystemExit(f"FAILED: the profile that anna took over has {texts} instead of {sorted(written)}")
         # The other copy vanishes, so the goodbye to it takes long. Meanwhile
         # the person starts the app again.
         stays, vanishes = pair
