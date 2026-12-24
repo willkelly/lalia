@@ -255,6 +255,12 @@ class Mac:
     def copy_file(self, path):
         subprocess.run(["osascript", "-e", "on run argv", "-e", "set the clipboard to POSIX file (item 1 of argv)",
                         "-e", "end run", str(path)], check=True)
+        print(f"The clipboard has {self.clipboard()}", flush=True)
+
+    def clipboard(self):
+        """The kinds and sizes of what was copied. A paste that does nothing says no reason."""
+        return subprocess.run(["osascript", "-e", "clipboard info"], text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT).stdout.strip()
 
     def paste(self, window):
         self._do(window, "set frontmost to true", "delay 1", 'keystroke "v" using command down')

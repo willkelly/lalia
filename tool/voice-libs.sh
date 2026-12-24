@@ -88,6 +88,10 @@ library() { # SOURCE [OPTION...]
 }
 library opus-1.6.1
 library abseil-cpp-20240722.0 -DCMAKE_CXX_STANDARD=17 -DABSL_PROPAGATE_CXX_STD=ON
+# Its headers must mean the same to C++17 and C++20: 2 would let each choose.
+options=$prefix/include/absl/base/options.h
+grep -q '^#define ABSL_OPTION_USE_STD_' "$options"
+! grep -E '^#define ABSL_OPTION_USE_STD_[A-Z_]+ 2' "$options" || exit 1
 cp "$tool/rnnoise.cmake" rnnoise-0.2/CMakeLists.txt
 library rnnoise-0.2
 # A static library has to name the frameworks of macOS that its parts need.
