@@ -166,12 +166,18 @@ folder from there.
 ## Files on Windows and macOS: checked in part
 
 On 2026-12-24 two copies pasted files, sent them to each other and downloaded
-them, before and after a restart, on GitHub's Windows and on its Mac with an
-Intel processor. On Windows the workflow also tests what the clipboard and a
-drop hand over.
+them, before and after a restart, on GitHub's Windows and on its Macs with an
+Intel and with an Apple processor.
 
-NOT CHECKED: nobody has chosen or dropped a file in the real window there, and
-no person has tried any of it. Try it on a real Windows computer and on a real
+The workflow also pastes, drops and chooses files and pictures in the real
+window (`tool/desktop-files.py`), with a core that only writes down what comes.
+On Windows all of it came as it should. On the Mac with an Apple processor all
+drops, all pictures and the paperclip did, on the Intel one all drops and all
+pictures. Pasting a file is open on both: the program that copied it for the
+check had ended, and the file was gone from the clipboard. The check was changed
+for this and has not run since.
+
+NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and on a real
 Mac, with files made for the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
@@ -179,6 +185,6 @@ Mac, with files made for the test:
 - Drop two files on the open chat. Both wait, in their order. A folder is refused
   in words.
 - Copy a file in Explorer or Finder and paste it with Ctrl+V or Cmd+V. It waits.
-- Paste a screenshot, and drag a picture out of a browser. Nothing waits, and a
-  line says that only files can be attached so far.
+- Paste a screenshot, and drag a picture out of a browser. Each waits as a
+  picture.
 - Enter a full path where one is asked for: `C:\…`, `\\server\…` or `/Users/…`.

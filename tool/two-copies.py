@@ -212,6 +212,8 @@ class Mac:
     ways = itertools.cycle(['keystroke "q" using command down',
                             'click (first button of window 1 whose subrole is "AXCloseButton")'])
 
+    owner = None
+
     def _script(self, process, *lines):
         text = "\n".join(["on run argv", 'tell application "System Events"',
                           "tell (first process whose unix id is (item 1 of argv as integer))",
@@ -223,7 +225,9 @@ class Mac:
         pass
 
     def end(self):
-        pass
+        if self.owner:
+            self.owner.kill()
+            self.owner.wait()
 
     def window(self, process):
         return process if self._script(process, "count windows").stdout.strip() not in ("", "0") else None
@@ -253,9 +257,16 @@ class Mac:
         self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', "key code 36")
 
     def copy_file(self, path):
-        subprocess.run(["osascript", "-e", "on run argv", "-e", "set the clipboard to POSIX file (item 1 of argv)",
-                        "-e", "end run", str(path)], check=True)
-        print(f"The clipboard has {self.clipboard()}", flush=True)
+        # A file can be gone from the clipboard when the program that copied it has
+        # ended. Finder does not end, so this waits until the next file or the end.
+        self.end()
+        self.owner = subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                                       "set the clipboard to POSIX file (item 1 of argv)", "-e", 'log "copied"',
+                                       "-e", "delay 3600", "-e", "end run", str(path)], stderr=subprocess.PIPE)
+        said, has = self.owner.stderr.readline(), self.clipboard()
+        print(f"The clipboard has {has}", flush=True)
+        if "furl" not in has:
+            raise SystemExit(f"FAILED: this check could not copy {path}: {said}")
 
     def clipboard(self):
         """The kinds and sizes of what was copied. A paste that does nothing says no reason."""

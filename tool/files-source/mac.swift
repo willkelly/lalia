@@ -84,7 +84,10 @@ if words[1] == "COPY" {
   NSPasteboard.general.clearContents()
   let good = NSPasteboard.general.writeObjects([item])
   say(good ? "offered" : "FAILED: copy")
-  exit(good ? 0 : 1)
+  // A file can be gone from the clipboard when the program that copied it has
+  // ended. Finder does not end, and this waits until it is killed.
+  if good { dispatchMain() }
+  exit(1)
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

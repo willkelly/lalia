@@ -94,6 +94,9 @@ class Mac(copies.Mac):
         (left, top, right, bottom), _ = self.places(window, process)
         return left, top + 28, right, bottom  # 28 is the title bar.
 
+    def resize(self, window):
+        self._do(window, "set position of window 1 to {0, 25}", "set size of window 1 to {1024, 680}")
+
     def mouse(self, *steps):
         words = [str(word) for step in steps for word in step]
         subprocess.run(["osascript", "-l", "JavaScript", "-e", """
@@ -209,20 +212,26 @@ def main(app, source, out):
         time.sleep(2)  # The picture is for a person. Let the last frame arrive.
         desk.picture(out / "start.png")
 
+        if mac:  # The paperclip is further right in a wide window.
+            desk.resize(window)
+
         def hand_over(way, offers):
+            """Copies or drags. Returns the program that has to live until the paste is done."""
             left, top, right, bottom = desk.inside(window, process)
             if way == "paste":
+                owner = None
                 if offers == ["screen="] and mac:
                     subprocess.run(["screencapture", "-c", "-x"], check=True)
                 else:
-                    said = subprocess.run([source, "COPY", *offers], stdout=subprocess.PIPE, text=True).stdout
+                    owner = subprocess.Popen([source, "COPY", *offers], stdout=subprocess.PIPE, text=True)
+                    said = owner.stdout.readline()
                     if said.strip() != "offered":
                         print(f"  the source says: {said}", flush=True)
                 desk.show(window)
                 desk.mouse(("move", left + 520, bottom - 36), ("down", left + 520, bottom - 36),
                            ("up", left + 520, bottom - 36))
                 desk.paste(window)
-                return
+                return owner
             owner = subprocess.Popen([source, "DRAG", *offers], stdout=subprocess.PIPE, text=True)
             try:
                 owner.stdout.readline()
@@ -238,10 +247,11 @@ def main(app, source, out):
                 if owner.poll() is None:
                     owner.kill()
                     owner.wait()
+            return None
 
         for way, cases in (("paste", both + copied), ("drag", both + dragged)):
             for what, offers, expected in cases:
-                hand_over(way, offers)
+                owner = hand_over(way, offers)
                 if expected is None:
                     judge(f"{way} {what}, which is not taken", took(3), "nothing came")
                 else:
@@ -254,6 +264,9 @@ def main(app, source, out):
                         print(f"  a second paste: {took()}", flush=True)
                 while (more := took(1)) != "nothing came":
                     judge(f"{way} {what}: one too many", more, "nothing came")
+                if owner:
+                    owner.kill()
+                    owner.wait()
 
         def paperclip():
             desk.show(window)
