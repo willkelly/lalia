@@ -2,7 +2,7 @@
 
 use ed25519_dalek::SigningKey;
 use lalia_core::{AcceptedEntryWrite, StagedEnvelopeWrite};
-use lalia_proto::ids::{AudienceId, BlobHash, EventId, Nonce};
+use lalia_proto::ids::{AudienceId, EventId, Nonce};
 use lalia_proto::sender_keys::{CryptoError, SenderKeyEffect, SenderKeyState};
 use lalia_proto::sync::Hour;
 use lalia_proto::sync_gate::{EncryptedEntryBody, FeatureLabel, sign_encrypted_entry};
@@ -21,7 +21,6 @@ pub(crate) struct StageEntryParams<'a> {
     pub(crate) audience_id: AudienceId,
     pub(crate) event_id: EventId,
     pub(crate) feature: FeatureLabel,
-    pub(crate) blob_hash: Option<BlobHash>,
     pub(crate) author_seq: u64,
     pub(crate) stream_id: [u8; 16],
     pub(crate) plaintext: &'a [u8],
@@ -58,7 +57,7 @@ pub(crate) fn stage(
         key_id,
         nonce: p.nonce,
         ciphertext: ByteVec::from(ct),
-        blob_hash: p.blob_hash,
+        blob_hash: None,
         feature: Some(p.feature),
         author_seq: Some(p.author_seq),
         stream_id: Some(p.stream_id),

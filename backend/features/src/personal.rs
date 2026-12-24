@@ -8,7 +8,7 @@ use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::personal::{PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
-use lalia_proto::wire::{decode, encode};
+use lalia_proto::wire::{decode, encode, understood};
 
 pub struct PersonalFeature;
 
@@ -60,7 +60,7 @@ impl FeatureDef for PersonalFeature {
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 0x3342c429;
+    const VIEW_VERSION: u32 = 0x54d0c989;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -70,7 +70,11 @@ impl FeatureDef for PersonalFeature {
 
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
         let PersonalPayload { stamp_ms, setting } = match decode(payload) {
-            Ok(value) => value,
+            Ok(value) if understood(&value, payload) => value,
+            Ok(PersonalPayload { stamp_ms, .. }) => {
+                let signed_time_ms = Some(stamp_ms);
+                return (ItemAim::ForwardUnknown { signed_time_ms }, stamp_ms, None);
+            }
             Err(_) => {
                 let signed_time_ms = PersonalPayload::readable_stamp(payload);
                 return (ItemAim::Damaged { signed_time_ms }, 0, None);

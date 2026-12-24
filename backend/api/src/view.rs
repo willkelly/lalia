@@ -7,7 +7,9 @@ use lalia_node::{
     WindowRow, decode_chat_item_key,
 };
 
-use crate::api::{BodyDto, ChatBodyDto, ItemRowDto, ReactionViewDto, RowStatusDto, SettingBodyDto};
+use crate::api::{
+    BodyDto, ChatBodyDto, FileRefDto, ItemRowDto, ReactionViewDto, RowStatusDto, SettingBodyDto,
+};
 
 pub(crate) trait View: FeatureDef {
     /// The body of one item, or why it cannot be shown.
@@ -43,8 +45,12 @@ impl View for ChatFeature {
                 text: item.text.unwrap_or_default(),
                 posted_ms: item.time,
                 edited: data.edited,
+                newer: data.newer,
                 reply_to: item.after.as_deref().map(id).transpose()?,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
+                files: (data.files.iter())
+                    .map(|f| FileRefDto::new(f.blob_hash, f.size, &f.name))
+                    .collect(),
             }),
             ..BodyDto::default()
         })

@@ -70,7 +70,8 @@ impl App {
         let covers = (frame.show_number, frame.state_rev);
         assert!(covers.0 >= newest.0 && covers.1 >= newest.1, "an old frame");
         let lost = std::mem::take(&mut self.lost);
-        assert!(lost || Some(covers) != before, "a frame without news");
+        let news = Some(covers) != before || frame.files.is_some();
+        assert!(lost || news, "a frame without news");
         for window in &mut frame.windows {
             let same = |w: &&WindowDto| {
                 (&w.chat_id_hex, w.feature, &w.item)

@@ -26,6 +26,8 @@ mod edges;
 pub mod evidence;
 #[path = "support/sync_peer_features.rs"]
 mod features;
+#[path = "support/sync_peer_files.rs"]
+mod files;
 #[path = "support/sync_harness.rs"]
 pub mod harness;
 #[path = "support/sync_peer_helper.rs"]
@@ -324,6 +326,16 @@ enum Change {
     /// Only this leaf meets the hub, until both have the same.
     Only(usize),
     Tie(tie::Tie),
+    File(usize, features::Pick),
+    /// Ask a device for the bytes of every file, with and without the right.
+    TakeFiles(usize, usize),
+    /// The disk of a device refuses the next file that arrives, and with
+    /// `true` also the note that it has come in full.
+    FileFault(usize, bool),
+    /// A device cannot read its files the next time it is asked for one.
+    UnreadFile(usize),
+    /// The files of a device are gone at its next start.
+    LoseFiles(usize),
     Overtake(overtake::Overtake),
     Later(features::Pick),
 }
@@ -567,6 +579,8 @@ impl History {
 
     async fn connect_edge(&mut self, leaf: usize, interrupting: bool) -> CancellationToken {
         let head = self.meet(leaf).await;
+        let seed = self.peers[leaf].seed;
+        self.features.ways.get_mut().linked.insert(seed);
         let (a, b) = (&self.peers[0], &self.peers[leaf]);
         let (from, to, traffic) = if leaf == 1 {
             (a, b, &self.traffic)
@@ -698,7 +712,19 @@ impl History {
             let path = p.core.path.as_deref().unwrap();
             assert_eq!(apply_disk_corruption(path, fault).unwrap(), 1);
         }
+        if let (Some(path), Some(asked)) =
+            (p.core.path.as_deref(), self.features.files.get_mut(&p.seed))
+        {
+            let lost = asked.lose(path);
+            self.features.seen.lost_files += usize::from(lost);
+            if lost {
+                self.restored.lost_files(p.seed);
+            }
+        }
         let mut reopened = Peer::open_with(p.seed, p.core.clone(), p.now, p.limits).await;
+        let rows = reopened.node.file_table().unwrap();
+        self.features.seen.wanted_at_start +=
+            usize::from(rows.iter().any(|r| r.bytes == lalia_core::Bytes::Wanted));
         reopened.model = p.model.clone();
         reopened.rights_changes = p.rights_changes;
         reopened.clocks = p.clocks.clone();
@@ -1033,6 +1059,7 @@ impl History {
     }
 
     fn check(&self, settled: bool) {
+        self.check_ways();
         for p in &self.peers {
             let n = &p.node;
             assert_eq!(n.now_ms(), p.now);
@@ -1503,6 +1530,11 @@ impl History {
                 Change::Drain if self.connected.is_some() => self.drain(first).await,
                 Change::Credit(act) => self.act(act, first, t, totals).await,
                 Change::Only(leaf) => self.meet_only(leaf, t).await,
+                Change::File(i, pick) => self.click_file(i, pick).await,
+                Change::TakeFiles(i, j) => self.take_files(i, j).await,
+                Change::FileFault(i, notes) => self.fail_file(i, notes),
+                Change::LoseFiles(i) => self.lose_files(i),
+                Change::UnreadFile(i) => self.unread_file(i),
                 Change::Later(pick) => self.later(pick, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
                 Change::Overtake(plan) => self.overtake(plan, first, t, totals).await,
@@ -1536,6 +1568,8 @@ impl History {
             p.node.barrier().await.unwrap();
         }
         self.rebuild(first).await;
+        self.settle_files().await;
+        self.check(true);
         self.check_order();
         self.read_all(first, totals).await;
         self.count_deliveries(totals);
@@ -1675,6 +1709,7 @@ fn commands_loss_and_restart() {
             );
             changes.insert(at, Change::Only(1 + side()));
         }
+        files::draw(&mut changes, from, devices, &tc);
         clock::draw(&mut changes, &tc);
         let limits = limits::draw(clock(), &tc);
         let peers = if third || limits.is_some() { 3 } else { 2 };

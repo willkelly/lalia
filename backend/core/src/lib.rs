@@ -23,6 +23,7 @@ pub mod clock;
 mod db;
 mod effective;
 pub mod fault;
+pub mod files;
 mod fold;
 mod meta;
 #[cfg(any(test, feature = "test-support"))]
@@ -50,6 +51,7 @@ pub use checkpoint::MaintenanceProblem;
 pub use clock::{Clock, SystemClock, unix_now_ms};
 #[cfg(any(test, feature = "test-support"))]
 pub use fault::StoreFault;
+pub use files::{Asked, Bytes, FileKey, FileRow, Save};
 #[cfg(any(test, feature = "test-support"))]
 pub use observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,

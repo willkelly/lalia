@@ -143,6 +143,8 @@ pub(crate) struct Changes {
     pub(crate) lifecycle: BTreeSet<AudienceId>,
     repaired: BTreeSet<Identity>,
     pub(crate) damage: Vec<StoreDamageRow>,
+    /// A row of `files` changed.
+    pub(crate) files: bool,
 }
 
 impl Changes {
@@ -291,6 +293,9 @@ impl Changes {
         }
         self.global |= wakes.record_damage(&self.damage);
         wakes.publish(&changed, self.global);
+        if self.files {
+            wakes.files_changed();
+        }
         Ok(changed)
     }
 }
@@ -313,6 +318,7 @@ pub(crate) struct Wakes {
     pub(crate) integrity: Mutex<BTreeMap<Identity, StoreDamageRow>>,
     pub(crate) tokens: BTreeMap<AudienceId, u64>,
     pub(crate) global: Arc<Global>,
+    pub(crate) files: watch::Sender<u64>,
 }
 
 /// Shared with the writer's post-commit WAL hook to publish maintenance changes.
@@ -347,6 +353,10 @@ impl Wakes {
         #[cfg(any(test, feature = "test-support"))]
         self.global.wal.committed(before);
         Ok(())
+    }
+
+    pub(crate) fn files_changed(&self) {
+        self.files.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     pub(crate) fn report_read_damage(&self, rows: &[StoreDamageRow]) {

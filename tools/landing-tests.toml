@@ -88,6 +88,7 @@ skipped = 0
 "file old-sync-tests/*" = "tests of the old sync, outside the workspace, see old-sync-tests/README.md"
 "file app/*/RunnerTests/*" = "the empty tests of the Flutter template"
 "file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
+"file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing builds the runner of the desktop app"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"

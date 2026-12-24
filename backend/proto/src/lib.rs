@@ -4,6 +4,8 @@
 
 pub mod chat;
 pub mod dm;
+#[cfg(feature = "keys")]
+pub mod files;
 pub mod ids;
 #[cfg(feature = "keys")]
 pub mod link;

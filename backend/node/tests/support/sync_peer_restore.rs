@@ -175,6 +175,13 @@ fn rank(sequence: u64, hash: EntryHash) -> (u64, std::cmp::Reverse<EntryHash>) {
 }
 
 impl Restored {
+    /// The older store of this device names files that are gone by now.
+    pub(super) fn lost_files(&mut self, seed: u8) {
+        if let Some(copy) = self.copies.get_mut(&seed) {
+            copy.features.lost_files();
+        }
+    }
+
     pub(super) fn any(&self) -> bool {
         !self.lost.is_empty() || !self.gone.is_empty()
     }

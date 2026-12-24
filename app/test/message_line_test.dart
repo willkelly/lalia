@@ -338,6 +338,48 @@ void main() {
     }
   });
 
+  testWidgets('a message says that it has a part this version cannot show', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester);
+    const line = 'Unsupported message. Update Lalia.';
+    Row post(String id, String text, {bool newer = true}) => Row(
+      chat: '#general',
+      id: id,
+      author: 'mira',
+      text: text,
+      status: 'received',
+      newer: newer,
+    );
+    store.dispatch(
+      CoreSnapshot(
+        Snapshot(
+          rev: store.state.core.rev + 1,
+          online: false,
+          chats: const [generalChannel],
+          rows: [
+            post('both', 'some words'),
+            post('alone', ''),
+            post('known', 'other words', newer: false),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(line), findsNWidgets(2));
+    expect(textIn('msg:#general:known', line), findsNothing);
+    final words = tester.getRect(textIn('msg:#general:both', 'some words'));
+    expect(
+      tester.getRect(textIn('msg:#general:both', line)).topLeft,
+      words.bottomLeft,
+    );
+    // Without text the line stands where the text would be.
+    expect(
+      tester.getRect(textIn('msg:#general:alone', line)).top,
+      tester.getRect(textIn('msg:#general:alone', '<mira>')).top,
+    );
+  });
+
   testWidgets('a reaction follows the last word of a wrapped paragraph', (
     tester,
   ) async {

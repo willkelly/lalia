@@ -103,6 +103,10 @@ pub trait Socket: Send + Sync {
 
 pub trait Transport: Send + Sync {
     fn dial(&self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>>;
+    /// A connection for the bytes of files, to a device with a live Link.
+    fn files(&self, _peer: DeviceId) -> IoFuture<'_, Connection> {
+        Box::pin(async { anyhow::bail!("transport does not support files") })
+    }
     /// Whether this relay admits our device. The caller sets the time limit.
     fn check(&self, _relay: RelayUrl) -> IoFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("transport does not support relays") })
@@ -139,6 +143,16 @@ impl Transport for Endpoint {
             let addr = EndpointAddr::from_parts(remote, addrs);
             let socket: Arc<dyn Socket> = Arc::new(self.connect(addr, ALPN).await?);
             Ok(socket)
+        })
+    }
+
+    /// The Link has made the paths to this device known.
+    fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
+        Box::pin(async move {
+            let remote = EndpointId::from_bytes(peer.as_bytes())?;
+            Ok(self
+                .connect(EndpointAddr::from(remote), iroh_blobs::ALPN)
+                .await?)
         })
     }
 

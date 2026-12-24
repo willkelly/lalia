@@ -36,6 +36,38 @@ impl Node {
         Ok(())
     }
 
+    pub fn file_table(&self) -> Result<Vec<lalia_core::FileRow>> {
+        self.state.lock().unwrap().store.files()
+    }
+
+    /// Wait until requests are judged by all that is saved now.
+    pub async fn files_loaded(&self) -> Result<()> {
+        let mut changed = self.watch_files();
+        while *self.files.rows() != self.file_table()? {
+            changed.changed().await?;
+        }
+        Ok(())
+    }
+
+    /// Wait until this peer and this device can ask each other for files.
+    pub async fn files_linked(&self, peer: DeviceId) -> Result<()> {
+        let mut changed = self.watch_files();
+        while !self.files.is_linked(peer) {
+            changed.changed().await?;
+        }
+        Ok(())
+    }
+
+    /// The next device that asks for a file finds it unreadable, once.
+    pub fn fail_next_file_read(&self) {
+        self.files.fail_next_read();
+    }
+
+    /// When a waiting file is tried again.
+    pub fn files_due(&self) -> Option<u64> {
+        self.files.next_due(self.driver.clock.now())
+    }
+
     /// Runs under the writer. The subscriber must not call back into this node.
     pub fn set_sync_observer(&self, sink: Option<Sink>) {
         self.state.lock().unwrap().observer.0 = sink;

@@ -46,6 +46,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto dco_decode_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
+  FileKeyDto dco_decode_box_autoadd_file_key_dto(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -106,6 +109,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Fido2EnrolledDto dco_decode_fido_2_enrolled_dto(dynamic raw);
 
   @protected
+  FileDto dco_decode_file_dto(dynamic raw);
+
+  @protected
+  FileKeyDto dco_decode_file_key_dto(dynamic raw);
+
+  @protected
+  FileRefDto dco_decode_file_ref_dto(dynamic raw);
+
+  @protected
+  FileStateDto dco_decode_file_state_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -131,6 +146,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DraftDto> dco_decode_list_draft_dto(dynamic raw);
+
+  @protected
+  List<FileDto> dco_decode_list_file_dto(dynamic raw);
+
+  @protected
+  List<FileRefDto> dco_decode_list_file_ref_dto(dynamic raw);
 
   @protected
   List<ItemRowDto> dco_decode_list_item_row_dto(dynamic raw);
@@ -194,6 +215,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  List<FileDto>? dco_decode_opt_list_file_dto(dynamic raw);
 
   @protected
   List<ItemRowDto>? dco_decode_opt_list_item_row_dto(dynamic raw);
@@ -293,6 +317,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FileKeyDto sse_decode_box_autoadd_file_key_dto(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -365,6 +392,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Fido2EnrolledDto sse_decode_fido_2_enrolled_dto(SseDeserializer deserializer);
 
   @protected
+  FileDto sse_decode_file_dto(SseDeserializer deserializer);
+
+  @protected
+  FileKeyDto sse_decode_file_key_dto(SseDeserializer deserializer);
+
+  @protected
+  FileRefDto sse_decode_file_ref_dto(SseDeserializer deserializer);
+
+  @protected
+  FileStateDto sse_decode_file_state_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -394,6 +433,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DraftDto> sse_decode_list_draft_dto(SseDeserializer deserializer);
+
+  @protected
+  List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
+
+  @protected
+  List<FileRefDto> sse_decode_list_file_ref_dto(SseDeserializer deserializer);
 
   @protected
   List<ItemRowDto> sse_decode_list_item_row_dto(SseDeserializer deserializer);
@@ -479,6 +524,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  List<FileDto>? sse_decode_opt_list_file_dto(SseDeserializer deserializer);
 
   @protected
   List<ItemRowDto>? sse_decode_opt_list_item_row_dto(
@@ -585,6 +633,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_file_key_dto(
+    FileKeyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -678,6 +732,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_file_dto(FileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_key_dto(FileKeyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_ref_dto(FileRefDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_state_dto(FileStateDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -709,6 +775,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_draft_dto(List<DraftDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_file_dto(List<FileDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_file_ref_dto(
+    List<FileRefDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_item_row_dto(
@@ -820,6 +895,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_file_dto(
+    List<FileDto>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_item_row_dto(

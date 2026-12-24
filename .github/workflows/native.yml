@@ -124,6 +124,11 @@ jobs:
         # Last, so that the app is built and checked also when this fails.
         working-directory: app
         run: flutter test --no-pub test/profiles_test.dart
+      - name: Test what Windows hands over by paste and drop
+        if: always() && matrix.system == 'windows'
+        run: |
+          cmake --build app/build/windows/x64 --config Release --target desktop_data_test
+          app/build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
 
   check:
     name: Two copies on ${{ matrix.runner }}

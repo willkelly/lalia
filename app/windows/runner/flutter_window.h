@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "desktop_files.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -29,6 +30,9 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Takes what is pasted and dropped.
+  std::unique_ptr<DesktopFiles> desktop_files_;
 
   // Hides the window at the close and brings it back.
   std::unique_ptr<flutter::MethodChannel<>> window_channel_;

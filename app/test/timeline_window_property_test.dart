@@ -49,6 +49,8 @@ class Post {
         text: withdrawn ? '' : text,
         postedMs: signedClock ?? clock,
         edited: edited,
+        newer: false,
+        files: const [],
         reactions: [
           if (reacted && !withdrawn)
             ReactionViewDto(

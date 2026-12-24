@@ -321,6 +321,8 @@ impl State {
             .device_owner(self.local)
             .map(crate::ChatAuthorId::Member);
         self.store.set_local_author(author);
+        self.files
+            .set_access(self.store.sync().expect("sync store").shared_trust());
         self.work.notify.notify_one();
     }
 }

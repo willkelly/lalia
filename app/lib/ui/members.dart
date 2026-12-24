@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/core.dart'
     show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
 import '../core/network_pairing.dart' show FriendProfile, sameFolder;
-import 'desktop_files.dart' show desktopPaths;
+import 'desktop_files.dart' show PathChoice, choosePath;
 import 'friend_networks.dart';
 import 'ident.dart';
 import 'model.dart'
@@ -187,7 +187,12 @@ class _MemberListState extends State<MemberList> {
       _problem = null;
     });
     try {
-      final path = await desktopPaths.invokeMethod<String>('folder');
+      final path = await choosePath(
+        context,
+        widget.state,
+        widget.dispatch,
+        PathChoice.folder,
+      );
       if (!mounted || path == null) return;
       final state = await networks.read(path);
       if (!mounted) return;

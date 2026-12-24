@@ -26,7 +26,7 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
         let frame = runtime().block_on(next_frame(sid, last)).unwrap();
         assert_eq!(frame.show_number, old);
         let (post, text) = (format!("post-{i}"), format!("text-{i}"));
-        let saved = do_send_post(sid, chat.clone(), post, text.clone(), None);
+        let saved = do_send_post(sid, chat.clone(), post, text.clone(), None, Vec::new());
         request(old + 1, 60 + (i % 2) as u32);
         let frame = runtime().block_on(next_frame(sid, frame.number)).unwrap();
         assert_eq!(frame.show_number, old + 1);
@@ -51,7 +51,7 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
         s.spawn(move || {
             for i in 48..400 {
                 let (post, text) = (format!("post-{i}"), format!("text-{i}"));
-                do_send_post(sid, chat.clone(), post, text, None).unwrap();
+                do_send_post(sid, chat.clone(), post, text, None, Vec::new()).unwrap();
             }
         });
         while observe::rows(&app.next().unwrap().windows[0])
@@ -85,6 +85,7 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         "p".into(),
         "p".into(),
         None,
+        Vec::new(),
     )
     .unwrap()
     .item
@@ -95,14 +96,22 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         action_id: action.into(),
         text: text.into(),
         base_fp_hex: base.into(),
+        files: Vec::new(),
     };
+    let source = format!("{path}/a file.txt");
+    std::fs::write(&source, "content").unwrap();
+    let file = do_add_draft_file(session.session_id, chat.clone(), source).unwrap();
     let list = vec![
         draft("", "new", "a new message", ""),
         draft(&parent, "answer", "an answer", ""),
+        DraftDto {
+            files: vec![file],
+            ..draft("", "file", "a message with a file", "")
+        },
         draft(&parent, "change", "an edit", "0123"),
         draft("", "", "still typing", ""),
     ];
-    let mut left = vec!["new", "answer", "change", ""];
+    let mut left = vec!["new", "answer", "file", "change", ""];
     let save = |id, list: &[DraftDto]| do_save_drafts(id, chat.clone(), list.to_vec());
     let actions = |id| -> Vec<String> {
         let saved = do_load_drafts(id).unwrap();
@@ -118,7 +127,8 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
             "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text).unwrap()),
             _ => {
                 let on = Some(on).filter(|on| !on.is_empty());
-                do_send_post(id, chat.clone(), op.clone(), text, on).unwrap();
+                let files = done.files.clone();
+                do_send_post(id, chat.clone(), op.clone(), text, on, files).unwrap();
             }
         }
         left.retain(|action| action.is_empty() || *action != op);
@@ -129,7 +139,7 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         let mut other = list.clone();
         other.iter_mut().for_each(|d| d.text.push('!'));
         save(id, &other).unwrap();
-        assert_eq!(actions(id), ["new", "answer", "change", ""]);
+        assert_eq!(actions(id), ["new", "answer", "file", "change", ""]);
         save(id, &list).unwrap();
         close_session(id).unwrap();
         session = open_local_session(path.clone(), true).unwrap();
@@ -142,7 +152,15 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     );
     // The same text as an answer to a message is another message.
     let text = list[0].text.clone();
-    let other = do_send_post(id, chat.clone(), "new".into(), text, Some(parent)).unwrap();
+    let other = do_send_post(
+        id,
+        chat.clone(),
+        "new".into(),
+        text,
+        Some(parent),
+        Vec::new(),
+    )
+    .unwrap();
     assert!(matches!(other.refusal, Some(RefusalKindDto::Conflict)));
     // Too much text is refused as a whole, and what was saved stays.
     let long = "x".repeat(4 << 20);
@@ -160,7 +178,15 @@ fn a_row_without_a_readable_body_is_damaged_at_its_place() {
     let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
     let id = session.session_id;
     let chat = session.default_chat_id_hex;
-    do_send_post(id, chat.clone(), "post".into(), "text".into(), None).unwrap();
+    do_send_post(
+        id,
+        chat.clone(),
+        "post".into(),
+        "text".into(),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let rt = get_session(id).unwrap();
     let personal = derive_personal_replica_id(rt.network_id, rt.member_id);
     let on = ChatFlagDto::Muted;

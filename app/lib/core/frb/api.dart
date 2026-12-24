@@ -6,9 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_channels_view`, `create_private_dir`, `edit_command`, `frame`, `get_session`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
+// These functions are ignored because they are not marked as `pub`: `attachments`, `build_channels_view`, `create_private_dir`, `edit_command`, `file_key`, `file`, `frame`, `get_session`, `message_id`, `new`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -130,13 +130,53 @@ Future<AnswerDto> doSendPost({
   required String clientMsgId,
   required String text,
   String? replyToUiIdHex,
+  required List<FileRefDto> files,
 }) => RustLib.instance.api.crateApiDoSendPost(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
   clientMsgId: clientMsgId,
   text: text,
   replyToUiIdHex: replyToUiIdHex,
+  files: files,
 );
+
+/// Take a copy of a file, to be sent with the next message of this chat. It
+/// answers once the copy is complete and safe.
+Future<FileRefDto> doAddDraftFile({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String path,
+}) => RustLib.instance.api.crateApiDoAddDraftFile(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  path: path,
+);
+
+Future<void> doRemoveDraftFile({
+  required BigInt sessionId,
+  required int number,
+}) => RustLib.instance.api.crateApiDoRemoveDraftFile(
+  sessionId: sessionId,
+  number: number,
+);
+
+/// Fetch a file, and save it in `folder` if given. False if the item is not
+/// here or names no such file. Asking again changes nothing.
+Future<bool> doWantFile({
+  required BigInt sessionId,
+  required FileKeyDto key,
+  String? folder,
+}) => RustLib.instance.api.crateApiDoWantFile(
+  sessionId: sessionId,
+  key: key,
+  folder: folder,
+);
+
+/// Stop fetching and saving it. What is here stays.
+Future<void> doCancelFile({
+  required BigInt sessionId,
+  required FileKeyDto key,
+}) => RustLib.instance.api.crateApiDoCancelFile(sessionId: sessionId, key: key);
 
 Future<AnswerDto> doEditPost({
   required BigInt sessionId,
@@ -573,15 +613,23 @@ class ChatBodyDto {
   /// The clock of the sender. Only shown, never sorted by.
   final PlatformInt64 postedMs;
   final bool edited;
+
+  /// It has a part that this version cannot show.
+  final bool newer;
   final String? replyTo;
   final List<ReactionViewDto> reactions;
+
+  /// How far a download is, and where the file is, stands in the frame.
+  final List<FileRefDto> files;
 
   const ChatBodyDto({
     required this.text,
     required this.postedMs,
     required this.edited,
+    required this.newer,
     this.replyTo,
     required this.reactions,
+    required this.files,
   });
 
   @override
@@ -589,8 +637,10 @@ class ChatBodyDto {
       text.hashCode ^
       postedMs.hashCode ^
       edited.hashCode ^
+      newer.hashCode ^
       replyTo.hashCode ^
-      reactions.hashCode;
+      reactions.hashCode ^
+      files.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -600,8 +650,10 @@ class ChatBodyDto {
           text == other.text &&
           postedMs == other.postedMs &&
           edited == other.edited &&
+          newer == other.newer &&
           replyTo == other.replyTo &&
-          reactions == other.reactions;
+          reactions == other.reactions &&
+          files == other.files;
 }
 
 enum ChatFlagDto { muted, dimmed }
@@ -704,12 +756,17 @@ class DraftDto {
   /// For an edit: a fingerprint of the text that the person changes.
   final String baseFpHex;
 
+  /// The files that the action sends with the text. They are not saved with
+  /// the draft: without them, a sent message would not be recognised.
+  final List<FileRefDto> files;
+
   const DraftDto({
     required this.chatIdHex,
     required this.itemHex,
     required this.actionId,
     required this.text,
     required this.baseFpHex,
+    required this.files,
   });
 
   @override
@@ -718,7 +775,8 @@ class DraftDto {
       itemHex.hashCode ^
       actionId.hashCode ^
       text.hashCode ^
-      baseFpHex.hashCode;
+      baseFpHex.hashCode ^
+      files.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -729,7 +787,8 @@ class DraftDto {
           itemHex == other.itemHex &&
           actionId == other.actionId &&
           text == other.text &&
-          baseFpHex == other.baseFpHex;
+          baseFpHex == other.baseFpHex &&
+          files == other.files;
 }
 
 /// Every feature with items that the app can show.
@@ -754,6 +813,139 @@ class Fido2EnrolledDto {
           runtimeType == other.runtimeType &&
           readerDeviceHex == other.readerDeviceHex &&
           rosterCbor == other.rosterCbor;
+}
+
+/// A file that is kept, wanted or not sent yet. Without one, a file of a
+/// message is only a name.
+class FileDto {
+  final FileKeyDto key;
+  final FileRefDto file;
+  final FileStateDto state;
+  final BigInt done;
+
+  /// Whose device sends it now.
+  final String? from;
+  final String? reason;
+  final String? savedPath;
+
+  const FileDto({
+    required this.key,
+    required this.file,
+    required this.state,
+    required this.done,
+    this.from,
+    this.reason,
+    this.savedPath,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      file.hashCode ^
+      state.hashCode ^
+      done.hashCode ^
+      from.hashCode ^
+      reason.hashCode ^
+      savedPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileDto &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          file == other.file &&
+          state == other.state &&
+          done == other.done &&
+          from == other.from &&
+          reason == other.reason &&
+          savedPath == other.savedPath;
+}
+
+/// One use of a file: by an item, or waiting in the message field.
+class FileKeyDto {
+  final String chatIdHex;
+  final FeatureDto feature;
+
+  /// Empty for a waiting file. Its part is then its number.
+  final String item;
+  final int part_;
+
+  const FileKeyDto({
+    required this.chatIdHex,
+    required this.feature,
+    required this.item,
+    required this.part_,
+  });
+
+  @override
+  int get hashCode =>
+      chatIdHex.hashCode ^ feature.hashCode ^ item.hashCode ^ part_.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileKeyDto &&
+          runtimeType == other.runtimeType &&
+          chatIdHex == other.chatIdHex &&
+          feature == other.feature &&
+          item == other.item &&
+          part_ == other.part_;
+}
+
+/// A file as a message names it. Its part is its place in the list.
+class FileRefDto {
+  final String hashHex;
+  final BigInt size;
+
+  /// Without path signs, control and direction characters.
+  final String name;
+
+  const FileRefDto({
+    required this.hashHex,
+    required this.size,
+    required this.name,
+  });
+
+  @override
+  int get hashCode => hashHex.hashCode ^ size.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileRefDto &&
+          runtimeType == other.runtimeType &&
+          hashHex == other.hashHex &&
+          size == other.size &&
+          name == other.name;
+}
+
+enum FileStateDto {
+  draft,
+  fetching,
+
+  /// Its turn has not come, or its source did not answer.
+  waiting,
+  nobodyHasIt,
+  nobodyOnline,
+
+  /// Those who have it have something else than the message says.
+  mismatch,
+
+  /// Lalia's own store refuses the bytes, as `reason` says.
+  storeFault,
+  here,
+  saving,
+
+  /// As `reason` says. It is tried again.
+  cannotSave,
+  saved,
+
+  /// This device may not read the chat any more.
+  noAccess,
+
+  /// The bytes are here, but reading them failed. It is tried again.
+  unreadable,
 }
 
 /// One item. The head means the same for every feature.
@@ -1037,12 +1229,16 @@ class SessionFrameDto {
   final ChannelsViewDto channels;
   final List<WindowDto> windows;
 
+  /// The files of the shown chats. Absent if they are as in the last frame.
+  final List<FileDto>? files;
+
   const SessionFrameDto({
     required this.number,
     required this.showNumber,
     required this.stateRev,
     required this.channels,
     required this.windows,
+    this.files,
   });
 
   @override
@@ -1051,7 +1247,8 @@ class SessionFrameDto {
       showNumber.hashCode ^
       stateRev.hashCode ^
       channels.hashCode ^
-      windows.hashCode;
+      windows.hashCode ^
+      files.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1062,7 +1259,8 @@ class SessionFrameDto {
           showNumber == other.showNumber &&
           stateRev == other.stateRev &&
           channels == other.channels &&
-          windows == other.windows;
+          windows == other.windows &&
+          files == other.files;
 }
 
 class SessionOpenDto {

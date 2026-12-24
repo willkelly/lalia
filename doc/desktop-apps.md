@@ -125,8 +125,25 @@ have that part yet, and write "not there".
 7. **Watch a stream** for two minutes. Is it smooth, and does the sound fit?
 8. **Show a stream** of a game, then of one window. Does the other person see
    the right window and hear the game, but not themselves?
+9. **Files**, as in the next section.
 
 At the end press Windows+R, enter `%LOCALAPPDATA%\lalia-profiles` and send
 the newest file whose name ends in `-log.txt`. It holds times, numbers and places in the program, but no
 messages, names, keys or addresses. Never send a
 folder from there.
+
+## Files on Windows and macOS: NOT CHECKED
+
+The workflow compiles this part, and on Windows it tests what the clipboard and
+a drop hand over. Nobody has chosen, dropped or pasted a file in the real window
+there. Try it on a real Windows computer and on a real Mac, with files made for
+the test:
+
+- Press the paperclip twice quickly. Only one dialog may come. Choose two files
+  at once: both wait above the message field.
+- Drop two files on the open chat. Both wait, in their order. A folder is refused
+  in words.
+- Copy a file in Explorer or Finder and paste it with Ctrl+V or Cmd+V. It waits.
+- Paste a screenshot, and drag a picture out of a browser. Nothing waits, and a
+  line says that only files can be attached so far.
+- Enter a full path where one is asked for: `C:\…`, `\\server\…` or `/Users/…`.

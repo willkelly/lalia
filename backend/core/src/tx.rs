@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow, ensure};
 use lalia_contract::{
     AcceptedInput, CommandActor, CommandContext, CommandOutcome, CommandRefusal, CommandRequest,
     CommandTarget, DecideResult, FeatureDef, StageError, StampRule, StoreDamageRow,
-    command_identity, fold_feature_state,
+    command_identity, default_item_key, fold_feature_state,
 };
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
@@ -146,6 +146,8 @@ pub struct TxPlan {
     pub listed: Option<Vec<AudienceId>>,
     pub accepted: Vec<(FeatureLabel, AcceptedInput, AcceptedEntryWrite)>,
     pub sent_command: Option<SentCommandWrite>,
+    /// The new item that the command makes.
+    pub created: Option<Vec<u8>>,
     pub clear_draft: Option<(FeatureLabel, AudienceId, Vec<u8>, String)>,
 }
 
@@ -267,7 +269,8 @@ pub(crate) fn commit_tx_plan_inner(
         } else {
             "DELETE FROM chat_access WHERE chat=?1"
         };
-        tx.execute(sql, [chat.as_bytes()])?;
+        // Every file of the chat may be used again, or may not any more.
+        changes.files |= tx.execute(sql, [chat.as_bytes()])? > 0;
         if !access {
             crate::refold::abandon(tx, chat)?;
         }
@@ -383,7 +386,8 @@ pub(crate) fn commit_tx_plan_inner(
         let refs = items
             .keys()
             .map(|(f, k)| (FeatureLabel::from_tag(*f), k.as_slice()));
-        refold_items_tx(tx, registry, aud, refs, local_author, &mut changes)?;
+        let created = plan.created.as_deref();
+        refold_items_tx(tx, registry, aud, refs, created, local_author, &mut changes)?;
     }
 
     res.visible_changed_chats = changes.commit(transaction, wakes, fault)?;
@@ -665,6 +669,11 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             nr: 0,
             fingerprint: fp.to_vec(),
         }),
+        created: matches!(
+            cmd_target,
+            CommandTarget::New { .. } | CommandTarget::NewOn(_)
+        )
+        .then(|| default_item_key(actor.device, event_id)),
         clear_draft: Some((
             F::LABEL,
             req.chat,

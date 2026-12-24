@@ -91,6 +91,8 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
             edited: false,
             reactions: BTreeMap::new(),
             post_nr: u64::try_from(nr).unwrap(),
+            newer: false,
+            files: Vec::new(),
         })
         .unwrap(),
     }

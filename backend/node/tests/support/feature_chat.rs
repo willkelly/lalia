@@ -54,6 +54,42 @@ pub fn effective_request(chat: AudienceId, target: MessageRef, act: Act) -> Requ
     }
 }
 
+/// Every file that is sent in all chats, with content of its own.
+pub const FILES: [&str; 4] = ["note.txt", "long.bin", "empty.bin", "list.bin"];
+
+/// It is sent in this chat only, so who does not read it must never get it.
+pub fn own_file(chat: AudienceId) -> String {
+    let id: String = (chat.as_bytes().iter().take(4))
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("only in {id}.txt")
+}
+
+pub fn content(name: &str) -> Vec<u8> {
+    match name {
+        "empty.bin" => Vec::new(),
+        // More than one piece of the store, and not a multiple of 32.
+        "long.bin" => (0..50_001).map(|n: u32| n.to_le_bytes()[1]).collect(),
+        // Its content is the hashes of two others.
+        "list.bin" => FILES[..2]
+            .iter()
+            .flat_map(|name| *blake3::hash(&content(name)).as_bytes())
+            .collect(),
+        name => name.into(),
+    }
+}
+
+pub fn attachment(name: &str) -> lalia_proto::chat::AttachmentRef {
+    let content = content(name);
+    lalia_proto::chat::AttachmentRef {
+        blob_hash: lalia_proto::ids::BlobHash::from_bytes(*blake3::hash(&content).as_bytes()),
+        size: content.len().try_into().unwrap(),
+        name: name.into(),
+        mime: None,
+        blind_ref: None,
+    }
+}
+
 fn chat_view(tape: &Inputs) -> plain::View {
     let arrivals = tape.live_numbers();
     let facts = tape
@@ -129,8 +165,7 @@ impl Registered for ChatFeature {
         "desired",
     ];
     fn changed(req: &Request, field: &str) -> Option<Request> {
-        use lalia_proto::chat::{AttachmentRef, LinkPreview};
-        use lalia_proto::ids::BlobHash;
+        use lalia_proto::chat::LinkPreview;
         let preview = Some(LinkPreview {
             url: "https://synthetic.invalid/".into(),
             host: "synthetic.invalid".into(),
@@ -140,13 +175,7 @@ impl Registered for ChatFeature {
         let mut changed = req.clone();
         match (field, &mut changed.payload) {
             ("attachments", ChatPayload::Post { attachments, .. }) => {
-                *attachments = Some(vec![AttachmentRef {
-                    blob_hash: BlobHash::from_bytes([7; 32]),
-                    size: 1,
-                    name: "synthetic".into(),
-                    mime: None,
-                    blind_ref: None,
-                }])
+                *attachments = Some(vec![attachment(FILES[0])]);
             }
             ("preview", ChatPayload::Post { link_preview, .. })
             | ("edit preview", ChatPayload::Edit { link_preview, .. }) => *link_preview = preview,
@@ -286,6 +315,8 @@ impl Registered for ChatFeature {
                     deleted: false,
                     parent: (n != 2).then(|| plain::item(id(2))),
                     reactions: BTreeSet::new(),
+                    files: Vec::new(),
+                    newer: false,
                 },
             )
         };
@@ -527,6 +558,24 @@ impl Exchange for ChatFeature {
     fn command(command: &ChatCommand) -> &'static str {
         name_command(command)
     }
+    fn brings(request: &Request) -> Vec<AttachmentRef> {
+        match &request.payload {
+            ChatPayload::Post { attachments, .. } => attachments.clone().unwrap_or_default(),
+            ChatPayload::Edit { .. }
+            | ChatPayload::Withdraw { .. }
+            | ChatPayload::Reaction { .. }
+            | ChatPayload::Unknown(_) => Vec::new(),
+        }
+    }
+    fn names(tape: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        (chat_view(tape).into_iter())
+            .filter_map(|((chat, id), m)| {
+                let files = m?.files;
+                let key = Key(chat, Self::LABEL, plain::item(id));
+                (!files.is_empty()).then_some((key, files))
+            })
+            .collect()
+    }
     const PAYLOADS: &'static [&'static str] = PAYLOADS;
     fn payload(payload: &[u8]) -> Option<&'static str> {
         decode(payload).ok().as_ref().map(name_payload)
@@ -599,9 +648,29 @@ impl Exchange for ChatFeature {
             payload,
             native: age == 0,
         };
-        let fields = ["preview", "mentions", "bridge", "edit preview", "", ""];
-        let field = fields[pick.next(fields.len())];
-        let mut request = Self::changed(&request, field).unwrap_or(request);
+        let fields = [
+            "attachments",
+            "preview",
+            "mentions",
+            "bridge",
+            "edit preview",
+            "",
+            "",
+        ];
+        let mut request =
+            Self::changed(&request, fields[pick.next(fields.len())]).unwrap_or(request);
+        if let Post {
+            attachments: Some(files),
+            ..
+        } = &mut request.payload
+        {
+            *files = (0..=pick.next(2))
+                .map(|_| match FILES.get(pick.next(FILES.len() + 2)) {
+                    Some(name) => attachment(name),
+                    None => attachment(&own_file(chat)),
+                })
+                .collect();
+        }
         // Others come from a computer whose clock is ahead of this one.
         if let (false, 1, Post { posted_time_ms, .. }) =
             (request.native, pick.next(3), &mut request.payload)
@@ -725,6 +794,8 @@ impl Exchange for ChatFeature {
                     edited: m.edited,
                     reactions,
                     post_nr: m.arrival,
+                    newer: m.newer.contains(&true),
+                    files: m.files.clone(),
                 })
                 .unwrap();
                 Some(Self::view_fingerprint(&lalia_node::ItemRowView {

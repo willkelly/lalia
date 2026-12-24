@@ -1,0 +1,235 @@
+//! Fetching one file from one device.
+use iroh_blobs::api::remote::GetProgressItem;
+use iroh_blobs::get::GetError;
+use iroh_blobs::get::fsm::DecodeError;
+use iroh_blobs::get::request::get_verified_size;
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ERR_PERMISSION, GetRequest};
+use lalia_proto::files::Outcome;
+use n0_future::StreamExt;
+
+use super::*;
+
+/// What iroh-blobs proves and stores at once.
+const PIECE: u64 = 16 << 10;
+
+/// An app that ends without notice loads at most this much again, or one
+/// percent of the file.
+const NOTE_EACH: u64 = 16 << 20;
+
+/// The attempt ended without the file.
+enum End {
+    Source(Outcome),
+    Own(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for End {
+    fn from(error: E) -> Self {
+        Self::Own(error.into())
+    }
+}
+
+/// Whose fault it was.
+fn judge(error: GetError, progress: bool) -> End {
+    if error.iroh_error_code() == Some(ERR_PERMISSION) {
+        return End::Source(Outcome::Refused);
+    }
+    if let GetError::LocalFailure { .. } | GetError::IrpcSend { .. } = &error {
+        return End::Own(error.into());
+    }
+    if error.local_write().is_some() {
+        return End::Own(error.into());
+    }
+    if let GetError::Decode { source, .. } = &error
+        && matches!(
+            source,
+            DecodeError::ParentHashMismatch { .. } | DecodeError::LeafHashMismatch { .. }
+        )
+    {
+        return End::Source(Outcome::Wrong);
+    }
+    tracing::debug!(?error, "a file connection ended");
+    End::Source(Outcome::Lost { progress })
+}
+
+/// A connection for one file. Nothing of it stays, however the fetch ends.
+struct Dialled<'a>(&'a Files, Connection);
+
+impl Drop for Dialled<'_> {
+    fn drop(&mut self) {
+        let Self(files, conn) = self;
+        conn.close(0u32.into(), b"done");
+        locked(&files.connections).retain(|c| c.stable_id() != conn.stable_id());
+    }
+}
+
+impl Files {
+    pub(super) fn start_fetch(self: &Arc<Self>, node: &Arc<Node>, fetch: Fetch) {
+        let files = self.clone();
+        let weak = Arc::downgrade(node);
+        let clock = node.driver.clock.clone();
+        node.tasks.spawn(async move {
+            let result = tokio::select! {
+                result = files.fetch(&weak, fetch) => result,
+                () = files.watch(&weak, fetch) => Err(End::Source(Outcome::Cancelled)),
+            };
+            let outcome = match result {
+                Ok(()) => Outcome::Done,
+                Err(End::Source(outcome)) => outcome,
+                Err(End::Own(error)) => {
+                    tracing::error!(?error, "store a file");
+                    files.store_failed(clock.now(), format!("{error:#}"));
+                    Outcome::OwnFault
+                }
+            };
+            let reached = locked(&files.view).done.remove(&fetch.file);
+            if outcome != Outcome::Done
+                && let Some(reached) = reached.filter(|&n| n > 0)
+            {
+                files.remember(&weak, fetch, reached).await;
+            }
+            files.exchange().finished(fetch.peer, outcome);
+            let mut view = locked(&files.view);
+            if outcome == Outcome::Done {
+                view.faults.store = None;
+                view.faults.over();
+            }
+            drop(view);
+            files.exchange_changed();
+        });
+    }
+
+    /// Until the person cancels, the message is gone, or a right ends. What
+    /// has come meanwhile is noted now and then, for the end of the app.
+    async fn watch(&self, node: &Weak<Node>, fetch: Fetch) {
+        let mut wake = self.wake.subscribe();
+        let mut shown = self.changed.subscribe();
+        let mut noted = 0;
+        while self.exchange().goes_on(fetch) {
+            let done = locked(&self.view).done.get(&fetch.file).copied();
+            if let Some(done) = done.filter(|&n| n >= noted + NOTE_EACH) {
+                noted = done;
+                self.remember(node, fetch, done).await;
+            }
+            // The senders live in `self`.
+            tokio::select! {
+                _ = wake.changed() => {}
+                _ = shown.changed() => {}
+            }
+        }
+    }
+
+    /// So many bytes from the start have come through this chat. An empty file
+    /// has come in full with none, and that has to be noted too.
+    async fn remember(&self, node: &Weak<Node>, fetch: Fetch, reached: u64) {
+        let Some(node) = node.upgrade() else {
+            return;
+        };
+        let FileId { chat, hash } = fetch.file;
+        let noted = node.input(move |s| s.store.set_file_reached(chat, hash, reached));
+        if let Err(error) = noted.await {
+            tracing::error!(?error, "note the pieces of a file");
+        }
+    }
+
+    async fn fetch(self: &Arc<Self>, node: &Weak<Node>, fetch: Fetch) -> Result<(), End> {
+        let FileId { chat, hash } = fetch.file;
+        let store = self.store().await?;
+        let load = {
+            let node = node.upgrade().context("closing")?;
+            let reached = node
+                .input(move |s| s.store.file_reached(chat, hash))
+                .await?;
+            let (files, transport) = (self.clone(), node.driver.transport.clone());
+            // The bytes take the network's threads, the row the node's. The
+            // load ends when this future is dropped.
+            node.tasks
+                .network(async move { files.dial_and_load(&*transport, fetch, reached).await })
+        };
+        load.await??;
+        // Its size and every byte were right, so this is no fault of the source.
+        if self.stored(hash).await? != Some(fetch.size) {
+            return Err(anyhow::anyhow!("the file store lost a file").into());
+        }
+        // First: if the app ends once the bytes are durable, they still count
+        // for this chat. Without them this note gives nothing.
+        self.remember(node, fetch, fetch.size).await;
+        store.sync_db().await?;
+        let node = node.upgrade().context("closing")?;
+        node.input(move |s| s.store.file_arrived(chat, hash, fetch.size))
+            .await?;
+        Ok(())
+    }
+
+    async fn dial_and_load(
+        &self,
+        transport: &dyn link_io::Transport,
+        fetch: Fetch,
+        reached: u64,
+    ) -> Result<(), End> {
+        let conn = transport.files(fetch.peer).await.map_err(|error| {
+            tracing::debug!(?error, "dial for a file");
+            End::Source(Outcome::Lost { progress: false })
+        })?;
+        locked(&self.connections).push(conn.clone());
+        let conn = Dialled(self, conn);
+        // The Link may have ended during the dial, and the list was read then.
+        if !self.exchange().is_linked(fetch.peer) {
+            self.close_connections(fetch.peer);
+        }
+        self.load(self.store().await?, &conn.1, fetch, reached)
+            .await
+    }
+
+    async fn load(
+        &self,
+        store: &FsStore,
+        conn: &Connection,
+        fetch: Fetch,
+        reached: u64,
+    ) -> Result<(), End> {
+        let hash = blob(fetch.file.hash);
+        // The last piece proves the size before a byte is stored.
+        let (size, _) = get_verified_size(conn, &hash)
+            .await
+            .map_err(|error| judge(error, false))?;
+        if size != fetch.size {
+            return Err(End::Source(Outcome::Wrong));
+        }
+        // What came through another chat is loaded again: this device may
+        // offer the file here only after somebody of this chat has shown that
+        // they have all of it. The store may also have lost what was noted.
+        // At least the last piece is always asked for.
+        let have = store.blobs().observe(hash).await?;
+        let have = match have.ranges.boundaries() {
+            [first, rest @ ..] if first.0 == 0 => rest.first().map_or(u64::MAX, |n| n.to_bytes()),
+            _ => 0,
+        };
+        let before = reached.min(have).min(size.saturating_sub(1)) / PIECE * PIECE;
+        let request = GetRequest::builder()
+            .root(ChunkRanges::bytes(before..))
+            .build(hash);
+        self.progress(fetch, before);
+        let mut stream = store.remote().execute_get(conn.clone(), request).stream();
+        let mut progress = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                GetProgressItem::Progress(bytes) => {
+                    progress |= bytes > 0;
+                    self.progress(fetch, before.saturating_add(bytes));
+                }
+                GetProgressItem::Done(_) => return Ok(()),
+                GetProgressItem::Error(error) => return Err(judge(error, progress)),
+            }
+        }
+        Err(End::Source(Outcome::Lost { progress }))
+    }
+
+    /// The app hears of each percent once.
+    fn progress(&self, fetch: Fetch, done: u64) {
+        let percent = |done: u64| u128::from(done) * 100 / u128::from(fetch.size.max(1));
+        let old = locked(&self.view).done.insert(fetch.file, done);
+        if old.map(percent) != Some(percent(done)) {
+            self.view_changed();
+        }
+    }
+}

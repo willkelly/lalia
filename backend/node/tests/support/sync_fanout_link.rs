@@ -1,7 +1,8 @@
 //! One real QUIC connection. Observe stream allocation separately from
 //! the first write: the scheduler need not write in allocation order.
-use super::{endpoint, partition, seed_dev, setup};
-use iroh::endpoint::Connection;
+use super::{partition, seed_dev, seed_sk, setup};
+use iroh::Endpoint;
+use iroh::endpoint::{Connection, presets};
 use lalia_node::SignedEnvelope;
 use lalia_node::link_io::{ALPN, AudienceStream, IoFuture, SendHalf, Socket, Streams, Transport};
 use lalia_node::sync::Node;
@@ -134,6 +135,13 @@ pub struct Link {
     receiver: Connection,
     release: CancellationToken,
     pub log: watch::Receiver<Log>,
+}
+
+async fn endpoint(port: &Arc<partition::Port>, seed: u8) -> Endpoint {
+    let builder = Endpoint::builder(presets::Minimal)
+        .secret_key(iroh::SecretKey::from_bytes(&seed_sk(seed).to_bytes()))
+        .alpns(vec![ALPN.to_vec()]);
+    port.configure(builder).bind().await.unwrap()
 }
 
 pub async fn connect(mut seeds: [u8; 2], roster: SignedEnvelope) -> Link {

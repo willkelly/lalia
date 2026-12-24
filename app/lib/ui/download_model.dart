@@ -17,7 +17,7 @@ class DownloadReceipt {
   final String path;
   final FileKey? file;
   final int count;
-  String get directory => _parent(path);
+  String get directory => splitPath(path).$1;
 }
 
 class FinishDownload extends UiEvent {
@@ -32,8 +32,6 @@ class OpenFolderCopy extends UiEvent {
   final FolderEntry entry;
   final bool reveal;
 }
-
-String _parent(String path) => path.substring(0, path.lastIndexOf('/') + 1);
 
 class PrepareDownload extends Effect {
   PrepareDownload(this.destination, this.filename);

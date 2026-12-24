@@ -68,6 +68,7 @@ fn a_person_reads_the_bridge_and_the_bridge_holds_nothing_else() {
         "p".into(),
         PRIVATE.into(),
         None,
+        Vec::new(),
     )
     .unwrap();
 

@@ -110,7 +110,41 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
     .map(|(author, payload)| (*author, encode(payload).unwrap()))
     .collect();
     entries.extend([(1, UNKNOWN_KIND.to_vec()), (1, DAMAGED.to_vec())]);
+    // A post with only text, then one with a field that may be ignored.
+    let plain = encode(&ChatPayload::Post {
+        sent_ms: None,
+        posted_time_ms: 1_000,
+        text: "plain".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        bridge_author: None,
+        count: None,
+    })
+    .unwrap();
+    entries.extend([(1, plain.clone()), (1, with_field(&plain, 32))]);
+    // Every kind once with its next free low key. Whoever takes the number
+    // puts the next one here.
+    for (free, payload) in [
+        (9, plain),
+        (4, encode(&edit(message(0), "later")).unwrap()),
+        (2, entries[9].1.clone()),
+        (4, entries[5].1.clone()),
+    ] {
+        entries.push((1, with_field(&payload, free)));
+    }
     entries
+}
+
+/// One more field at the end of the payload map.
+fn with_field(payload: &[u8], key: u8) -> Vec<u8> {
+    let mut later = payload.to_vec();
+    let map = later.iter().position(|b| b & 0xe0 == 0xa0).unwrap();
+    later[map] += 1;
+    later.extend(encode(&key).unwrap());
+    later.push(0xf5);
+    later
 }
 
 fn personal() -> Vec<(u8, Vec<u8>)> {
@@ -124,7 +158,8 @@ fn personal() -> Vec<(u8, Vec<u8>)> {
     .into_iter()
     .map(|(stamp_ms, setting)| (1, encode(&PersonalPayload { stamp_ms, setting }).unwrap()))
     .collect();
-    entries.push((1, DAMAGED.to_vec()));
+    let later = with_field(&entries[0].1, 2);
+    entries.extend([(1, later), (1, DAMAGED.to_vec())]);
     entries
 }
 

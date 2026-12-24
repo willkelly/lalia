@@ -15,7 +15,7 @@ use lalia_proto::roster::{
 };
 use lalia_proto::sender_keys::X25519Secret;
 use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
-use lalia_proto::wire::{EnvelopeFields, SignedEnvelope, decode, encode};
+use lalia_proto::wire::{EnvelopeFields, SignedEnvelope, decode, encode, understood};
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decoder, Encoder};
 
@@ -1689,4 +1689,44 @@ fn propose_rejects_revoked_approver_for_new_device_while_keeping_existing() {
         )
         .is_ok()
     );
+}
+
+/// Old versions apply this rule for ever, so its bytes are written out.
+#[test]
+fn the_number_of_an_unknown_key_says_whether_it_may_be_ignored() {
+    use lalia_proto::chat::ChatPayload;
+    let understands = |hex: &str| {
+        let digits = hex.as_bytes().chunks(2).map(|b| str::from_utf8(b).unwrap());
+        let sent: Vec<_> = digits.map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        understood(&decode::<ChatPayload>(&sent).unwrap(), &sent)
+    };
+    // [0, {0: 1000, 1: "a"}], then the same with one more field.
+    assert!(understands("8200a2001903e8016161"));
+    assert!(!understands("8200a3001903e8016161181ff5"), "key 31");
+    assert!(understands("8200a3001903e80161611820f5"), "key 32");
+    assert!(!understands("8200a4001903e80161611820f5181ff5"), "both");
+    // Another way to write the same is no difference: a map without a
+    // length, a long number, and a known field (2) that is empty.
+    assert!(understands("8200bf001a000003e8016161ff"));
+    assert!(!understands("8200bf001a000003e8016161181ff5ff"));
+    assert!(understands("8200a3001903e801616102f6"));
+    // The same inside a payload: field 3 is a list of attachments.
+    let file = |fields: &str, more: &str| {
+        let hash = "07".repeat(32);
+        format!("8200a3001903e80161610381{fields}005820{hash}0101026161{more}")
+    };
+    assert!(understands(&file("a3", "")));
+    assert!(!understands(&file("a4", "181ff5")));
+    assert!(understands(&file("a4", "1820f5")));
+}
+
+#[test]
+fn an_unknown_kind_may_be_nested_to_any_depth() {
+    use lalia_proto::personal::PersonalPayload;
+    // {0: 1, 1: [99, [[[...]]]]} with a long 1, so that the bytes differ.
+    let mut sent = vec![0xa2, 0, 0x18, 1, 1, 0x82, 0x18, 99];
+    sent.extend(vec![0x81; 200_000]);
+    sent.push(0);
+    let value: PersonalPayload = decode(&sent).unwrap();
+    assert!(understood(&value, &sent));
 }

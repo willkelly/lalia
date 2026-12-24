@@ -1,10 +1,11 @@
 import 'dart:convert';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/protocol.dart' show FolderChoose;
-import 'key_fence.dart' show usesGtk;
+import 'key_fence.dart' show onDesktop, usesGtk;
 import 'model.dart';
 import 'path.dart';
 import 'store.dart';
@@ -74,53 +75,149 @@ List<String>? desktopSelection(String data) {
   return paths;
 }
 
-void reviewFiles(
+/// Takes what a person chose, pasted or dropped for [chat], or says why not.
+/// The desktop hands over the paths of files, or only says that it has a
+/// picture or something else that is no file (doc/design/files.md 7).
+void addSelection(
   BuildContext context,
   Store store,
   String chat,
-  List<String> paths,
+  Object? selection,
 ) {
   final s = store.state;
   if (!s.canCompose(chat) || s.notes.containsKey(chat)) return;
-  final problem =
-      selectionProblem(paths) ??
-      (s.canAttachIn(chat)
-          ? null
-          : 'Files cannot be shared in this conversation.');
-  if (problem != null) {
-    ScaffoldMessenger.of(
+  final paths = selection is List<Object?> ? selection.cast<String>() : null;
+  final refused =
+      (paths == null ? null : selectionProblem(paths)) ??
+      (!s.canAttachIn(chat)
+          ? 'Files cannot be shared in this conversation.'
+          : paths == null
+          ? noFileYet
+          : null);
+  refused == null
+      ? store.dispatch(AttachFile(chat, paths: paths))
+      : _say(context, refused);
+}
+
+/// What a runner says instead of paths: there is something, but no file.
+const _noFile = true;
+const noFileYet =
+    'Only files can be attached so far. Save this as a file first, then '
+    'attach that.';
+
+void _say(BuildContext context, String text) => ScaffoldMessenger.of(context)
+  ..clearSnackBars()
+  ..showSnackBar(SnackBar(content: Text(text)));
+
+/// What the desktop dropped on [chat], or beside every open one; see
+/// [addSelection]. A GTK desktop gives its list of addresses as text.
+void dropped(BuildContext context, Store store, String? chat, Object? data) {
+  final selection = data is String ? desktopSelection(data) : data;
+  if (chat == null) {
+    _say(context, 'Files can be dropped on an open chat.');
+  } else if (selection == _noFile ||
+      selection is List<Object?> && selection.isNotEmpty) {
+    addSelection(context, store, chat, selection);
+  } else {
+    _say(
       context,
-    ).showSnackBar(SnackBar(content: Text(problem)));
-    return;
+      selection == null
+          ? 'Only files can be dropped here.'
+          : selectionProblem(const [])!,
+    );
   }
-  store.dispatch(AttachFile(chat, paths: paths));
+}
+
+const stillChoosing = 'Choose in the window that is already open, or close it.';
+
+/// Whether a dialog of the system is open already. Then this says so.
+bool _choosing(BuildContext context, UiState state) {
+  if (state.choosing) _say(context, stillChoosing);
+  return state.choosing;
+}
+
+/// Asks with a dialog of the system. No other opens until it is answered.
+Future<T> _whileChoosing<T>(
+  void Function(UiEvent) dispatch,
+  Future<T> Function() ask,
+) async {
+  dispatch(const Choosing(true));
+  try {
+    return await ask();
+  } finally {
+    dispatch(const Choosing(false));
+  }
 }
 
 Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
   if (!store.state.canCompose(chat) || !store.state.canAttachIn(chat)) return;
+  if (_choosing(context, store.state)) return;
   store.dispatch(FocusItem(chat));
   final identity = store.state.core.identity;
   List<String>? paths;
   try {
-    paths = await desktopPaths.invokeListMethod<String>('openFiles');
-    if (paths == null) return; // Cancelled.
+    if (usesGtk) {
+      paths = await _whileChoosing(
+        store.dispatch,
+        () => desktopPaths.invokeListMethod<String>('openFiles'),
+      );
+      if (paths == null) return; // Cancelled.
+    } else {
+      final files = await _whileChoosing(
+        store.dispatch,
+        FileSelectorPlatform.instance.openFiles,
+      );
+      if (files.isEmpty) return;
+      paths = [for (final file in files) file.path];
+    }
   } on MissingPluginException {
-    // Older runners still have the single-file picker in the path dialog.
+    // Without a chooser the path is typed.
     paths = null;
   } on PlatformException {
     paths = [];
   }
-  if (!context.mounted ||
-      store.state.activeChat != chat ||
-      !store.state.canCompose(chat) ||
-      store.state.core.identity != identity) {
-    return;
-  }
+  // Only the active chat has the button: whoever left it left the choice.
+  if (!context.mounted || store.state.core.identity != identity) return;
   if (paths == null) {
     store.dispatch(AttachFile(chat));
   } else {
-    reviewFiles(context, store, chat, paths);
+    addSelection(context, store, chat, paths);
   }
+}
+
+enum PathChoice {
+  open('Choose file…'),
+  save('Choose destination…'),
+  folder('Browse folders…');
+
+  const PathChoice(this.label);
+  final String label;
+}
+
+/// The path that a person chooses in the dialog of this system, or null if
+/// they cancel or one is open already, which this says. Without such a dialog:
+/// [MissingPluginException].
+Future<String?> choosePath(
+  BuildContext context,
+  UiState state,
+  void Function(UiEvent) dispatch,
+  PathChoice choice,
+) async => _choosing(context, state)
+    ? null
+    : _whileChoosing(dispatch, () => _askPath(choice));
+
+Future<String?> _askPath(PathChoice choice) async {
+  if (!onDesktop || usesGtk) {
+    return desktopPaths.invokeMethod<String>(choice.name);
+  }
+  final chooser = FileSelectorPlatform.instance;
+  return switch (choice) {
+    PathChoice.open => (await chooser.openFile())?.path,
+    PathChoice.save => (await chooser.getSaveLocation())?.path,
+    PathChoice.folder => await chooser.getDirectoryPathWithOptions(
+      const FileDialogOptions(),
+    ),
+  };
 }
 
 /// Picking a folder requests a private scan. Only the subsequent review
@@ -133,7 +230,12 @@ Future<void> chooseSharedFolder(
   final identity = store.state.core.identity;
   String? path;
   try {
-    path = await desktopPaths.invokeMethod<String>('folder');
+    path = await choosePath(
+      context,
+      store.state,
+      store.dispatch,
+      PathChoice.folder,
+    );
     if (path == null) return;
   } on MissingPluginException {
     // Fall back to the path field on older runners.
@@ -145,8 +247,11 @@ Future<void> chooseSharedFolder(
       s.core.identity != identity ||
       s.activeChat != chat ||
       !s.canCompose(chat) ||
-      !s.hasFolders(chat) ||
-      s.dialog != null) {
+      !s.hasFolders(chat)) {
+    return;
+  }
+  if (s.dialog != null) {
+    _say(context, 'No folder was taken, because something else was opened.');
     return;
   }
   store.dispatch(ShowFolders.header(chat, choose: true));
@@ -192,26 +297,31 @@ Future<void> pasteInComposer(
     } on PlatformException {
       return;
     }
-  } else if (usesGtk) {
-    List<String>? paths;
-    try {
-      final data = await desktopPaths.invokeMethod<String>('clipboardFiles');
-      if (data != null) paths = desktopSelection(data);
-    } on MissingPluginException {
-      // Leave ordinary paste available on older runners.
-    } on PlatformException {
-      paths = [];
-    }
+  } else {
+    // First files, whose names may be there as text too; then text, which a
+    // table brings along with a picture of itself; then a picture.
+    final files = await _clipboard('clipboardFiles');
     if (!editor.mounted || !current()) return;
-    if (paths != null) {
-      reviewFiles(editor.context, store, chat, paths);
+    final selection = files is String ? desktopSelection(files) : files;
+    if (selection is List<Object?>) {
+      addSelection(editor.context, store, chat, selection);
       return;
     }
-  }
-  // EditableText.pasteText applies the result after awaiting the platform,
-  // even if the old editor has since been unmounted by a chat switch.
-  if (primaryAt == null) {
+    // EditableText.pasteText applies the result after awaiting the platform,
+    // even if the old editor has since been unmounted by a chat switch.
     text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text == null || text.isEmpty) {
+      final picture = await _clipboard('clipboardPicture');
+      if (!editor.mounted || !current()) return;
+      if (picture == _noFile) {
+        addSelection(editor.context, store, chat, picture);
+      } else if (files == _unreadable || picture == _unreadable) {
+        _say(editor.context, 'The clipboard cannot be read.');
+      } else if (cause == SelectionChangedCause.toolbar) {
+        _say(editor.context, 'There is nothing to paste.');
+      }
+      return;
+    }
   }
   if (text == null || !editor.mounted || !current()) return;
   final pasted = before.replaced(range, text);
@@ -221,4 +331,18 @@ Future<void> pasteInComposer(
     ),
     cause,
   );
+}
+
+const _unreadable = false;
+
+/// Null if the desktop has nothing of the kind, or no such question.
+Future<Object?> _clipboard(String method) async {
+  if (!onDesktop) return null;
+  try {
+    return await desktopPaths.invokeMethod<Object>(method);
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
+    return _unreadable;
+  }
 }

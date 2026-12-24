@@ -38,6 +38,8 @@ fn list(items: impl Iterator<Item = String>) -> String {
 /// A damaged row has only its place.
 fn row(r: &ItemRowDto) -> String {
     let damaged = ChatBodyDto {
+        newer: false,
+        files: Vec::new(),
         text: String::new(),
         posted_ms: r.place,
         edited: false,
@@ -186,7 +188,14 @@ impl Peer {
         let reply = (!reply.is_empty()).then(|| reply.to_owned());
         let (chat, client) = (chat.to_owned(), client.to_owned());
         let body = body.to_owned();
-        Self::committed(do_send_post(self.session, chat, client, body, reply))
+        Self::committed(do_send_post(
+            self.session,
+            chat,
+            client,
+            body,
+            reply,
+            Vec::new(),
+        ))
     }
 
     fn dump(&self, chat: &str) -> Result<String> {

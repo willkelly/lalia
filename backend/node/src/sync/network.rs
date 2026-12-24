@@ -158,7 +158,7 @@ impl Node {
         };
         // Packets must not wait with this task for the node's lock.
         let one_way = weak.upgrade().map(|node| {
-            let job = super::one_way::run(socket.clone());
+            let job = super::one_way::run(node.files.clone(), h.peer, socket.clone());
             node.tasks.network(job)
         });
         let Some(one_way) = one_way else {

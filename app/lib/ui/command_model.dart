@@ -138,9 +138,15 @@ void _retrySend(UiState s, List<Effect> effects, RetrySend retry) {
   _send(s, effects, Command.retry(chat: row.chat, id: row.id));
 }
 
+void _addFile(UiState s, List<Effect> effects, String chat, String path) {
+  s.adding[s.nextSeq] = (chat: chat, path: path);
+  _send(s, effects, Command.addFile(chat, path));
+}
+
 void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
   final c = s.convs[chat];
   if (c == null || !s.canSubmit(chat)) return;
+  s._forgetRefusals(chat);
   c.commandError = null;
   // An overtaken refusal can return the draft after the push that
   // already showed its signed post. Never retry that as a new post.
@@ -297,6 +303,7 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
   final end = body.length;
   final draft = (text: body, quote: c.quote, base: end, extent: end);
   final paired = s.core.networkId == null;
+  final files = destination == chat ? s.waitingFiles(chat) : const <FileUse>[];
   s.pending[s.nextSeq] = PendingSubmit(
     destination,
     id,
@@ -309,6 +316,7 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
     ),
     retry: retry != null,
     previewEpoch: s.previewEpoch,
+    files: files,
   );
   _send(
     s,
@@ -319,6 +327,7 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
       text: wellFormed(body),
       reply: c.quote,
       ts: nowMs,
+      files: [for (final use in files) use.file],
     ),
   );
   remember();

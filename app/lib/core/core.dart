@@ -1,3 +1,5 @@
+import 'dart:typed_data' show Uint8List;
+
 import 'protocol.dart';
 
 /// A running Lalia core: commands in, snapshots out.
@@ -87,6 +89,17 @@ abstract interface class DraftStore implements Core {
 
   /// [drafts] replace the ones of [chat].
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts);
+}
+
+/// Finished pixels: red, green, blue and alpha, one byte each, row by row.
+typedef Picture = ({int width, int height, Uint8List rgba});
+
+/// A core that decodes pictures. The app never decodes bytes from others.
+abstract interface class PictureStore implements Core {
+  /// The picture in the shape in which it is shown, at most [side] wide and
+  /// high, never enlarged. Null if these bytes are no picture that we show, or
+  /// if they are not here: then the file is a plain row.
+  Future<Picture?> picture(NamedFile file, {required int side});
 }
 
 /// Optional desktop rendezvous. Only launch identity crosses the UI.

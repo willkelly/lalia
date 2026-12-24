@@ -92,6 +92,9 @@ impl<'a> FoldStmts<'a> {
         shown_opt: Option<Projection>,
         changes: &mut Changes,
     ) -> Result<()> {
+        if let Some(shown) = &shown_opt {
+            changes.files |= crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
+        }
         let feat_tag = i64::from(feature.to_tag());
         let old_opt = self
             .existing
@@ -147,6 +150,7 @@ impl<'a> FoldStmts<'a> {
                     view,
                     primary,
                     effect,
+                    files: _,
                 }),
             ) => {
                 let effect = effect.as_ref().map(encode).transpose()?;
@@ -285,11 +289,13 @@ pub(crate) fn sweep_items_tx(
 }
 
 /// Fold the final memberships of all live writes in a transaction.
+/// `created` is the new item of a command of this device.
 pub(crate) fn refold_items_tx<'a>(
     tx: &Transaction<'_>,
     registry: &FeatureRegistry,
     chat: AudienceId,
     items: impl IntoIterator<Item = (FeatureLabel, &'a [u8])>,
+    created: Option<&[u8]>,
     local_author: Option<AuthorId>,
     changes: &mut Changes,
 ) -> Result<()> {
@@ -301,6 +307,11 @@ pub(crate) fn refold_items_tx<'a>(
         }
         let history = reader.load(registry, chat, feat, key, None)?;
         let shown = history.project(registry, feat, key, local_author);
+        if let Some(shown) = &shown
+            && created == Some(key)
+        {
+            changes.files |= crate::files::sent(tx, chat, feat, key, &shown.files)?;
+        }
         stmts.upsert(tx, chat, feat, key, shown, changes)?;
     }
     Ok(())

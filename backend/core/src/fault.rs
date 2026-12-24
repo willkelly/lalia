@@ -26,6 +26,11 @@ pub enum StoreFault {
     /// Fail the next `commit_tx_plan` or `execute_command_tx` inside its real SQLite transaction
     /// right before commit.
     FailNextCommit(String),
+    /// Fail the transaction that would note the next file as complete, and the
+    /// note about its pieces after it: what an app leaves that ends there.
+    FailNextFile(String),
+    /// The same, but the note before it is refused too.
+    FailNextFileNotes(String),
     /// Install SQLite's real `commit_hook`: counts every commit in `counter` and aborts (rolls back)
     /// any commit whose 0-based sequence index is `>= fail_at` (when `Some`).
     CommitHook {
@@ -43,11 +48,16 @@ const TEST_SUPPORT: &str = "lalia built with the hooks for tests";
 pub(crate) struct FaultState {
     pub(crate) chunk: Commit,
     pub(crate) plan: Commit,
+    pub(crate) file: Commit,
+    pub(crate) reached: Commit,
+    /// Also refuse the notes before `file` fails.
+    pub(crate) notes: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl FaultState {
     pub(crate) fn install(&mut self, conn: &mut Connection, fault: StoreFault) {
+        let notes = matches!(fault, StoreFault::FailNextFileNotes(_));
         match fault {
             StoreFault::None => {
                 *self = Self::default();
@@ -58,6 +68,11 @@ impl FaultState {
             }
             StoreFault::FailNextCommit(msg) => {
                 self.plan.failure = Some(msg);
+            }
+            StoreFault::FailNextFile(msg) | StoreFault::FailNextFileNotes(msg) => {
+                self.notes = notes;
+                self.reached.failure = Some(msg.clone());
+                self.file.failure = Some(msg);
             }
             StoreFault::CommitHook { fail_at, counter } => {
                 drop(conn.raw_mut().commit_hook(Some(move || {
@@ -70,13 +85,21 @@ impl FaultState {
 }
 
 /// Only a transaction reaching the commit boundary can consume a fault.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Commit {
     #[cfg(any(test, feature = "test-support"))]
     failure: Option<String>,
 }
 
 impl Commit {
+    /// A fault is installed and has not fired.
+    pub(crate) fn waits(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        return self.failure.is_some();
+        #[cfg(not(any(test, feature = "test-support")))]
+        false
+    }
+
     pub(crate) fn check(&mut self) -> anyhow::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(reason) = std::hint::black_box((TEST_SUPPORT, self.failure.take())).1 {

@@ -118,13 +118,17 @@ pub fn setup(
     }
 }
 
-/// The dialer and the relay task each hold the clock for as long as they run.
+/// The dialer, the relay task and the one for files each hold the clock for as
+/// long as they run.
 /// One that panicked or returned has let go of it already.
 pub async fn shutdown<C: LinkClock>(node: &Node, clock: &Arc<C>) {
     let running = Arc::strong_count(clock);
     node.shutdown().await.unwrap();
     let ended = running - Arc::strong_count(clock);
-    assert_eq!(ended, 2, "the dialer or the relay task died early");
+    assert_eq!(
+        ended, 3,
+        "the dialer, the relay task or the one for files died early"
+    );
 }
 
 /// Time moves only when the test says so.

@@ -133,6 +133,48 @@ class ComposerBar extends StatelessWidget {
                         ident('archived', chat),
                         'This channel is archived. Your text stays here.',
                       ),
+                    for (final use in s.waitingFiles(chat))
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: MessageFile(
+                          store: store,
+                          chat: chat,
+                          named: use.file,
+                          use: use,
+                        ),
+                      ),
+                    for (final file in s.adding.values)
+                      if (file.chat == chat)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            'Preparing ${splitPath(file.path).$2}…',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            strutStyle: logStrut,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: Lalia.soft,
+                            ),
+                          ),
+                        ),
+                    for (final file in s.notTaken.values)
+                      if (file.chat == chat)
+                        Semantics(
+                          liveRegion: true,
+                          container: true,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Text(
+                              file.text,
+                              strutStyle: logStrut,
+                              style: const TextStyle(
+                                color: Lalia.problem,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
                     if (s.conv(chat).sentAs case final sent?)
                       _alreadySent(s, chat, sent),
                     if (above > 0) _quote(context, s, chat),
@@ -410,17 +452,18 @@ class Composer extends StatelessWidget {
     if (SystemContextMenu.isSupportedByField(editor)) {
       return SystemContextMenu.editableText(editableTextState: editor);
     }
+    final paste = ContextMenuButtonItem(
+      type: ContextMenuButtonType.paste,
+      onPressed: () => _paste(SelectionChangedCause.toolbar),
+    );
+    final items = editor.contextMenuButtonItems;
+    final at = items.indexWhere((i) => i.type == paste.type);
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editor.contextMenuAnchors,
-      buttonItems: [
-        for (final item in editor.contextMenuButtonItems)
-          if (item.type == ContextMenuButtonType.paste)
-            item.copyWith(
-              onPressed: () => _paste(SelectionChangedCause.toolbar),
-            )
-          else
-            item,
-      ],
+      // The field offers it for text only. Files can be pasted too.
+      buttonItems: at < 0
+          ? [...items, if (onDesktop && store.state.canCompose(chat)) paste]
+          : ([...items]..[at] = paste),
     );
   }
 
@@ -477,7 +520,7 @@ class Composer extends StatelessWidget {
   Widget _attachButton(BuildContext context, String name, Size size) {
     final state = store.state;
     final folders = state.hasFolders(chat);
-    final picker = usesGtk && !state.core.simulated;
+    final picker = onDesktop && !state.core.simulated;
     final enabled = state.coreStopped == null;
     final id = ident('attach', chat);
     final icon = SizedBox.fromSize(
@@ -546,7 +589,7 @@ class Composer extends StatelessWidget {
           leadingIcon: const Glyph(Icons.folder_outlined, size: 19),
           onPressed: () {
             if (!current()) return;
-            if (share && picker) {
+            if (share && picker && usesGtk) {
               chooseSharedFolder(context, store, chat);
             } else {
               store.dispatch(ShowFolders.header(chat, choose: share));

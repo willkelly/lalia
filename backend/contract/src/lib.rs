@@ -659,6 +659,10 @@ pub trait FeatureDef: 'static {
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State>;
     fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>);
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView;
+    /// The files that this item names now. A deleted item names none.
+    fn files(_state: &Self::State) -> Vec<FileRef> {
+        Vec::new()
+    }
 
     /// Canonical base-check fingerprint of a materialized item view (T2 step 5).
     fn view_fingerprint(view: &ItemRowView) -> [u8; 32] {
@@ -672,10 +676,6 @@ pub trait FeatureDef: 'static {
         None
     }
     fn command_fingerprint(cmd: &Self::Command) -> Result<Vec<u8>, Self::Refuse>;
-    /// Optional content blob hash attached to the encrypted envelope for this command.
-    fn command_blob_hash(_cmd: &Self::Command) -> Option<BlobHash> {
-        None
-    }
     fn decide(
         now: Option<&Self::State>,
         base: Option<&Self::State>,
@@ -695,6 +695,15 @@ pub struct Projection {
     pub view: ItemRowView,
     pub primary: Primary,
     pub effect: Option<SummaryEffect>,
+    pub files: Vec<FileRef>,
+}
+
+/// A file that an item names. Its part is its place in the item's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub hash: BlobHash,
+    pub size: u64,
+    pub name: String,
 }
 
 /// Type-erased row fold function stored in `FeatureOps`.
@@ -1210,6 +1219,7 @@ impl<F: FeatureDef> Folded<F> {
             view,
             primary,
             effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
+            files: F::files(&self.state),
         })
     }
 }

@@ -271,7 +271,7 @@ class ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
-    if (usesGtk) desktopPaths.setMethodCallHandler(_desktopEvent);
+    desktopPaths.setMethodCallHandler(_desktopEvent);
     store.addListener(_onState);
     // An early handler, so that a key it takes never also reaches the
     // focused composer: Enter during a jump must not send.
@@ -314,14 +314,14 @@ class ShellState extends State<Shell> {
   void deactivate() {
     // A profile switch mounts the next shell before disposing this one.
     // Release the window channel before the new shell registers its handler.
-    if (usesGtk) desktopPaths.setMethodCallHandler(null);
+    desktopPaths.setMethodCallHandler(null);
     super.deactivate();
   }
 
   @override
   void activate() {
     super.activate();
-    if (usesGtk) desktopPaths.setMethodCallHandler(_desktopEvent);
+    desktopPaths.setMethodCallHandler(_desktopEvent);
   }
 
   @override
@@ -351,22 +351,22 @@ class ShellState extends State<Shell> {
     // A window can contain several independent conversations. Target the
     // pane under the pointer, never a different one with keyboard focus.
     if (call.method != 'drop') throw MissingPluginException();
-    if (!_onTop || _covered) return;
-    if (call.arguments case [int x, int y, String data]) {
+    if (call.arguments case [num x, num y, Object? data]) {
       final hit = HitTestResult();
       WidgetsBinding.instance.hitTestInView(
         hit,
         Offset(x.toDouble(), y.toDouble()),
         View.of(context).viewId,
       );
+      String? target;
       for (final entry in hit.path) {
         if (entry.target case RenderMetaData(
           metaData: (fileChat: String chat),
         )) {
-          reviewFiles(context, store, chat, desktopSelection(data) ?? []);
-          return;
+          target ??= chat;
         }
       }
+      dropped(context, store, _onTop && !_covered ? target : null, data);
     }
   }
 
@@ -590,6 +590,8 @@ class ShellState extends State<Shell> {
     final target = _covered || state.finding != null ? null : chat;
     final moved = target != _focusTarget;
     _focusTarget = target;
+    // They lie over a dialog too, and would cover its buttons.
+    if (moved && _covered) ScaffoldMessenger.of(context).clearSnackBars();
     _inputTarget = target != null
         ? focusNode(target)
         : state.finding != null
@@ -1056,7 +1058,12 @@ class ShellState extends State<Shell> {
       _folderError = null;
     });
     try {
-      final path = await desktopPaths.invokeMethod<String>('folder');
+      final path = await choosePath(
+        context,
+        store.state,
+        store.dispatch,
+        PathChoice.folder,
+      );
       if (mounted && path != null) await widget.onRecoveryFolder!(path);
     } on Exception catch (error) {
       if (store.closed) {

@@ -89,6 +89,7 @@ pub struct EncryptedEntryBody {
     pub nonce: Nonce,
     #[n(5)]
     pub ciphertext: ByteVec,
+    /// Not written: files are named inside the encrypted payload only.
     #[n(6)]
     pub blob_hash: Option<BlobHash>,
     /// Concept 2: Signed feature label preventing cross-feature payload tag collisions (additive).

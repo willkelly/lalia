@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lalia_contract::{
-    CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
-    ItemStatus, Reduction, ReductionPlan, WriteWho, checked_count, checked_stamp,
+    CommandContext, CommandTarget, DecideResult, FeatureDef, FileRef, ItemAim, ItemEntry,
+    ItemRowView, ItemStatus, Reduction, ReductionPlan, WriteWho, checked_count, checked_stamp,
     decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::{
@@ -12,7 +12,7 @@ use lalia_proto::chat::{
 };
 use lalia_proto::ids::MemberId;
 use lalia_proto::sync_gate::FeatureLabel;
-use lalia_proto::wire::{decode, encode};
+use lalia_proto::wire::{decode, encode, understood};
 use minicbor::{Decode, Encode};
 
 /// Encode a Chat `MessageRef` into its canonical 48-byte `item` key (`device || event_id`).
@@ -39,6 +39,12 @@ pub struct ChatItemData {
     /// Creation entry `nr` (arrival for the delivery indicator).
     #[n(3)]
     pub post_nr: u64,
+    /// It has a part that this version cannot show.
+    #[n(5)]
+    pub newer: bool,
+    /// The names are as the sender wrote them. Clean them before use.
+    #[n(6)]
+    pub files: Vec<AttachmentRef>,
 }
 
 /// Pure in-memory fold state for one Chat message item (never saved to SQLite).
@@ -55,6 +61,11 @@ pub struct ChatItemState {
     pub edited: bool,
     pub deleted: bool,
     pub reactions: BTreeMap<String, BTreeSet<AuthorId>>,
+    pub attachments: Vec<AttachmentRef>,
+    /// The post has a part that this version cannot show.
+    pub post_newer: bool,
+    /// The same for a part that belongs to the text. An edit replaces it.
+    pub text_newer: bool,
 }
 
 impl ChatItemState {
@@ -150,6 +161,13 @@ struct ReactFingerprintBody<'a> {
     present: bool,
 }
 
+/// Whether the sender's version wrote a field that this one must understand
+/// and does not know.
+fn has_unknown_field(entry: &ItemEntry<'_, Option<ChatPayload>>) -> bool {
+    let decoded = entry.decoded.as_ref();
+    decoded.is_some_and(|payload| !understood(payload, entry.payload))
+}
+
 pub struct ChatFeature;
 
 impl FeatureDef for ChatFeature {
@@ -158,7 +176,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 0xb21a2bfa;
+    const VIEW_VERSION: u32 = 0xc768a1fb;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -193,6 +211,14 @@ impl FeatureDef for ChatFeature {
                 None,
             );
         };
+        // With only half of it understood, a deletion or a reaction must do
+        // nothing. A post or an edit shows its text and says so instead.
+        if let ChatPayload::Withdraw { .. } | ChatPayload::Reaction { .. } = &decoded
+            && !understood(&decoded, payload)
+        {
+            let signed_time_ms = None;
+            return (ItemAim::ForwardUnknown { signed_time_ms }, 0, None);
+        }
         let aim = match &decoded {
             ChatPayload::Post { .. } => ItemAim::Create,
             ChatPayload::Edit { target, .. }
@@ -222,11 +248,11 @@ impl FeatureDef for ChatFeature {
             posted_time_ms,
             text,
             reply_to,
-            // Signed, but not shown yet.
-            attachments: _,
-            link_preview: _,
+            attachments,
+            link_preview,
+            // Not shown on purpose: the text already names them.
             mentioned_member_ids: _,
-            bridge_author: _,
+            bridge_author,
             sent_ms,
             count,
         }) = &entry.decoded
@@ -248,6 +274,10 @@ impl FeatureDef for ChatFeature {
             edited: false,
             deleted: false,
             reactions: BTreeMap::new(),
+            attachments: attachments.clone().unwrap_or_default(),
+            // A part leaves this list when it is shown.
+            post_newer: bridge_author.is_some() || has_unknown_field(entry),
+            text_newer: link_preview.is_some(),
         })
     }
 
@@ -257,18 +287,19 @@ impl FeatureDef for ChatFeature {
                 posted_time_ms: _,
                 target: _,
                 text,
-                // Signed, but not shown yet.
-                link_preview: _,
+                link_preview,
             }) => {
                 if !state.deleted {
                     state.text.clone_from(text);
                     state.edited = true;
+                    state.text_newer = link_preview.is_some() || has_unknown_field(entry);
                 }
             }
             Some(ChatPayload::Withdraw { .. }) => {
                 state.deleted = true;
                 state.text.clear();
                 state.reactions.clear();
+                state.attachments.clear();
             }
             Some(ChatPayload::Reaction {
                 posted_time_ms: _,
@@ -312,6 +343,8 @@ impl FeatureDef for ChatFeature {
             edited: state.edited,
             reactions,
             post_nr: state.post_nr.max(0) as u64,
+            newer: !state.deleted && (state.post_newer || state.text_newer),
+            files: state.attachments.clone(),
         })
         .unwrap_or_default();
         ItemRowView {
@@ -325,6 +358,15 @@ impl FeatureDef for ChatFeature {
             data,
             text: (status == ItemStatus::Shown).then(|| state.text.clone()),
         }
+    }
+
+    fn files(state: &Self::State) -> Vec<FileRef> {
+        let file = |a: &AttachmentRef| FileRef {
+            hash: a.blob_hash,
+            size: a.size,
+            name: a.name.clone(),
+        };
+        state.attachments.iter().map(file).collect()
     }
 
     fn command_op(cmd: &Self::Command) -> &'static str {

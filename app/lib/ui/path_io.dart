@@ -13,8 +13,11 @@ String displayPath(String path) {
 /// Only create the default folder. Never recreate a missing custom mount.
 Future<String?> downloadPath(String? selected, String filename) async {
   if (!validFolderComponent(filename)) return null;
-  final home = Platform.environment['HOME'];
-  final path = selected ?? (home == null ? null : '$home/Downloads/Lalia');
+  final home =
+      Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+  final path =
+      selected ??
+      (home == null ? null : joinPath(joinPath(home, 'Downloads'), 'Lalia'));
   if (path == null || pathProblem(path, folder: true) != null) return null;
   try {
     if (selected == null) await Directory(path).create(recursive: true);
@@ -22,10 +25,8 @@ Future<String?> downloadPath(String? selected, String filename) async {
         FileSystemEntityType.directory) {
       return null;
     }
-    final directory = path.endsWith('/') ? path : '$path/';
-    if (!await destinationExists('$directory$filename')) {
-      return '$directory$filename';
-    }
+    final wanted = joinPath(path, filename);
+    if (!await destinationExists(wanted)) return wanted;
     final dot = filename.lastIndexOf('.');
     final stem = dot < 0 ? filename : filename.substring(0, dot);
     final suffix = dot < 0 ? '' : filename.substring(dot);
@@ -34,7 +35,8 @@ Future<String?> downloadPath(String? selected, String filename) async {
     for (var i = 2; ; i++) {
       final name = '$stem ($i)$suffix';
       if (!validFolderComponent(name)) return null;
-      if (!await destinationExists('$directory$name')) return '$directory$name';
+      final free = joinPath(path, name);
+      if (!await destinationExists(free)) return free;
     }
   } on FileSystemException {
     return null;

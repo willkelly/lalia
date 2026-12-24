@@ -97,6 +97,10 @@ impl Transport for Local {
         addrs.extend(peers.map(|&peer| TransportAddr::Ip(peer.into())));
         self.0.dial(handle, addrs)
     }
+
+    fn files(&self, peer: DeviceId) -> IoFuture<'_, iroh::endpoint::Connection> {
+        self.0.files(peer)
+    }
 }
 
 pub struct Member {

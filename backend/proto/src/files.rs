@@ -1,0 +1,9 @@
+//! Files of the chats: names, the notes about who has what, and whose turn
+//! it is to give (`doc/design/files.md` 4 and 5).
+mod exchange;
+mod names;
+mod notes;
+
+pub use exchange::{Access, Exchange, Fetch, LinkId, MAX_OPEN, Moment, Outcome};
+pub use names::{MAX_NAME_BYTES, clean_name, numbered_name};
+pub use notes::{FileId, Note, Outbox};

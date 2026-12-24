@@ -58,6 +58,8 @@ ItemRowDto _row({
       text: text,
       postedMs: posted,
       edited: false,
+      newer: false,
+      files: const [],
       replyTo: replyTo,
       reactions: const [],
     ),
@@ -86,6 +88,8 @@ ItemRowDto _changed(
       text: text ?? old.body.chat!.text,
       postedMs: old.body.chat!.postedMs,
       edited: edited || old.body.chat!.edited,
+      newer: old.body.chat!.newer,
+      files: old.body.chat!.files,
       replyTo: old.body.chat!.replyTo,
       reactions: reactions ?? old.body.chat!.reactions,
     ),
@@ -879,6 +883,64 @@ void main() {
     },
   );
 
+  test(
+    'a file goes from the message field to the folder of a friend',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('lalia_file_');
+      addTearDown(() => tmp.delete(recursive: true));
+      final folder = '${tmp.path}/Lalia';
+      final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
+      addTearDown(alice.close);
+      final bob = await joinCore(
+        alice,
+        '${tmp.path}/bob',
+        memberName: 'bob',
+        downloads: folder,
+      );
+      addTearDown(bob.close);
+      final path = '${tmp.path}/a list.txt';
+      await File(path).writeAsString('content');
+
+      final waits = alice.snapshots.firstWhere(
+        (s) => s.fileUses?.isNotEmpty ?? false,
+      );
+      alice.send(Command.addFile(generalChannel.id, path), 1);
+      final draft = (await waits).fileUses!.single;
+      expect(
+        (draft.item, draft.file.name, draft.file.size, draft.state),
+        ('', 'a list.txt', 7, FileUseState.draft),
+      );
+      final arrived = bob.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+      final own = alice.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+      alice.send(
+        Command.submit(
+          chat: generalChannel.id,
+          id: 'with-a-file',
+          text: '',
+          files: [draft.file],
+        ),
+        2,
+      );
+      expect((await own).rows.single.newer, isFalse);
+      final row = (await arrived).rows.single;
+      expect(row.files.single.name, 'a list.txt');
+
+      final saved = bob.snapshots.firstWhere(
+        (s) => s.fileUses?.firstOrNull?.state == FileUseState.saved,
+      );
+      bob.send(Command.saveFile(generalChannel.id, row.eventId!, 0), 1);
+      final use = (await saved).fileUses!.single;
+      expect((use.item, use.part), (row.eventId, 0));
+      expect(use.savedPath, '$folder/a list.txt');
+      expect(await File(use.savedPath!).readAsString(), 'content');
+
+      // A folder in place of a file is refused, and says so.
+      final refused = alice.snapshots.firstWhere((s) => s.seq == 3);
+      alice.send(Command.addFile(generalChannel.id, tmp.path), 3);
+      expect((await refused).error, isNotNull);
+    },
+  );
+
   for (final founderName in const ['will', 'alice']) {
     test(
       'Frozen UiState two-window demo (G1/G2/G3) with founder="$founderName": drafts clear, names resolve (no Unknown), sidebar routes online',
@@ -987,6 +1049,43 @@ void main() {
       },
     );
   }
+
+  test('Files wait in the order in which they were chosen', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_order_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final alice = await foundCore('${tmp.path}/alice', memberName: 'alice');
+    addTearDown(alice.close);
+    final waits = <String>[];
+    var seq = 0;
+    await checkProperty((tc) async {
+      final chosen = <String>[];
+      // A large file takes much longer, and a folder is refused.
+      final kinds = tc.draw(
+        lists(sampled(const [30 << 20, 1, null]), minSize: 2, maxSize: 4),
+      );
+      final first = seq + 1;
+      for (final size in kinds) {
+        final path = '${tmp.path}/${++seq}';
+        size == null
+            ? await Directory(path).create()
+            : await File(
+                path,
+              ).writeAsBytes(Uint8List(size)..fillRange(0, size, seq % 256));
+        chosen.add(path);
+        if (size != null) waits.add('$seq');
+      }
+      final last = alice.snapshots.firstWhere((s) => s.seq == seq);
+      for (final (i, path) in chosen.indexed) {
+        alice.send(Command.addFile(generalChannel.id, path), first + i);
+      }
+      await last;
+      final shown = alice.snapshots.firstWhere(
+        (s) => s.fileUses?.length == waits.length,
+      );
+      alice.send(Command.snapshot(), ++seq);
+      expect([for (final use in (await shown).fileUses!) use.file.name], waits);
+    }, testCases: 8);
+  });
 
   test('muting and dimming a chat is kept by the core alone', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_flags_');

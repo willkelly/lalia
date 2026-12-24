@@ -3,8 +3,10 @@ import 'dart:math';
 import 'dart:ui' show PointerDeviceKind, SemanticsHitTestBehavior;
 import 'dart:ui' as ui show Image, ImageByteFormat;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/gestures.dart'
-    show DragStartBehavior, kDoubleTapTimeout, kPrimaryButton;
+    show DragStartBehavior, kDoubleTapTimeout, kPrimaryButton, kSecondaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/rendering.dart'
@@ -23,8 +25,10 @@ import 'inline_image.dart';
 import 'key_fence.dart';
 import 'klipy.dart';
 import 'link_card.dart';
+import 'message_file.dart';
 import 'model.dart';
 import 'note_pane.dart';
+import 'path.dart' show splitPath;
 import 'notes_sync.dart' show Typed;
 import 'room.dart';
 import 'sidebar.dart'

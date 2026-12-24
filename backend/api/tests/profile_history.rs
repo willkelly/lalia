@@ -1156,8 +1156,15 @@ impl World {
         for chat in chats {
             for (from, frames) in [(a, &mut at_b), (b, &mut at_a)] {
                 let said = format!("from {from} in {chat}");
-                let answer =
-                    do_send_post(from, chat.clone(), said.clone(), said.clone(), None).unwrap();
+                let answer = do_send_post(
+                    from,
+                    chat.clone(),
+                    said.clone(),
+                    said.clone(),
+                    None,
+                    Vec::new(),
+                )
+                .unwrap();
                 assert_eq!(answer.refusal, None, "{}", answer.reason);
                 loop {
                     let frame = frames.next().unwrap();

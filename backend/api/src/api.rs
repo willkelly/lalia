@@ -31,8 +31,10 @@ use lalia_node::DmError;
 use lalia_node::fido2::{Fido2Provider, ProviderError};
 use lalia_node::link_io::Route;
 use lalia_node::sync::app::{Channels, Directory, TimelineToken};
+use lalia_node::sync::files::FileState;
 use lalia_node::sync::profile::{Admin, ChannelChange, Newcomer, Wish};
 use lalia_node::sync::{Confirmation, Node, Recovery};
+use lalia_node::{Asked, AttachmentRef, BlobHash, FileKey, FileRow, clean_name};
 use lalia_node::{
     AudienceId, ChatCommand, ChatFeature, ChatStatus, CommandOutcome, CommandRefusal,
     CommandRequest, DEFAULT_FIDO2_RP_ID, DeviceEnrollmentProof, DeviceId, DmRecoveryError,
@@ -431,8 +433,68 @@ pub struct ChatBodyDto {
     /// The clock of the sender. Only shown, never sorted by.
     pub posted_ms: i64,
     pub edited: bool,
+    /// It has a part that this version cannot show.
+    pub newer: bool,
     pub reply_to: Option<String>,
     pub reactions: Vec<ReactionViewDto>,
+    /// How far a download is, and where the file is, stands in the frame.
+    pub files: Vec<FileRefDto>,
+}
+
+/// A file as a message names it. Its part is its place in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRefDto {
+    pub hash_hex: String,
+    pub size: u64,
+    /// Without path signs, control and direction characters.
+    pub name: String,
+}
+
+/// One use of a file: by an item, or waiting in the message field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKeyDto {
+    pub chat_id_hex: String,
+    pub feature: FeatureDto,
+    /// Empty for a waiting file. Its part is then its number.
+    pub item: String,
+    pub part: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStateDto {
+    Draft,
+    Fetching,
+    /// Its turn has not come, or its source did not answer.
+    Waiting,
+    NobodyHasIt,
+    NobodyOnline,
+    /// Those who have it have something else than the message says.
+    Mismatch,
+    /// Lalia's own store refuses the bytes, as `reason` says.
+    StoreFault,
+    Here,
+    Saving,
+    /// As `reason` says. It is tried again.
+    CannotSave,
+    Saved,
+    /// This device may not read the chat any more.
+    NoAccess,
+    /// The bytes are here, but reading them failed. It is tried again.
+    Unreadable,
+}
+
+/// A file that is kept, wanted or not sent yet. Without one, a file of a
+/// message is only a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDto {
+    pub key: FileKeyDto,
+    pub file: FileRefDto,
+    pub state: FileStateDto,
+    pub done: u64,
+    /// Whose device sends it now.
+    pub from: Option<String>,
+    pub reason: Option<String>,
+    pub saved_path: Option<String>,
 }
 
 /// A setting of one chat. One of the last three is set.
@@ -518,6 +580,8 @@ pub struct SessionFrameDto {
     pub state_rev: u64,
     pub channels: ChannelsViewDto,
     pub windows: Vec<WindowDto>,
+    /// The files of the shown chats. Absent if they are as in the last frame.
+    pub files: Option<Vec<FileDto>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -564,6 +628,9 @@ pub struct DraftDto {
     pub text: String,
     /// For an edit: a fingerprint of the text that the person changes.
     pub base_fp_hex: String,
+    /// The files that the action sends with the text. They are not saved with
+    /// the draft: without them, a sent message would not be recognised.
+    pub files: Vec<FileRefDto>,
 }
 
 #[derive(Debug, Clone)]
@@ -800,8 +867,9 @@ fn get_session(session_id: u64) -> Result<Arc<SessionRuntime>, String> {
 struct Reader {
     /// Of the last frame, or 0 before the first.
     number: u64,
-    /// The show and state numbers that frame covers.
-    covers: (u64, u64),
+    /// The show, state and file numbers that frame covers.
+    covers: (u64, u64, u64),
+    files: Vec<FileDto>,
     windows: BTreeMap<Address, WatchedWindow>,
 }
 
@@ -821,7 +889,9 @@ impl SessionRuntime {
         let show = self.show_tx.borrow().clone();
         // Any other number: a new program, or one that lost the last answer.
         let taken = last_number != 0 && last_number == reader.number;
-        if taken && reader.covers == (show.number, *self.node.watch_state().borrow()) {
+        let files_number = *self.node.watch_files().borrow();
+        let state_number = *self.node.watch_state().borrow();
+        if taken && reader.covers == (show.number, state_number, files_number) {
             return None;
         }
         let chats = show.windows.values();
@@ -829,6 +899,18 @@ impl SessionRuntime {
             .filter_map(|(_, parsed)| Some(parsed.as_ref().ok()?.0))
             .collect();
         let channels = self.node.channels(&shown);
+        let files = self.node.files(&shown).into_iter();
+        let files: Vec<_> = files
+            .map(|(row, state)| file(row, state, &channels.directory))
+            .collect();
+        let same_files = taken && reader.files == files;
+        let covers = (show.number, channels.revision, files_number);
+        if same_files && (reader.covers.0, reader.covers.1) == (covers.0, covers.1) {
+            // Something moved that the app does not see, in another chat or
+            // on the way to a device.
+            reader.covers = covers;
+            return None;
+        }
         let mut store_error = None;
         let mut before = std::mem::take(&mut reader.windows);
         let mut windows = Vec::new();
@@ -855,14 +937,16 @@ impl SessionRuntime {
             });
             reader.windows.insert(address, now);
         }
+        reader.files.clone_from(&files);
         reader.number += 1;
-        reader.covers = (show.number, channels.revision);
+        reader.covers = covers;
         Some(SessionFrameDto {
             number: reader.number,
             show_number: show.number,
             state_rev: channels.revision,
             channels: self.build_channels_view(channels, store_error),
             windows,
+            files: (!same_files).then_some(files),
         })
     }
 
@@ -915,6 +999,7 @@ pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFram
     let mut closed = rt.closed_tx.subscribe();
     let mut show = rt.show_tx.subscribe();
     let mut state = rt.node.watch_state();
+    let mut files = rt.node.watch_files();
     loop {
         {
             let mut reader = rt.reader.lock().unwrap();
@@ -935,6 +1020,7 @@ pub async fn next_frame(session_id: u64, last_number: u64) -> Option<SessionFram
             woken = closed.changed() => woken,
             woken = show.changed() => woken,
             woken = state.changed() => woken,
+            woken = files.changed() => woken,
         };
         woken.ok()?;
     }
@@ -1037,25 +1123,174 @@ pub fn do_send_post(
     client_msg_id: String,
     text: String,
     reply_to_ui_id_hex: Option<String>,
+    files: Vec<FileRefDto>,
 ) -> Result<AnswerDto, ApiError> {
     let reply_to = reply_to_ui_id_hex
         .as_deref()
         .map(parse_message)
         .transpose()?;
+    if !files.is_empty() {
+        let rt = get_session(session_id)?;
+        let ready = runtime().block_on(rt.node.files_ready());
+        ready.map_err(|e| e.to_string())?;
+    }
     run::<ChatFeature>(
         session_id,
         &chat_id_hex,
         client_msg_id,
-        post_command(text, reply_to),
+        post_command(text, reply_to, attachments(files)?),
     )
 }
 
-fn post_command(text: String, reply_to: Option<MessageRef>) -> ChatCommand {
+fn attachments(files: Vec<FileRefDto>) -> Result<Option<Vec<AttachmentRef>>, String> {
+    let file = |file: FileRefDto| {
+        Ok::<_, String>(AttachmentRef {
+            blob_hash: BlobHash::from_bytes(parse_hex32("file", &file.hash_hex)?),
+            size: file.size,
+            name: file.name,
+            mime: None,
+            blind_ref: None,
+        })
+    };
+    let files: Vec<_> = files.into_iter().map(file).collect::<Result<_, _>>()?;
+    Ok((!files.is_empty()).then_some(files))
+}
+
+fn file(row: FileRow, state: FileState, names: &Directory) -> FileDto {
+    use FileState as S;
+    use FileStateDto as Dto;
+    let (mut done, mut from, mut reason, mut saved_path) = (0, None, None, None);
+    let state = match state {
+        S::Draft => Dto::Draft,
+        S::Fetching {
+            from: device,
+            done: bytes,
+        } => {
+            done = bytes;
+            from = Some(names.device_name(device));
+            Dto::Fetching
+        }
+        S::Waiting => Dto::Waiting,
+        S::NobodyHasIt => Dto::NobodyHasIt,
+        S::NobodyOnline => Dto::NobodyOnline,
+        S::Mismatch => Dto::Mismatch,
+        S::StoreFault(why) => {
+            reason = Some(why);
+            Dto::StoreFault
+        }
+        S::Here => Dto::Here,
+        S::Saving => Dto::Saving,
+        S::CannotSave(why) => {
+            reason = Some(why);
+            Dto::CannotSave
+        }
+        S::Saved(path) => {
+            saved_path = Some(path.to_string_lossy().into_owned());
+            Dto::Saved
+        }
+        S::NoAccess => Dto::NoAccess,
+        S::Unreadable => Dto::Unreadable,
+    };
+    FileDto {
+        key: FileKeyDto {
+            chat_id_hex: hex::encode(row.key.chat.as_bytes()),
+            feature: if row.key.feature == FeatureLabel::Personal {
+                FeatureDto::Personal
+            } else {
+                FeatureDto::Chat
+            },
+            item: hex::encode(row.key.item),
+            part: row.key.part,
+        },
+        file: FileRefDto::new(row.file.hash, row.file.size, &row.file.name),
+        state,
+        done,
+        from,
+        reason,
+        saved_path,
+    }
+}
+
+impl FileRefDto {
+    #[frb(ignore)]
+    pub(crate) fn new(hash: BlobHash, size: u64, name: &str) -> Self {
+        Self {
+            hash_hex: hex::encode(hash.as_bytes()),
+            size,
+            name: clean_name(name),
+        }
+    }
+}
+
+fn file_key(session_id: u64, key: FileKeyDto) -> Result<(Arc<SessionRuntime>, FileKey), String> {
+    let (rt, chat) = session_and_aud(session_id, "chat_id", &key.chat_id_hex)?;
+    let feature = match key.feature {
+        FeatureDto::Chat => FeatureLabel::Chat,
+        FeatureDto::Personal => FeatureLabel::Personal,
+    };
+    let item = hex::decode(&key.item).map_err(|_| "invalid item id")?;
+    let part = key.part;
+    Ok((
+        rt,
+        FileKey {
+            chat,
+            feature,
+            item,
+            part,
+        },
+    ))
+}
+
+/// Take a copy of a file, to be sent with the next message of this chat. It
+/// answers once the copy is complete and safe.
+pub fn do_add_draft_file(
+    session_id: u64,
+    chat_id_hex: String,
+    path: String,
+) -> Result<FileRefDto, ApiError> {
+    let (rt, chat) = session_and_aud(session_id, "chat_id", &chat_id_hex)?;
+    let add = rt
+        .node
+        .add_draft_file(chat, FeatureLabel::Chat, path.into());
+    let (_, file) = runtime().block_on(add).map_err(|e| format!("{e:#}"))?;
+    Ok(FileRefDto::new(file.hash, file.size, &file.name))
+}
+
+pub fn do_remove_draft_file(session_id: u64, number: u32) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let removed = runtime().block_on(rt.node.remove_draft_file(number));
+    Ok(removed.map_err(|e| e.to_string())?)
+}
+
+/// Fetch a file, and save it in `folder` if given. False if the item is not
+/// here or names no such file. Asking again changes nothing.
+pub fn do_want_file(
+    session_id: u64,
+    key: FileKeyDto,
+    folder: Option<String>,
+) -> Result<bool, ApiError> {
+    let (rt, key) = file_key(session_id, key)?;
+    let asked = runtime().block_on(rt.node.want_file(key, folder));
+    Ok(asked.map_err(|e| e.to_string())? == Asked::Done)
+}
+
+/// Stop fetching and saving it. What is here stays.
+pub fn do_cancel_file(session_id: u64, key: FileKeyDto) -> Result<(), ApiError> {
+    let (rt, key) = file_key(session_id, key)?;
+    let cancelled = runtime().block_on(rt.node.cancel_file(key));
+    Ok(cancelled.map_err(|e| e.to_string())?)
+}
+
+fn post_command(
+    text: String,
+    reply_to: Option<MessageRef>,
+    attachments: Option<Vec<AttachmentRef>>,
+) -> ChatCommand {
     ChatCommand::Post {
         text,
         reply_to,
         requested_ms: None,
-        attachments: None,
+        attachments,
         link_preview: None,
         mentioned_member_ids: None,
         bridge_author: None,
@@ -1199,7 +1434,7 @@ pub fn do_save_drafts(
             let base_fp = hex::decode(&d.base_fp_hex).map_err(|e| format!("base_fp_hex: {e}"))?;
             let command = match item {
                 Some(target) if !base_fp.is_empty() => edit_command(target, d.text.clone()),
-                reply_to => post_command(d.text.clone(), reply_to),
+                reply_to => post_command(d.text.clone(), reply_to, attachments(d.files)?),
             };
             let draft = DraftRecord {
                 feature: FeatureLabel::Chat,
@@ -1231,6 +1466,7 @@ pub fn do_load_drafts(session_id: u64) -> Result<Vec<DraftDto>, String> {
             action_id: d.action_id,
             text: d.text,
             base_fp_hex: hex::encode(d.base_fp),
+            files: Vec::new(),
         })
         .collect())
 }

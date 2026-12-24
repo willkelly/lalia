@@ -109,7 +109,7 @@ class Store extends ChangeNotifier {
                     !(s.fileStamp?.startsWith('stream:') ?? false) &&
                     !path.contains('\x00') &&
                     pathProblem(path) == null,
-              null => path.startsWith('/'),
+              null => isFullPath(path),
             };
         final busy = s.fileError == 'file_busy' || s.errorKind == 'file_busy';
         _play(

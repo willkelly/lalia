@@ -18,6 +18,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    _ = DesktopFiles(
+      over: flutterViewController.view,
+      messenger: flutterViewController.engine.binaryMessenger)
 
     let channel = FlutterMethodChannel(
       name: "lalia/window",

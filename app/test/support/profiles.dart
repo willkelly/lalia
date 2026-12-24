@@ -29,6 +29,7 @@ Future<FrbCore> joinCore(
   required String memberName,
   String? member,
   int limit = 200,
+  String? downloads,
 }) async {
   final (_, join) = await admitNew(
     founder.opened,
@@ -46,6 +47,7 @@ Future<FrbCore> joinCore(
     dataDir: dir,
     localOnly: true,
     limit: limit,
+    downloads: downloads,
   );
   connect(founder, core);
   return core;

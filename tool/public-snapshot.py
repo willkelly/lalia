@@ -67,10 +67,11 @@ NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
 BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/fonts/[A-Za-z-]+\.ttf"
                     r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3")
 FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
-EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1
+EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1 10.0.0.2
     192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0
     169.254.1.1 169.254.4.5""".split())
-EXAMPLE_FOLDERS = {"a", "x", "me", "you", "will", "alice", "/media/backup", "/media/Backup", "/media/keys"}
+EXAMPLE_FOLDERS = {"a", "x", "me", "you", "will", "alice", "ada", "Ada",
+                   "/media/backup", "/media/Backup", "/media/keys", "/mnt/big"}
 # Made-up keys for the tests, and one address inside a license notice.
 TEST_KEYS = {"app/test/discord_channels_test.dart", "doc/vectors/general-seal.json"}
 CREDITS = {"john@whatisaph.one"}

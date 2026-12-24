@@ -293,7 +293,7 @@ class FolderView {
         final data => FolderPage._(data),
       } {
     if (destination case final path?
-        when !path.startsWith('/') || !safeLibraryLabel(path)) {
+        when !isFullPath(path) || !safeLibraryLabel(path)) {
       throw const FormatException('Invalid download destination');
     }
     final keys = <(String, String, String)>{};

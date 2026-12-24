@@ -115,6 +115,7 @@ Future<void> exercise(
       chatIdHex: chat,
       clientMsgId: client,
       text: client,
+      files: const [],
     );
     commits[chat]!.add((
       rev: answer.stateRev,
@@ -230,6 +231,7 @@ void main() {
         chatIdHex: session.defaultChatIdHex,
         clientMsgId: 'before-watch',
         text: 'before',
+        files: const [],
       );
       await showWindows(
         sessionId: sid,

@@ -7,6 +7,8 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "desktop_data.cpp"
+  "desktop_files.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -38,3 +40,12 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# What the clipboard and a drop hand over, tried with this system. Built only
+# by its name, beside the app and never in it.
+add_executable(desktop_data_test EXCLUDE_FROM_ALL "desktop_data.cpp" "desktop_data_test.cpp")
+target_compile_features(desktop_data_test PRIVATE cxx_std_17)
+target_compile_definitions(desktop_data_test PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
+target_link_libraries(desktop_data_test PRIVATE "ole32.lib" "shell32.lib" "uuid.lib")
+set_target_properties(desktop_data_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/desktop_data_test")

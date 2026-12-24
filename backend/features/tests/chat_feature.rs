@@ -1,12 +1,19 @@
 use std::collections::BTreeMap;
 
 use lalia_contract::{
-    CommandActor, DecideResult, EventKey, FeatureDef, derive_command_event_id,
-    derive_request_fingerprint,
+    AimOutcome, CommandActor, DecideResult, EventKey, FeatureDef, RawEntryRow,
+    derive_command_event_id, derive_request_fingerprint,
 };
-use lalia_features::{ChatCommand, ChatFeature, ChatItemState};
-use lalia_proto::chat::{AttachmentRef, AuthorId, LinkPreview, MessageRef, ReactionState};
+use lalia_features::{
+    ChatCommand, ChatFeature, ChatItemData, ChatItemState, chat_item_key, feature,
+};
+use lalia_proto::chat::{
+    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
+};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
+use lalia_proto::personal::{PersonalPayload, Setting};
+use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::wire::{decode, encode};
 
 #[test]
 fn command_event_id_and_fingerprint_format_pinned() {
@@ -81,6 +88,9 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         edited: false,
         deleted: false,
         reactions: BTreeMap::new(),
+        attachments: Vec::new(),
+        post_newer: false,
+        text_newer: false,
     };
     let mut deleted_mine = live_mine.clone();
     deleted_mine.deleted = true;
@@ -265,4 +275,163 @@ fn chat_command_fingerprint_covers_all_post_and_edit_fields() {
         ChatFeature::command_fingerprint(&edit_a),
         ChatFeature::command_fingerprint(&edit_b)
     );
+}
+
+/// The message made of these payloads.
+fn folded(payloads: &[Vec<u8>]) -> ChatItemData {
+    let device = DeviceId::from_bytes([1; 32]);
+    let events: Vec<_> = (0..)
+        .map(|n| EventId::from_bytes([n; 16]))
+        .take(payloads.len())
+        .collect();
+    let rows: Vec<_> = payloads
+        .iter()
+        .zip(1..)
+        .map(|(payload, nr)| RawEntryRow {
+            device,
+            event_id: events[nr as usize - 1],
+            author: Some(AuthorId::Member(MemberId::from_bytes([1; 32]))),
+            stamp_ms: nr * 1_000,
+            nr,
+            mark: false,
+            payload,
+        })
+        .collect();
+    let key = chat_item_key(MessageRef {
+        device,
+        event_id: events[0],
+    });
+    let chat = feature(FeatureLabel::Chat).unwrap();
+    let row = (chat.fold_row)(&key, &rows, None).unwrap();
+    decode(&row.view.data).unwrap()
+}
+
+/// Whether it says that it has more than is shown.
+fn says_newer(payloads: &[Vec<u8>]) -> bool {
+    folded(payloads).newer
+}
+
+/// One more field with this key, from a later version.
+fn later(mut payload: Vec<u8>, key: u8) -> Vec<u8> {
+    let map = payload.iter().position(|b| b & 0xe0 == 0xa0).unwrap();
+    payload[map] += 1;
+    payload.extend([0x18, key, 0xf5]);
+    payload
+}
+
+#[test]
+fn a_half_understood_deletion_reaction_or_setting_does_nothing() {
+    let target = MessageRef {
+        device: DeviceId::from_bytes([1; 32]),
+        event_id: EventId::from_bytes([0; 16]),
+    };
+    let chat = |payload| (FeatureLabel::Chat, encode::<ChatPayload>(&payload).unwrap());
+    let setting = Setting::Mute(AudienceId::from_bytes([7; 32]), true);
+    let personal = PersonalPayload {
+        stamp_ms: 1_000,
+        setting,
+    };
+    for (label, payload) in [
+        chat(ChatPayload::Withdraw {
+            posted_time_ms: 1_000,
+            target,
+        }),
+        chat(ChatPayload::Reaction {
+            posted_time_ms: 1_000,
+            target,
+            emoji: "a".into(),
+            desired: ReactionState::Present,
+        }),
+        (FeatureLabel::Personal, encode(&personal).unwrap()),
+    ] {
+        let aim = |payload: &[u8]| {
+            let ops = feature(label).unwrap();
+            (ops.aim)(target.device, target.event_id, payload).0
+        };
+        let plain = aim(&payload);
+        assert!(matches!(plain, AimOutcome::Item(_)));
+        assert_eq!(aim(&later(payload.clone(), 32)), plain);
+        let unknown = aim(&later(payload, 31));
+        assert!(matches!(unknown, AimOutcome::ForwardUnknown { .. }));
+    }
+}
+
+#[test]
+fn a_part_that_cannot_be_shown_is_never_passed_over() {
+    let preview = LinkPreview {
+        url: "https://example.com".into(),
+        host: "example.com".into(),
+        title: None,
+        summary: None,
+    };
+    let file = AttachmentRef {
+        blob_hash: BlobHash::from_bytes([9; 32]),
+        size: 12,
+        name: "a.png".into(),
+        mime: None,
+        blind_ref: None,
+    };
+    let post = |attachments, link_preview: Option<LinkPreview>, bridge_author| {
+        encode(&ChatPayload::Post {
+            sent_ms: None,
+            posted_time_ms: 1_000,
+            text: String::new(),
+            reply_to: None,
+            attachments,
+            link_preview,
+            mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
+            bridge_author,
+            count: None,
+        })
+        .unwrap()
+    };
+    let edit = |link_preview| {
+        encode(&ChatPayload::Edit {
+            posted_time_ms: 2_000,
+            target: MessageRef {
+                device: DeviceId::from_bytes([1; 32]),
+                event_id: EventId::from_bytes([0; 16]),
+            },
+            text: "edited".into(),
+            link_preview,
+        })
+        .unwrap()
+    };
+    let withdraw = encode(&ChatPayload::Withdraw {
+        posted_time_ms: 3_000,
+        target: MessageRef {
+            device: DeviceId::from_bytes([1; 32]),
+            event_id: EventId::from_bytes([0; 16]),
+        },
+    })
+    .unwrap();
+
+    let plain = post(None, None, None);
+    assert!(!says_newer(&[plain.clone()]));
+    assert!(!says_newer(&[post(Some(vec![]), None, None)]));
+    let with_file = post(Some(vec![file.clone()]), None, None);
+    // Files are shown. An edit has no files of its own, so they stay.
+    for payloads in [&[with_file.clone()][..], &[with_file.clone(), edit(None)]] {
+        let shown = folded(payloads);
+        assert_eq!((shown.files, shown.newer), (vec![file.clone()], false));
+    }
+    assert_eq!(folded(&[with_file, withdraw.clone()]).files, []);
+    let with_preview = post(None, Some(preview.clone()), None);
+    for more in [
+        with_preview.clone(),
+        post(None, None, Some("Ada".into())),
+        later(plain.clone(), 31),
+    ] {
+        assert!(says_newer(&[more.clone()]));
+        assert!(
+            !says_newer(&[more, withdraw.clone()]),
+            "a deleted message has no parts"
+        );
+    }
+    // An edit replaces the text with its preview, and nothing else.
+    assert!(!says_newer(&[with_preview, edit(None)]));
+    assert!(!says_newer(&[plain.clone(), edit(None)]));
+    assert!(says_newer(&[plain.clone(), edit(Some(preview))]));
+    assert!(says_newer(&[plain.clone(), later(edit(None), 31)]));
+    assert!(!says_newer(&[later(plain, 32), later(edit(None), 32)]));
 }

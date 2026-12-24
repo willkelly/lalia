@@ -9,6 +9,7 @@ library;
 
 import 'dart:convert';
 import 'dart:math' show Random;
+import 'dart:typed_data' show Uint8List;
 
 import 'calendar.dart';
 import 'catalog.dart';
@@ -248,6 +249,82 @@ class DirectGap {
       (missing != null || conflict || _fields['unavailable'] == true);
 }
 
+/// A file as a message names it. Its part is its place in [Row.files].
+class NamedFile {
+  const NamedFile({
+    required this.hash,
+    required this.size,
+    required this.name,
+    this.width,
+    this.height,
+  });
+  final String hash;
+  final int size;
+  final String name;
+
+  /// The shape that the sender claims for a picture, within our limits. Null
+  /// for every other file.
+  final int? width, height;
+}
+
+/// What is said of a waiting picture (`doc/design/files.md` 7).
+enum PlaceData { removed, kept, unknown }
+
+enum FileUseState {
+  /// Waits in the message field.
+  draft,
+  fetching,
+  waiting,
+  nobodyHasIt,
+  nobodyOnline,
+  mismatch,
+  storeFault,
+  here,
+  saving,
+  cannotSave,
+  saved,
+
+  /// This device may not read the chat any more.
+  noAccess,
+
+  /// The bytes are here, but reading them failed. It is tried again.
+  unreadable,
+}
+
+/// What this device does with one file of a message now. A file without
+/// one is only a name.
+class FileUse {
+  const FileUse({
+    required this.chat,
+    required this.item,
+    required this.part,
+    required this.file,
+    required this.state,
+    this.done = 0,
+    this.from,
+    this.reason,
+    this.savedPath,
+    this.placeData,
+  });
+  final String chat;
+
+  /// The [Row.eventId] of the message, or empty for a waiting file. Its
+  /// part is then its number.
+  final String item;
+  final int part;
+  final NamedFile file;
+  final FileUseState state;
+  final int done;
+
+  /// Whose device sends it.
+  final String? from;
+  final String? reason;
+  final String? savedPath;
+
+  /// Null if there is nothing to say.
+  final PlaceData? placeData;
+}
+
 class Row {
   const Row({
     required this.chat,
@@ -259,6 +336,8 @@ class Row {
     this.replyUnavailable = false,
     this.ts,
     this.edited = false,
+    this.newer = false,
+    this.files = const [],
     required this.status,
     this.attempt = 0,
     this.reason,
@@ -318,6 +397,10 @@ class Row {
   /// The body remains readable even while the parent cannot be verified.
   final String? replyEvent;
   final bool replyUnavailable;
+
+  /// The message has a part that this version cannot show.
+  final bool newer;
+  final List<NamedFile> files;
 
   /// Caller-supplied milliseconds since the epoch; display only.
   final int? ts;
@@ -401,6 +484,7 @@ class Row {
       null => null,
     },
     replyUnavailable: _opt<bool>(j, 'reply_unavailable') ?? false,
+    newer: _opt<bool>(j, 'newer') ?? false,
     ts: _opt<int>(j, 'ts'),
     status: _need<String>(j, 'status'),
     attempt: _need<int>(j, 'attempt'),
@@ -442,6 +526,7 @@ class Row {
     if (late) 'late': true,
     if (alreadyDisplayed) 'already_displayed': true,
     'event_id': ?eventId,
+    if (newer) 'newer': true,
     if (disputed || discord != null) 'disputed': disputed,
     ...?discord?.toJson(),
     'reply': reply,
@@ -1541,6 +1626,7 @@ class Snapshot {
     this.networkMembers,
     this.discordChannels,
     this.routes = const {},
+    this.fileUses,
     this.filePeer,
     this.fileMaxBytes,
     this.fileFreeBytes,
@@ -1689,6 +1775,10 @@ class Snapshot {
     final String item => item,
     _ => null,
   };
+
+  /// Place and camera data could not be removed, so [Command.addFile] took
+  /// nothing. The person sends the original or leaves it out.
+  bool get placeDataStays => _extensions['place_data_stays'] == true;
 
   /// Devices and recovery are managed by the service of the old network.
   bool get accountSetup =>
@@ -2074,6 +2164,10 @@ class Snapshot {
   final String? remoteEndpoint;
   final String? networkId;
   final Map<String, PeerRoute> routes;
+
+  /// The files that this device keeps, fetches or is about to send in the
+  /// shown chats. Null if messages of this core carry no files.
+  final List<FileUse>? fileUses;
   final Map<String, NetworkName> networkNames;
 
   /// Distinct active accounts in the verified roster, including our own
@@ -2798,6 +2892,7 @@ class Snapshot {
     networkMembers: networkMembers,
     discordChannels: discordChannels,
     routes: routes,
+    fileUses: fileUses,
     filePeer: filePeer,
     fileMaxBytes: fileMaxBytes,
     fileFreeBytes: fileFreeBytes,
@@ -2960,13 +3055,35 @@ class Command {
     required String text,
     String? reply,
     int? ts,
+    List<NamedFile> files = const [],
   }) : this('submit', {
          'chat': chat,
          'id': id,
          'text': text,
          'reply': reply,
          'ts': ts,
+         if (files.isNotEmpty) 'files': files,
        });
+
+  /// Take a copy of the file at [path] for the next message in [chat].
+  /// [original] keeps the place and camera data of a picture.
+  Command.addFile(String chat, String path, {bool original = false})
+    : this('add_file', {'chat': chat, 'path': path, 'original': original});
+
+  /// A picture from the clipboard, as PNG, JPEG, WebP or GIF.
+  Command.addPicture(String chat, String name, Uint8List bytes)
+    : this('add_picture', {'chat': chat, 'name': name, 'bytes': bytes});
+  Command.removeFile(int number) : this('remove_file', {'number': number});
+
+  /// Fetch a file of the message [item] and save it for the person.
+  Command.saveFile(String chat, String item, int part)
+    : this('save_file', {'chat': chat, 'item': item, 'part': part});
+
+  /// Fetch it to be shown. Nothing is saved for the person.
+  Command.showFile(String chat, String item, int part)
+    : this('show_file', {'chat': chat, 'item': item, 'part': part});
+  Command.cancelFile(String chat, String item, int part)
+    : this('cancel_file', {'chat': chat, 'item': item, 'part': part});
 
   Command.online(bool value) : this('online', {'value': value});
 

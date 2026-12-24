@@ -28,6 +28,15 @@ class _Reset {
   final TextEditingValue preview;
 }
 
+/// The three systems whose runner hands over files.
+bool get onDesktop =>
+    !kIsWeb &&
+    const {
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+    }.contains(defaultTargetPlatform);
+
 bool get usesGtk => !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
 
 /// A GTK preedit temporarily replaces the selection. Only a platform

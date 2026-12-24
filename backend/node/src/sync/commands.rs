@@ -66,7 +66,6 @@ impl State {
                     audience_id: a,
                     event_id,
                     feature: F::LABEL,
-                    blob_hash: F::command_blob_hash(&request.command),
                     author_seq,
                     stream_id: self.stream_id,
                     plaintext,

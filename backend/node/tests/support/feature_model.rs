@@ -2,7 +2,7 @@
 //! reducer, or graph walk. Only the wire types are shared with the fold.
 use std::collections::{BTreeMap, BTreeSet};
 
-use lalia_proto::chat::{AuthorId, ChatPayload, MessageRef, ReactionState};
+use lalia_proto::chat::{AttachmentRef, AuthorId, ChatPayload, MessageRef, ReactionState};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::decode;
 
@@ -38,6 +38,9 @@ pub struct Message {
     pub withdrawn: bool,
     pub edited: bool,
     pub reactions: BTreeSet<(AuthorId, String)>,
+    pub files: Vec<AttachmentRef>,
+    /// The post, and the text, have a part that is not shown.
+    pub newer: [bool; 2],
 }
 
 impl From<&Message> for super::sql::Visible {
@@ -52,9 +55,16 @@ impl From<&Message> for super::sql::Visible {
             deleted: m.withdrawn,
             parent: m.parent.map(item),
             reactions: m.reactions.clone(),
+            files: m.files.clone(),
+            newer: m.newer.contains(&true),
         }
     }
 }
+
+/// One more field at the end of a payload map, from a later version. A key
+/// below 32 must be understood, any other may be ignored.
+pub const MUST_KNOW: &[u8] = &[0x18, 31, 0xf5];
+pub const MAY_IGNORE: &[u8] = &[0x18, 32, 0xf5];
 
 // No entry = no visible post. An entry with no message = damaged.
 pub type View = BTreeMap<ScopedKey, Option<Message>>;
@@ -150,9 +160,12 @@ pub fn view(facts: &Facts) -> View {
                 posted_time_ms: stamp,
                 text,
                 reply_to: parent,
+                attachments,
+                link_preview,
+                mentioned_member_ids: _,
+                bridge_author,
                 sent_ms,
                 count,
-                ..
             } => {
                 rows.insert(
                     (chat, key),
@@ -173,15 +186,26 @@ pub fn view(facts: &Facts) -> View {
                         withdrawn: false,
                         edited: false,
                         reactions: BTreeSet::new(),
+                        files: attachments.unwrap_or_default(),
+                        newer: [
+                            bridge_author.is_some() || f.payload_cbor.ends_with(MUST_KNOW),
+                            link_preview.is_some(),
+                        ],
                     }),
                 );
             }
-            ChatPayload::Edit { target, text, .. } => {
+            ChatPayload::Edit {
+                target,
+                text,
+                link_preview,
+                posted_time_ms: _,
+            } => {
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
                 m.chain = m.chain.max(f.stamp_ms);
                 if !m.withdrawn {
                     m.text = text;
                     m.edited = true;
+                    m.newer[1] = link_preview.is_some() || f.payload_cbor.ends_with(MUST_KNOW);
                 }
             }
             ChatPayload::Withdraw { target, .. } => {
@@ -213,6 +237,8 @@ pub fn view(facts: &Facts) -> View {
     }
     for m in rows.values_mut().flatten().filter(|m| m.withdrawn) {
         m.text.clear();
+        m.files.clear();
+        m.newer = [false; 2];
         m.reactions.clear();
     }
     rows

@@ -169,6 +169,8 @@ pub struct Visible {
     pub deleted: bool,
     pub parent: Option<Vec<u8>>,
     pub reactions: BTreeSet<(AuthorId, String)>,
+    pub files: Vec<lalia_proto::chat::AttachmentRef>,
+    pub newer: bool,
 }
 
 impl Item {
@@ -253,6 +255,8 @@ impl Item {
             deleted,
             parent: self.parent.clone(),
             reactions,
+            files: data.files,
+            newer: data.newer,
         }
     }
 }

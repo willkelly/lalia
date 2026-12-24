@@ -2,15 +2,16 @@
 //!
 //! Every wire struct uses `#[cbor(map)]` with explicit numbered `#[n(k)]` keys so
 //! older readers skip unknown fields added by newer writers while wrong wire types
-//! fail loudly. Signatures cover the exact encoded payload bytes (`ByteVec`) so
+//! fail loudly. In the payload of a feature the number of an unknown key says
+//! whether it may be skipped, see [`understood`]. Signatures cover the exact encoded payload bytes (`ByteVec`) so
 //! an older reader still verifies a newer writer's signature without losing
 //! unknown fields.
 
 use core::fmt;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use minicbor::bytes::{ByteArray, ByteVec};
-use minicbor::{Decode, Encode};
-use std::collections::HashSet;
+use minicbor::{Decode, Decoder, Encode};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::ids::DeviceId;
@@ -69,6 +70,92 @@ pub fn encode<T: Encode<()>>(value: &T) -> Result<Vec<u8>, WireError> {
 
 pub fn decode<'a, T: Decode<'a, ()>>(bytes: &'a [u8]) -> Result<T, WireError> {
     minicbor::decode(bytes).map_err(|e| WireError::Decode(e.to_string()))
+}
+
+/// Keys of a payload map from this number up may be ignored by a version that
+/// does not know them. A lower one must be understood. Never change this: old
+/// versions apply it for ever.
+pub const FIRST_IGNORABLE_KEY: i64 = 32;
+
+/// Whether this version understands everything that it must in `sent`.
+/// `value` must be what `decode` made of these same bytes: only the keys are
+/// compared, because then no value can differ. Every feature asks this for its payloads. The
+/// rule holds for the maps inside a payload too. `sent` stays as it is.
+pub fn understood<T: Encode<()>>(value: &T, sent: &[u8]) -> bool {
+    encode(value).is_ok_and(|known| {
+        known == sent
+            || same_keys(&mut Decoder::new(&known), &mut Decoder::new(sent)).unwrap_or(false)
+    })
+}
+
+fn same_keys(
+    known: &mut Decoder<'_>,
+    sent: &mut Decoder<'_>,
+) -> Result<bool, minicbor::decode::Error> {
+    use minicbor::data::Type::{Array, ArrayIndef, Map, MapIndef, Null};
+    match (known.datatype()?, sent.datatype()?) {
+        (Map | MapIndef, Map | MapIndef) => {
+            let here = fields(known)?;
+            for (key, sent) in fields(sent)? {
+                let mut value = Decoder::new(sent);
+                let same = match here.get(&key) {
+                    // What an unknown kind holds is kept as it is, however
+                    // deep, and ends here.
+                    Some(&known) if known == sent => true,
+                    Some(known) => same_keys(&mut Decoder::new(known), &mut value)?,
+                    // An empty known field is not written again.
+                    None => key >= FIRST_IGNORABLE_KEY || value.datatype()? == Null,
+                };
+                if !same {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Array | ArrayIndef, Array | ArrayIndef) => {
+            let (mut a, mut b) = (known.array()?, sent.array()?);
+            let mut same = true;
+            while more(known, &mut a)? {
+                same &= more(sent, &mut b)? && same_keys(known, sent)?;
+            }
+            Ok(same && !more(sent, &mut b)?)
+        }
+        _ => {
+            known.skip()?;
+            sent.skip()?;
+            Ok(true)
+        }
+    }
+}
+
+/// The number and the bytes of every field of a map.
+fn fields<'a>(d: &mut Decoder<'a>) -> Result<BTreeMap<i64, &'a [u8]>, minicbor::decode::Error> {
+    let mut fields = BTreeMap::new();
+    let mut left = d.map()?;
+    while more(d, &mut left)? {
+        let key = d.i64()?;
+        let start = d.position();
+        d.skip()?;
+        fields.insert(key, &d.input()[start..d.position()]);
+    }
+    Ok(fields)
+}
+
+/// Whether one more value follows in a map or an array.
+fn more(d: &mut Decoder<'_>, left: &mut Option<u64>) -> Result<bool, minicbor::decode::Error> {
+    match left {
+        Some(0) => Ok(false),
+        Some(n) => {
+            *n -= 1;
+            Ok(true)
+        }
+        None if d.datatype()? == minicbor::data::Type::Break => {
+            d.set_position(d.position() + 1);
+            *left = Some(0);
+            Ok(false)
+        }
+        None => Ok(true),
+    }
 }
 
 pub(crate) fn domain_message(domain: &str, payload: &[u8]) -> Vec<u8> {

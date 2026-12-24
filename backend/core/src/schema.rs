@@ -127,6 +127,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sender_keys_store (id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL);
           CREATE TABLE IF NOT EXISTS last_counts (chat BLOB NOT NULL, device BLOB NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (chat, device)) WITHOUT ROWID;",
     )?;
+    tx.raw().execute_batch(crate::files::TABLE)?;
     store.sync.init(&tx)?;
     let features = store.registry.view_versions();
     let same_features = crate::meta::read::<Vec<u8>>(&tx, "feature_views")?

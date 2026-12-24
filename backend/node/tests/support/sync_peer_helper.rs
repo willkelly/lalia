@@ -537,6 +537,11 @@ impl Run<'_> {
         }
         self.h.check(true);
         self.check_origins();
+        // The helper is linked and knows every record, but it may not read
+        // any chat. So no person gives it a file.
+        for leaf in 1..=2 {
+            self.h.take_files(0, leaf).await;
+        }
     }
 
     // Everything a person did not sign came from the helper, and a copy

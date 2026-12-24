@@ -28,6 +28,13 @@ bool safeLibraryLabel(String text) =>
     !_unsafe.hasMatch(text) &&
     wellFormed(text) == text;
 
+/// A full path of Windows: `C:\…`, or `\\computer\share\…`.
+bool isWindowsPath(String path) =>
+    RegExp(r'^(?:[A-Za-z]:[\\/]|\\\\)').hasMatch(path);
+
+/// Whether [path] is a full one, in the form of whichever system.
+bool isFullPath(String path) => path.startsWith('/') || isWindowsPath(path);
+
 String _name(String name) {
   if (name.length > 255 ||
       !safeLibraryLabel(name) ||

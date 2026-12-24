@@ -23,6 +23,10 @@ const Set<String> supportedFrbOps = {
   'enroll_fido2',
   'recover_dms',
   'reshare_dm',
+  'add_file',
+  'remove_file',
+  'save_file',
+  'cancel_file',
   'create_channel',
   'rename_channel',
   'archive_channel',
@@ -285,6 +289,52 @@ Item itemOf(FeatureDto feature, ItemRowDto row) => switch (row.status) {
   },
 };
 
+NamedFile _named(FileRefDto file) =>
+    NamedFile(hash: file.hashHex, size: file.size.toInt(), name: file.name);
+
+/// Null if they are as in the last frame.
+List<FileUse>? _filesOf(List<FileDto>? files, String Function(String) chat) =>
+    files == null
+    ? null
+    : List.unmodifiable([
+        for (final f in files)
+          FileUse(
+            chat: chat(f.key.chatIdHex),
+            item: f.key.item,
+            part: f.key.part_,
+            file: _named(f.file),
+            state: switch (f.state) {
+              FileStateDto.draft => FileUseState.draft,
+              FileStateDto.fetching => FileUseState.fetching,
+              FileStateDto.waiting => FileUseState.waiting,
+              FileStateDto.nobodyHasIt => FileUseState.nobodyHasIt,
+              FileStateDto.nobodyOnline => FileUseState.nobodyOnline,
+              FileStateDto.mismatch => FileUseState.mismatch,
+              FileStateDto.storeFault => FileUseState.storeFault,
+              FileStateDto.here => FileUseState.here,
+              FileStateDto.saving => FileUseState.saving,
+              FileStateDto.cannotSave => FileUseState.cannotSave,
+              FileStateDto.saved => FileUseState.saved,
+              FileStateDto.noAccess => FileUseState.noAccess,
+              FileStateDto.unreadable => FileUseState.unreadable,
+            },
+            done: f.done.toInt(),
+            from: f.from,
+            reason: f.reason,
+            savedPath: f.savedPath,
+          ),
+      ]);
+
+/// Where files go that the person asks for.
+String _downloads() {
+  final env = Platform.environment;
+  final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+  if (home == null || home.isEmpty) {
+    throw const CoreFailure('Lalia does not know your home folder.');
+  }
+  return [home, 'Downloads', 'Lalia'].join(Platform.pathSeparator);
+}
+
 /// The screens have no rows for settings.
 Row? _rowOf(Item item, String uiChat) => switch (item) {
   SettingItem() => null,
@@ -307,6 +357,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     // The author's own clock. The order comes from `place` alone.
     ts: body.postedMs.toInt(),
     edited: body.edited,
+    newer: body.newer,
+    files: [for (final f in body.files) _named(f)],
     gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
     status: switch (head.delivered) {
       true => 'sent',
@@ -484,6 +536,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             ? null
             : notInNetwork,
         routes: routes,
+        fileUses: _filesOf(frame.files, mapChat) ?? state.lastSnapshot.fileUses,
         extensions: snapExtensions,
       );
       final nextState = FrbAdapterState(
@@ -540,6 +593,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
         networkMembers: base.networkMembers,
         networkReadOnly: base.networkReadOnly,
         routes: base.routes,
+        fileUses: base.fileUses,
         extensions: {
           ...baseExt,
           if (createdChannel != null)
@@ -621,6 +675,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     networkMembers: base.networkMembers,
     networkReadOnly: base.networkReadOnly,
     routes: base.routes,
+    fileUses: base.fileUses,
     extensions: {
       ..._withTimelineBounds(
         state.extensions,
@@ -710,7 +765,7 @@ class _FrameWaiter {
 /// `lalia-api` / `lalia-node` by reading one frame after the other
 /// without touching any widget in `app/lib/ui/`.
 class FrbCore implements DraftStore {
-  FrbCore._(this.dataDir, this.opened, {int limit = 200})
+  FrbCore._(this.dataDir, this.opened, {int limit = 200, this.downloads})
     : _defaultLimit = limit,
       _state = FrbAdapterState.initial(
         defaultChatIdHex: opened.defaultChatIdHex,
@@ -755,6 +810,7 @@ class FrbCore implements DraftStore {
     required String dataDir,
     bool localOnly = false,
     int limit = 200,
+    String? downloads,
     ExternalLibrary? externalLibrary,
   }) async {
     await ensureFrbInitialized(externalLibrary: externalLibrary);
@@ -762,7 +818,7 @@ class FrbCore implements DraftStore {
       dataDir: dataDir,
       localOnly: localOnly,
     );
-    return FrbCore._(dataDir, opened, limit: limit);
+    return FrbCore._(dataDir, opened, limit: limit, downloads: downloads);
   }
 
   /// As [openLocal], but without a core if the profile has not joined a
@@ -794,6 +850,9 @@ class FrbCore implements DraftStore {
   }
 
   final String dataDir;
+
+  /// Where files go that the person asks for. Null is their Downloads.
+  final String? downloads;
   final SessionOpenDto opened;
   final int _defaultLimit;
   String _personalChatHex = '';
@@ -936,8 +995,23 @@ class FrbCore implements DraftStore {
   @override
   void send(Command command, int seq) {
     if (_state.phase == FrbAdapterPhase.closed) return;
-    unawaited(_dispatch(command, seq));
+    unawaited(
+      command.op == 'add_file'
+          ? _adding = _adding.then((_) => _dispatch(command, seq))
+          : _dispatch(command, seq),
+    );
   }
+
+  /// Files wait in the message field in the order in which they were chosen.
+  /// Calls that run at the same time can overtake each other.
+  Future<void> _adding = Future.value();
+
+  FileKeyDto _fileKey(Command command) => FileKeyDto(
+    chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
+    feature: FeatureDto.chat,
+    item: command.args['item']! as String,
+    part_: command.args['part']! as int,
+  );
 
   Future<void> _dispatch(Command command, int seq) async {
     try {
@@ -998,6 +1072,16 @@ class FrbCore implements DraftStore {
           final clientId = command.args['id']! as String;
           final text = command.args['text']! as String;
           final replyId = command.args['reply'] as String?;
+          final files = [
+            for (final f
+                in command.args['files'] as List<NamedFile>? ?? const [])
+              FileRefDto(
+                hashHex: f.hash,
+                size: BigInt.from(f.size),
+                name: f.name,
+              ),
+          ];
+          if (files.isNotEmpty) _sentFiles[clientId] = files;
           final answer = await _saving(
             doSendPost(
               sessionId: opened.sessionId,
@@ -1005,6 +1089,7 @@ class FrbCore implements DraftStore {
               clientMsgId: clientId,
               text: text,
               replyToUiIdHex: replyId,
+              files: files,
             ),
             text: text,
           );
@@ -1067,6 +1152,36 @@ class FrbCore implements DraftStore {
             arrival: command.args['arrival']! as int,
           );
           await _finishSaved(seq, answer);
+        case 'add_file':
+          await doAddDraftFile(
+            sessionId: opened.sessionId,
+            chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
+            path: command.args['path']! as String,
+          );
+          _apply(CommandAnswered(seq));
+        case 'remove_file':
+          await doRemoveDraftFile(
+            sessionId: opened.sessionId,
+            number: command.args['number']! as int,
+          );
+          _apply(CommandAnswered(seq));
+        case 'save_file':
+          final found = await doWantFile(
+            sessionId: opened.sessionId,
+            key: _fileKey(command),
+            folder: downloads ?? _downloads(),
+          );
+          _apply(
+            found
+                ? CommandAnswered(seq)
+                : CommandFailed(seq, 'This file is no longer in the chat.'),
+          );
+        case 'cancel_file':
+          await doCancelFile(
+            sessionId: opened.sessionId,
+            key: _fileKey(command),
+          );
+          _apply(CommandAnswered(seq));
         case 'set_flag':
           Future<AnswerDto> set() async => doSetFlag(
             sessionId: opened.sessionId,
@@ -1209,10 +1324,15 @@ class FrbCore implements DraftStore {
             actionId: d.action,
             text: d.text,
             baseFpHex: d.base ?? '',
+            files: _sentFiles[d.action] ?? const [],
           ),
       ],
     );
   }
+
+  /// The files of each message sent in this run, by its action. A list of
+  /// drafts can be written after the message, and is compared with it.
+  final Map<String, List<FileRefDto>> _sentFiles = {};
 
   /// Actions of the person that have no answer yet.
   final Set<Future<bool>> _saves = {};

@@ -29,8 +29,11 @@ tracing = "0.1"
 
 [dev-dependencies]
 hegeltest = "0.54.5"
+iroh = { version = "1", default-features = false }
+iroh-blobs = { version = "=0.105.0", default-features = false, features = ["fs-store"] }
 lalia-api = { path = ".", features = ["test-support"] }
 lalia-contract = { path = "../contract" }
+lalia-proto = { path = "../proto" }
 ring = "0.17"
 rusqlite = { version = "=0.44.0", default-features = false }
 

@@ -19,12 +19,12 @@ String? _folderRefusal(Snapshot snap) {
 }
 
 String? folderPathProblem(String path, {required bool source}) {
-  if (!source && path.endsWith('/')) {
-    return 'End the path with a new directory name, without a trailing /.';
+  if (!source && path.isNotEmpty && splitPath(path).$2.isEmpty) {
+    return 'End the path with a new directory name, without a trailing '
+        '${isWindowsPath(path) ? r'\' : '/'}.';
   }
   if (pathProblem(path, folder: source) case final error?) return error;
-  final name = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-  if (!safeLibraryLabel(path) || !validFolderComponent(name.split('/').last)) {
+  if (!safeLibraryLabel(path) || !validFolderComponent(lastName(path))) {
     return 'Use a visible folder name without control characters.';
   }
   return null;
@@ -951,7 +951,7 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
             d,
             share,
             action,
-            path.split('/').last,
+            splitPath(path).$2,
           );
           return;
         case FolderCancelSave():

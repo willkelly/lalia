@@ -3,6 +3,7 @@
 
     cargo fetch --locked && python3 tool/desktop-notices-test.py
 """
+import re
 import unittest
 
 import desktop_notices as notices
@@ -26,6 +27,21 @@ class Licenses(unittest.TestCase):
                                   "--features=bundled-sqlite", "--manifest-path", notices.ROOT / "backend/api/Cargo.toml")
             used = {" ".join(line.split()[:2]) for line in tree.splitlines() if not line.startswith("lalia-")}
             self.assertEqual(used - found, set(), processor)
+
+    def test_every_flutter_plugin_is_named(self):
+        app = notices.ROOT / "app"
+        files = [f"lib{name}_plugin.so" for name in plugins(app / "linux")]
+        files += [f"{name}_plugin.dll" for name in plugins(app / "windows")]
+        files += re.findall(r"^import (\w+_macos)$", (app / "macos/Flutter/GeneratedPluginRegistrant.swift").read_text(), re.M)
+        self.assertGreaterEqual(len(files), 3)
+        for file in files:
+            with self.subTest(file):
+                self.assertEqual(sum(bool(re.fullmatch(name, file)) for name in notices.PARTS), 1)
+
+
+def plugins(system):
+    listed = (system / "flutter/generated_plugins.cmake").read_text()
+    return re.search(r"FLUTTER_PLUGIN_LIST([\w\s]*)\)", listed)[1].split()
 
 
 if __name__ == "__main__":

@@ -483,10 +483,14 @@ class PendingSubmit {
     this.copy, {
     required this.retry,
     required this.previewEpoch,
+    this.files = const [],
   });
   final String chat;
   final String id;
   final DraftCopy copy;
+
+  /// They wait no more, unless the message comes back.
+  final List<FileUse> files;
   final bool retry;
   String get draft => copy.draft.text;
   String? get quote => copy.draft.quote;
@@ -681,9 +685,30 @@ class UiState {
   /// Whether the sidebar is open as a drawer over the chat.
   bool drawerOpen = false;
 
+  /// Whether a dialog of the system for files or folders is open. There is
+  /// one at a time, whether or not it keeps our window from being used.
+  bool choosing = false;
+
   /// Commands awaiting their answer, by `seq`, oldest first.
   final Map<int, PendingSubmit> pending = {};
   final Map<int, PendingReact> reacting = {};
+
+  /// Files that are still being copied for the next message.
+  final Map<int, ({String chat, String path})> adding = {};
+
+  /// Why files were not taken, each with its name, until the next file or
+  /// message of the chat. The answer for another file must not wipe it out.
+  final Map<int, ({String chat, String text})> notTaken = {};
+
+  void _forgetRefusals(String chat) =>
+      notTaken.removeWhere((_, file) => file.chat == chat);
+
+  void _refuse(int seq, String chat, String name, String reason) =>
+      notTaken[seq] = (chat: chat, text: '$name: $reason');
+
+  /// Waiting files that are being removed, by the `seq` of the request.
+  final Map<int, FileUse> removing = {};
+
   final Set<int> previewing = {};
   // Only mounted transcript cards retain replies. The single disk worker
   // verifies them in turn; a long log must not become an image cache.
@@ -880,6 +905,7 @@ class UiState {
       ..fit = fit
       ..lines = lines
       ..drawerOpen = drawerOpen
+      ..choosing = choosing
       ..discordRequest = discordRequest
       ..reveal = reveal
       ..finding = finding
@@ -914,6 +940,9 @@ class UiState {
     n.marks.addAll(marks);
     n.pending.addAll(pending);
     n.reacting.addAll(reacting);
+    n.adding.addAll(adding);
+    n.notTaken.addAll(notTaken);
+    n.removing.addAll(removing);
     n.previewing.addAll(previewing);
     n.displaying.addAll(displaying);
     return n;
@@ -967,6 +996,7 @@ class UiState {
     'fit': fit,
     'lines': lines,
     'drawerOpen': drawerOpen,
+    if (choosing) 'choosing': true,
     if (discordRequest case final request?)
       'discordRequest': [request.seq, request.chat, request.direction.name],
     if (revealDiscord.isNotEmpty) 'revealDiscord': revealDiscord,
@@ -1687,10 +1717,31 @@ class UiState {
   bool canPostDraft(String id) {
     final c = conv(id);
     return canSendText(id) &&
-        c.draft.trim().isNotEmpty &&
+        (c.draft.trim().isNotEmpty || waitingFiles(id).isNotEmpty) &&
+        !adding.values.any((file) => file.chat == id) &&
         replyPause(id, c.composer) == null &&
         !overTextLimit(id);
   }
+
+  /// The files that go with the next message of [chat].
+  List<FileUse> waitingFiles(String chat) => [
+    for (final use in core.fileUses ?? const <FileUse>[])
+      if (use.chat == chat &&
+          use.item.isEmpty &&
+          !removing.values.any((other) => other.part == use.part) &&
+          !pending.values.any(
+            (sent) => sent.files.any((other) => other.part == use.part),
+          ))
+        use,
+  ];
+
+  /// What this device does with a file of [row] now.
+  FileUse? fileUse(Row row, int part) => core.fileUses
+      ?.where(
+        (use) =>
+            use.chat == row.chat && use.item == row.eventId && use.part == part,
+      )
+      .firstOrNull;
 
   bool overTextLimit(String chat) =>
       (networkTextCount(chat) ?? 0) > networkTextLimit;
@@ -2017,14 +2068,15 @@ class UiState {
 
   /// Only a pairing or simulator can fall back to the presence of
   /// `files` when `file_offer_chats` is absent.
-  bool canAttachIn(String chat) =>
-      canTransferIn(chat) &&
-      (!isNative(chat) || core.nativeChannels) &&
-      (isDirect(chat) ||
-          switch (core.fileOfferChats) {
-            final chats? => chats.contains(chat),
-            null => core.networkId == null && core.files != null,
-          });
+  bool canAttachIn(String chat) => core.fileUses != null
+      ? canSendText(chat)
+      : canTransferIn(chat) &&
+            (!isNative(chat) || core.nativeChannels) &&
+            (isDirect(chat) ||
+                switch (core.fileOfferChats) {
+                  final chats? => chats.contains(chat),
+                  null => core.networkId == null && core.files != null,
+                });
 
   /// Why no file can be offered anywhere, where the core lists no chat
   /// and says what is wrong; null otherwise.  What is wrong is said in
@@ -2834,6 +2886,28 @@ class AttachFile extends UiEvent {
   const AttachFile(this.chat, {this.paths});
   final String chat;
   final List<String>? paths;
+}
+
+/// The buttons of a file of a message, or of one that waits.
+class SaveFile extends UiEvent {
+  const SaveFile(this.row, this.part);
+  final Row row;
+  final int part;
+}
+
+class CancelFile extends UiEvent {
+  const CancelFile(this.use);
+  final FileUse use;
+}
+
+class Choosing extends UiEvent {
+  const Choosing(this.open);
+  final bool open;
+}
+
+class ShowSavedFile extends UiEvent {
+  const ShowSavedFile(this.use);
+  final FileUse use;
 }
 
 class RemoveOffer extends UiEvent {
@@ -3886,6 +3960,8 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   if (late &&
       !s.pending.containsKey(seq) &&
       !s.reacting.containsKey(seq) &&
+      !s.adding.containsKey(seq) &&
+      !s.removing.containsKey(seq) &&
       !s.filing.containsKey(seq) &&
       !s.offering.contains(seq) &&
       !stopping) {
@@ -3906,6 +3982,23 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   }
   // The composer asks about it.
   if (snap.alreadySent != null && s.pending.containsKey(seq)) message = null;
+  final file = s.adding.remove(seq);
+  final waiting = s.removing.remove(seq);
+  if (message != null && seq != null) {
+    if (file != null) {
+      s._refuse(seq, file.chat, splitPath(file.path).$2, message);
+      message = null;
+    } else if (waiting != null) {
+      // Nothing is said of a file that has left with its message.
+      if (s.core.fileUses?.any(
+            (use) => use.item.isEmpty && use.part == waiting.part,
+          ) ??
+          false) {
+        s._refuse(seq, waiting.chat, waiting.file.name, message);
+      }
+      message = null;
+    }
+  }
   if (snap.error == 'catalog_handoff_failed') {
     message = catalogErrorText(snap.error!);
   }
@@ -4124,6 +4217,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
       s.pending.clear();
       s.reacting.clear();
+      s.adding.clear();
+      s.removing.clear();
       s.previewing.clear();
       s.displaying.clear();
       s.discordRequest = null;
@@ -4726,7 +4821,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         return;
       }
       if (s.folderCopy(share, entry) case final path?) {
-        effects.add(OpenFile(reveal ? _parent(path) : path));
+        effects.add(OpenFile(reveal ? splitPath(path).$1 : path));
       }
     case ShowSavedFolder(:final card):
       final current = s.file(keyOf(card));
@@ -4737,7 +4832,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           (s.dialog == null ||
               s.dialog is FilesDialog ||
               s.dialog is FolderDialog)) {
-        effects.add(OpenFile(_parent(path)));
+        effects.add(OpenFile(splitPath(path).$1));
       }
     case FileAct(:final file, :final op):
       final f = s.file(file);
@@ -4865,12 +4960,42 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
       // The file is for the chat whose composer was used.
       _focus(s, chat);
+      if (s.core.fileUses != null && paths != null) {
+        s._forgetRefusals(chat);
+        for (final path in paths.toSet()) {
+          _addFile(s, effects, chat, path);
+        }
+        return;
+      }
       // A simulated core reads no file: it says what a peer would do.
       s.dialog = s.core.simulated
           ? const FileDemoDialog('', 'offer')
           : paths == null
           ? FileOfferDialog(chat)
           : FileOfferDialog._files(chat, paths.toSet().toList());
+    case SaveFile(:final row, :final part):
+      final item = row.eventId;
+      if (s.coreStopped != null || item == null) return;
+      _send(s, effects, Command.saveFile(row.chat, item, part));
+    case CancelFile(:final use):
+      if (s.coreStopped != null) return;
+      if (use.item.isEmpty) {
+        // It is gone from the screen at once, and comes back if the core
+        // refuses.
+        if (!s.waitingFiles(use.chat).any((other) => other.part == use.part)) {
+          return;
+        }
+        s.removing[s.nextSeq] = use;
+        _send(s, effects, Command.removeFile(use.part));
+      } else {
+        _send(s, effects, Command.cancelFile(use.chat, use.item, use.part));
+      }
+    case Choosing(:final open):
+      s.choosing = open;
+    case ShowSavedFile(:final use):
+      if (use.savedPath case final path?) {
+        effects.add(OpenFile(splitPath(path).$1));
+      }
     case RemoveOffer(:final review, :final path):
       final paths = review.selection;
       if (s.dialog != review || review.sent != null || paths == null) return;
@@ -4923,6 +5048,11 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           s.dialog = CourierDialog(s.memberScope, offer: d);
           return;
         }
+      }
+      if (s.core.fileUses != null) {
+        s.dialog = null;
+        _addFile(s, effects, d.chat, d.path);
+        return;
       }
       // A new id each time: the same id with another file is a conflict.
       final id = _newPostId(s, d.chat);

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/protocol.dart' hide Row;
 import 'file_card.dart';
+import 'desktop_files.dart' show PathChoice;
 import 'file_view.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -376,7 +377,7 @@ class _FolderState extends State<_Folder> {
         'Selecting a file checks its contents locally. Nothing is shared '
         'until you review and confirm that file for ${widget.dialog.chat}.',
     path: path,
-    hint: '/path/to/folder',
+    hint: pathHint('folder'),
     shown: 'Browse',
     go: 'Choose folder',
     working: widget.working,

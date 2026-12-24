@@ -19,7 +19,7 @@ PARTS = {
     r"(lib)?lalia_api\.(so|dll|dylib)": "Lalia, with the Rust libraries below.",
     r"lalia-app|lalia\.exe|Lalia|(lib)?app\.so|App": "Lalia, with Dart packages. Their licenses are in the app too.",
     r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": f"The Flutter engine. {FLUTTER}",
-    r"(lib)?url_launcher_\w+?(_plugin\.(so|dll))?": f"A package of the Flutter project. {FLUTTER}",
+    r"(lib)?(url_launcher|file_selector)_\w+?(_plugin\.(so|dll))?": f"A package of the Flutter project. {FLUTTER}",
     r"lalia": "The start of Lalia, tool/start/linux.c in the source, with the GNU C library. Its license is below.",
     r"(msvcp140|vcruntime140|concrt140)\w*\.dll": "The Microsoft Visual C++ runtime, (c) Microsoft Corporation. "
                                                    "Microsoft allows passing these files on with a program.",

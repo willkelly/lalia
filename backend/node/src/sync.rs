@@ -3,6 +3,7 @@ pub mod app;
 mod commands;
 mod commit;
 mod facts;
+pub mod files;
 mod network;
 #[cfg(any(test, feature = "test-support"))]
 mod observe;
@@ -80,6 +81,7 @@ pub struct Node {
     shutdown: tokio::sync::Mutex<RouterShutdown>,
     clock: Arc<dyn Clock>,
     inputs: mpsc::Sender<Input>,
+    files: Arc<files::Files>,
 }
 
 pub(crate) struct State {
@@ -101,6 +103,7 @@ pub(crate) struct State {
     clock: Arc<dyn Clock>,
     progress: watch::Sender<()>,
     link_wake: Arc<Notify>,
+    files: Arc<files::Files>,
     stopped: bool,
 }
 
@@ -142,6 +145,7 @@ impl Node {
                 service: setup.service,
                 limits: setup.limits,
             };
+            let path = setup.store.path.clone();
             let mut store = match writer {
                 Some(writer) => CoreStore::open_locked(setup.store, config, writer)?,
                 None => CoreStore::open(setup.store, config)?,
@@ -154,6 +158,8 @@ impl Node {
                 registered: Arc::default(),
             };
             let relays = relays.map(Arc::new);
+            let trust = store.sync()?.shared_trust();
+            let files = Arc::new(files::Files::new(path.as_deref(), local, trust));
             let mut state = State {
                 observer: Default::default(),
                 devices: Links::new(local, store.sync()?.trust().roster(), relays.clone())?,
@@ -173,6 +179,7 @@ impl Node {
                 clock: setup.clock.clone(),
                 progress: watch::Sender::default(),
                 link_wake: driver.wake.clone(),
+                files: files.clone(),
                 stopped: false,
             };
             state.authority_changed(true);
@@ -180,10 +187,12 @@ impl Node {
             state.restore_rooms()?;
             let (inputs, mut rx) = mpsc::channel::<Input>(64);
             let handler = Arc::new(link_io::Handler::default());
+            let give = Arc::new(files::Give(files.clone()));
             let router = {
                 let _network = crate::tasks::network().enter();
                 Router::builder(setup.endpoint.clone())
                     .accept(link_io::ALPN, handler.clone())
+                    .accept(iroh_blobs::ALPN, give)
                     .spawn()
             };
             let node = Arc::new(Self {
@@ -195,6 +204,7 @@ impl Node {
                 shutdown: tokio::sync::Mutex::new(RouterShutdown::Running),
                 clock: setup.clock,
                 inputs,
+                files,
             });
             // Once enqueued, cancellation of a caller only drops its answer.
             // Run SQLite off the node executor; join each input before the next.
@@ -202,6 +212,7 @@ impl Node {
             node.state.lock().unwrap().pairs.owner = weak.clone();
             handler.0.set(weak.clone()).expect("fresh link handler");
             Driver::start(&node);
+            node.start_files();
             if let Some(relays) = relays {
                 node.tasks.spawn(relays::track(
                     weak.clone(),

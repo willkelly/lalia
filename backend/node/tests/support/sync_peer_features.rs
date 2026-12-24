@@ -1,17 +1,17 @@
 //! Every registered feature takes part in the history over several devices.
 //! What a device writes, and what every other device must then show, come
 //! from the adapters and models of the kit for one device.
-use super::Peer;
 use super::progress::Moves;
+use super::{Peer, files};
 use hegel::{TestCase, generators as gs};
 use lalia_contract::FeatureOps;
-use lalia_core::CoreConfig;
+use lalia_core::{CoreConfig, FileRow};
 use lalia_node::sync::Node;
 use lalia_node::{
     ChatFeature, ChatStatus, CommandOutcome, CommandRefusal, CommandRequest, EventKey, FeatureDef,
     ItemRef, UnreadCount, WindowPage,
 };
-use lalia_proto::chat::{AuthorId, MessageRef};
+use lalia_proto::chat::{AttachmentRef, AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
 use std::cell::RefCell;
@@ -41,6 +41,7 @@ mod sql;
 #[allow(dead_code)]
 mod submit;
 
+pub use adapters::chat::{FILES, content, own_file};
 use adapters::*;
 pub use adapters::{Fact, Id, Key, Payload, Pick};
 use submit::profile::fixture_author;
@@ -490,6 +491,14 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Repeat for Command<F> {
 #[derive(Clone, Default)]
 pub struct Copied {
     given: Vec<Given>,
+    files: files::Asked,
+}
+
+impl Copied {
+    /// The files are not in the copy. Those of the device are gone.
+    pub fn lost_files(&mut self) {
+        self.files.lost();
+    }
 }
 
 /// Another device that writes after this one.
@@ -503,6 +512,10 @@ trait Feature {
     fn refers(&self, fact: &Fact<Payload>) -> Option<Id>;
     fn ops(&self) -> FeatureOps;
     fn slots(&self) -> bool;
+    /// The files that each shown item names.
+    fn names(&self, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>>;
+    /// The files that this entry brought along.
+    fn brought(&self, fact: &Fact<Payload>) -> Vec<AttachmentRef>;
     fn write<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Saved>;
     /// Ask for a drawn change of a Slot that the device must still refuse.
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()>;
@@ -682,6 +695,8 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         };
         let req = F::named(req, by);
         let command = F::command(&request.command);
+        let files = F::brings(&req);
+        let drafts = files::choose(node, a, F::LABEL, &files).await;
         let native = F::requested_time_ms(&request.command).is_none();
         let unread = Some(a).filter(|&chat| !before.ready(chat));
         let action = request.action_id.clone();
@@ -713,6 +728,9 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     let known = before.tape.live_numbers();
                     assert!(known.get(&id).is_none_or(|&old| old == nr));
                     assert!(before.tape.nr() <= after.tape.nr());
+                    for number in drafts {
+                        node.remove_draft_file(number).await.unwrap();
+                    }
                     return None;
                 }
                 let (_, (all, _)) = answer(&then(nr - 1));
@@ -769,12 +787,18 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     // command can have it as well.
                     assert!(key.is_none());
                     assert!(conflict, "{why:?}");
+                    for number in drafts {
+                        node.remove_draft_file(number).await.unwrap();
+                    }
                     return None;
                 }
                 // It can also come back after a refusal for another reason.
                 if let CommandRefusal::NotOpenYet { done, total } = &why {
                     let chat = unread.expect("refused in a chat that is ready");
                     assert_eq!((*done, *total), before.saved.chats[&chat].progress);
+                }
+                for number in drafts {
+                    node.remove_draft_file(number).await.unwrap();
                 }
                 let mut sent = after.saved.sent.keys();
                 assert!(!sent.any(|(chat, _, name)| *chat == a && *name == action));
@@ -809,6 +833,12 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
     }
     fn ops(&self) -> FeatureOps {
         FeatureOps::of::<F>()
+    }
+    fn names(&self, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        F::names(&device.tape)
+    }
+    fn brought(&self, fact: &Fact<Payload>) -> Vec<AttachmentRef> {
+        F::brings(&F::again(fact, false))
     }
     fn slots(&self) -> bool {
         F::NEVER.iter().all(|(cell, _)| *cell != "fold:slot")
@@ -1080,6 +1110,24 @@ pub struct Seen {
     // had forgotten the first entry and written a second one.
     pub repeated: usize,
     pub repeated_twice: usize,
+    // Rows that said why the disk refused a file.
+    pub refused_files: usize,
+    // Files that a device could not read just once when another one asked.
+    pub unread_files: usize,
+    // The same again. Then it waits before it looks.
+    pub unread_waits: usize,
+    // Files that a linked device has, asked for by one that reads none of
+    // their chats.
+    pub withheld_files: usize,
+    // Files of a chat that this device may not read any more.
+    pub barred_files: usize,
+    // Files that came through another chat, that were lost between two
+    // starts, that waited at a start, and that waited until this device sent
+    // them itself.
+    pub files_elsewhere: usize,
+    pub lost_files: usize,
+    pub wanted_at_start: usize,
+    pub wanted_and_sent: usize,
     // Reads of a page that did not show all that was here by then.
     pub old_pages: usize,
 }
@@ -1118,6 +1166,15 @@ impl Seen {
         }
         self.repeated += other.repeated;
         self.repeated_twice += other.repeated_twice;
+        self.refused_files += other.refused_files;
+        self.unread_files += other.unread_files;
+        self.unread_waits += other.unread_waits;
+        self.withheld_files += other.withheld_files;
+        self.barred_files += other.barred_files;
+        self.files_elsewhere += other.files_elsewhere;
+        self.lost_files += other.lost_files;
+        self.wanted_at_start += other.wanted_at_start;
+        self.wanted_and_sent += other.wanted_and_sent;
         self.old_pages += other.old_pages;
     }
     pub fn check(&self) {
@@ -1129,6 +1186,18 @@ impl Seen {
         eprintln!(
             "peer-repeat {} twice={} old pages={}",
             self.repeated, self.repeated_twice, self.old_pages
+        );
+        eprintln!(
+            "peer-files refused={} unread={} waits={} withheld={} barred={} elsewhere={} lost={} wanted at start={} and sent={}",
+            self.refused_files,
+            self.unread_files,
+            self.unread_waits,
+            self.withheld_files,
+            self.barred_files,
+            self.files_elsewhere,
+            self.lost_files,
+            self.wanted_at_start,
+            self.wanted_and_sent
         );
         eprintln!(
             "peer-older {:?} kept={} relayed={} early={} above={}",
@@ -1160,6 +1229,15 @@ impl Seen {
             ("damaged, with a time".to_owned(), self.damaged[1]),
             ("repeated".to_owned(), self.repeated),
             ("repeated twice".to_owned(), self.repeated_twice),
+            ("refused file".to_owned(), self.refused_files),
+            ("unread file".to_owned(), self.unread_files),
+            ("unread file waits".to_owned(), self.unread_waits),
+            ("withheld file".to_owned(), self.withheld_files),
+            ("barred file".to_owned(), self.barred_files),
+            ("file elsewhere".to_owned(), self.files_elsewhere),
+            ("lost files".to_owned(), self.lost_files),
+            ("file wanted at the start".to_owned(), self.wanted_at_start),
+            ("file wanted, then sent".to_owned(), self.wanted_and_sent),
             ("read an old page".to_owned(), self.old_pages),
         ];
         for case in CLOCKS {
@@ -1215,6 +1293,9 @@ pub struct Kit {
     losers: BTreeMap<EntryHash, Written>,
     // The event of each such pair so far. The winner can get a new number.
     contests: Vec<Id>,
+    /// What each device has asked for and sent itself.
+    pub files: BTreeMap<u8, files::Asked>,
+    pub ways: RefCell<files::Ways>,
     // The event that a device sends again while others have its first
     // version. That one can come back before the kit knows the second.
     again: Option<Id>,
@@ -1236,6 +1317,8 @@ impl Default for Kit {
             given: BTreeMap::new(),
             losers: BTreeMap::new(),
             contests: Vec::new(),
+            files: BTreeMap::new(),
+            ways: RefCell::default(),
             again: None,
             held: RefCell::default(),
             seen: Seen::default(),
@@ -1405,6 +1488,12 @@ impl Kit {
         made: bool,
     ) -> Option<Written> {
         let mut pick = self.picks[self.facts.len() % self.picks.len()];
+        let waiting = || {
+            let rows = p.node.file_table().unwrap().into_iter();
+            rows.filter(|row| row.bytes == lalia_core::Bytes::Wanted)
+                .count()
+        };
+        let waited = waiting();
         let home = !rooms.contains(&a);
         if let Ask::Later(pick) = ask {
             return Some(self.later(pick, p, (a, id), home).await);
@@ -1457,6 +1546,13 @@ impl Kit {
         }
         self.seen.ahead += usize::from(chat::from_ahead(&written.fact, p.now));
         self.given.entry(p.seed).or_default().push(given);
+        let asked = self.files.entry(p.seed).or_default();
+        if asked.sent(written.fact.item.clone().unwrap(), written.fact.id) {
+            self.seen.wanted_and_sent += usize::from(waiting() < waited);
+            let item = written.fact.item.as_ref().unwrap();
+            let files = of(item.1).map_or_else(Vec::new, |f| f.brought(&written.fact));
+            self.ways.get_mut().sent(p.seed, item.0, &files);
+        }
         // Of two entries with one event, the caller knows the winner.
         if !self.facts.contains_key(&written.fact.id) {
             self.record(&written);
@@ -1553,6 +1649,7 @@ impl Kit {
     pub fn copied(&self, seed: u8) -> Copied {
         Copied {
             given: self.given.get(&seed).cloned().unwrap_or_default(),
+            files: self.files.get(&seed).cloned().unwrap_or_default(),
         }
     }
 
@@ -1587,6 +1684,8 @@ impl Kit {
             self.before = Some(Before::of(own, &saved, |e| !waits(e)));
         }
         self.given.insert(seed, copy.given);
+        self.files.insert(seed, copy.files);
+        self.ways.get_mut().returned(seed);
     }
 
     /// The first page of every feature that this device knows.
@@ -1682,7 +1781,9 @@ impl Kit {
     /// Compare what this device shows with the model of each feature.
     pub fn check(&self, p: &Peer, home: AudienceId, settled: &[AudienceId]) {
         let version = Version::of(p);
+        let rows = p.node.file_table().unwrap();
         let device = Device::read(&p.node, &version, self, None);
+        self.check_files(p, &device, &rows);
         assert!(
             device
                 .saved
@@ -1818,6 +1919,42 @@ impl Kit {
     pub fn looks_next(&self) -> Option<Pick> {
         let mut pick = self.picks[self.facts.len() % self.picks.len()];
         (pick.next(2) == 1).then_some(pick)
+    }
+
+    /// The files that this device shows, by item.
+    fn named(&self, p: &Peer, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        let known = Version::of(p).known;
+        (self.features.iter())
+            .filter(|f| known.contains(&f.ops().label))
+            .flat_map(|f| f.names(device))
+            .filter(|(key, _)| device.ready(key.0))
+            .collect()
+    }
+
+    /// What the person at this device can click on now.
+    pub fn shown_files(&self, p: &Peer) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        self.named(p, &Device::read(&p.node, &Version::of(p), self, None))
+    }
+
+    /// A row lives as long as its item names the file. Others can change
+    /// items between these reads, so a row counts only if both have it.
+    fn check_files(&self, p: &Peer, device: &Device, before: &[FileRow]) {
+        let named = self.named(p, device);
+        let after = p.node.file_table().unwrap();
+        files::check(
+            self.files.get(&p.seed),
+            &named,
+            |chat| device.ready(chat),
+            |chat| {
+                p.node
+                    .trust()
+                    .unwrap()
+                    .rights(p.node.device_id(), chat)
+                    .reads
+            },
+            before,
+            &after,
+        );
     }
 
     /// Count what crossed the network, and in which order it arrived.

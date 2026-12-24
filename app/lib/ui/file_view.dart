@@ -3,10 +3,11 @@ import 'package:flutter/services.dart';
 
 import '../core/library.dart' show safeLibraryLabel;
 import '../core/protocol.dart' show FileRow, validFolderComponent;
+import 'desktop_files.dart';
 import 'file_browser.dart';
 import 'file_card.dart';
 import 'ident.dart';
-import 'key_fence.dart' show usesGtk;
+import 'key_fence.dart' show onDesktop, usesGtk;
 import 'model.dart';
 import 'pane.dart' show Glyph, lineHeight, lineScale, logStrut;
 import 'path.dart';
@@ -644,15 +645,6 @@ class FileDemo extends StatelessWidget {
   }, style: const TextStyle(fontSize: 13, color: Lalia.soft));
 }
 
-enum PathChoice {
-  open('Choose file…'),
-  save('Choose destination…'),
-  folder('Browse folders…');
-
-  const PathChoice(this.label);
-  final String label;
-}
-
 /// Asks for the full path of a file on this device: what it is for in
 /// [about], the path typed so far in [path], and the button that goes
 /// ahead, which is off, with the reason said, until the path is one
@@ -718,7 +710,10 @@ class _PathAskState extends State<PathAsk> {
   static const _exists = 'That destination already exists. Choose a new name.';
   late final _path = TextEditingController(text: widget.path);
   final _focus = FocusNode(debugLabel: 'path');
-  bool _choosing = false;
+  bool get _choosing => widget.store.state.choosing;
+
+  /// Why nothing came from the dialog of the system. It says nothing against
+  /// the path in the field.
   String? _pickerError;
   String? _typedNote;
 
@@ -734,13 +729,13 @@ class _PathAskState extends State<PathAsk> {
     }
   }
 
-  // Only edits by the person need a lookup. GTK checks its own choices;
+  // GTK checks its own choices, so only edits by the person need a lookup;
   // rebuilding for an incoming snapshot must not touch the filesystem.
   Future<void> _typed(String value) async {
     _pickerError = null;
     _typedNote = null;
     widget.onChanged(value);
-    if (!usesGtk ||
+    if (!onDesktop ||
         widget.choice != PathChoice.save ||
         _problem(value) != null) {
       return;
@@ -765,25 +760,23 @@ class _PathAskState extends State<PathAsk> {
 
   // Enter or a click can arrive before the next frame disables the button.
   void _confirm() {
-    if (!_choosing && _pickerError == null && _typedNote == null) {
-      widget.onConfirm();
-    }
+    if (!_choosing && _typedNote == null) widget.onConfirm();
   }
 
   Future<void> _choose() async {
     if (_choosing || widget.working != null || widget.blocked != null) return;
     final question = widget.store.state.dialog;
     final before = _path.text;
-    setState(() {
-      _choosing = true;
-      _pickerError = null;
-    });
+    setState(() => _pickerError = null);
     String? picked;
     String? error;
     try {
-      picked = await const MethodChannel(
-        'lalia/path',
-      ).invokeMethod<String>(widget.choice.name);
+      picked = await choosePath(
+        context,
+        widget.store.state,
+        widget.store.dispatch,
+        widget.choice,
+      );
     } on PlatformException catch (e) {
       error = e.code == 'exists'
           ? _exists
@@ -798,7 +791,6 @@ class _PathAskState extends State<PathAsk> {
         widget.working != null ||
         widget.blocked != null ||
         _path.text != before) {
-      setState(() => _choosing = false);
       return;
     }
     if (picked != null) {
@@ -810,13 +802,16 @@ class _PathAskState extends State<PathAsk> {
           text: picked,
           selection: TextSelection.collapsed(offset: picked.length),
         );
-        widget.onChanged(picked);
+        if (usesGtk) {
+          widget.onChanged(picked);
+        } else {
+          await _typed(picked);
+          if (!mounted) return;
+          error = _pickerError;
+        }
       }
     }
-    setState(() {
-      _pickerError = error;
-      _choosing = false;
-    });
+    setState(() => _pickerError = error);
     _focus.requestFocus();
   }
 
@@ -837,10 +832,14 @@ class _PathAskState extends State<PathAsk> {
   @override
   Widget build(BuildContext context) {
     final working = widget.working;
-    final problem = working != null
+    final blocked = working != null
         ? null
-        : widget.blocked ?? _pickerError ?? _typedNote ?? _problem(widget.path);
-    final ready = problem == null && working == null && !_choosing;
+        : widget.blocked ??
+              (_choosing ? stillChoosing : null) ??
+              _typedNote ??
+              _problem(widget.path);
+    final problem = widget.blocked ?? _pickerError ?? blocked;
+    final ready = blocked == null && working == null;
     final (note, said, colour) = working != null
         ? ('working', working, Lalia.aqua)
         : problem != null
@@ -860,7 +859,7 @@ class _PathAskState extends State<PathAsk> {
             widget.about,
             style: const TextStyle(fontSize: 13, color: Lalia.soft),
           ),
-          if (usesGtk && working == null)
+          if (onDesktop && working == null)
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
@@ -959,7 +958,7 @@ class FileOffer extends StatelessWidget {
     };
     final chat = d is FileOfferDialog ? s.chat(d.chat)?.name : null;
     final limit = s.core.networkId == null ? s.core.fileMaxBytes : null;
-    final instruction = usesGtk
+    final instruction = onDesktop
         ? 'Choose a file on this device or enter its full path'
         : 'Type the full path of one file on this device';
     final audience = d is FileOfferDialog && s.isDirect(d.chat)
@@ -975,7 +974,7 @@ class FileOffer extends StatelessWidget {
               'when it downloads it. If you withdraw it later, copies '
               'already saved stay saved.';
     // The name the file is shared under is the last part of its path.
-    final name = path.substring(path.lastIndexOf('/') + 1);
+    final name = splitPath(path).$2;
     final working = sent == null
         ? null
         : pending == null
@@ -1012,7 +1011,7 @@ class FileOffer extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          quotedPath(path.split('/').last),
+                          quotedPath(splitPath(path).$2),
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         Text(
@@ -1027,7 +1026,7 @@ class FileOffer extends StatelessWidget {
                   ),
                   if (sent == null && paths.length > 1)
                     IconButton(
-                      tooltip: 'Remove ${path.split('/').last}',
+                      tooltip: 'Remove ${splitPath(path).$2}',
                       onPressed: () => store.dispatch(RemoveOffer(d, path)),
                       icon: const Glyph(Icons.close, size: 18),
                     ),
@@ -1096,7 +1095,7 @@ class FileOffer extends StatelessWidget {
             )
           : null,
       path: path,
-      hint: '/path/to/file',
+      hint: pathHint('file'),
       shown: 'Shares “$name”, read from',
       go: 'Share the file',
       blocked: d is FileOfferDialog ? s.attachBlocked(d.chat) : null,
@@ -1229,7 +1228,7 @@ class FileExport extends StatelessWidget {
     final saving = pending == null
         ? 'Saving a copy…'
         : fileWork(pending, stoppable: false).status;
-    final instruction = usesGtk
+    final instruction = onDesktop
         ? 'Choose where to save the new file or enter its full path.'
         : 'Type the full path of a new file on this device.';
     return PathAsk(
@@ -1241,7 +1240,7 @@ class FileExport extends StatelessWidget {
           '${open ? ' The copy is opened once it is saved; the file '
                     'Lalia keeps is never handed to another program.' : ''}',
       path: d is FileExportDialog ? d.path : '',
-      hint: '/path/to/copy',
+      hint: pathHint('copy'),
       shown: open ? 'Will be saved and opened as' : 'Will be saved as',
       go: open ? 'Save a copy and open it' : 'Save a copy',
       blocked: s.diskNotice,

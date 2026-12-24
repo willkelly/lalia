@@ -5,8 +5,9 @@ pub mod link;
 pub mod partition;
 
 use super::profile::{common::*, network};
-use iroh::Endpoint;
-use iroh::endpoint::presets;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::{Connection, presets};
+use iroh::{Endpoint, EndpointAddr, RelayMode};
 use lalia_core::{CoreConfig, ManualClock, StoreFault};
 use lalia_node::LinkClock;
 use lalia_node::link_io::{ALPN, AudienceStream, IoFuture, Socket, Streams, Transport};
@@ -14,8 +15,9 @@ use lalia_node::sync::{Node, Setup};
 use lalia_proto::ids::DeviceId;
 use lalia_proto::link::{Frame, Handle, State};
 use std::future::pending;
+use std::net::Ipv4Addr;
 use std::pin::Pin;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
@@ -35,11 +37,43 @@ impl LinkClock for Frozen {
     }
 }
 
-async fn endpoint(port: &Arc<partition::Port>, seed: u8) -> Endpoint {
-    let builder = Endpoint::builder(presets::Minimal)
+/// An address of its own for each endpoint. The others remember the port of a
+/// device that was closed, and on 127.0.0.1 another device, also one of
+/// another test process, can have that port next.
+fn own_address() -> Ipv4Addr {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    // Only 127.0.0.1 is there without a setting.
+    if cfg!(target_os = "macos") {
+        return Ipv4Addr::LOCALHOST;
+    }
+    let [_, _, a, b] = std::process::id().to_be_bytes();
+    let [.., c] = (next % 254 + 1).to_be_bytes();
+    Ipv4Addr::new(127, a, b, c)
+}
+
+// The Links of these tests never touch the endpoint. Only files do.
+async fn endpoint(seed: u8) -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
         .secret_key(iroh::SecretKey::from_bytes(&seed_sk(seed).to_bytes()))
-        .alpns(vec![ALPN.to_vec()]);
-    port.configure(builder).bind().await.unwrap()
+        .alpns(vec![ALPN.to_vec()])
+        .clear_ip_transports()
+        .bind_addr((own_address(), 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+/// In the product the Link makes the addresses known.
+pub fn introduce(a: &Node, b: &Node) {
+    for (a, b) in [(a, b), (b, a)] {
+        let b = b.endpoint();
+        let addr = EndpointAddr::new(b.id()).with_ip_addr(b.bound_sockets()[0]);
+        let lookup = a.endpoint().address_lookup().unwrap();
+        lookup.add(MemoryLookup::from_endpoint_info([addr]));
+    }
 }
 
 fn setup(
@@ -64,7 +98,7 @@ fn setup(
 }
 
 struct ManualRoute {
-    _other_port: Arc<partition::Port>,
+    endpoint: Endpoint,
     transport: Option<Arc<dyn Transport>>,
 }
 
@@ -78,6 +112,9 @@ impl Transport for ManualRoute {
             Some(route) => route.dial(handle, addrs),
             None => Box::pin(pending()),
         }
+    }
+    fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
+        self.endpoint.files(peer)
     }
 }
 
@@ -96,12 +133,12 @@ pub async fn configured(
     core: &CoreConfig,
     transport: Option<Arc<dyn Transport>>,
 ) -> Setup {
-    let (_, port, other) = partition::pair();
+    let endpoint = endpoint(seed).await;
     let route = Arc::new(ManualRoute {
-        _other_port: other,
+        endpoint: endpoint.clone(),
         transport,
     });
-    setup(seed, core.clone(), endpoint(&port, seed).await, route, NOW)
+    setup(seed, core.clone(), endpoint, route, NOW)
 }
 
 pub async fn launch(core: &CoreConfig) -> Arc<Node> {

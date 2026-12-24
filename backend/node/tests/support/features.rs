@@ -6,7 +6,7 @@ use super::sql::{self, Action};
 use super::submit::{self, EPOCH, common::*, profile::fixture_author};
 use hegel::{TestCase, generators as gs};
 use lalia_node::{ChatFeature, CommandRequest, FeatureDef, ItemStatus, PersonalFeature};
-use lalia_proto::chat::{AuthorId, MessageRef};
+use lalia_proto::chat::{AttachmentRef, AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
@@ -368,6 +368,14 @@ pub trait Exchange: DecodeRow {
         }
         let key = fact.item.as_ref()?;
         Some((key.0, personal::message(&key.2).unwrap()))
+    }
+    // The files that a new item brings along. The device must have them.
+    fn brings(_: &Self::Request) -> Vec<AttachmentRef> {
+        Vec::new()
+    }
+    // The files that each shown item names, in their order.
+    fn names(_: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        BTreeMap::new()
     }
     // The place of an entry that the feature cannot read.
     fn damage(_: &[u8]) -> Option<i64> {

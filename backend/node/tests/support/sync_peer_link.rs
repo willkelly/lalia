@@ -771,6 +771,11 @@ impl Route {
         })
     }
 
+    /// The clock of this device goes on, never back.
+    pub fn advance(&self, now: u64) {
+        self.now.send_modify(|t| *t = now.max(*t));
+    }
+
     // The node has dialled its peer at least once in this process.
     pub async fn dialled(&self) {
         let mut dialled = self.dialled.subscribe();
@@ -785,6 +790,7 @@ impl Route {
         release: CancellationToken,
     ) -> CancellationToken {
         assert_eq!(self.peer, to.device_id());
+        super::harness::introduce(from, to);
         if let State::Waiting { due_ms } = from.contact(self.peer) {
             self.now.send_replace(due_ms);
         }

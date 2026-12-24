@@ -34,6 +34,11 @@ dependencies:
   characters: ^1.4.0
   crypto: ^3.0.8
   ffi: ^2.2.0
+  # The file chooser of Windows and macOS. Linux has its own in the runner,
+  # so the parts are named here instead of the package file_selector.
+  file_selector_macos: 0.9.5+1
+  file_selector_platform_interface: ^2.7.0
+  file_selector_windows: 0.9.3+6
   flutter_rust_bridge: 2.13.0
   html: ^0.15.6
   http: ^1.7.0

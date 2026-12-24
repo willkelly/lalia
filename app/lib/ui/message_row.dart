@@ -211,6 +211,9 @@ class _MessageLineState extends State<MessageLine> {
     // The post of a file is drawn as the file's card, which has the
     // name to go by; until the card comes, as the message it is.
     final file = s.core.fileOf(row);
+    // Something else stands in for the text.
+    final bare =
+        file != null || row.text.isEmpty && (row.newer || row.files.isNotEmpty);
     final gif =
         store.externalMedia &&
             row.chat != safeChannel.id &&
@@ -418,9 +421,26 @@ class _MessageLineState extends State<MessageLine> {
                           ),
                         ),
                       ),
-                    if (file == null) _text(label, unsent, scale),
+                    if (!bare) _text(label, unsent, scale),
                     ?block,
-                    if (file != null &&
+                    for (final (part, named) in row.files.indexed)
+                      MessageFile(
+                        store: store,
+                        chat: row.chat,
+                        named: named,
+                        use: s.fileUse(row, part),
+                        // The core knows a message only by its signed id.
+                        onSave: row.eventId == null
+                            ? null
+                            : () => store.dispatch(SaveFile(row, part)),
+                      ),
+                    if (row.newer)
+                      const Text(
+                        'Unsupported message. Update Lalia.',
+                        strutStyle: logStrut,
+                        style: TextStyle(fontSize: 13, color: Lalia.soft),
+                      ),
+                    if (bare &&
                         (label != null || row.late || row.reactions.isNotEmpty))
                       _text(label, unsent, scale, body: false),
                   ],

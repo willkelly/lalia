@@ -46,6 +46,21 @@ class _ComposerPointerState extends State<_ComposerPointer> {
 
   @override
   Widget build(BuildContext context) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      return Listener(
+        onPointerDown: (event) {
+          // Flutter shows the menu here only if the click changes the
+          // selection, which it cannot do in an empty field. This makes the
+          // overlay of the menu, as Flutter does on Linux and Windows.
+          if (event.buttons == kSecondaryButton) {
+            input.focusNode.context
+                ?.findAncestorStateOfType<EditableTextState>()
+                ?.toggleToolbar();
+          }
+        },
+        child: widget.child,
+      );
+    }
     if (!usesGtk) return widget.child;
     return Listener(
       onPointerDown: (event) {

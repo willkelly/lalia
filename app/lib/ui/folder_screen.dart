@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import '../core/protocol.dart' hide Row;
 import 'file_browser.dart';
 import 'file_card.dart';
+import 'desktop_files.dart' show PathChoice;
 import 'file_view.dart';
 import 'general_watch.dart' show deviceLabels;
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
+import 'path.dart' show pathHint;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
@@ -228,7 +230,7 @@ class FolderScreen extends StatelessWidget {
         kind: 'folder-downloads',
         choice: PathChoice.folder,
         path: dialog.path,
-        hint: '/path/to/downloads',
+        hint: pathHint('downloads'),
         alternative: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [if (!dialog.fromSettings) _back, _downloadInfo],
@@ -253,7 +255,7 @@ class FolderScreen extends StatelessWidget {
         kind: choose ? 'folder-source' : 'folder-destination',
         choice: choose ? PathChoice.folder : PathChoice.save,
         path: dialog.path,
-        hint: choose ? '/path/to/folder' : '/path/to/new-directory',
+        hint: pathHint(choose ? 'folder' : 'new-directory'),
         alternative: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

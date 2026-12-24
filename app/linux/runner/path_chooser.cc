@@ -56,15 +56,72 @@ void clipboard_targets(GtkClipboard* clipboard, GdkAtom* targets, gint count,
   fl_method_call_respond_success(call, nullptr, nullptr);
 }
 
-void files_dropped(GtkWidget*, GdkDragContext*, gint x, gint y,
-                   GtkSelectionData* selection, guint, guint, gpointer data) {
+// What is no file. Only the kind is looked at: nobody is asked for a picture.
+constexpr const char* kPictures[] = {"image/png", "image/jpeg", "image/webp",
+                                     "image/gif", "image/bmp"};
+
+void clipboard_picture(GtkClipboard*, GdkAtom* targets, gint count,
+                       gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  g_autoptr(FlValue) picture = nullptr;
+  for (const char* type : kPictures) {
+    auto target = gdk_atom_intern_static_string(type);
+    for (int i = 0; i < count && !picture; ++i)
+      if (targets[i] == target) picture = fl_value_new_bool(TRUE);
+  }
+  fl_method_call_respond_success(call, picture, nullptr);
+}
+
+bool offers_picture(GdkDragContext* context) {
+  auto* targets = gdk_drag_context_list_targets(context);
+  for (const char* type : kPictures)
+    if (g_list_find(targets, gdk_atom_intern_static_string(type))) return true;
+  return false;
+}
+
+bool names_file(FlValue* selection) {
+  g_auto(GStrv) uris = g_uri_list_extract_uris(fl_value_get_string(selection));
+  for (auto** uri = uris; *uri; ++uri)
+    if (g_ascii_strncasecmp(*uri, "file:", 5) == 0) return true;
+  return false;
+}
+
+// Takes |value|: the addresses, or true for what is no file.
+void send_drop(FlMethodChannel* channel, gint x, gint y, FlValue* value) {
   g_autoptr(FlValue) args = fl_value_new_list();
   fl_value_append_take(args, fl_value_new_int(x));
   fl_value_append_take(args, fl_value_new_int(y));
-  auto* files = file_selection(selection);
-  fl_value_append_take(args, files ? files : fl_value_new_string(""));
-  fl_method_channel_invoke_method(FL_METHOD_CHANNEL(data), "drop", args,
-                                  nullptr, nullptr, nullptr);
+  fl_value_append_take(args, value ? value : fl_value_new_list());
+  fl_method_channel_invoke_method(channel, "drop", args, nullptr, nullptr,
+                                  nullptr);
+}
+
+gboolean drag_dropped(GtkWidget* view, GdkDragContext* context, gint x, gint y,
+                      guint time, gpointer data) {
+  if (gtk_drag_dest_find_target(view, context, nullptr) == GDK_NONE)
+    return FALSE;
+  auto uris = gdk_atom_intern_static_string("text/uri-list");
+  if (g_list_find(gdk_drag_context_list_targets(context), uris)) {
+    gtk_drag_get_data(view, context, uris, time);
+  } else {
+    gtk_drag_finish(context, FALSE, FALSE, time);
+    send_drop(FL_METHOD_CHANNEL(data), x, y, fl_value_new_bool(TRUE));
+  }
+  return TRUE;
+}
+
+void drag_received(GtkWidget*, GdkDragContext* context, gint x, gint y,
+                   GtkSelectionData* selection, guint, guint time,
+                   gpointer data) {
+  auto* value = file_selection(selection);
+  // A browser names the address of the picture that is dragged.
+  const bool taken = value && names_file(value);
+  if (!taken && offers_picture(context)) {
+    if (value) fl_value_unref(value);
+    value = fl_value_new_bool(TRUE);
+  }
+  gtk_drag_finish(context, taken, FALSE, time);
+  send_drop(FL_METHOD_CHANNEL(data), x, y, value);
 }
 
 // File names are bytes on Linux. Don't substitute characters: that could
@@ -216,6 +273,10 @@ void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
                                   clipboard_targets, g_object_ref(call));
     return;
+  } else if (g_str_equal(method, "clipboardPicture")) {
+    gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                  clipboard_picture, g_object_ref(call));
+    return;
   } else if (multiple || g_str_equal(method, "open")) {
     action = GTK_FILE_CHOOSER_ACTION_OPEN;
     title = multiple ? "Choose files to share" : "Choose a file to share";
@@ -269,9 +330,19 @@ void register_path_chooser(FlView* view, GtkWindow* parent) {
   }
   // GTK reports logical coordinates relative to the view. Copy only:
   // even an accepted drop just opens a review and may be cancelled.
-  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, nullptr, 0,
-                    GDK_ACTION_COPY);
-  gtk_drag_dest_add_uri_targets(GTK_WIDGET(view));
-  g_signal_connect_object(view, "drag-data-received", G_CALLBACK(files_dropped),
+  gtk_drag_dest_set(
+      GTK_WIDGET(view),
+      static_cast<GtkDestDefaults>(GTK_DEST_DEFAULT_MOTION |
+                                   GTK_DEST_DEFAULT_HIGHLIGHT),
+      nullptr, 0, GDK_ACTION_COPY);
+  auto* targets = gtk_target_list_new(nullptr, 0);
+  gtk_target_list_add_uri_targets(targets, 0);
+  for (const char* type : kPictures)
+    gtk_target_list_add(targets, gdk_atom_intern_static_string(type), 0, 0);
+  gtk_drag_dest_set_target_list(GTK_WIDGET(view), targets);
+  gtk_target_list_unref(targets);
+  g_signal_connect_object(view, "drag-drop", G_CALLBACK(drag_dropped), channel,
+                          GConnectFlags(0));
+  g_signal_connect_object(view, "drag-data-received", G_CALLBACK(drag_received),
                           channel, GConnectFlags(0));
 }

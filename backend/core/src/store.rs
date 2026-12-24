@@ -93,6 +93,8 @@ pub struct CoreStore {
     local_author: Option<AuthorId>,
     pub(crate) registry: FeatureRegistry,
     pub(crate) fault: FaultState,
+    /// No waiting file gets a number below this one.
+    pub(crate) next_draft_file: u32,
 }
 
 impl CoreStore {
@@ -153,6 +155,7 @@ impl CoreStore {
             local_author: None,
             registry: FeatureRegistry::from_features(config.features),
             fault: FaultState::default(),
+            next_draft_file: 0,
         };
         #[cfg(any(test, feature = "test-support"))]
         store.meter.install(&mut store.conn)?;
