@@ -1,7 +1,12 @@
-//! A file of a shared folder is given from where it lies, and the person
-//! works with it meanwhile (`doc/design/folders.md` 3). It is open only while
-//! one block is read, so that Windows lets the person do everything too, and
-//! no byte goes out that is not the shared file's.
+//! A probe of the systems and of the design, not a test of the product: what
+//! does each system let a person do with a file while it is given to others
+//! (`doc/design/folders.md` 3)? The giver here, `Shared` with its `Disk`, is
+//! the test's own. It opens the file only while it reads one block, and no
+//! byte may go out that is not the shared file's.
+//!
+//! The product cannot give such files yet. Its reader takes the place of
+//! `Shared` and `Disk` once it exists. Until then this covers nothing of
+//! shared folders.
 use bao_tree::io::fsm::encode_ranges_validated;
 use bao_tree::io::outboard::PreOrderOutboard;
 use bao_tree::io::sync::CreateOutboard;
@@ -45,6 +50,8 @@ struct Shared {
     tree: PreOrderOutboard<Bytes>,
     /// Done once while a block is read, with the file open.
     edit: Mutex<Option<Edit>>,
+    /// What came of it.
+    edited: Mutex<Option<io::Result<()>>>,
 }
 
 impl Shared {
@@ -56,7 +63,7 @@ impl Shared {
         if start >= 3 * BLOCK
             && let Some(edit) = self.edit.lock().unwrap().take()
         {
-            edit(&self.path).expect("the person can do it while a block is read");
+            *self.edited.lock().unwrap() = Some(edit(&self.path));
         }
         file.seek(SeekFrom::Start(start))?;
         let mut block = Vec::new();
@@ -163,6 +170,7 @@ impl Trial {
                 data: tree.data.into(),
             },
             edit: Mutex::default(),
+            edited: Mutex::default(),
         });
         let mut truth = Vec::new();
         let all = ChunkRanges::all();
@@ -200,7 +208,7 @@ impl Trial {
         let mut got = vec![0; FIRST];
         answer.read_exact(&mut got).await.unwrap();
         if let Some((When::Stuck, edit)) = edit {
-            edit(&self.shared.path).expect("the person can do it while somebody loads");
+            *self.shared.edited.lock().unwrap() = Some(edit(&self.shared.path));
         }
         let whole = loop {
             match answer.read_chunk(1 << 16).await {
@@ -209,7 +217,6 @@ impl Trial {
                 Err(_) => break false,
             }
         };
-        assert!(self.shared.edit.lock().unwrap().is_none(), "no edit");
         assert!(self.truth.starts_with(&got), "a wrong byte went out");
         assert_eq!(whole, got.len() == self.truth.len());
         whole
@@ -278,11 +285,19 @@ async fn the_person_can_do_everything_and_no_wrong_byte_goes_out() {
         ("replaced", replace),
         ("deleted", delete),
     ];
+    // Every case is tried, so that one run on another system tells all.
+    let mut refused = Vec::new();
     for (name, edit) in edits {
         for when in [When::Stuck, When::Reading] {
-            println!("{name}, {when:?}");
             let trial = Trial::new(&data).await;
-            assert!(!trial.load(Some((when, edit))).await, "all of it arrived");
+            let whole = trial.load(Some((when, edit))).await;
+            let edited = trial.shared.edited.lock().unwrap().take();
+            println!("{name}, {when:?}: {edited:?}");
+            if let Err(error) = edited.expect("no edit") {
+                refused.push(format!("{name}, {when:?}: {error}"));
+                continue;
+            }
+            assert!(!whole, "all of it arrived");
             if name == "renamed" {
                 let old = trial.dir.path().join("film.old");
                 fs::rename(old, &trial.shared.path).unwrap();
@@ -292,4 +307,5 @@ async fn the_person_can_do_everything_and_no_wrong_byte_goes_out() {
     }
     let untouched = Trial::new(&data).await;
     assert!(untouched.load(None).await);
+    assert!(refused.is_empty(), "the person cannot: {refused:#?}");
 }

@@ -58,7 +58,8 @@ case $system in
         mkdir -p "$prefix/bin"
         cp pkgconf/pkgconf/.bin/* "$prefix/bin/"
         export PKG_CONFIG=$prefix/bin/pkgconf.exe
-        webrtc+=(--vsenv) ;;
+        # Two of its files name fields as only C++20 may; other compilers let them.
+        webrtc+=(--vsenv -Dcpp_std=c++20) ;;
     Darwin)
         arch=${2:-$(uname -m)}
         common+=(-G Ninja -DCMAKE_OSX_ARCHITECTURES="$arch"
