@@ -4,7 +4,6 @@
 // leaves. Then all is calm for a while, and the worker must have come to the
 // one right state. No sound system, no clock and no second thread is used, so
 // a history is the same on every computer.
-#include <gst/gst.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,6 +68,7 @@ class Core {
     while (take(packets_)) {
       check(tag_ == 33 && body_.size() == 92, "a packet of another kind");
       const auto of = number_at(0);
+      check(!withdrawn || of != withdrawn, "packet from a refused microphone");
       check(of <= last_request_, "a packet of a press that never was");
       if (of != request_) continue;
       check(runs_, "a packet of a microphone that does not run");
@@ -88,6 +88,8 @@ class Core {
   // How the last press ended, or -1.
   int ended() const { return ended_; }
   uint64_t packets = 0;
+  uint64_t withdrawn = 0;
+  int refusals = 0;
 
  private:
   static std::string number(uint64_t value) {
@@ -135,6 +137,7 @@ class Core {
         ++seen["speaker ready"];
         break;
       case 17:
+        if (withdrawn && number_at(0) == withdrawn && body_[8] == 4) ++refusals;
         if (number_at(0) != request_) break;
         microphone(body_[8]);
         break;
@@ -203,10 +206,7 @@ constexpr Known kinds[] = {{"card", "card.mic", "Card", false},
 class Film {
  public:
   explicit Film(std::shared_ptr<MediaBus> bus)
-      : messages_(gst_bus_new()), track_(std::move(bus), messages_) {
-    gst_bus_set_flushing(messages_, TRUE);
-  }
-  ~Film() { gst_object_unref(messages_); }
+      : track_(std::move(bus), nullptr) {}
 
   void step(int64_t now, Draw& draw) {
     if (now < at_) return;
@@ -226,15 +226,24 @@ class Film {
   }
 
  private:
-  GstBus* messages_;
   MediaTrack track_;
   bool plays_ = false, mixed_ = false;
   int64_t at_ = 0;
 };
 
 struct History {
-  explicit History(uint32_t seed)
-      : draw(seed), sound(draw, [this] { step(); }) {
+  explicit History(uint32_t seed, bool denial = false)
+      : draw(seed), sound(draw, [this, denial] {
+          if (denial)
+            withdrawal();
+          else
+            step();
+        }) {
+    if (denial) {
+      sound.add(true, {"card", "", "Card", true, false}, false);
+      sound.add(false, {"mic", "", "Microphone", false, false}, false);
+      return;
+    }
     panel->choose({draw.one_in(2), draw.one_in(2), draw.one_in(2), true});
     for (const auto& kind : kinds)
       if (&kind == kinds || draw.one_in(2)) plug(kind);
@@ -260,6 +269,41 @@ struct History {
 
   static bool closed(const MadeSound::Stream& at) {
     return at.state == MadeSound::Stream::State::kClosed;
+  }
+
+  // Withdraw access during a press, while a device refresh is pending.
+  // The same speaker keeps playing and a fresh press can send again.
+  void withdrawal() {
+    check(!ended && sound.now() < 6 * kSecond, "refusal or retry stalled");
+    core->work();
+    check(!core->closed(), "refusal ended the call");
+    if (!core->live()) return;
+    if (!pressed) {
+      pressed = true;
+      core->press(1);
+    } else if (!written && core->packets >= 2) {
+      written = sound.written();
+      packets = core->packets;
+      core->withdrawn = core->request();
+      sound.look_again();
+      sound.deny();
+    } else if (written && !counting) {
+      check(core->packets == packets, "capture continued after refusal");
+      if (core->request()) return;
+      check(core->ended() == 4, "late refusal lost its reason");
+      check(closed(sound.records()), "refused microphone stayed open");
+      if (sound.written() >= written + 20) {
+        counting = true;
+        core->press(1);
+      }
+    } else if (counting && core->packets > packets) {
+      check(core->refusals == 1, "refusal did not end exactly one request");
+      check(seen["speaker ready"] == 1, "refusal restarted playout");
+      check(sound.listens() && core->runs(),
+            "retry did not open the microphone");
+      ++seen["late refusal and fresh press"];
+      leave();
+    }
   }
 
   void plug(const Known& kind) {
@@ -619,10 +663,15 @@ void lalia_noise_slowest(const LaliaNoise*, uint32_t us[4]) {
 }
 
 int main(int argc, char** argv) {
-  gst_init(nullptr, nullptr);
-  // What the worker says of each call is for people.
-  g_log_set_default_handler(
-      [](const char*, GLogLevelFlags, const char*, void*) {}, nullptr);
+  {
+    History denial(1, true);
+    history = &denial;
+    denial.run();
+    history = nullptr;
+    check(seen["late refusal and fresh press"] == 1, "no withdrawal");
+    seen.clear();
+    std::puts("late refusal and fresh press: ok");
+  }
   const auto from = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 1;
   const auto count = argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 300;
   for (auto i = from; i < from + count; ++i) {

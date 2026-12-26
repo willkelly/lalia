@@ -18,13 +18,16 @@ import 'package:lalia/ui/model.dart'
     show
         DismissVoiceNotice,
         DoVoice,
+        FilmRooms,
         OpenSettings,
         SetVoiceEffect,
+        VoiceControls,
         VoiceEnded,
         VoiceTold,
         voiceSigns;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/voice.dart' show VoiceRow;
+import 'package:lalia/ui/voice_audio.dart' show VoiceAudio;
 import 'package:lalia/ui/voice_menu.dart' show VoiceMenu;
 import 'package:lalia/ui/voice_places.dart' show VoicePlaces;
 
@@ -1654,25 +1657,51 @@ void main() {
     expect(await store.requestExit(), isTrue);
   }, variant: onLinux);
 
+  const windowsVoice = bool.fromEnvironment('LALIA_WINDOWS_VOICE');
+  final Told withMira = (
+    mine: null,
+    people: {
+      _general: [Person('Mira', member: _mira)],
+    },
+    volumes: const {},
+    places: const {},
+    notice: null,
+    way: Way.speak,
+    muted: false,
+  );
+  testWidgets(
+    'only the Windows voice trial offers a call without the Linux player',
+    (tester) async {
+      final core = StagedVoice();
+      final store = await pumpApp(tester, core: core);
+      core.out.add(network(_chats));
+      core.told.add(viewOf(withMira));
+      await tester.pumpAndSettle();
+      expect(store.state.hasSound, windowsVoice);
+      expect(store.state.canJoinVoice(_general), windowsVoice);
+      expect(store.state.canStartFilmIn(_general), isFalse);
+      if (windowsVoice) {
+        store.dispatch(_audio(1, Mic.off));
+        await tester.pumpAndSettle();
+        expect(byId('voice:leave'), findsOneWidget);
+        expect(find.byType(VoiceAudio), findsOneWidget);
+      }
+      core.told.add(viewOf(withMira, hasWorker: false));
+      await tester.pumpAndSettle();
+      expect(store.state.canJoinVoice(_general), isFalse);
+      expect(find.byType(VoiceAudio), findsNothing);
+      expect(find.textContaining('cannot do voice yet'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets(
     'without a sound worker joining is not offered',
     (tester) async {
       final core = StagedVoice();
       await pumpApp(tester, core: core);
       core.out.add(network(_chats));
-      core.told.add(
-        viewOf((
-          mine: null,
-          people: {
-            _general: [Person('Mira', member: _mira)],
-          },
-          volumes: const {},
-          places: const {},
-          notice: null,
-          way: Way.speak,
-          muted: false,
-        )),
-      );
+      core.told.add(viewOf(withMira));
       await tester.pumpAndSettle();
       expect(find.text('Mira'), findsWidgets);
       expect(find.textContaining('cannot do voice yet'), findsOneWidget);

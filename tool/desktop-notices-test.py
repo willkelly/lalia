@@ -11,7 +11,11 @@ import desktop_notices as notices
 
 class Licenses(unittest.TestCase):
     def test_all_three_systems(self):
-        packages = {system: notices.crates(system) for system in ("linux", "windows", "macos")}
+        packages = {system: notices.crates(system) for system in ("linux", "windows", "macos", "windows-voice")}
+        windows = {p["name"] for p in packages["windows"]}
+        trial = {p["name"] for p in packages["windows-voice"]}
+        self.assertLess(windows, trial)
+        self.assertIn("tract-onnx", trial - windows)
         for system, found in packages.items():
             with self.subTest(system):
                 self.assertEqual(notices.unlicensed(found), [])

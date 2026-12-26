@@ -1,57 +1,12 @@
 #include "voice_devices.h"
 
-#include <glib.h>
-#include <glib/gstdio.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <utility>
 
 #include "../../../backend/voice/apm.h"
 
 namespace {
-constexpr char kGains[] = "gain", kSpeaker[] = "speaker",
-               kMicrophone[] = "microphone";
-
-std::optional<VoiceDevice> saved_device(GKeyFile* saved, const char* group) {
-  const auto text = [&](const char* key) {
-    g_autofree char* value = g_key_file_get_string(saved, group, key, nullptr);
-    return std::string(value ? value : "");
-  };
-  const auto name = text("name"), label = text("label");
-  if (name.empty()) return std::nullopt;
-  VoiceDevice device{name, "", label.empty() ? name : label, false, false};
-  device.headset = g_key_file_get_boolean(saved, group, "headset", nullptr);
-  return device;
-}
-
-void save_device(GKeyFile* saved, const char* group,
-                 const std::optional<VoiceDevice>& device) {
-  g_key_file_remove_group(saved, group, nullptr);
-  if (!device) return;
-  g_key_file_set_string(saved, group, "name", device->name.c_str());
-  g_key_file_set_string(saved, group, "label", device->title().c_str());
-  g_key_file_set_boolean(saved, group, "headset", device->headset);
-}
-
-// Another window may have saved something else meanwhile, and that stays.
-template <class Change>
-bool change_file(const std::string& file, Change change) {
-  g_autoptr(GKeyFile) saved = g_key_file_new();
-  g_key_file_load_from_file(saved, file.c_str(), G_KEY_FILE_KEEP_COMMENTS,
-                            nullptr);
-  change(saved);
-  g_autofree char* folder = g_path_get_dirname(file.c_str());
-  g_autoptr(GError) error = nullptr;
-  if (g_mkdir_with_parents(folder, 0700) == 0 &&
-      g_key_file_save_to_file(saved, file.c_str(), &error))
-    return true;
-  g_warning("voice: the devices and gains were not saved: %s",
-            error ? error->message : g_strerror(errno));
-  return false;
-}
-
 VoicePort find(const VoiceDevices& all, const std::string& name) {
   for (const auto& [index, device] : all)
     if (!device.monitor && device.name == name) return {index, device};
@@ -104,7 +59,7 @@ void VoicePanel::wakes(std::function<void()> worker) {
 
 void VoicePanel::publish(VoiceMenu menu) {
   std::lock_guard<std::mutex> lock(mutex_);
-  // Once GTK accepts Apply and mute, a crossing list update must not
+  // Once the window accepts Apply and mute, a crossing list update must not
   // swallow the mute. The worker looks for both devices before opening.
   if (pending_ && !menu.outputs.empty()) return;
   if (!menu.generation && !menu_.generation) return;
@@ -145,40 +100,63 @@ bool VoicePanel::apply(uint64_t generation, uint64_t revision, uint32_t output,
   }
   pending_ = true;
   wake_();
+  const auto read = read_;
   lock.unlock();
-  save_choice();
+  if (read) save_choice(read);
   return true;
 }
 
-void VoicePanel::save_choice() {
+void VoicePanel::recall(VoiceChoice choice, VoiceSettings::Read read) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  read_ = std::move(read);
+  if (!unsaved_output_) choice_.output = std::move(choice.output);
+  if (!unsaved_input_) choice_.input = std::move(choice.input);
+}
+
+void VoicePanel::save_choice(const VoiceSettings::Read& read) {
   std::lock_guard<std::mutex> one(file_mutex_);
   VoiceChoice choice;
-  std::string file;
   bool output, input;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     choice = choice_;
-    file = file_;
     output = unsaved_output_;
     input = unsaved_input_;
   }
-  if (file.empty() || !change_file(file, [&](GKeyFile* saved) {
-        if (output) save_device(saved, kSpeaker, choice.output);
-        if (input) save_device(saved, kMicrophone, choice.input);
-      }))
+  auto saved = read();
+  if (!saved) return;
+  const auto change = [&](const char* group,
+                          const std::optional<VoiceDevice>& device) {
+    if (device) {
+      saved->set(group, "name", device->name);
+      saved->set(group, "label", device->title());
+      saved->set(group, "headset", device->headset ? "true" : "false");
+      return true;
+    }
+    for (const char* key : {"name", "label", "headset"})
+      if (!saved->remove_all(group, key)) return false;
+    return true;
+  };
+  if ((output && !change("speaker", choice.output)) ||
+      (input && !change("microphone", choice.input)) || !saved->save())
     return;
-  // Only the thread of the window chooses, and it is here.
+  // Only the window thread chooses, and it is here.
   std::lock_guard<std::mutex> lock(mutex_);
   unsaved_output_ = unsaved_input_ = false;
 }
 
-void VoicePanel::recall(const std::string& file) {
-  g_autoptr(GKeyFile) saved = g_key_file_new();
-  g_key_file_load_from_file(saved, file.c_str(), G_KEY_FILE_NONE, nullptr);
-  std::lock_guard<std::mutex> lock(mutex_);
-  file_ = file;
-  if (!unsaved_output_) choice_.output = saved_device(saved, kSpeaker);
-  if (!unsaved_input_) choice_.input = saved_device(saved, kMicrophone);
+void VoicePanel::write_down(const VoiceSettings::Read& read) {
+  std::map<std::string, float> gains;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    gains = gains_;
+  }
+  if (gains.empty()) return;
+  std::lock_guard<std::mutex> one(file_mutex_);
+  if (auto saved = read()) {
+    for (const auto& [source, gain] : gains) saved->gain(source, gain);
+    saved->save();
+  }
 }
 
 void VoicePanel::choose(VoiceEffects effects) {
@@ -218,37 +196,6 @@ void VoicePanel::learned(const std::string& source, float gain_db) {
   // Without a word nothing was learned.
   if (std::isfinite(gain_db))
     gains_[source] = std::clamp(gain_db, 0.f, LALIA_VOICE_MOST_GAIN_DB);
-}
-
-void VoicePanel::remember(const std::string& file) {
-  g_autoptr(GKeyFile) saved = g_key_file_new();
-  if (!g_key_file_load_from_file(saved, file.c_str(), G_KEY_FILE_NONE, nullptr))
-    return;
-  g_auto(GStrv) keys = g_key_file_get_keys(saved, kGains, nullptr, nullptr);
-  for (char** key = keys; key && *key; ++key) {
-    g_autoptr(GError) error = nullptr;
-    const auto gain = g_key_file_get_double(saved, kGains, *key, &error);
-    g_autofree char* source = g_uri_unescape_string(*key, nullptr);
-    if (!error && source && gain >= 0 && gain <= LALIA_VOICE_MOST_GAIN_DB)
-      learned(source, static_cast<float>(gain));
-  }
-}
-
-void VoicePanel::write_down(const std::string& file) {
-  std::map<std::string, float> gains;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    gains = gains_;
-  }
-  if (gains.empty()) return;
-  std::lock_guard<std::mutex> one(file_mutex_);
-  change_file(file, [&](GKeyFile* saved) {
-    for (const auto& [source, gain] : gains) {
-      g_autofree char* key =
-          g_uri_escape_string(source.c_str(), nullptr, FALSE);
-      if (*key) g_key_file_set_double(saved, kGains, key, gain);
-    }
-  });
 }
 
 bool VoicePanel::take(VoiceChoice& wanted) {

@@ -23,7 +23,7 @@
 #include <string>
 #include <utility>
 
-#include "../linux/runner/media_bus.h"
+#include "../linux/runner/media_sink.h"
 #include "stream_input.h"
 #include "tempo.h"
 
@@ -210,7 +210,7 @@ void overrun(GstElement* tracks, gpointer) {
 }
 
 // Replace the terminal sink before the bin prerolls or while it is paused.
-bool replace_output(GstElement* bin, MediaTrack* mixed) {
+bool replace_output(GstElement* bin, PlayerTrack* mixed) {
   g_autoptr(GstElement) gain = gst_bin_get_by_name(GST_BIN(bin), "gain");
   g_autoptr(GstElement) old = gst_bin_get_by_name(GST_BIN(bin), "output");
   if (!gain || !old) return false;
@@ -231,7 +231,7 @@ bool replace_output(GstElement* bin, MediaTrack* mixed) {
 // The demuxer keeps the format of the first sound that cannot be played.
 const char* const refused_sound = "lalia-refused-sound";
 
-void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
+void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   g_autoptr(GstObject) parent = gst_element_get_parent(demuxer);
   if (!parent) return;
   auto* pipeline = GST_ELEMENT(parent);
@@ -415,7 +415,7 @@ struct Playback {
   GstElement* pipeline = nullptr;
   SampleSlot latest{nullptr};
   std::unique_ptr<StreamInput> stream;
-  std::unique_ptr<MediaTrack> audio;
+  std::unique_ptr<PlayerTrack> audio;
   bool mixed = false;
 
   ~Playback() {
@@ -693,7 +693,7 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   }
 #endif
   g_autoptr(GstBus) bus = gst_element_get_bus(pipeline);
-  media->audio = std::make_unique<MediaTrack>(owner->audio, bus);
+  media->audio = std::make_unique<PlayerTrack>(owner->audio, bus);
   media->mixed = media->audio->mixed();
   g_signal_connect(demuxer, "pad-added", G_CALLBACK(link_stream),
                    media->mixed ? media->audio.get() : nullptr);
@@ -847,12 +847,12 @@ bool Player::start(Phase transition) {
   held = Phase::Paused;
   if (output) {
     switch (media->audio->start(media->mixed)) {
-      case MediaTrack::Start::Wait:
+      case PlayerTrack::Start::Wait:
         held = transition;
         return true;
-      case MediaTrack::Start::Reroute:
+      case PlayerTrack::Start::Reroute:
         return advance();
-      case MediaTrack::Start::Permitted:
+      case PlayerTrack::Start::Permitted:
         break;
     }
   }

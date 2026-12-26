@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import '../core/voice.dart';
 import 'film_view.dart';
 import 'ident.dart';
-import 'key_fence.dart' show usesGtk;
 import 'keys.dart' show talkKey;
 import 'media_controls.dart' show Hint, SteadyText;
 import 'model.dart';
@@ -582,7 +581,7 @@ class VoiceBar extends StatelessWidget {
             horizontal: Lalia.gap,
             vertical: 2,
           ),
-          child: usesGtk && mine != null
+          child: s.hasSound && mine != null
               ? VoiceAudio(
                   key: ValueKey(mine.join),
                   effectsOff: s.channelPrefs.effectsOff,

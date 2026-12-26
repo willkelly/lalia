@@ -23,6 +23,8 @@ APACHE = "The Apache License is at the end."
 LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine", "GNU C library"
 GPL3 = Path("/usr/share/common-licenses/GPL-3")
 BAND = "Library rubberband-4.0.0"
+VOICE = ["Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
+         "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]
 NOTIFY = "Rust crate notify 8.2.2"
 # A plug-in can contain a whole library. Name its source package as well as
 # the libraries compiled into it. An unfamiliar libgst*.so needs review too.
@@ -45,8 +47,7 @@ PARTS = {
     r"(?:lib)?lalia_api\.(?:so|dll|dylib)": ("Lalia, with the Rust libraries below.", [LALIA, RUST]),
     r"lalia-app": ("Lalia, with Dart packages, Rubber Band and the libraries for voice below. "
                    "The licenses of the packages are in the app too.",
-                   [LALIA, BAND, "Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
-                    "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]),
+                   [LALIA, BAND, *VOICE]),
     r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
                      [LALIA, RUST, "Library pipewire-0.3.65"]),
     r"lalia-share\.exe": ("The program that shares a screen, with the Rust libraries below.", [LALIA, RUST]),
@@ -104,11 +105,14 @@ def parts(app):
 
 def crates(system):
     """Every Rust crate inside the app for this system."""
+    trial = system == "windows-voice"
+    if trial:
+        system = "windows"
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
     # Voice is in the app itself, and sharing a screen has a program of its own.
     roots = [("api", "bundled-sqlite")]
-    if system == "linux":
+    if system == "linux" or trial:
         roots.append(("voice", "opus,strong"))
     if system in ("linux", "windows"):
         roots.append(("screen", "capture,drawn"))
@@ -160,7 +164,7 @@ def linux_licenses():
     return reviewed
 
 
-def libraries(root=ROOT / "target/libs"):
+def libraries(root=ROOT / "target/libs", *, voice_only=False):
     """Every library that voice-libs.sh, noise-model.sh and player-libs.sh have
     left for the app: the folder with its license texts, and its source."""
     built = {}
@@ -173,7 +177,8 @@ def libraries(root=ROOT / "target/libs"):
             if library(folder) in built:
                 refuse(f"two copies of {name} in {root}")
             built[library(folder)] = folder, places[name]
-    if different := sorted(built.keys() ^ linux_licenses().keys()):
+    expected = set(VOICE) if voice_only else linux_licenses().keys()
+    if different := sorted(built.keys() ^ expected):
         refuse("the libraries built and those in linux.txt differ: " + ", ".join(different))
     return built.values()
 
@@ -204,7 +209,8 @@ def sources(system):
     if system == "linux":
         version = output("dpkg-query", "--show", "--showformat=${source:Version}", "libc6-dev")
         yield GLIBC, f"https://launchpad.net/ubuntu/+source/glibc/{version}"
-        for folder, address in libraries():
+    if system in ("linux", "windows-voice"):
+        for folder, address in libraries(voice_only=system == "windows-voice"):
             yield library(folder), address
     for name, version, sha256 in dart_packages():
         yield f"Dart package {name}", f"https://pub.dev/api/archives/{name}-{version}.tar.gz SHA-256 {sha256}"
@@ -241,7 +247,7 @@ def check_notify(entry):
         refuse(f"{NOTIFY}: missing or changed CC0 notice")
 
 
-def check_linux(app, header, sections, reviewed, gpl3):
+def check_libraries(app, header, sections, reviewed, gpl3=None):
     """Check the actual download even when an entire source folder was left out."""
     for path in programs(app):
         name = path.relative_to(app).as_posix()
@@ -259,7 +265,7 @@ def check_linux(app, header, sections, reviewed, gpl3):
             refuse(f"{part}: missing or changed upstream notices")
 
 
-def texts_in(folder, linux=False):
+def texts_in(folder, system=None):
     """The license text of each part in an unpacked archive."""
     found = {LALIA: one(folder, "LICENSE.txt").read_text("utf-8"),
              RUST: one(folder, "RUST-LIBRARY.html").read_text("utf-8")}
@@ -271,9 +277,12 @@ def texts_in(folder, linux=False):
             refuse(f"{part}: duplicate in THIRD-PARTY.txt")
         entries[part] = text
         found[part] = re.sub(r"(?m)^(License: |Source: |--- ).*", "", text)
-    if linux:
+    if system == "linux":
         check_notify(entries.get(NOTIFY, ""))
-        check_linux(folder / "lalia", header, entries, linux_licenses(), text_of(GPL3))
+        check_libraries(folder / "lalia", header, entries, linux_licenses(), text_of(GPL3))
+    elif system == "windows-voice":
+        reviewed = linux_licenses()
+        check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE})
     if not found.get("Rust crate Apache License", "").strip():
         found = {part: text for part, text in found.items() if APACHE not in text}
     notices = gzip.decompress(one(folder, "NOTICES.Z").read_bytes()).decode("utf-8")
@@ -283,12 +292,12 @@ def texts_in(folder, linux=False):
     return found
 
 
-def unnamed(folder, parts, linux=False):
+def unnamed(folder, parts, system=None):
     """What an unpacked archive does not say about its programs, its libraries and these other parts."""
     parts = set(parts)
     for path in programs(folder):
         parts.update(about(path)[1])
-    texts = texts_in(folder, linux)
+    texts = texts_in(folder, system)
     places = {}
     for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines():
         part, address = line.split(": ", 1)
@@ -308,7 +317,9 @@ def check(system, folder):
     parts = [*map(crate, crates(system)), *(f"Dart package {name}" for name, _, _ in dart_packages())]
     if system == "linux":
         parts += linux_licenses()
-    if missing := unnamed(folder, parts, system == "linux"):
+    elif system == "windows-voice":
+        parts += VOICE
+    if missing := unnamed(folder, parts, system):
         refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
     print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
 
@@ -330,12 +341,14 @@ def rust_notices():
     return Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust"
 
 
-def library_notices(built, gpl3):
+def library_notices(built, gpl3=None):
     reviewed = linux_licenses()
     for folder, _ in built:
         name = library(folder)
         yield section(name, f"License: {reviewed[name][1]}")
-        yield from map(text_of, sorted(p for p in folder.rglob("*") if p.is_file()))
+        # The reviewed hashes use case-sensitive order, also on Windows.
+        files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.parts)
+        yield from map(text_of, files)
         if name == BAND:
             yield text_of(gpl3)
 
@@ -345,6 +358,8 @@ def third_party(system, app):
     yield f"The source code of Lalia: {SOURCE}{f'/tree/{commit}' if commit else ''}\n\n"
     yield "Where the source of every other part is: SOURCES.txt\n\nThe programs and libraries here:\n\n"
     yield from parts(app)
+    if system == "windows-voice":
+        yield "\nThe Windows trial includes the Rust voice engine, the voice libraries and the noise model below.\n"
     yield ("\nThe standard library of Rust is inside Lalia too, see RUST-LIBRARY.html.\n"
            "The fonts and their licenses are in the app as well.\n")
     general = False
@@ -360,6 +375,8 @@ def third_party(system, app):
         if not texts:
             general = True
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
+    if system == "windows-voice":
+        yield from library_notices(libraries(voice_only=True))
     if system == "linux":
         yield from library_notices(libraries(), GPL3)
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")

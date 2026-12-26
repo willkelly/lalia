@@ -1,4 +1,4 @@
-# Git for Windows gives text files the line ends of Windows, which break these.
+# Keep the same bytes on every system, including SQL embedded in the app.
+* -text
+# Shell scripts must always use LF.
 *.sh text eol=lf
-# The upgrade check compares what each version wrote, byte for byte.
-backend/api/tests/profiles/** -text

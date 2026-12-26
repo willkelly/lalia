@@ -1,5 +1,5 @@
-// Link with library.cc, player.cc, tempo.cc and media_bus.cc, with
-// LALIA_PLAYER_LIBRARY_CHECK. No files, window, plugins or output devices.
+// Link with library.cc, player.cc, tempo.cc, media_bus.cc and media_sink.cc,
+// defining LALIA_PLAYER_LIBRARY_CHECK. No files, window, plugins or devices.
 #ifndef LALIA_PLAYER_LIBRARY_CHECK
 #error This fake core is only for the synthetic player check.
 #endif

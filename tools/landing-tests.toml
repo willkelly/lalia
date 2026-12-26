@@ -95,7 +95,7 @@ skipped = 3
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
-passed = 47
+passed = 50
 skipped = 1
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
@@ -163,6 +163,8 @@ skipped = 0
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
 "file app/windows/runner/picture_buffer_test.cpp" = "part of desktop_data_test on Windows in .github/workflows/native.yml"
 "file app/windows/runner/app_sound_test.cpp" = "app_sound_check in the Windows job of .github/workflows/native.yml"
+"file app/windows/runner/voice_channel_test.cpp" = "voice_channel_check in the Windows voice trial of .github/workflows/native.yml"
+"file app/windows/runner/wasapi_test.cpp" = "wasapi_check in tool/parts/sound.sh and the Windows voice trial of .github/workflows/native.yml"
 "file app/linux/runner/app_sound_test.cc" = "OPEN: tool/linux-sound.py runs it in the shell of desktop.scm, no landing does"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"

@@ -84,6 +84,14 @@ impl Link {
         }
     }
 
+    fn mic_response(&self, g: u64, n: u64, expected: Microphone) {
+        let frame = Reader::new(Lane::ToPeer).read(&self.control).unwrap();
+        let Message::Mic { request, state } = frame.message else {
+            panic!("expected microphone response {expected:?}")
+        };
+        assert_eq!((frame.generation, request, state), (id(g), id(n), expected));
+    }
+
     /// The first sound came, or a second is over. `only_what_i_say_goes_out`
     /// and `Room::block` look at when.
     fn runs(message: &Message) -> bool {
@@ -542,6 +550,11 @@ fn local_playback_changes_the_echo_reference_but_not_the_live_encode(tc: TestCas
 
 #[test]
 fn post_grant_failure_is_once_only_and_remote_playout_survives() {
+    post_grant_failure(3, Microphone::Failed);
+    post_grant_failure(9, Microphone::Refused);
+}
+
+fn post_grant_failure(event: u8, reason: Microphone) {
     let mut link = Link::new();
     link.open(1);
     let request = id(1);
@@ -562,7 +575,8 @@ fn post_grant_failure_is_once_only_and_remote_playout_survives() {
     for _ in 0..2 {
         link.tick(&talk, Some(&samples));
     }
-    link.pump();
+    assert!(link.pump().sending);
+    link.mic_response(1, 1, Microphone::Runs);
     let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
     let Message::Encoded { request: r, packet } = frame.message else {
         panic!()
@@ -590,17 +604,20 @@ fn post_grant_failure_is_once_only_and_remote_playout_survives() {
     );
     link.pump();
     let silence = [[0.; 2]; BLOCK];
-    let listen = link.event(&talk, 3);
-    assert!(listen.live && !listen.capture);
-    link.response(
-        1,
-        Message::Mic {
-            request,
-            state: Microphone::Failed,
-        },
-    );
-    link.event(&talk, 3);
+    // A second packet is waiting to go out when the microphone is lost.
+    for _ in 0..2 {
+        link.tick(&talk, Some(&samples));
+    }
+    let listen = link.event(&talk, event);
+    assert!(listen.live && !listen.capture && !listen.sending);
+    assert_eq!(listen.request, 0);
+    link.mic_response(1, 1, reason);
+    link.event(&talk, event);
     link.event(&talk, 4);
+    for _ in 0..2 {
+        link.tick(&talk, Some(&samples));
+    }
+    link.pump();
     link.quiet();
     for _ in 0..6 {
         assert_eq!(link.tick(&listen, None), silence);
@@ -615,6 +632,44 @@ fn post_grant_failure_is_once_only_and_remote_playout_survives() {
     link.send(1, received);
     link.pump();
     assert_eq!(link.tick(&listen, None), silence);
+    link.quiet();
+}
+
+#[test]
+fn permission_withdrawn_while_listening_ends_only_that_request() {
+    let mut link = Link::new();
+    link.open(1);
+    let old = link.listen(1, 7, Way::Speak);
+    for _ in 0..2 {
+        link.tick(&old, Some(&[0.1; BLOCK]));
+    }
+    let listening = link.pump();
+    assert!(listening.capture && !listening.sending);
+    link.mic_response(1, 7, Microphone::Runs);
+    link.quiet();
+    let stopped = link.event(&listening, 9);
+    assert!(stopped.live && !stopped.capture && !stopped.sending);
+    link.mic_response(1, 7, Microphone::Refused);
+    link.quiet();
+
+    // A late denial and samples from the old opening cannot affect a new one.
+    let fresh = link.talk(1, 8);
+    assert!(link.event(&listening, 9).capture);
+    assert!(!lalia_capture_push(
+        Some(&mut link.device),
+        Some(&listening),
+        [0.1; BLOCK].as_ptr(),
+        BLOCK,
+        1.,
+    ));
+    link.tick(&fresh, Some(&[0.; BLOCK]));
+    link.pump();
+    link.mic_response(1, 8, Microphone::Runs);
+    link.quiet();
+    link.tick(&fresh, Some(&[0.; BLOCK]));
+    assert!(link.pump().sending);
+    let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
+    assert!(matches!(frame.message, Message::Encoded { request, .. } if request == id(8)));
     link.quiet();
 }
 

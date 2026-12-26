@@ -11,7 +11,13 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data' show Uint8List;
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
+import 'package:flutter/foundation.dart'
+    show
+        TargetPlatform,
+        defaultTargetPlatform,
+        listEquals,
+        mapEquals,
+        setEquals;
 import 'package:crypto/crypto.dart';
 
 import '../core/devices.dart' show NetworkDevice;

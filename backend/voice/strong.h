@@ -10,6 +10,8 @@ extern "C" {
 
 // The strong noise suppression, and who is heard while it cannot be. Confined
 // to the sound worker. FOLDER holds enc.onnx, erb_dec.onnx and df_dec.onnx.
+// Null selects data/noise beside the executable. An explicit test folder
+// uses native bytes on Unix and UTF-8 on Windows.
 typedef struct LaliaNoise LaliaNoise;
 // A monotonic clock in microseconds, valid until destroy. Only the worker
 // calls it, before and after the strong suppressor processes a block.

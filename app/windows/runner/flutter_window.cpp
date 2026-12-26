@@ -7,6 +7,11 @@
 #include "close_question.h"
 #include "flutter/generated_plugin_registrant.h"
 
+#ifdef LALIA_VOICE
+#include "media_bus.h"
+#include "voice_channel.h"
+#endif
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -28,6 +33,12 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+#ifdef LALIA_VOICE
+  auto panel = std::make_shared<VoicePanel>();
+  auto bus = std::make_shared<MediaBus>([panel] { panel->wake(); });
+  voice_ = std::make_unique<VoiceChannel>(
+      flutter_controller_->engine()->messenger(), GetHandle(), bus, panel);
+#endif
   desktop_files_ = std::make_unique<DesktopFiles>(
       flutter_controller_->engine()->messenger(),
       flutter_controller_->view()->GetNativeWindow());
@@ -41,9 +52,15 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "drain") {
+#ifdef LALIA_VOICE
+      voice_->Drain();
+#endif
       ShowWindow(GetHandle(), SW_HIDE);
       result->Success();
     } else if (call.method_name() == "show") {
+#ifdef LALIA_VOICE
+      voice_->Show();
+#endif
       ShowWindow(GetHandle(), SW_SHOW);
       SetForegroundWindow(GetHandle());
       result->Success();
@@ -67,8 +84,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (window_channel_) window_channel_->SetMethodCallHandler(nullptr);
 #ifdef LALIA_APP_SOUND
-  app_sound_ = nullptr;
+  app_sound_.reset();
+#endif
+#ifdef LALIA_VOICE
+  voice_.reset();
 #endif
   desktop_files_ = nullptr;
   pictures_ = nullptr;
@@ -100,6 +121,12 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+#ifdef LALIA_VOICE
+  if (message == VoiceChannel::kChanged) {
+    if (voice_) voice_->Changed();
+    return 0;
+  }
+#endif
   if (message == WM_CLOSE && flutter_controller_) {
     if (!close_rule_.may_close()) {
       AskToClose();
@@ -111,6 +138,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Windows ends the session now and may end this process too, so nothing waits
   // here. Lalia closes as far as Windows lets it (doc/design/app-layer.md 2).
   if (message == WM_ENDSESSION && wparam) {
+#ifdef LALIA_VOICE
+    if (voice_) voice_->Drain();
+#endif
     PostMessage(hwnd, WM_CLOSE, 0, 0);
   }
 

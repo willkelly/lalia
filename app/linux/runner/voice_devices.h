@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -141,11 +142,23 @@ struct VoiceMenu {
 
 constexpr uint32_t kNotConnected = kNoDevice - 1;
 
+// An editable copy from a fresh read. The file adapter keeps unknown fields,
+// translations and comments. An I/O error gives no copy and no write.
+struct VoiceSettings {
+  using Read = std::function<std::unique_ptr<VoiceSettings>()>;
+  virtual ~VoiceSettings() = default;
+  virtual void set(const char* group, const char* key,
+                   const std::string& value) = 0;
+  virtual bool remove_all(const char* group, const char* key) = 0;
+  virtual void gain(const std::string& source, float db) = 0;
+  virtual bool save() = 0;
+};
+
 // A single, replaceable list and the choice of the person, local to this
 // window. No sound system or Flutter objects cross the thread boundary.
 class VoicePanel {
  public:
-  // GTK thread. Who is told, from any thread, that read() or signs() may say
+  // Window thread. Who is told, from any thread, that read() or signs() may say
   // something else. That may neither wait nor use the panel.
   void tells(std::function<void()> changed);
   VoiceMenu read();
@@ -164,7 +177,7 @@ class VoicePanel {
   VoiceEffects chosen() const { return effects_; }
   // The same list of devices with other effects keeps its revision.
   void show(VoiceEffects effects);
-  // GTK thread.
+  // Window thread.
   void listen(VoiceEar ear) { ear_ = ear; }
   VoiceSigns signs();
   // Worker thread.
@@ -181,9 +194,11 @@ class VoicePanel {
   // Before a join: what was chosen last on this computer, in any window. From
   // then on each choice is saved there at once.
   void recall(const std::string& file);
+  void recall(VoiceChoice choice, VoiceSettings::Read read);
+  void write_down(const VoiceSettings::Read& read);
 
  private:
-  void save_choice();
+  void save_choice(const VoiceSettings::Read& read);
   // Its lock is never held while something else is taken.
   struct Caller {
     std::mutex mutex;
@@ -202,7 +217,7 @@ class VoicePanel {
   // The windows of this program have one file.
   static inline std::mutex file_mutex_;
   std::mutex mutex_;
-  std::string file_;
+  VoiceSettings::Read read_;
   // This window knows more than the file.
   bool unsaved_output_ = false, unsaved_input_ = false;
   VoiceMenu menu_;

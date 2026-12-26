@@ -8,23 +8,19 @@
 MediaBus::MediaBus(std::function<void()> wake) : wake_(std::move(wake)) {}
 
 void MediaBus::route(Route route) {
-  std::vector<GstBus*> targets;
+  std::vector<std::function<void()>> targets;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (route == route_) return;
     route_ = route;
     for (auto* track : tracks_) {
-      // Keep the clock at the *played* position until GTK pauses it.
+      // Keep the clock at the *played* position until the player pauses it.
       // If a new route overtakes that message, keep playing the queue.
       if (route == Route::Mixed) track->space_.notify_one();
-      targets.push_back(GST_BUS(gst_object_ref(track->messages_)));
+      if (track->post_) targets.push_back(track->post_);
     }
   }
-  for (auto* target : targets) {
-    gst_bus_post(target, gst_message_new_application(
-                             nullptr, gst_structure_new_empty("lalia-route")));
-    gst_object_unref(target);
-  }
+  for (const auto& post : targets) post();
 }
 
 bool MediaBus::ready() {
@@ -55,8 +51,9 @@ void MediaBus::mix(float media[480][2], unsigned later) {
   }
 }
 
-MediaTrack::MediaTrack(std::shared_ptr<MediaBus> bus, GstBus* messages)
-    : bus_(std::move(bus)), messages_(GST_BUS(gst_object_ref(messages))) {
+MediaTrack::MediaTrack(std::shared_ptr<MediaBus> bus,
+                       std::function<void()> post)
+    : bus_(std::move(bus)), post_(std::move(post)) {
   std::lock_guard<std::mutex> lock(bus_->mutex_);
   bus_->tracks_.push_back(this);
 }
@@ -68,7 +65,6 @@ MediaTrack::~MediaTrack() {
     auto& tracks = bus_->tracks_;
     tracks.erase(std::find(tracks.begin(), tracks.end(), this));
   }
-  gst_object_unref(messages_);
 }
 
 bool MediaTrack::mixed() {
@@ -91,16 +87,10 @@ void MediaTrack::stopped() {
   if (bus_->route_ == MediaBus::Route::Handoff && bus_->wake_) bus_->wake_();
 }
 
-int MediaTrack::write(GstAudioRingBuffer* ring, const void* data,
+int MediaTrack::write(const std::function<bool()>& running, const void* data,
                       unsigned bytes) {
   if (bytes != sizeof(samples_[0])) return -1;
   std::unique_lock<std::mutex> lock(bus_->mutex_);
-  // GstAudioSink calls resume only after a pause, not on first start or
-  // after a stop. A pause/stop changes the state before calling discard.
-  const auto running = [ring] {
-    return g_atomic_int_get(&ring->state) ==
-           GST_AUDIO_RING_BUFFER_STATE_STARTED;
-  };
   space_.wait(lock, [&] {
     return !running() ||
            (bus_->route_ == MediaBus::Route::Mixed && queued_ < blocks);
@@ -122,58 +112,4 @@ void MediaTrack::discard() {
   std::lock_guard<std::mutex> lock(bus_->mutex_);
   queued_ = delay_ = 0;
   space_.notify_one();
-}
-
-namespace {
-struct MixedSink {
-  GstAudioSink parent;
-  MediaTrack* track;
-};
-using MixedSinkClass = GstAudioSinkClass;
-G_DEFINE_TYPE(MixedSink, mixed_sink, GST_TYPE_AUDIO_SINK)
-
-MediaTrack* track(GstAudioSink* sink) {
-  return G_TYPE_CHECK_INSTANCE_CAST(sink, mixed_sink_get_type(), MixedSink)
-      ->track;
-}
-
-void mixed_sink_class_init(MixedSinkClass* klass) {
-  (void)mixed_sink_parent_class;
-  auto* element = GST_ELEMENT_CLASS(klass);
-  gst_element_class_set_static_metadata(
-      element, "Lalia mixed output", "Sink/Audio", "In-call playback", "Lalia");
-  static GstStaticPadTemplate input = GST_STATIC_PAD_TEMPLATE(
-      "sink", GST_PAD_SINK, GST_PAD_ALWAYS,
-      GST_STATIC_CAPS("audio/x-raw,format=" GST_AUDIO_NE(
-          F32) ",layout=interleaved,channels=2,rate=48000"));
-  gst_element_class_add_static_pad_template(element, &input);
-  klass->open = klass->close = [](GstAudioSink*) -> gboolean { return TRUE; };
-  klass->prepare = [](GstAudioSink*, GstAudioRingBufferSpec* spec) -> gboolean {
-    spec->segsize = 480 * 2 * sizeof(float);
-    spec->segtotal = 8;
-    return TRUE;
-  };
-  klass->unprepare = [](GstAudioSink* sink) -> gboolean {
-    track(sink)->discard();
-    return TRUE;
-  };
-  klass->write = [](GstAudioSink* sink, gpointer data, guint bytes) {
-    return track(sink)->write(GST_AUDIO_BASE_SINK(sink)->ringbuffer, data,
-                              bytes);
-  };
-  klass->delay = [](GstAudioSink* sink) { return track(sink)->delay(); };
-  klass->pause =
-      klass->stop = [](GstAudioSink* sink) { track(sink)->discard(); };
-}
-
-void mixed_sink_init(MixedSink* sink) {
-  gst_audio_base_sink_set_provide_clock(GST_AUDIO_BASE_SINK(sink), TRUE);
-}
-}  // namespace
-
-GstElement* MediaTrack::sink() {
-  auto* sink = static_cast<MixedSink*>(
-      g_object_new(mixed_sink_get_type(), "name", "output", nullptr));
-  sink->track = this;
-  return GST_ELEMENT(sink);
 }

@@ -1,6 +1,8 @@
 #include "voice_worker.h"
 
+#ifdef LALIA_VOICE_GLIB
 #include <glib.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -33,6 +35,14 @@ void check_menu(VoicePanel& panel);
 #include "voice_devices.h"
 
 namespace {
+// Only Linux's diagnostics consume these messages.
+#ifdef LALIA_VOICE_GLIB
+#define message(...) g_message(__VA_ARGS__)
+#else
+template <typename... Args>
+void message(const char*, Args...) {}
+#endif
+
 constexpr size_t samples = LALIA_VOICE_SAMPLES;
 using Mono = float[samples];
 using Stereo = float[samples][2];
@@ -40,7 +50,8 @@ constexpr size_t kRate = 48000;
 
 int64_t now_us() {
   using namespace std::chrono;
-  return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+  return duration_cast<microseconds>(steady_clock::now().time_since_epoch())
+      .count();
 }
 
 // Why the sound of an open microphone broke off.
@@ -169,6 +180,9 @@ class Worker {
   // devices ask for now. Every new opening needs a change of one of them, so
   // it comes to rest.
   bool follow_devices() {
+    if (input_.open && input_.stream.refused() &&
+        !fail_input(LALIA_MIC_REFUSED))
+      return false;
     if (sound_.link() == Link::kGone || output_.failed() ||
         sound_.list() == List::kFailed)
       return fail_output();
@@ -252,14 +266,6 @@ class Worker {
     return lalia_device_event(device_, &token, event);
   }
 
-  // Beside the program.
-  static std::string model() {
-    g_autofree gchar* program = g_file_read_link("/proc/self/exe", nullptr);
-    if (!program) return "";
-    g_autofree gchar* folder = g_path_get_dirname(program);
-    return std::string(folder) + "/data/noise";
-  }
-
   // It needs seconds to learn the echo, the noise and my level. Until then it
   // takes words away, so it stays for as long as both devices do.
   bool ready_apm() {
@@ -310,7 +316,7 @@ class Worker {
                                        "broken"};
       uint32_t us[4];
       lalia_noise_slowest(noise_.get(), us);
-      g_message(
+      message(
           "voice noise suppression: %s (slowest blocks of 10 ms: %u, %u, %u, "
           "%u us)",
           names[now.noise], us[0], us[1], us[2], us[3]);
@@ -379,18 +385,17 @@ class Worker {
       std::abort();
     }
 #endif
-    const auto ms = [](gint64 at) {
+    const auto ms = [](int64_t at) {
       return at < 0 ? std::string("never") : std::to_string(at) + " ms";
     };
     auto block = ms(press_.block);
     if (press_.dropped >= samples)
       block +=
           " (" + std::to_string(press_.dropped / samples) + " thrown away)";
-    g_message("voice press: open %s, first block %s, %s",
-              ms(press_.open).c_str(), block.c_str(),
-              press_.packet < 0
-                  ? "no packet"
-                  : ("first packet " + ms(press_.packet)).c_str());
+    message("voice press: open %s, first block %s, %s", ms(press_.open).c_str(),
+            block.c_str(),
+            press_.packet < 0 ? "no packet"
+                              : ("first packet " + ms(press_.packet)).c_str());
     call_.started += press_.dropped;
     press_ = {};
   }
@@ -478,7 +483,9 @@ class Worker {
   }
 
   bool fail_input(uint8_t why = LALIA_MIC_FAILED) {
-    if (why == LALIA_MIC_FAILED && input_.open && !input_ready_) {
+    if (input_.open && input_.stream.refused()) {
+      why = LALIA_MIC_REFUSED;
+    } else if (why == LALIA_MIC_FAILED && input_.open && !input_ready_) {
       const auto said = input_.stream.why();
       if (said == SoundStream::Why::kMissing) why = LALIA_MIC_MISSING;
       if (said == SoundStream::Why::kRefused) why = LALIA_MIC_REFUSED;
@@ -534,16 +541,16 @@ class Worker {
   void tell_breaks() {
     const auto all = std::accumulate(breaks_.begin(), breaks_.end(), 0);
     if (all)
-      g_message(
+      message(
           "voice press broke off %d times (speaker ran dry %d, computer busy "
           "%d, hole %d, clocks apart %d), %zu ms thrown away, at most %zu at "
           "once",
           all, breaks_[kDry], breaks_[kBusy], breaks_[kHole], breaks_[kClocks],
           lost_ * 1000 / kRate, longest_lost_ * 1000 / kRate);
     if (delay_.blocks())
-      g_message("voice delay for the echo control %d ms, missing in %" PRIu64
-                " of %" PRIu64 " blocks",
-                delay_.ms(), delay_.missing(), delay_.blocks());
+      message("voice delay for the echo control %d ms, missing in %" PRIu64
+              " of %" PRIu64 " blocks",
+              delay_.ms(), delay_.missing(), delay_.blocks());
     call_.breaks += all;
     call_.lost += lost_;
     call_.longest = std::max(call_.longest, longest_lost_);
@@ -557,7 +564,7 @@ class Worker {
   // The same for the whole call. It stays in the log of this computer.
   void tell_call() {
     if (call_.blocks)
-      g_message(
+      message(
           "voice call: microphone open for %" PRIu64
           " s, broke off %d times, %zu ms thrown away, at most %zu at once; "
           "%zu ms before the first packets",
@@ -568,7 +575,7 @@ class Worker {
 
   void tell_speaker() {
     if (stills_)
-      g_message(
+      message(
           "voice speaker stood still for more than 100 ms %d times, at most "
           "%zu ms",
           stills_, longest_ms_);
@@ -587,15 +594,15 @@ class Worker {
     const auto now = now_us();
     if (now - traced_ < 500000) return;
     traced_ = now;
-    g_message(
-        "voice trace: request %llu open %d, played [%s], readable %zd waiting "
-        "%zu, measured %d %d, delay %d, speaker %lld us",
-        static_cast<unsigned long long>(state_.request), gate_.capture,
-        told_.c_str(),
-        input_.ready() ? ssize_t(input_.stream.waiting().value_or(0)) : -1,
-        waiting_.size(), !input_.open || input_.stream.measured(),
-        !output_.open || output_.stream.measured(), delay_.ms(),
-        static_cast<long long>(output_.stream.delay_us().value_or(-1)));
+    message("voice trace: request %llu open %d, played [%s], readable %" PRId64
+            " waiting "
+            "%zu, measured %d %d, delay %d, speaker %lld us",
+            static_cast<unsigned long long>(state_.request), gate_.capture,
+            told_.c_str(),
+            input_.ready() ? int64_t(input_.stream.waiting().value_or(0)) : -1,
+            waiting_.size(), !input_.open || input_.stream.measured(),
+            !output_.open || output_.stream.measured(), delay_.ms(),
+            static_cast<long long>(output_.stream.delay_us().value_or(-1)));
     told_.clear();
   }
 #endif
@@ -607,7 +614,7 @@ class Worker {
     follow_switches();
     // While nobody waits for it, it goes without a word.
     if (keeps_ && input_.ready() && !throw_away(press_.dropped)) {
-      if (input_ready_) return fail_input();
+      if (input_ready_ || input_.stream.refused()) return fail_input();
       close_input();
     }
     // A deliberate change interrupts the same call once. Only the peer's
@@ -684,7 +691,7 @@ class Worker {
     if (!route_.live) {
       route_.live = true;
       bus_.route(MediaBus::Route::Mixed);
-      g_message("voice plays");
+      message("voice plays");
     }
     if (output_.stream.broke_off() && gate_.capture) return restart_input(kDry);
     if (input_.open && input_.stream.broke_off() && gate_.capture)
@@ -704,7 +711,7 @@ class Worker {
       if (input_.ready() && !input_ready_) {
         input_ready_ = true;
         press_.reached(press_.open);
-        g_message("voice listens");
+        message("voice listens");
 #ifdef LALIA_VOICE_CHECK
         std::fprintf(stderr, "Default known: %s\nMicrophone: %s\n",
                      input_.standard.c_str(), source().c_str());
@@ -808,8 +815,9 @@ class Worker {
     }
     Stereo media{}, output{};
     if (const auto latency = output_.stream.delay_us())
-      playback_frames_ = *latency * 48 / 1000;
-    bus_.mix(media, playback_frames_ + lalia_voice_latency());
+      playback_frames_ = static_cast<unsigned>(*latency * 48 / 1000);
+    bus_.mix(media,
+             playback_frames_ + static_cast<unsigned>(lalia_voice_latency()));
     if (!lalia_device_tick(device_, &state_, media,
                            have_input ? processed : nullptr, output))
       return false;
@@ -842,11 +850,11 @@ class Worker {
   }
 
   struct Press {
-    gint64 start = 0, open = -1, block = -1, packet = -1;
+    int64_t start = 0, open = -1, block = -1, packet = -1;
     size_t dropped = 0;
     int sent = 0;
 
-    void reached(gint64& step) {
+    void reached(int64_t& step) {
       if (start && step < 0) step = (now_us() - start) / 1000;
     }
   };
@@ -874,7 +882,7 @@ class Worker {
   bool switching_ = false;
   VoiceSigns signs_;
   float loudest_ = 0;
-  gint64 barred_ = 0;
+  int64_t barred_ = 0;
   bool read_failed_ = false;
   unsigned playback_frames_ = 0;
   SoundSystem& sound_;
@@ -886,14 +894,14 @@ class Worker {
   // The speaker is awake and ours, and the core knows it.
   bool plays_ = false;
 #ifdef LALIA_VOICE_CHECK
-  gint64 traced_ = 0;
+  int64_t traced_ = 0;
   int named_ = 0;
   std::string told_;
 #endif
   bool again_ = false, input_ready_ = false;
   // The speaker was lost, and the microphone is open without anybody listening.
   bool keeps_ = false;
-  gint64 rendered_ = 0;
+  int64_t rendered_ = 0;
   int stills_ = 0;
   size_t longest_ms_ = 0;
   EchoDelay delay_;
@@ -914,7 +922,7 @@ class Worker {
   Press press_;
   // It loads from the start, and outlives the processors that use it.
   std::unique_ptr<LaliaNoise, decltype(&lalia_noise_destroy)> noise_{
-      lalia_noise_create(model().c_str(), now_us), lalia_noise_destroy};
+      lalia_noise_create(nullptr, now_us), lalia_noise_destroy};
   std::unique_ptr<LaliaApm, decltype(&lalia_apm_destroy)> apm_{
       nullptr, lalia_apm_destroy};
 };

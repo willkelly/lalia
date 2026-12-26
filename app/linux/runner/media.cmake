@@ -61,12 +61,13 @@ target_link_libraries(voice_engine INTERFACE "${voice_archive}" PkgConfig::OPUS
                       ${CMAKE_DL_LIBS} pthread m)
 # The assembler files of tract do not say that they need no executable stack.
 target_link_options(voice_engine INTERFACE LINKER:-z,noexecstack)
-add_library(media_bus STATIC media_bus.cc)
+add_library(media_bus STATIC media_bus.cc media_sink.cc)
 apply_standard_settings(media_bus)
 target_link_libraries(media_bus PUBLIC PkgConfig::GST)
-add_library(voice_worker STATIC voice_worker.cc voice_devices.cc pulse_sound.cc)
+add_library(voice_worker STATIC voice_worker.cc voice_devices.cc voice_settings.cc pulse_sound.cc)
 target_include_directories(voice_worker PUBLIC "${voice_dir}")
 apply_standard_settings(voice_worker)
+target_compile_definitions(voice_worker PRIVATE LALIA_VOICE_GLIB)
 target_link_libraries(voice_worker PRIVATE voice_apm voice_engine PkgConfig::PULSE media_bus)
 add_library(app_sound STATIC app_sound.cc)
 target_include_directories(app_sound PUBLIC "${voice_dir}")
@@ -76,8 +77,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE voice_worker app_sound PkgConfig::P
 # GTK's flags show every name of the program to the libraries it loads. The
 # Opus in here is not for the one inside a plug-in.
 target_link_options(${BINARY_NAME} PRIVATE LINKER:--exclude-libs,ALL)
-add_executable(worker_check EXCLUDE_FROM_ALL voice_worker_test.cc voice_worker.cc voice_devices.cc pulse_sound.cc)
-target_compile_definitions(worker_check PRIVATE LALIA_VOICE_CHECK)
+add_executable(worker_check EXCLUDE_FROM_ALL voice_worker_test.cc voice_worker.cc voice_devices.cc voice_settings.cc pulse_sound.cc)
+target_compile_definitions(worker_check PRIVATE LALIA_VOICE_CHECK LALIA_VOICE_GLIB)
 apply_standard_settings(worker_check)
 target_link_libraries(worker_check PRIVATE voice_apm voice_engine PkgConfig::PULSE media_bus)
 target_link_options(worker_check PRIVATE LINKER:--wrap=lalia_apm_create,--wrap=lalia_apm_destroy

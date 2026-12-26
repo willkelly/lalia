@@ -21,6 +21,7 @@ VoiceView viewOf(
   Told told, {
   VoiceNoticeDto? notice,
   SharedWindowDto? window,
+  bool hasWorker = true,
 }) => (
   mine: switch (told.mine) {
     null => null,
@@ -82,7 +83,7 @@ VoiceView viewOf(
     Way.always => VoiceWayDto.always,
   },
   muted: told.muted,
-  hasWorker: true,
+  hasWorker: hasWorker,
 );
 
 List<VoicePersonDto> _people(Told told, List<Person> people) => [

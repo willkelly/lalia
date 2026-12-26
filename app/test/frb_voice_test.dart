@@ -86,6 +86,65 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Future<void> withdrawAndRetry() async {
+        final before = store.state.voice!.mine!;
+        final old = sounds.current;
+        sound.fail(ada.opened.sessionId, before.join, 4);
+        await sees((v) => v.mine?.mic == VoiceMicDto.off);
+        final stopped = store.state.voice!.mine!;
+        expect(stopped.join, before.join);
+        expect(stopped.sound, VoiceSoundDto.running);
+        expect(stopped.opening, isNull);
+        expect(stopped.unheard, VoiceUnheardDto.refused);
+        expect(find.textContaining('Sending'), findsNothing);
+        expect(
+          find.descendant(
+            of: byId('voice-status'),
+            matching: find.textContaining('Microphone not allowed'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Your system does not let Lalia use the microphone. '
+            'You hear the others, but they cannot hear you.',
+          ),
+          findsOneWidget,
+        );
+
+        if (store.state.voice!.way == VoiceWayDto.hold) {
+          expect(withBob(store.state.voice!, mic: true), isTrue);
+          await until(
+            other,
+            (s) => !s.voice!.places[generalChannel.id]!.single.mic,
+          );
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.f9);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.f9);
+        } else {
+          expect(find.byTooltip('Microphone not allowed'), findsOneWidget);
+          await tester.tap(byId('voice:unmute'));
+        }
+        expect(await sounds.moveNext(), isTrue);
+        await sees((v) => v.mine?.mic == VoiceMicDto.opening);
+        final fresh = store.state.voice!.mine!;
+        expect(fresh.join, before.join);
+        expect(fresh.opening, greaterThan(before.opening!));
+        expect(fresh.unheard, isNull);
+        expect(find.textContaining('Microphone not allowed'), findsNothing);
+
+        // The old callback and the first block of the new request travel
+        // down the same line, in that order.
+        old(4);
+        hear(sounds.current);
+        await sees((v) => v.mine?.mic != VoiceMicDto.opening);
+        expect(store.state.voice!.mine!.mic, VoiceMicDto.on_);
+        expect(store.state.voice!.mine!.opening, fresh.opening);
+        await sound.say('sending', [before.opening!.toInt(), true]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Sending'), findsNothing);
+        expect(find.textContaining('Listening, not sending'), findsWidgets);
+      }
+
       // Nobody chose anything yet: joining opens the microphone.
       expect(store.state.voice!.way, VoiceWayDto.speak);
       expect(find.byTooltip(RegExp('with your microphone on')), findsOne);
@@ -96,6 +155,7 @@ void main() {
       hear(sounds.current);
       await sees((v) => v.mine?.mic == VoiceMicDto.on_);
       expect(find.textContaining('Listening, not sending'), findsWidgets);
+      await withdrawAndRetry();
       await says(true);
       expect(find.textContaining('Sending'), findsWidgets);
       await says(false);
@@ -188,6 +248,12 @@ void main() {
       await sees((v) => v.mine!.mic == VoiceMicDto.on_);
       await until(other, (s) => s.voice!.places[generalChannel.id]!.single.mic);
       await picture(tester, 'voice-ui-both-talk');
+      await says(true);
+      expect(find.textContaining('Sending'), findsWidgets);
+      await withdrawAndRetry();
+      await says(true);
+      expect(find.textContaining('Sending'), findsWidgets);
+      await until(other, (s) => s.voice!.places[generalChannel.id]!.single.mic);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.f9);
       await until(
         other,

@@ -92,7 +92,7 @@ class Libraries(unittest.TestCase):
             entries = dict(piece.split("\n", 1) for piece in text.split(f"\n{'=' * 70}\n")[1:])
 
             def check(changed, listing=header):
-                notices.check_linux(app, listing, changed, reviewed, notices.text_of(gpl))
+                notices.check_libraries(app, listing, changed, reviewed, notices.text_of(gpl))
             check(entries)
             with self.assertRaisesRegex(SystemExit, "libgstlibav.so: missing entry"):
                 check(entries, "")
@@ -111,6 +111,29 @@ class Libraries(unittest.TestCase):
             manifest.write_text("".join(sources.values()))
             with self.assertRaisesRegex(SystemExit, "linux.txt differ: Library rubberband-4.0.0"):
                 notices.libraries(root)
+
+    def test_windows_voice_requires_just_the_voice_and_model_notices(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ["abseil-cpp-20240722.0", "opus-1.6.1", "rnnoise-0.2",
+                     "webrtc-audio-processing-2.1", "DeepFilterNet3-model"]
+            for part, members in (("voice", names[:-1]), ("noise", names[-1:])):
+                folder = root / part / "licenses"
+                for name in members:
+                    (folder / name).mkdir(parents=True)
+                    (folder / name / "LICENSE").write_text(f"Terms of {name}")
+                (folder / "SOURCES.txt").write_text("".join(f"{n}: https://example.org/{n}\n" for n in members))
+            text = "".join(notices.library_notices(notices.libraries(root, voice_only=True)))
+            for name in names:
+                self.assertIn(f"Terms of {name}", text)
+            entries = dict(piece.split("\n", 1) for piece in text.split(f"\n{'=' * 70}\n")[1:])
+            reviewed = notices.linux_licenses()
+            with self.assertRaisesRegex(SystemExit, "changed upstream notices"):
+                notices.check_libraries(root, "", entries, {name: reviewed[name] for name in notices.VOICE})
+            (root / "noise").rename(root / "voice/omitted")
+            with self.assertRaisesRegex(SystemExit, "DeepFilterNet3-model"):
+                notices.libraries(root, voice_only=True)
 
     def test_the_download_brings_what_the_build_asks_for(self):
         asked = set()
@@ -136,11 +159,19 @@ class Names(unittest.TestCase):
             r"no_mangle\)\]\s+(?:#\[.*\]\s+)*[^{(]*\bfn (\w+)", file.read_text())}
         self.assertEqual(len(shown), sum(file.read_text().count("no_mangle)]") for file in files))
         self.assertTrue(shown, "found none, so the source writes them in another way now")
+        # This scan also sees two entry points that Linux never builds.
+        self.assertIn("#[cfg(windows)]\nmod windows_profiles;", (source / "lib.rs").read_text())
+        self.assertIn('#[unsafe(no_mangle)]\nunsafe extern "C" fn lalia_private_profiles(',
+                      (source / "windows_profiles.rs").read_text())
+        self.assertIn('#[cfg(windows)]\n#[unsafe(no_mangle)]\npub extern "C" fn lalia_take_film_stream(',
+                      (source / "film/stream.rs").read_text())
+        shown.remove("lalia_private_profiles")
+        shown.remove("lalia_take_film_stream")
         self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 
 
-def windows_program(at_start, later):
+def windows_program(at_start, later, machine=0x8664):
     """As much of a program for Windows as says which libraries it loads."""
     start = 0x1000  # Where its one section lies, in the file and in memory.
     data = bytearray(0x2000)
@@ -149,6 +180,7 @@ def windows_program(at_start, later):
         data[at:at + size] = value if isinstance(value, bytes) else value.to_bytes(size, "little")
     put(0x3C, 0x40)
     put(0x40, b"PE\0\0")
+    put(0x44, machine, 2)
     put(0x46, 1, 2)
     put(0x54, 240, 2)
     put(0x58, 0x20B, 2)
@@ -261,6 +293,44 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_windows_voice_requires_the_linked_runner_and_all_three_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp, "lalia")
+            model = Path(tmp, "model")
+            bundled = app / "data/noise"
+            model.mkdir()
+            bundled.mkdir(parents=True)
+            for name in ("enc.onnx", "erb_dec.onnx", "df_dec.onnx"):
+                (model / name).write_text(name)
+                (bundled / name).write_text(name)
+            runner = app / "lalia.exe"
+            api = app / "lalia_api.dll"
+            channel = b"lalia_take_voice\0"
+            access = "Windows.Devices.Enumeration.DeviceAccessInformation".encode("utf-16-le")
+            program = windows_program(["ole32.dll", "combase.dll"], [])
+            api.write_bytes(windows_program([], []))
+            runner.write_bytes(program + channel + access)
+            with self.assertRaisesRegex(SystemExit, "lalia_api.dll"):
+                packing.check_windows_voice(app, model)
+            api.write_bytes(windows_program([], []) + channel)
+            runner.write_bytes(windows_program([], [], machine=0xAA64) + channel + access)
+            with self.assertRaisesRegex(SystemExit, "x64"):
+                packing.check_windows_voice(app, model)
+            for data, error in ((access, "voice channel"), (channel, "WASAPI")):
+                runner.write_bytes(program + data)
+                with self.assertRaisesRegex(SystemExit, error):
+                    packing.check_windows_voice(app, model)
+            runner.write_bytes(program + channel + access)
+            packing.check_windows_voice(app, model)
+            for part in list(bundled.iterdir()):
+                part.write_bytes(b"changed")
+                with self.assertRaisesRegex(SystemExit, part.name):
+                    packing.check_windows_voice(app, model)
+                part.unlink()
+                with self.assertRaisesRegex(SystemExit, part.name):
+                    packing.check_windows_voice(app, model)
+                part.write_text(part.name)
+
     @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")
     def test_late_failure_keeps_the_archive_unchecked(self):
         private = importlib.import_module("private-linux")

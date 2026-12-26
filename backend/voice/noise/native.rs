@@ -36,7 +36,7 @@ impl Strong for Timed {
 struct Native {
     noise: Noise<Timed>,
     now: Clock,
-    folder: PathBuf,
+    folder: Option<PathBuf>,
     reading: Receiver<Model>,
 }
 
@@ -46,9 +46,11 @@ struct Native {
 static KEPT: Mutex<Option<(PathBuf, Model)>> = Mutex::new(None);
 
 /// If it fails, nothing comes and the channel ends.
-fn read(folder: &Path) -> Receiver<Model> {
+fn read(folder: Option<&Path>) -> Receiver<Model> {
     let (send, model) = channel();
-    let folder = folder.to_owned();
+    let Some(folder) = folder.map(Path::to_owned) else {
+        return model;
+    };
     std::thread::spawn(move || {
         // Whoever comes second waits here and does not read it again.
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,34 +95,40 @@ impl Native {
     fn turn(&mut self, on: bool) {
         self.arrive();
         if self.noise.turn(on) {
-            self.reading = read(&self.folder);
+            self.reading = read(self.folder.as_deref());
         }
     }
 }
 
-/// `folder` holds the three files of the model.
+/// Null asks for the bundled model. Keep native paths even on Windows.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn lalia_noise_create(folder: *const c_char, now: Clock) -> Box<Native> {
-    // SAFETY: the worker lends a string that ends with a zero.
-    let folder = path(unsafe { CStr::from_ptr(folder) });
+    let folder = if folder.is_null() {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("data").join("noise")))
+    } else {
+        // SAFETY: the caller lends a string that ends with a zero.
+        path(unsafe { CStr::from_ptr(folder) })
+    };
     Box::new(Native {
         noise: Noise::default(),
         now,
-        reading: read(&folder),
+        reading: read(folder.as_deref()),
         folder,
     })
 }
 
 #[cfg(unix)]
-fn path(name: &CStr) -> PathBuf {
+fn path(name: &CStr) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    std::ffi::OsStr::from_bytes(name.to_bytes()).into()
+    Some(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
 }
 
 /// Its paths are no bytes. The worker gives them as UTF-8.
 #[cfg(windows)]
-fn path(name: &CStr) -> PathBuf {
-    name.to_string_lossy().into_owned().into()
+fn path(name: &CStr) -> Option<PathBuf> {
+    name.to_str().ok().map(PathBuf::from)
 }
 
 #[unsafe(no_mangle)]
@@ -176,8 +184,8 @@ mod tests {
         let mut native = Native {
             noise: Noise::default(),
             now,
-            reading: read(&folder),
-            folder,
+            reading: read(Some(&folder)),
+            folder: Some(folder),
         };
         native.turn(true);
         for _ in 0..3 {

@@ -61,6 +61,9 @@ class Speaker : public SoundStream {
 // It opens closed: it records nothing until listen.
 class Microphone : public SoundStream {
  public:
+  // Explicit withdrawal belongs to this opening until close. A shared
+  // connection's most recent error is not evidence of withdrawal.
+  virtual bool refused() const { return false; }
   // Without sound it is a hole in the recording.
   struct Piece {
     const float* sound;

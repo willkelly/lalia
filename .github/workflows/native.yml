@@ -8,12 +8,16 @@ on:
     inputs:
       release:
         description: Number and version of a release, like "7 0.3.0". Empty for a build without updates.
+      windows_voice:
+        description: Build only the experimental Windows x64 voice app. Leave release empty.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop
+  group: ${{ inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
   cancel-in-progress: true
 
 env:
@@ -32,6 +36,7 @@ defaults:
 jobs:
   build:
     name: Build for ${{ matrix.system }}
+    if: ${{ !inputs.windows_voice }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +66,8 @@ jobs:
             bison bzip2 ca-certificates clang cmake curl flex g++ git jq \
             libclang-dev libgtk-3-dev libpipewire-0.3-dev libpulse-dev make nasm ninja-build patchelf pkg-config python3 \
             unzip xz-utils zip zlib1g-dev
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust and Flutter on Linux
@@ -81,7 +87,7 @@ jobs:
           echo /flutter/bin >> "$GITHUB_PATH"
       - name: Install Flutter on Windows
         if: matrix.system == 'windows'
-        run: |
+        run: &windows-flutter |
           archive=flutter_infra_release/releases/stable/windows/flutter_windows_$FLUTTER-stable.zip
           python3 tool/fetch.py "$RUNNER_TEMP/flutter.zip" c52c4f54691001df18b07ef892908437275ba29b337d802f64768a910c8223ad \
             "https://storage.googleapis.com/$archive" "https://mirrors.nju.edu.cn/flutter/$archive"
@@ -92,7 +98,8 @@ jobs:
         if: matrix.system == 'macos'
         with:
           flutter-version: ${{ env.FLUTTER }}
-      - name: Check the tools
+      - &check-tools
+        name: Check the tools
         run: |
           git config --global --add safe.directory '*'
           flutter --version --machine > "$RUNNER_TEMP/flutter.json"
@@ -224,11 +231,59 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-voice:
+    name: Windows 10 and 11 x64 voice trial
+    if: inputs.windows_voice
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Require an x64 trial without updates
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          test "$RUNNER_ARCH" = X64
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the voice trial"; exit 1; }
+      - *checkout
+      - name: Install Flutter on Windows
+        run: *windows-flutter
+      - *check-tools
+      - name: Build the Rust library and profile tool
+        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES
+      - name: Build the static voice libraries and fetch the noise model
+        run: |
+          tool/voice-libs.sh "$PWD/target/libs/voice"
+          tool/noise-model.sh "$PWD/target/libs/noise"
+      - name: Build the voice app and check WASAPI with synthetic packets
+        working-directory: app
+        run: |
+          libs=$(cygpath -m "$PWD/../target/libs")
+          export PKG_CONFIG="$libs/voice/bin/pkgconf.exe"
+          export PKG_CONFIG_PATH="$libs/voice/lib/pkgconfig"
+          export LALIA_NOISE_MODEL="$libs/noise/noise"
+          flutter pub get --enforce-lockfile
+          flutter build windows --release --no-tree-shake-icons \
+            --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" --dart-define=LALIA_WINDOWS_VOICE=true
+          git diff --exit-code -- pubspec.lock ../Cargo.lock
+          cmake --build build/windows/x64 --config Release --target wasapi_check
+          build/windows/x64/wasapi_check/Release/wasapi_check.exe
+          cmake --build build/windows/x64 --config Release --target voice_channel_check
+          build/windows/x64/voice_channel_check/Release/voice_channel_check.exe
+          cmake --build build/windows/x64 --config Release --target app_sound_check
+          build/windows/x64/app_sound_check/Release/app_sound_check.exe
+      - name: Pack and check the trial
+        run: python3 tool/desktop-pack.py windows-voice out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lalia-windows-voice
+          path: out/lalia-windows-voice.zip*
+          if-no-files-found: error
+          retention-days: 7
+
   pictures:
     name: Files and pictures on ${{ matrix.runner }}
     # Apart from the two copies, so that neither hides the result of the other.
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !inputs.windows_voice && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +332,7 @@ jobs:
     name: Two copies on ${{ matrix.runner }}
     needs: build
     # A failed build of one system must not hide the others.
-    if: ${{ !cancelled() }}
+    if: ${{ !inputs.windows_voice && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -356,7 +411,7 @@ jobs:
   unchecked:
     name: Say so if no Apple processor was free
     needs: [check, pictures]
-    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
+    if: ${{ !inputs.windows_voice && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."

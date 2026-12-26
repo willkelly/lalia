@@ -49,6 +49,20 @@ endfunction()
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
+# One opt-in for the UI and runner. Flutter passes --dart-define entries
+# comma-separated in base64. Match exactly LALIA_WINDOWS_VOICE=true.
+set(LALIA_WINDOWS_VOICE OFF)
+get_directory_property(flutter_env DIRECTORY "${FLUTTER_MANAGED_DIR}"
+  DEFINITION FLUTTER_TOOL_ENVIRONMENT)
+foreach(entry IN LISTS flutter_env)
+  if(entry MATCHES "^DART_DEFINES=(.*)$")
+    string(REPLACE "," ";" defines "${CMAKE_MATCH_1}")
+    if("TEFMSUFfV0lORE9XU19WT0lDRT10cnVl" IN_LIST defines)
+      set(LALIA_WINDOWS_VOICE ON)
+    endif()
+  endif()
+endforeach()
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
@@ -80,6 +94,17 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
+
+if(LALIA_WINDOWS_VOICE)
+  file(TO_CMAKE_PATH "$ENV{LALIA_NOISE_MODEL}" model)
+  foreach(part enc erb_dec df_dec)
+    if(NOT EXISTS "${model}/${part}.onnx")
+      message(FATAL_ERROR "Set LALIA_NOISE_MODEL to the staged noise model")
+    endif()
+    install(FILES "${model}/${part}.onnx" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/noise"
+      COMPONENT Runtime)
+  endforeach()
+endif()
 
 # The Rust library, built by cargo at the repository root.
 if(DEFINED ENV{CARGO_TARGET_DIR})

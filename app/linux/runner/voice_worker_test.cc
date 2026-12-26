@@ -20,7 +20,7 @@
 #include "../../../backend/voice/apm.h"
 #include "../../../backend/voice/device.h"
 #include "bell.h"
-#include "media_bus.h"
+#include "media_sink.h"
 #include "pulse_sound.h"
 #include "socket_line.h"
 #include "voice_devices.h"
@@ -625,12 +625,104 @@ static void choices() {
   g_assert_cmpuint(panel.read().revision, ==, shown.revision);
 }
 
-// What was learned of a microphone comes back after a start of the app, and
-// nothing else does.
+static void unreadable_settings(const char* file, VoiceMenu menu) {
+  // A loop gives a read error even as root, in a folder where replacement
+  // would succeed. Neither save may replace the unreadable entry.
+  g_assert_cmpint(symlink(file, file), ==, 0);
+  VoicePanel panel;
+  panel.recall(file);
+  panel.publish(menu);
+  g_assert_true(panel.apply(1, panel.read().revision, kNoDevice, 4));
+  g_assert_true(g_file_test(file, G_FILE_TEST_IS_SYMLINK));
+  // A missing target gives the same read error as a first save.
+  g_assert_cmpint(g_unlink(file), ==, 0);
+  g_assert_cmpint(symlink("absent", file), ==, 0);
+  panel.learned("near", 7);
+  panel.write_down(file);
+  g_assert_true(g_file_test(file, G_FILE_TEST_IS_SYMLINK));
+  g_assert_cmpint(g_unlink(file), ==, 0);
+
+  // On the next join only the unsaved side wins over the file. Changing
+  // the other side later saves both.
+  g_assert_true(g_file_set_contents(
+      file, "[speaker]\nname=card\n[microphone]\nname=laptop\n", -1, nullptr));
+  VoiceChoice wanted;
+  g_assert_true(panel.take(wanted));
+  panel.recall(file);
+  g_assert_false(panel.take(wanted));
+  g_assert_true(chose(wanted.output, "card"));
+  g_assert_true(chose(wanted.input, "headset"));
+  menu.output = 1;
+  menu.input = 4;
+  panel.publish(menu);
+  g_assert_true(panel.apply(1, panel.read().revision, 2, 4));
+  VoicePanel next;
+  next.recall(file);
+  next.take(wanted);
+  g_assert_true(chose(wanted.output, "usb = [x]"));
+  g_assert_true(wanted.input && wanted.input->headset);
+  // After a successful save both sides follow the file again.
+  g_assert_true(g_file_set_contents(file, "[gain]\nnear=7\n", -1, nullptr));
+  panel.recall(file);
+  panel.take(wanted);
+  g_assert_false(wanted.output || wanted.input);
+}
+
+static void other_settings(const char* file, VoiceMenu menu) {
+  g_assert_true(g_file_set_contents(
+      file,
+      "# old file\n[speaker]\nname=old\nname=card\n# keep this\nextra=左\n"
+      "[microphone]\nname=laptop\nlabel[fr]=Casque\nfuture=右\n"
+      "[other]\nnote[fr]=café\n[gain]\nold=12\n",
+      -1, nullptr));
+  g_assert_cmpint(g_chmod(file, 0600), ==, 0);
+  VoicePanel panel;
+  panel.recall(file);
+  menu.output = 1;
+  menu.input = 3;
+  menu.inputs[4].name = "耳 = [x]";
+  menu.inputs[4].label = "Écouteurs";
+  panel.publish(menu);
+  g_assert_true(panel.apply(1, panel.read().revision, 2, 4));
+  VoiceChoice wanted;
+  g_assert_true(panel.take(wanted));
+  VoicePanel next;
+  next.recall(file);
+  next.take(wanted);
+  g_assert_true(chose(wanted.input, "耳 = [x]"));
+  g_assert_true(wanted.input->label == "Écouteurs" && wanted.input->headset);
+
+  menu.output = 2;
+  menu.input = 4;
+  panel.publish(menu);
+  g_assert_true(panel.apply(1, panel.read().revision, kNoDevice, kNoDevice));
+  panel.learned("near", 7);
+  panel.write_down(file);
+  next.recall(file);
+  next.take(wanted);
+  g_assert_false(wanted.output || wanted.input);
+  g_autofree char* contents = nullptr;
+  g_assert_true(g_file_get_contents(file, &contents, nullptr, nullptr));
+  g_assert_nonnull(std::strstr(contents, "extra=左"));
+  g_assert_nonnull(std::strstr(contents, "future=右"));
+  g_assert_nonnull(std::strstr(contents, "label[fr]=Casque"));
+  g_assert_nonnull(std::strstr(contents, "note[fr]=café"));
+  g_assert_nonnull(std::strstr(contents, "# old file"));
+  g_assert_nonnull(std::strstr(contents, "# keep this"));
+  g_assert_nonnull(std::strstr(contents, "old=12"));
+  g_assert_nonnull(std::strstr(contents, "near=7"));
+  for (const char* key : {"\nname=", "\nlabel=", "\nheadset="})
+    g_assert_null(std::strstr(contents, key));
+  GStatBuf info;
+  g_assert_cmpint(g_stat(file, &info), ==, 0);
+  g_assert_cmpuint(info.st_mode & 0777, ==, 0600);
+}
+
+// What was learned of a microphone comes back after a start of the app.
 static void gains() {
   g_autofree char* folder = g_dir_make_tmp("lalia-XXXXXX", nullptr);
   g_assert_nonnull(folder);
-  g_autofree char* inner = g_build_filename(folder, "state", nullptr);
+  g_autofree char* inner = g_build_filename(folder, "état", nullptr);
   g_autofree char* file = g_build_filename(inner, "microphones", nullptr);
   const std::string odd = "alsa_input.a=b [c] \xc3\xa9";
   {
@@ -643,6 +735,9 @@ static void gains() {
     panel.learned("far", 48);
     panel.learned("far", NAN);
     panel.write_down(file);
+    GStatBuf info;
+    g_assert_cmpint(g_stat(inner, &info), ==, 0);
+    g_assert_cmpuint(info.st_mode & 0777, ==, 0700);
   }
   {
     VoicePanel other;
@@ -689,6 +784,8 @@ static void gains() {
   // Out of bytes that are no list a new one is made.
   mine.learned("near", 5);
   mine.write_down(file);
+  broken.remember(file);
+  g_assert_true(broken.gain("near") == 5.f);
   mine.publish(menu);
   g_assert_true(mine.apply(1, mine.read().revision, kNoDevice, 3));
   g_assert_true(!saved().output && saved().input->name == "laptop");
@@ -714,6 +811,10 @@ static void gains() {
   VoicePanel gain;
   gain.remember(file);
   g_assert_true(gain.gain("near") == 5.f);
+  g_assert_cmpint(g_unlink(file), ==, 0);
+  menu.output = menu.input = kNoDevice;
+  unreadable_settings(file, menu);
+  other_settings(file, menu);
   // What cannot be saved holds in its window all the same.
   g_unlink(file);
   g_rmdir(inner);
@@ -736,11 +837,11 @@ static void gains() {
 static void handoff() {
   gst_init(nullptr, nullptr);
   using Route = MediaBus::Route;
-  using Start = MediaTrack::Start;
+  using Start = PlayerTrack::Start;
   int woken = 0;
   auto bus = std::make_shared<MediaBus>([&woken] { ++woken; });
   g_autoptr(GstBus) messages = gst_bus_new();
-  MediaTrack a(bus, messages), b(bus, messages);
+  PlayerTrack a(bus, messages), b(bus, messages);
   g_assert_true(a.start(false) == Start::Permitted);
   g_assert_true(b.start(false) == Start::Permitted);
   bus->route(Route::Handoff);

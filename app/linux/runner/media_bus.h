@@ -1,7 +1,5 @@
 #pragma once
 
-#include <gst/audio/gstaudiosink.h>
-
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -35,23 +33,23 @@ class MediaBus {
 // Lives as long as the pipeline, including any asynchronous teardown.
 class MediaTrack {
  public:
-  MediaTrack(std::shared_ptr<MediaBus> bus, GstBus* messages);
+  MediaTrack(std::shared_ptr<MediaBus> bus, std::function<void()> post);
   ~MediaTrack();
   bool mixed();
   enum class Start { Permitted, Wait, Reroute };
   Start start(bool mixed);
   void stopped();
-  GstElement* sink();
 
-  // GstAudioSink's device thread writes here. Only this thread may wait.
-  int write(GstAudioRingBuffer* ring, const void* data, unsigned bytes);
+  // The player's device thread writes here. Only this thread may wait.
+  int write(const std::function<bool()>& running, const void* data,
+            unsigned bytes);
   unsigned delay();
   void discard();
 
  private:
   friend class MediaBus;
   std::shared_ptr<MediaBus> bus_;
-  GstBus* messages_;
+  std::function<void()> post_;
   std::condition_variable space_;
   bool standalone_ = false;
   // The server may ask for its entire 40 ms target in one wake.

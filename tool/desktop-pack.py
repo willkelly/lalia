@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack a finished desktop app for download, or unpack one to test it.
 
-    python3 tool/desktop-pack.py linux|windows|macos OUT
+    python3 tool/desktop-pack.py linux|windows|windows-voice|macos OUT
     python3 tool/desktop-pack.py --unpack FOLDER OUT
 
 OUT gets the archive, its .sha256 and, in OUT/tools, lalia-profile.
@@ -144,6 +144,27 @@ def check_windows(app):
         refuse("libraries that are neither in the app nor in every Windows: " + ", ".join(missing))
 
 
+def check_windows_voice(app, model):
+    """Check the unpacked runner, not just the existence of a CMake target."""
+    runner = (app / "lalia.exe").read_bytes()
+    # imports() already checked PE32+. That includes ARM64 as well as x64.
+    header = int.from_bytes(runner[0x3C:0x40], "little")
+    if int.from_bytes(runner[header + 4:header + 6], "little") != 0x8664:
+        refuse("the Windows voice trial needs an x64 runner")
+    # The channel looks up this symbol at run time. The microphone opens
+    # only after the WASAPI backend has asked WinRT for this class.
+    if b"lalia_take_voice\0" not in runner:
+        refuse("the Windows voice channel is missing from lalia.exe")
+    if b"lalia_take_voice\0" not in (app / "lalia_api.dll").read_bytes():
+        refuse("lalia_take_voice is missing from lalia_api.dll")
+    if "Windows.Devices.Enumeration.DeviceAccessInformation".encode("utf-16-le") not in runner:
+        refuse("the WASAPI microphone access check is missing from lalia.exe")
+    for name in ("enc.onnx", "erb_dec.onnx", "df_dec.onnx"):
+        part = app / "data/noise" / name
+        if not part.is_file() or not part.stat().st_size or digest(part) != digest(model / name):
+            refuse(f"missing or changed noise model: {name}")
+
+
 def oldest_macos(path):
     """The macOS that a program or library asks for, the newest one of its processors."""
     asked = re.findall(r"^ *minos ([\d.]+)$|LC_VERSION_MIN_MACOSX\n *cmdsize \d+\n *version ([\d.]+)$",
@@ -227,7 +248,8 @@ def write_sum(archive):
     print(line, end="")
 
 
-def pack(system, out):
+def pack(edition, out):
+    system = "windows" if edition == "windows-voice" else edition
     build, check, suffix = {
         "linux": ("app/build/linux/x64/release/bundle", check_linux, ".tar.gz"),
         "windows": ("app/build/windows/x64/runner/Release", check_windows, ".zip"),
@@ -261,10 +283,10 @@ def pack(system, out):
     beside = stage if system == "macos" else inner
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
     shutil.copy(desktop_notices.rust_notices() / "COPYRIGHT-library.html", beside / "RUST-LIBRARY.html")
-    (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(system, app)), "utf-8")
+    (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(edition, app)), "utf-8")
     (beside / "SOURCES.txt").write_text(
-        "".join(f"{part}: {address}\n" for part, address in desktop_notices.sources(system)), "utf-8")
-    archive = out / f"lalia-{system}{suffix}"
+        "".join(f"{part}: {address}\n" for part, address in desktop_notices.sources(edition)), "utf-8")
+    archive = out / f"lalia-{edition}{suffix}"
     if system == "linux":
         archive_linux(app, archive)
     elif system == "macos":
@@ -276,8 +298,11 @@ def pack(system, out):
     shutil.rmtree(stage)
     write_sum(archive)
     with tempfile.TemporaryDirectory() as folder:
-        unpack(out, Path(folder) / "unpacked")
-        desktop_notices.check(system, Path(folder) / "unpacked")
+        unpacked = Path(folder) / "unpacked"
+        unpack(out, unpacked)
+        if edition == "windows-voice":
+            check_windows_voice(unpacked / "lalia", ROOT / "target/libs/noise/noise")
+        desktop_notices.check(edition, unpacked)
 
 
 def unpack(folder, out):
@@ -301,7 +326,7 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--unpack", folder, out]:
             unpack(Path(folder), Path(out))
-        case [system, out] if system in ("linux", "windows", "macos"):
+        case [system, out] if system in ("linux", "windows", "windows-voice", "macos"):
             pack(system, Path(out).resolve())
         case _:
             sys.exit(__doc__)

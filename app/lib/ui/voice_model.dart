@@ -102,8 +102,12 @@ class SendVoice extends Effect {
 }
 
 extension VoiceControls on UiState {
-  /// Only the Linux app has a sound worker, and not every build of it.
-  bool get hasSound => usesGtk && (voice?.hasWorker ?? true);
+  /// The separate Windows voice trial also builds the native sound worker.
+  bool get hasSound =>
+      (usesGtk ||
+          defaultTargetPlatform == TargetPlatform.windows &&
+              const bool.fromEnvironment('LALIA_WINDOWS_VOICE')) &&
+      (voice?.hasWorker ?? true);
 
   /// Never less than the truth: when sound leaves, this says so.
   MicShown get mic {
@@ -192,11 +196,10 @@ extension FilmRooms on UiState {
   /// I could join. Others know a film by its content, so one that is not read
   /// yet has no room either.
   bool canJoinFilm(PostedFilm film) =>
-      !isUnreadFilm(film) &&
-      !inFilm(film) &&
-      canStartFilmIn(film.$1);
+      !isUnreadFilm(film) && !inFilm(film) && canStartFilmIn(film.$1);
 
-  bool canStartFilmIn(String chat) => hasSound && voice != null && _open(chat);
+  bool canStartFilmIn(String chat) =>
+      usesGtk && hasSound && voice != null && _open(chat);
 
   /// Null as long as nobody else is there and I am not.
   String? watchWords(PostedFilm film) {

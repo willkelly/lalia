@@ -62,6 +62,10 @@ class MadeSound final : public SoundSystem {
   // What goes wrong.
   void cut();
   void lose(bool speaker);
+  void deny() {
+    microphone_.at.why = SoundStream::Why::kRefused;
+    lose(false);
+  }
   void stall(int64_t us) { stall_ = us; }
   void hole() { microphone_.hole = true; }
   void burst(int64_t blocks) { microphone_.burst = blocks; }
@@ -149,6 +153,7 @@ class MadeSound final : public SoundSystem {
   class MadeMicrophone final : public Made<Microphone> {
    public:
     using Made::Made;
+    bool refused() const override { return at.why == Why::kRefused; }
     void close() override;
     std::optional<int64_t> delay_us() const override;
     bool listen() override;

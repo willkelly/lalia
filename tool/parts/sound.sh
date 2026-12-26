@@ -11,7 +11,21 @@ if [ -x "$libs/bin/pkgconf.exe" ]; then export PKG_CONFIG=$libs/bin/pkgconf.exe;
 status=0
 cmake -S tool/parts/sound -B target/sound -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$PWD/target/sound/bin"
+if [[ ${RUNNER_OS:-} == Windows || $(uname -s) == MINGW* ]]; then
+    echo "== wasapi_check (synthetic)"
+    if cmake --build target/sound --config Release --target wasapi_check; then
+        target/sound/bin/wasapi_check.exe || status=1
+    else
+        status=1
+    fi
+fi
 cmake --build target/sound --config Release
+echo "== runner_check"
+target/sound/bin/runner_check || status=1
+echo "== settings_check"
+target/sound/bin/settings_check || status=1
+echo "== rules_check"
+target/sound/bin/rules_check 1 600 || status=1
 echo "== apm_test"
 target/sound/bin/apm_test || status=1
 echo "== engine_test"

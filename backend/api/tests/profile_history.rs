@@ -323,10 +323,13 @@ fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
             .to_str()
             .unwrap()
             .to_owned();
-        let bytes = std::fs::read(entry).unwrap();
         if name == LOCK {
-            assert!(bytes.is_empty());
-        } else if bytes.starts_with(b"remains")
+            // Windows refuses reads through a writer's lock.
+            assert_eq!(std::fs::metadata(entry).unwrap().len(), 0);
+            continue;
+        }
+        let bytes = std::fs::read(entry).unwrap();
+        if bytes.starts_with(b"remains")
             || !name.ends_with("-shm") && !(name.ends_with("-wal") && bytes.is_empty())
         {
             found.insert(name, bytes);
