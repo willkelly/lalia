@@ -433,23 +433,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  toast-probe:
-    name: Build the separate Windows notification probe
+  windows-probes:
+    name: Build the separate Windows ${{ matrix.target }}
     if: inputs.windows_voice
     runs-on: windows-2025
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {folder: toast-probe, target: toast-probe}
+          - {folder: windows-probe, target: picker-probe}
     steps:
       - *checkout
       - name: Build without running or installing
         run: |
-          cmake -S tool/toast-probe -B out/toast -A x64
-          cmake --build out/toast --config Release --target toast-probe
-          cd out/toast/Release
-          sha256sum toast-probe.exe > toast-probe.exe.sha256
+          cmake -S tool/${{ matrix.folder }} -B out/probe -A x64
+          cmake --build out/probe --config Release --target ${{ matrix.target }}
+          cd out/probe/Release
+          sha256sum ${{ matrix.target }}.exe > ${{ matrix.target }}.exe.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-toast-probe
-          path: out/toast/Release/toast-probe.exe*
+          name: windows-${{ matrix.target }}
+          path: out/probe/Release/${{ matrix.target }}.exe*
           if-no-files-found: error
           retention-days: 7
 
