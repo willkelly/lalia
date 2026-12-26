@@ -244,6 +244,20 @@ jobs:
           test "$RUNNER_ARCH" = X64
           test -z "$RELEASE" || { echo "::error::Leave release empty for the voice trial"; exit 1; }
       - *checkout
+      - name: Check WASAPI with the Windows SDK before fetching dependencies
+        run: python3 tool/parts/sound/wasapi-fault.py control
+      - name: Check the voice worker with MSVC
+        shell: cmd
+        run: |
+          set "VSROOT="
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -no_logo || exit /b 1
+          set "common=app\linux\runner"
+          cl /nologo /Zs /TP /std:c++17 /utf-8 /EHsc /MD /DNDEBUG /DNOMINMAX /DUNICODE /D_UNICODE ^
+            /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 /I%common% /Ibackend\voice ^
+            app\windows\runner\wasapi_sound.cpp %common%\voice_worker.cc %common%\voice_runner.cc ^
+            %common%\voice_devices.cc %common%\media_bus.cc
       - name: Install Flutter on Windows
         run: *windows-flutter
       - *check-tools

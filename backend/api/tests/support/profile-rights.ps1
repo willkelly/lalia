@@ -36,6 +36,16 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
     $acl = $blocked.GetAccessControl($access)
     $acl.SetSecurityDescriptorSddlForm("D:P(D;;WD;;;OW)(D;;WD;;;$user)(A;;FA;;;$user)", $access)
     $blocked.SetAccessControl($acl)
+    # Check the refusal itself. A successful second write would mean the
+    # fixture let this account repair the file, so no warning was due.
+    $again = $blocked.GetAccessControl($access)
+    $again.SetSecurityDescriptorSddlForm($acl.GetSecurityDescriptorSddlForm($access), $access)
+    try {
+        $blocked.SetAccessControl($again)
+    } catch [UnauthorizedAccessException] {
+        return
+    }
+    throw 'The blocked file allowed a second change of its access rules'
 } else {
     if (!$env:LALIA_TEST_ENTRIES) { throw 'No access rules checked' }
     foreach ($name in $env:LALIA_TEST_ENTRIES.Split(';')) {

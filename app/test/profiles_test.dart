@@ -33,6 +33,9 @@ void main() {
     }
   });
 
+  final needsWindows = Platform.isWindows
+      ? false
+      : 'needs Windows profile permissions';
   test('Windows protects profiles before the log opens', () async {
     final tmp = Directory.systemTemp.createTempSync('lalia_profiles_');
     addTearDown(() => tmp.deleteSync(recursive: true));
@@ -67,10 +70,19 @@ void main() {
       FlutterError.onError = before.$1;
       PlatformDispatcher.instance.onError = before.$2;
     });
-    Future<void> opensWithWarning() async {
-      expect(await openCore(environment: env), isNull);
+    Future<void> opensWithWarning(String cause, String entries) async {
+      expect(await openCore(environment: env), isNull, reason: cause);
+      // Check what actually happened to the permissions independently of
+      // the log. In particular, the blocked child must have stopped the
+      // repair of the root, but not the repair of its sibling.
+      rights(entries);
       final log = File('$all/default-log.txt').readAsStringSync();
-      expect('could not restrict profile access'.allMatches(log), hasLength(1));
+      expect(log.contains(' app start '), isTrue, reason: '$cause: log start');
+      expect(
+        'could not restrict profile access'.allMatches(log),
+        hasLength(1),
+        reason: cause,
+      );
       expect(log, isNot(contains('blocked')));
       expect(log, isNot(contains(local)));
     }
@@ -83,8 +95,10 @@ void main() {
     Directory(all).deleteSync(recursive: true);
     final redirected = Link(all)..createSync(other.path);
     try {
-      await opensWithWarning();
-      rights('shared:other;shared:other/default-log.txt');
+      await opensWithWarning(
+        'linked root',
+        'shared:other;shared:other/default-log.txt',
+      );
     } finally {
       redirected.deleteSync();
     }
@@ -92,9 +106,13 @@ void main() {
     File('$all/blocked-a').createSync(recursive: true);
     File('$all/blocked-b').createSync();
     final [blocked, next] = Directory(all).listSync();
-    rights('block:${blocked.uri.pathSegments.last}');
-    await opensWithWarning();
     rights(
+      'shared:lalia-profiles;shared:lalia-profiles/blocked-a;'
+      'shared:lalia-profiles/blocked-b',
+    );
+    rights('block:${blocked.uri.pathSegments.last}');
+    await opensWithWarning(
+      'blocked child',
       'shared:lalia-profiles;lalia-profiles/${next.uri.pathSegments.last}',
     );
     blocked.deleteSync();
@@ -116,7 +134,7 @@ void main() {
       'lalia-profiles;lalia-profiles/default;lalia-profiles/default-log.txt;'
       'lalia-profiles/default/lalia.sqlite3.writer;lalia-profiles/current-1-second',
     );
-  }, skip: Platform.isWindows ? false : 'needs Windows profile permissions');
+  }, skip: needsWindows);
 
   test('only the default profiles directory becomes private', () {
     final home = Directory.systemTemp.createTempSync('lalia_profiles_');
