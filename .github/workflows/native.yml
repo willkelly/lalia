@@ -50,7 +50,8 @@ jobs:
             media: "OFF"
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
-    timeout-minutes: 60
+    # The Rust library alone, for both processors of a Mac, takes 50 of them.
+    timeout-minutes: 120
     steps:
       - name: Install the Linux build tools
         if: matrix.system == 'linux'
@@ -148,6 +149,9 @@ jobs:
         run: |
           cp target/release/lalia-share app/build/linux/x64/release/bundle/
           python3 -B tool/share-check.py app/build/linux/x64/release/bundle
+      - name: Try the check for the oldest macOS
+        if: matrix.system == 'macos'
+        run: python3 tool/desktop-pack-test.py Archive.test_a_library_for_a_newer_macos_is_refused
       - name: Pack
         run: python3 tool/desktop-pack.py ${{ matrix.system }} out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

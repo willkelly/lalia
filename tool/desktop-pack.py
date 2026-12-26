@@ -40,12 +40,17 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    # The player takes a film from the Rust library, by this name.
                    r"|lalia_take_film")
 GLIBC = (2, 35)
+MACOS = (14, 0)
 # Part of every Windows 10 and 11.
 WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|shell32|ole32|oleaut32"
                      r"|advapi32|ws2_32|iphlpapi|crypt32|bcrypt|bcryptprimitives|dwmapi|dwrite|d3d9|d3d11"
                      r"|d3d12|dxgi|dxva2|d3dcompiler_47|imm32|psapi|rpcrt4|secur32|setupapi|shlwapi|winmm|version"
                      r"|uiautomationcore|propsys|powrprof|userenv|ncrypt|comctl32|dbghelp|oleacc"
                      r"|uxtheme|usp10|opengl32|combase|ktmw32)\.dll", re.I)
+
+
+def number(text):
+    return tuple(map(int, text.split(".")))
 
 
 def refuse(reason):
@@ -130,12 +135,23 @@ def check_windows(app):
         refuse("libraries that are neither in the app nor in the system: " + ", ".join(missing))
 
 
+def oldest_macos(path):
+    """The macOS that a program or library asks for, the newest one of its processors."""
+    asked = re.findall(r"^ *minos ([\d.]+)$|LC_VERSION_MIN_MACOSX\n *cmdsize \d+\n *version ([\d.]+)$",
+                       output("vtool", "-show-build", path), re.M)
+    if not asked:
+        refuse(f"{path.name} does not say which macOS it needs")
+    return max(number(new or old) for new, old in asked)
+
+
 def check_macos(app):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     names = []
     for path in desktop_notices.programs(app):
         if set(output("lipo", "-archs", path).split()) != {"arm64", "x86_64"}:
             refuse(f"{path.name} is not for both processors")
+        if oldest_macos(path) > MACOS:
+            refuse(f"{path.name} needs a newer macOS than {'.'.join(map(str, MACOS))}")
         names.append(path.name)
     if missing := {"Lalia", "liblalia_api.dylib"}.difference(names):
         refuse(f"not in the app: {', '.join(missing)}")

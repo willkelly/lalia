@@ -6,6 +6,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -99,6 +100,15 @@ class Archive(unittest.TestCase):
                     self.assertEqual(rights(archive), wanted | {"lalia/typefaces.pack": 0o644})
                 finally:
                     os.umask(before)
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the compiler of macOS")
+    def test_a_library_for_a_newer_macos_is_refused(self):
+        for oldest, fits in {"11.0": True, "14.0": True, "14.1": False, "15.0": False}.items():
+            with self.subTest(oldest=oldest), tempfile.TemporaryDirectory() as folder:
+                library = Path(folder, "libone.dylib")
+                subprocess.run(["clang", "-dynamiclib", "-arch", "arm64", "-arch", "x86_64", "-xc", "/dev/null",
+                                f"-mmacosx-version-min={oldest}", "-o", library], check=True)
+                self.assertEqual(packing.oldest_macos(library) <= packing.MACOS, fits)
 
     def test_hooks(self):
         mark = packing.hook_check.mark()

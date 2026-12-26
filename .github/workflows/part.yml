@@ -13,7 +13,7 @@ on:
     inputs:
       part:
         type: choice
-        options: [core, sound, player, picker]
+        options: [core, sound, player]
       system:
         description: The first one is Windows, then a Mac with an Apple processor and one with an Intel processor. macos-26 is not in "all"
         type: choice

@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = (ROOT / "tool/voice-libs.sh").read_text()
-FLOWS = [(ROOT / ".github/workflows" / name).read_text() for name in ("native.yml", "voice.yml")]
+FLOWS = [(ROOT / ".github/workflows" / name).read_text() for name in ("native.yml", "voice.yml", "part.yml")]
 
 
 class Same(unittest.TestCase):
@@ -25,9 +25,10 @@ class Same(unittest.TestCase):
 
     def test_tools(self):
         rust, target = r'^  RUST: "(.+)"$', r'MACOSX_DEPLOYMENT_TARGET(?::-|: ")([0-9.]+)'
-        self.assertEqual(*[re.findall(rust, flow, re.M) for flow in FLOWS])
+        rusts = [re.findall(rust, flow, re.M) for flow in FLOWS]
+        self.assertEqual(rusts, [rusts[0]] * len(FLOWS))
         targets = [re.findall(target, text) for text in (*FLOWS, SCRIPT)]
-        self.assertEqual(targets, [targets[0]] * 3)
+        self.assertEqual(targets, [targets[0]] * len(targets))
         self.assertEqual(len(targets[0]), 1)
 
 
