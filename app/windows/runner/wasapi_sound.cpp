@@ -1,6 +1,10 @@
 #include "wasapi_sound.h"
 
 #include <windows.h>
+// INITGUID suppresses COM's usual inclusion of cguid.h. Declare GUID_NULL
+// before the audio headers make it an __uuidof expression and WRL needs it.
+#include <objbase.h>
+#include <cguid.h>
 #include <initguid.h>
 #include <propsys.h>
 #include <functiondiscoverykeys_devpkey.h>
