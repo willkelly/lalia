@@ -6,6 +6,13 @@ use std::mem::MaybeUninit;
 
 use lalia_node::voice::SoundLine;
 
+/// Stage numbers are MicStage in wasapi_events.h. No endpoint identifiers.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_log_microphone(stage: u32, result: u32) {
+    crate::log::line("microphone", &format!("stage={stage} hr=0x{result:08x}"));
+}
+
 // Taking an offer consumes it. Check the destination before even asking.
 fn give<T>(to: Option<&mut MaybeUninit<T>>, take: impl FnOnce() -> Option<T>) -> bool {
     let Some(to) = to else { return false };

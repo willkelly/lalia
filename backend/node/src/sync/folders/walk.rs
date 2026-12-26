@@ -20,7 +20,7 @@ mod unhashed;
 mod windows;
 pub(in crate::sync) use unhashed::Original;
 #[cfg(windows)]
-pub(in crate::sync) use windows::open_local;
+pub(in crate::sync) use windows::{open_chosen, open_local};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Found {

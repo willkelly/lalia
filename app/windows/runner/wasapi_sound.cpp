@@ -28,41 +28,53 @@ using Microsoft::WRL::Make;
 // otherwise look exactly like a quiet room. Only an input opening asks.
 class Access {
  public:
-  HRESULT watch() {
-    using Handler = ABI::Windows::Foundation::ITypedEventHandler<
-        devices::DeviceAccessInformation*, devices::DeviceAccessChangedEventArgs*>;
-    ComPtr<devices::IDeviceAccessInformationStatics> factory;
-    auto result = RoGetActivationFactory(
-        Microsoft::WRL::Wrappers::HStringReference(
-            RuntimeClass_Windows_Devices_Enumeration_DeviceAccessInformation)
-            .Get(),
-        IID_PPV_ARGS(&factory));
-    if (FAILED(result)) return result;
-    result = factory->CreateFromDeviceClass(devices::DeviceClass_AudioCapture,
-                                            &info_);
-    if (FAILED(result)) return result;
-    auto handler = Microsoft::WRL::Callback<Handler>(
-        [event = change](devices::IDeviceAccessInformation*,
-                         devices::IDeviceAccessChangedEventArgs* args) -> HRESULT {
-          devices::DeviceAccessStatus status{};
-          const auto read = args->get_Status(&status);
-          return event->changed(read, status);
-        });
-    if (!handler || !change->stopped.handle) return E_OUTOFMEMORY;
-    result = info_->add_AccessChanged(handler.Get(), &token_);
-    if (FAILED(result)) return result;
-    watching_ = true;
-    devices::DeviceAccessStatus status;
-    result = info_->get_CurrentStatus(&status);
-    if (FAILED(result)) return result;
-    return refused(status) ? E_ACCESSDENIED : S_OK;
+  HRESULT step(MicStage stage) {
+    switch (stage) {
+      case MicStage::factory:
+        return RoGetActivationFactory(
+            Microsoft::WRL::Wrappers::HStringReference(
+                RuntimeClass_Windows_Devices_Enumeration_DeviceAccessInformation)
+                .Get(),
+            IID_PPV_ARGS(&factory_));
+      case MicStage::information:
+        return factory_->CreateFromDeviceClass(devices::DeviceClass_AudioCapture,
+                                                &info_);
+      case MicStage::handler:
+        handler_ = Microsoft::WRL::Callback<Handler>(
+            [event = change](devices::IDeviceAccessInformation*,
+                             devices::IDeviceAccessChangedEventArgs* args) {
+              devices::DeviceAccessStatus status{};
+              const auto read = args->get_Status(&status);
+              return event->changed(read, status);
+            });
+        return handler_ && change->stopped.handle ? S_OK : E_OUTOFMEMORY;
+      case MicStage::subscribe: {
+        const auto result = info_->add_AccessChanged(handler_.Get(), &token_);
+        watching_ = SUCCEEDED(result);
+        return result;
+      }
+      case MicStage::status: {
+        devices::DeviceAccessStatus status{};
+        const auto result = info_->get_CurrentStatus(&status);
+        if (FAILED(result)) return result;
+        return refused(status) ? E_ACCESSDENIED : S_OK;
+      }
+      default:
+        return E_UNEXPECTED;
+    }
   }
-  ~Access() {
-    if (watching_) info_->remove_AccessChanged(token_);
+  ~Access() { unwatch(); }
+  void unwatch() {
+    if (std::exchange(watching_, false)) info_->remove_AccessChanged(token_);
   }
+  bool watching() const { return watching_; }
   std::shared_ptr<AccessChange> change = std::make_shared<AccessChange>();
 
  private:
+  using Handler = ABI::Windows::Foundation::ITypedEventHandler<
+      devices::DeviceAccessInformation*, devices::DeviceAccessChangedEventArgs*>;
+  ComPtr<devices::IDeviceAccessInformationStatics> factory_;
+  ComPtr<Handler> handler_;
   ComPtr<devices::IDeviceAccessInformation> info_;
   EventRegistrationToken token_{};
   bool watching_ = false;
@@ -179,11 +191,15 @@ struct Client {
   bool started = false, subscribed = false;
 
   HRESULT open(IMMDevice& endpoint, bool output) {
+    const auto fail = [output](MicStage stage, HRESULT result) {
+      if (!output) mic_failure(stage, result);
+      return result;
+    };
     if (!audio.handle || !events || !events->disconnected.handle)
-      return E_OUTOFMEMORY;
+      return fail(MicStage::events, E_OUTOFMEMORY);
     auto result = endpoint.Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                     &client);
-    if (FAILED(result)) return result;
+    if (FAILED(result)) return fail(MicStage::activate, result);
     const WORD channels = output ? 2 : 1;
     const WORD stride = channels * 4;
     const WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT, channels, kRate,
@@ -193,16 +209,18 @@ struct Client {
                         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     result = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags,
                                 output ? 600000 : 1200000, 0, &format, nullptr);
-    if (FAILED(result)) return result;
+    if (FAILED(result)) return fail(MicStage::initialize, result);
     result = client->GetBufferSize(&capacity);
-    if (FAILED(result)) return result;
-    if (!capacity || (output && capacity < kBlock)) return E_UNEXPECTED;
+    if (FAILED(result)) return fail(MicStage::capacity, result);
+    if (!capacity || (output && capacity < kBlock))
+      return fail(MicStage::capacity, E_UNEXPECTED);
     result = client->SetEventHandle(audio.handle);
-    if (FAILED(result)) return result;
+    if (FAILED(result)) return fail(MicStage::event_handle, result);
     result = client->GetService(IID_PPV_ARGS(&session));
-    if (FAILED(result)) return result;
+    if (FAILED(result)) return fail(MicStage::session, result);
     result = session->RegisterAudioSessionNotification(events.Get());
     subscribed = SUCCEEDED(result);
+    if (!subscribed) return fail(MicStage::notifications, result);
     return result;
   }
 
@@ -239,13 +257,16 @@ struct Input : Client {
   std::optional<Packets> packets;
 
   HRESULT prepare(IMMDevice& endpoint, HANDLE wake) {
-    auto result = access.watch();
-    if (FAILED(result)) return result;
-    result = open(endpoint, false);
-    if (FAILED(result)) return result;
-    result = client->GetService(IID_PPV_ARGS(&capture));
-    if (SUCCEEDED(result)) packets.emplace(*capture.Get(), capacity, wake);
-    return result;
+    return open_input(access, [&] {
+      auto result = open(endpoint, false);
+      if (FAILED(result)) return result;
+      result = client->GetService(IID_PPV_ARGS(&capture));
+      if (FAILED(result))
+        mic_failure(MicStage::capture, result);
+      else
+        packets.emplace(*capture.Get(), capacity, wake);
+      return result;
+    });
   }
 };
 
@@ -271,7 +292,10 @@ class Stream : public Kind {
     // Give the worker a turn to compare the actual endpoint with the list
     // before reporting readiness, even for a synchronous opening.
     opening_ = true;
-    return SUCCEEDED(wake_.signal());
+    if (!output_ && !current_) mic_failure(MicStage::endpoint, error_);
+    const auto result = wake_.signal();
+    if (!output_ && FAILED(result)) mic_failure(MicStage::wake, result);
+    return SUCCEEDED(result);
   }
   void close() override {
     current_.reset();
@@ -282,9 +306,11 @@ class Stream : public Kind {
   }
   void complete() {
     opening_ = false;
-    if (ready() && current_->events->disconnected.signaled())
+    if (ready() && current_->events->disconnected.signaled()) {
       check(current_->events->shutdown ? AUDCLNT_E_SERVICE_NOT_RUNNING
                                        : AUDCLNT_E_DEVICE_INVALIDATED);
+      if (!output_) mic_failure(MicStage::disconnect, error_);
+    }
   }
   bool ready() const override { return current_ && !opening_ && !failed(); }
   bool failed() const override { return FAILED(error_); }
@@ -385,12 +411,12 @@ class WasapiMicrophone final : public Stream<InputStream, Input> {
   }
   void handles(HANDLE* events, DWORD& count) const {
     Stream::handles(events, count);
-    if (ready()) events[count++] = current_->access.change->stopped.handle;
+    if (ready() && current_->access.watching())
+      events[count++] = current_->access.change->stopped.handle;
   }
   void complete() {
     Stream::complete();
-    if (current_ && current_->access.change->stopped.signaled())
-      check(refused() ? E_ACCESSDENIED : E_FAIL);
+    if (ready()) check(access_update(current_->access));
   }
   bool listen() override { return start(); }
   bool flush() override { return ready() && current_->started && start(); }
@@ -411,7 +437,7 @@ class WasapiMicrophone final : public Stream<InputStream, Input> {
   std::optional<size_t> waiting() override {
     if (!ready()) return {};
     if (!current_->started) return 0;
-    if (!check(current_->packets->read())) return {};
+    if (!recording(MicStage::read, current_->packets->read())) return {};
     const auto part = piece();
     return part ? part->samples : 0;
   }
@@ -419,18 +445,26 @@ class WasapiMicrophone final : public Stream<InputStream, Input> {
     if (!ready()) return {};
     return current_->packets->piece();
   }
-  bool next() override { return ready() && check(current_->packets->release()); }
+  bool next() override {
+    return ready() && recording(MicStage::release, current_->packets->release());
+  }
 
  private:
+  bool recording(MicStage stage, HRESULT result) {
+    if (FAILED(result)) mic_failure(stage, result);
+    return check(result);
+  }
   bool start() {
     if (!ready()) return false;
     auto& in = *current_;
-    if (!check(in.packets->discard())) return false;
-    if (in.started && !check(in.client->Stop())) return false;
+    if (!recording(MicStage::discard, in.packets->discard())) return false;
+    if (in.started && !recording(MicStage::stop, in.client->Stop())) return false;
     in.started = false;
-    if (!check(in.client->Reset()) || !ResetEvent(in.audio.handle)) return false;
+    if (!recording(MicStage::reset, in.client->Reset())) return false;
+    if (!ResetEvent(in.audio.handle))
+      return recording(MicStage::reset_event, HRESULT_FROM_WIN32(GetLastError()));
     in.packets->start(now());
-    in.started = check(in.client->Start());
+    in.started = recording(MicStage::start, in.client->Start());
     return in.started;
   }
 };

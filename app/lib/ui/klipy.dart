@@ -26,7 +26,7 @@ bool isKlipyGif(String address) {
 
 /// Client-side only. No persistent results, media cache, or Lalia identity.
 class Klipy {
-  Klipy(this._key, {this.client = http.Client.new});
+  Klipy(this._key, {this.client = klipyClient});
   Klipy.fromEnvironment()
     : this(
         (const bool.hasEnvironment('KLIPY_API_KEY')

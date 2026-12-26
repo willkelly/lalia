@@ -625,18 +625,18 @@ async fn a_chosen_file_says_how_far_it_is_read_and_ends_when_it_is_left_out() {
         locked(&files.view).reading.insert(5, film);
         let mut said = Vec::new();
         let seen = std::cell::RefCell::new(&mut said);
-        let goes_on = files.reads(5, SIZE);
+        let goes_on = files.reads(5);
         let taken = in_place::take_in(
-            &std::fs::File::open(&path).unwrap(),
             path.to_str().unwrap().into(),
             String::new(),
             None,
-            |done| {
+            |done, size| {
+                assert_eq!(size, SIZE);
                 if ends_at.is_some_and(|end| done >= end) {
                     locked(&files.view).reading.remove(&5);
                 }
                 let before = *files.changed.borrow();
-                let goes_on = goes_on(done);
+                let goes_on = goes_on(done, size);
                 let told = *files.changed.borrow() - before;
                 seen.borrow_mut().push((done, told, goes_on));
                 goes_on

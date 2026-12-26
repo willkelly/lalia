@@ -111,12 +111,15 @@ pub(super) fn open_plain(path: &Path) -> io::Result<std::fs::File> {
 /// Size and time of change of the opened file.
 fn mark(file: &std::fs::File) -> io::Result<(u64, i64)> {
     let meta = file.metadata()?;
+    Ok((meta.len(), modified(meta.modified()?)))
+}
+
+fn modified(time: std::time::SystemTime) -> i64 {
     let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
-    let time = match meta.modified()?.duration_since(std::time::UNIX_EPOCH) {
+    match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => nanos(after),
         Err(before) => -nanos(before.duration()),
-    };
-    Ok((meta.len(), time))
+    }
 }
 
 /// The folder where the disk of this path begins, as far as the path exists.
@@ -408,15 +411,41 @@ pub(super) struct Taken {
 /// So many first bytes with this hash were found fit to be sent.
 type JudgedBy = (u64, BlobHash);
 
-/// None: an empty file needs no place.
+/// A file chosen by hand. Shared folders use Original::check around the
+/// same hash, even on disks where the chosen file needs no file number.
 pub(super) fn take_in(
-    file: &std::fs::File,
     path: String,
     disk: String,
     judged: Option<JudgedBy>,
+    goes_on: impl Fn(u64, u64) -> bool,
+) -> Result<Option<Taken>> {
+    #[cfg(windows)]
+    let (file, before) = folders::walk::open_chosen(Path::new(&path))?;
+    #[cfg(windows)]
+    let initial = (before.size, modified(before.modified));
+    #[cfg(unix)]
+    let file = open_plain(Path::new(&path))?;
+    #[cfg(unix)]
+    let initial = mark(&file)?;
+    let progress = |done| goes_on(done, initial.0);
+    let taken = hash_file(&file, path, disk, initial, judged, progress)?;
+    #[cfg(windows)]
+    if let Some(taken) = &taken {
+        let same = before.matches(Path::new(&taken.at.path), &file);
+        ensure!(matches!(same, Ok(true)), CHANGED);
+    }
+    Ok(taken)
+}
+
+/// None: an empty file needs no place.
+fn hash_file(
+    file: &std::fs::File,
+    path: String,
+    disk: String,
+    (size, time): (u64, i64),
+    judged: Option<JudgedBy>,
     goes_on: impl Fn(u64) -> bool,
 ) -> Result<Option<Taken>> {
-    let (size, time) = mark(file)?;
     if size == 0 {
         return Ok(None);
     }
@@ -441,7 +470,9 @@ pub(super) fn take_in(
         size,
         time,
     };
-    let same = mark(file)? == (size, time) && Original::named(Path::new(&at.path), file).is_ok();
+    let same = mark(file)? == (size, time);
+    #[cfg(unix)]
+    let same = same && Original::named(Path::new(&at.path), file).is_ok();
     let start = BlobHash::from_bytes(*read.start.finalize().as_bytes());
     ensure!(
         same && judged.is_none_or(|(_, judged)| start == judged),
@@ -586,10 +617,9 @@ impl Files {
     pub(super) fn reads(
         self: &Arc<Self>,
         number: u32,
-        size: u64,
-    ) -> impl Fn(u64) -> bool + Send + 'static {
+    ) -> impl Fn(u64, u64) -> bool + Send + 'static {
         let files = Arc::downgrade(self);
-        move |done| {
+        move |done, size| {
             let Some(files) = files.upgrade() else {
                 return false;
             };
@@ -639,13 +669,11 @@ impl Files {
         let before = self.before_read(Path::new(&path));
         let files = Arc::downgrade(self);
         let taken = self.disks.on(on, before, move || {
-            let file = open_saved(Path::new(&path))?;
             let Some(number) = number else {
-                return take_in(&file, path, disk, judged, |_| true);
+                return take_in(path, disk, judged, |_, _| true);
             };
-            let size = file.metadata()?.len();
-            let goes_on = files.upgrade().context("closed")?.reads(number, size);
-            take_in(&file, path, disk, judged, goes_on)
+            let goes_on = files.upgrade().context("closed")?.reads(number);
+            take_in(path, disk, judged, goes_on)
         });
         match taken.await?? {
             Some(taken) => Ok(Some(self.keep_checks(taken, guard).await?)),
@@ -677,7 +705,7 @@ impl Files {
             ensure!(mark(&file)? == (size, time), CHANGED);
             let opened = Original::check(&root, &path, &file, None)?;
             let name = path.to_str().context("not a shared file")?.to_owned();
-            let taken = take_in(&file, name, disk, None, |_| goes_on())?;
+            let taken = hash_file(&file, name, disk, mark(&file)?, None, |_| goes_on())?;
             // Asked last: whatever changes later, only this content goes out.
             Original::check(&root, &path, &file, Some(opened))?;
             ensure!(mark(&file)? == (size, time), CHANGED);
@@ -1054,6 +1082,41 @@ mod tests {
             size,
             time,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_chosen_file_can_be_reopened_but_must_not_move_during_hashing() {
+        use std::fs::{self, File};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("film");
+        let moved = root.join("old");
+        fs::write(&path, b"one").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let taken = take_in(here.path.clone(), here.disk.clone(), None, |_, _| true);
+        let taken = taken.unwrap().unwrap();
+        assert_eq!(taken.hash.as_bytes(), blake3::hash(b"one").as_bytes());
+        assert_eq!(&read_block(&taken.at, 0).unwrap()[..], b"one");
+
+        let replace = |_, _| {
+            if !moved.exists() {
+                fs::rename(&path, &moved).unwrap();
+                fs::write(&path, b"two").unwrap();
+                File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(time)
+                    .unwrap();
+            }
+            true
+        };
+        assert!(take_in(here.path, here.disk, None, replace).is_err());
+        assert_eq!(fs::read(moved).unwrap(), b"one");
+        open_same(&taken.at).expect("the replacement has the same size and time");
     }
 
     #[tokio::test]
@@ -1465,9 +1528,7 @@ mod tests {
             for is_open in [false, true] {
                 std::fs::write(&path, &data).unwrap();
                 let (at_disk, name_of) = (disk.to_str().unwrap(), path.to_str().unwrap());
-                let file = open_plain(&path).unwrap();
-                let taken = take_in(&file, name_of.into(), at_disk.into(), None, |_| true);
-                drop(file);
+                let taken = take_in(name_of.into(), at_disk.into(), None, |_, _| true);
                 let Taken { hash, at, checks } = taken.unwrap().unwrap();
                 let checks_dir = files.checks_dir().unwrap();
                 std::fs::create_dir_all(&checks_dir).unwrap();

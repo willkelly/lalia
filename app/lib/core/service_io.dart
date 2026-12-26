@@ -57,7 +57,8 @@ class ServiceIo implements ServicePort {
     final address = Uri.parse('$service/network/$what');
     final host = address.host;
     final stop = stopped();
-    final client = HttpClient(context: await linuxTrustRoots());
+    final client =
+        windowsHttpClient() ?? HttpClient(context: await linuxTrustRoots());
     unawaited(stop.then((_) => client.close(force: true)));
     final int status;
     final Object? reply;

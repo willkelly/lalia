@@ -1,6 +1,6 @@
 //! A path lookup after a read cannot tell where the read went. Ask the
 //! handle itself, including when the name now leads back to the same ID.
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::ffi::c_void;
 use std::fs::{File, Metadata};
 use std::io::{Error, ErrorKind, Result};
@@ -10,8 +10,8 @@ use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 
 use super::{
-    OPEN_REPARSE_POINT, Original, Place, check_file_id, cloud_only, is_marked_hidden,
-    known_cloud_tag, located, needs_recall,
+    OPEN_REPARSE_POINT, Original, Place, attributes, check_file_id, cloud_only, is_marked_hidden,
+    known_cloud_tag, needs_recall, wait_if_silent,
 };
 
 pub(super) const OPEN_NO_RECALL: u32 = 0x0010_0000;
@@ -112,12 +112,8 @@ fn require_local(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A reparse point is private unless its tag is explicitly allowed. Do
-/// not relax the separate no-reparse rule for saving received files.
-pub(super) fn inspect(path: &Path, file: &File) -> Result<(Metadata, Place, bool)> {
+fn tag_info(file: &File) -> Result<[u32; 2]> {
     const FILE_ATTRIBUTE_TAG_INFO: i32 = 9;
-    const REPARSE_POINT: u32 = 0x400;
-    let meta = file.metadata()?;
     let mut info = [0_u32; 2];
     let size = u32::try_from(size_of_val(&info)).expect("FILE_ATTRIBUTE_TAG_INFO");
     // SAFETY: FILE_ATTRIBUTE_TAG_INFO is two consecutive DWORDs. Both
@@ -133,15 +129,28 @@ pub(super) fn inspect(path: &Path, file: &File) -> Result<(Metadata, Place, bool
     if ok == 0 {
         return Err(Error::last_os_error());
     }
-    let [attributes, tag] = info;
-    if attributes != meta.file_attributes() {
+    Ok(info)
+}
+
+/// A reparse point is private unless its tag is explicitly allowed.
+fn redirected(attributes: u32, info: Option<[u32; 2]>) -> Result<bool> {
+    const REPARSE_POINT: u32 = 0x400;
+    let Some([reported, tag]) = info else {
+        return Ok(attributes & REPARSE_POINT != 0);
+    };
+    if reported != attributes {
         return Err(Error::other("file attributes changed"));
     }
-    let link = if attributes & REPARSE_POINT != 0 {
+    Ok(if attributes & REPARSE_POINT != 0 {
         !known_cloud_tag(tag)
     } else {
         tag != 0
-    };
+    })
+}
+
+pub(super) fn inspect(path: &Path, file: &File) -> Result<(Metadata, Place, bool)> {
+    let meta = file.metadata()?;
+    let link = redirected(meta.file_attributes(), Some(tag_info(file)?))?;
     if !link && !cloud_only(&meta) {
         check_path(path, file)?;
     }
@@ -185,12 +194,35 @@ pub(super) fn hold_for_listing(way: &[(PathBuf, Original)]) -> Result<Vec<File>>
         .collect()
 }
 
-/// Inspect without data access before asking for a read handle. A
-/// replacement between the opens must also pass, with the same ID.
-pub(in crate::sync) fn open_local(path: &Path) -> Result<File> {
-    require_local(path)?;
-    let (meta, held, link) = located(path)?;
-    if link {
+/// Older Windows and some volumes reject these information classes. Only
+/// interpret errors from the class query itself, never from the path check.
+fn supported<T>(answer: Result<T>) -> Result<Option<T>> {
+    const INVALID_FUNCTION: i32 = 1;
+    const NOT_SUPPORTED: i32 = 50;
+    const INVALID_PARAMETER: i32 = 87;
+    answer.map(Some).or_else(|e| match e.raw_os_error() {
+        Some(INVALID_FUNCTION | NOT_SUPPORTED | INVALID_PARAMETER) => Ok(None),
+        _ => Err(e),
+    })
+}
+
+/// This comparison is enough for a file chosen by hand or about to be
+/// proven against its hash. It can never stand in for a folder's Original.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::sync) struct Stamp {
+    id: Option<Place>,
+    tag: Option<u32>,
+    pub(in crate::sync) size: u64,
+    pub(in crate::sync) modified: std::time::SystemTime,
+}
+
+type Information = (Result<[u32; 2]>, Result<Place>);
+
+fn stamp(path: &Path, file: &File, query: impl FnOnce(&File) -> Information) -> Result<Stamp> {
+    let meta = file.metadata()?;
+    let (tag, id) = query(file);
+    let info = supported(tag)?;
+    if redirected(meta.file_attributes(), info)? {
         return Err(Error::new(
             ErrorKind::InvalidData,
             "a link replaced the file",
@@ -202,16 +234,117 @@ pub(in crate::sync) fn open_local(path: &Path) -> Result<File> {
     if cloud_only(&meta) {
         return Err(Error::other("the file is only in the cloud"));
     }
-    let file = File::options()
-        .read(true)
-        .custom_flags(OPEN_REPARSE_POINT | OPEN_NO_RECALL)
-        .open(path)?;
-    let (opened, id, link) = inspect(path, &file)?;
-    if !opened.is_file() || link || cloud_only(&opened) || id != held.id {
+    check_path(path, file)?;
+    Ok(Stamp {
+        id: supported(id)?,
+        tag: info.map(|[_, tag]| tag),
+        size: meta.len(),
+        modified: meta.modified()?,
+    })
+}
+
+/// Inspect without data access before asking for a read handle. After
+/// hashing, compare a fresh lookup and the original read handle again.
+fn compare<T: Borrow<File>>(
+    path: &Path,
+    open: impl FnOnce() -> Result<T>,
+    mut query: impl FnMut(&File) -> Information,
+) -> Result<(T, Stamp)> {
+    wait_if_silent(path);
+    let named = attributes(path, OPEN_NO_RECALL)?;
+    let before = stamp(path, &named, &mut query)?;
+    let file = open()?;
+    if stamp(path, file.borrow(), query)? != before {
         return Err(Error::new(
             ErrorKind::InvalidData,
             "the shared file changed",
         ));
     }
-    Ok(file)
+    Ok((file, before))
+}
+
+fn information(file: &File) -> Information {
+    (tag_info(file), Place::opened(file))
+}
+
+pub(in crate::sync) fn open_chosen(path: &Path) -> Result<(File, Stamp)> {
+    require_local(path)?;
+    let open = || {
+        File::options()
+            .read(true)
+            .custom_flags(OPEN_REPARSE_POINT | OPEN_NO_RECALL)
+            .open(path)
+    };
+    compare(path, open, information)
+}
+
+impl Stamp {
+    pub(in crate::sync) fn matches(&self, path: &Path, file: &File) -> Result<bool> {
+        Ok(compare(path, || Ok(file), information)?.1 == *self)
+    }
+}
+
+pub(in crate::sync) fn open_local(path: &Path) -> Result<File> {
+    Ok(open_chosen(path)?.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Duration;
+
+    // Windows 11 on exFAT: both classes returned ERROR_INVALID_PARAMETER.
+    fn unsupported(_: &File) -> Information {
+        let error = || Error::from_raw_os_error(87);
+        (Err(error()), Err(error()))
+    }
+
+    #[test]
+    fn without_ids_both_handles_must_keep_the_name_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("film");
+        fs::write(&path, b"one").unwrap();
+        let (file, before) = compare(&path, || File::open(&path), unsupported).unwrap();
+        let again = || compare(&path, || Ok(&file), unsupported).map(|(_, stamp)| stamp);
+        assert_eq!(again().unwrap(), before);
+        let edit = || File::options().write(true).open(&path).unwrap();
+        let later = before.modified + Duration::from_secs(60);
+        edit().set_modified(later).unwrap();
+        assert_ne!(again().unwrap(), before);
+        fs::write(&path, b"longer").unwrap();
+        edit().set_modified(before.modified).unwrap();
+        assert_ne!(again().unwrap(), before);
+
+        fs::rename(&path, path.with_extension("old")).unwrap();
+        fs::write(&path, b"longer").unwrap();
+        edit().set_modified(before.modified).unwrap();
+        assert!(again().is_err(), "the read handle moved");
+    }
+
+    #[test]
+    fn mixed_support_and_other_failures_do_not_count_as_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("film");
+        fs::write(&path, b"one").unwrap();
+        let file = File::open(&path).unwrap();
+        let check = |tag, id| {
+            let mut answers = [unsupported(&file), (tag, id)].into_iter();
+            compare(&path, || Ok(&file), |_| answers.next().unwrap())
+        };
+        let id = Place {
+            disk: 1,
+            nr: [1; 16],
+        };
+        let tag = [file.metadata().unwrap().file_attributes(), 0];
+        let error = Error::from_raw_os_error;
+        assert!(check(Err(error(87)), Ok(id)).is_err());
+        assert!(check(Ok(tag), Err(error(87))).is_err());
+        for code in [5, 32, 1117] {
+            assert!(check(Err(error(code)), Err(error(87))).is_err());
+            assert!(check(Err(error(87)), Err(error(code))).is_err());
+        }
+        assert!(redirected(0x400, None).unwrap());
+        assert!(redirected(0x400, Some([0, 0])).is_err());
+    }
 }

@@ -11,6 +11,15 @@
 #include "voice_settings.h"
 #include "voice_worker.h"
 #include "wasapi_sound.h"
+#include "wasapi_events.h"
+
+// TakeVoice pinned this instance before starting the worker.
+void wasapi::mic_failure(MicStage stage, HRESULT result) {
+  using Log = void (*)(uint32_t, uint32_t);
+  static const auto log = reinterpret_cast<Log>(
+      GetProcAddress(PinnedCore(), "lalia_log_microphone"));
+  if (log) log(static_cast<uint32_t>(stage), static_cast<uint32_t>(result));
+}
 #endif
 
 namespace {

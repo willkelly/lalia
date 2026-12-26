@@ -9,6 +9,7 @@
 #include <wrl.h>
 
 #include <atomic>
+#include <initializer_list>
 
 namespace wasapi {
 namespace devices = ABI::Windows::Devices::Enumeration;
@@ -34,16 +35,30 @@ class Event {
   const HANDLE handle;
 };
 
-// Access can change while a packet is being read. Stop on an unreadable
-// status too, but only report a refusal when Windows said so. A later
-// allowed notification cannot resume this opening.
+// Numbers in the profile log. Never pass a device name, ID or message.
+enum class MicStage : uint32_t {
+  factory = 1, information, handler, subscribe, status, changed,
+  endpoint = 10, events, activate, initialize, capacity, event_handle,
+  session, notifications, capture, wake, disconnect,
+  discard = 21, stop, reset, reset_event, start, read, release
+};
+void mic_failure(MicStage stage, HRESULT result);
+
+// Access can change while a packet is being read. Only a definite denial
+// stops capture. A later allowed notification cannot resume this opening.
 struct AccessChange {
   Event stopped{true};
   std::atomic<bool> denied{false};
+  std::atomic<HRESULT> unreadable{S_OK};
 
   HRESULT changed(HRESULT result, devices::DeviceAccessStatus status) {
     if (FAILED(result)) {
-      if (reason(result) == SoundStream::Why::kRefused) denied = true;
+      if (reason(result) == SoundStream::Why::kRefused) {
+        denied = true;
+      } else {
+        HRESULT first = S_OK;
+        if (!unreadable.compare_exchange_strong(first, result)) return S_OK;
+      }
     } else if (refused(status)) {
       denied = true;
     } else {
@@ -52,6 +67,47 @@ struct AccessChange {
     return stopped.signal();
   }
 };
+
+// A watch is optional. Even if registration failed, ask for the current
+// status whenever we have the interface. WASAPI still enforces access.
+template <class Access, class Open>
+HRESULT open_input(Access& access, Open open) {
+  using Stage = MicStage;
+  for (const auto stage : {Stage::factory, Stage::information, Stage::handler,
+                           Stage::subscribe, Stage::status}) {
+    const HRESULT result = access.step(stage);
+    if (SUCCEEDED(result)) continue;
+    mic_failure(stage, result);
+    access.unwatch();
+    if (reason(result) == SoundStream::Why::kRefused) return result;
+    if (stage == Stage::handler || stage == Stage::subscribe) {
+      const HRESULT status = access.step(Stage::status);
+      if (reason(status) == SoundStream::Why::kRefused) {
+        mic_failure(Stage::status, status);
+        return status;
+      }
+    }
+    break;
+  }
+  if (access.change->denied) {
+    mic_failure(Stage::changed, E_ACCESSDENIED);
+    return E_ACCESSDENIED;
+  }
+  return open();
+}
+
+template <class Access>
+HRESULT access_update(Access& access) {
+  auto& change = *access.change;
+  if (!access.watching() || !change.stopped.signaled()) return S_OK;
+  if (change.denied) {
+    mic_failure(MicStage::changed, E_ACCESSDENIED);
+    return E_ACCESSDENIED;
+  }
+  mic_failure(MicStage::changed, change.unreadable.load());
+  access.unwatch();
+  return S_OK;
+}
 
 // The callbacks own their events. No pointer back into the port, even if a
 // notification is in flight as the worker closes and opens another device.
