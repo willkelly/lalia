@@ -3326,33 +3326,35 @@ void main() {
     expect(file.readAsStringSync(), saved);
   });
 
-  testWidgets('a new window reopens the saved chat with its unsent text', (
-    tester,
-  ) async {
-    final dir = Directory.systemTemp.createTempSync('network-window-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final driver = _Driver(stateFile: dir.path)
-      ..chats = const [safeChannel, _private]
-      ..history = [_post('unseen', event: _author)];
-    final store = await tester.runAsync(() async {
-      final first = await _open(
-        _Driver(stateFile: dir.path)..chats = driver.chats,
-      );
-      first.dispatch(const SelectChat('#dev'));
-      first.dispatch(const DraftChanged('#dev', 'unfinished', 10, 10));
-      await first.close();
-      final reopened = await _open(driver);
-      await reopened.flushChannelPreferences();
-      return reopened;
-    });
-    await tester.pumpWidget(LaliaApp(store: store!));
-    await tester.pumpAndSettle();
-    expect(store.state.activeChat, _private.id);
-    expect(typingGoesTo(tester, _private.id), isTrue);
-    expect(find.text('unfinished'), findsOneWidget);
-    expect(driver.ops('displayed'), isEmpty);
-    expect(driver.ops('submit'), isEmpty);
-  }, skip: needsDrafts != null);
+  testWidgets(
+    'a new window reopens the saved chat with its unsent text',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('network-window-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final driver = _Driver(stateFile: dir.path)
+        ..chats = const [safeChannel, _private]
+        ..history = [_post('unseen', event: _author)];
+      final store = await tester.runAsync(() async {
+        final first = await _open(
+          _Driver(stateFile: dir.path)..chats = driver.chats,
+        );
+        first.dispatch(const SelectChat('#dev'));
+        first.dispatch(const DraftChanged('#dev', 'unfinished', 10, 10));
+        await first.close();
+        final reopened = await _open(driver);
+        await reopened.flushChannelPreferences();
+        return reopened;
+      });
+      await tester.pumpWidget(LaliaApp(store: store!));
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, _private.id);
+      expect(typingGoesTo(tester, _private.id), isTrue);
+      expect(find.text('unfinished'), findsOneWidget);
+      expect(driver.ops('displayed'), isEmpty);
+      expect(driver.ops('submit'), isEmpty);
+    },
+    skip: needsDrafts != null,
+  );
 
   testWidgets('update holds preserve General drafts and allow Safe help', (
     tester,

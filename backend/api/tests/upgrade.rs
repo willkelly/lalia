@@ -457,10 +457,14 @@ fn put_files_back(dir: &Path) {
         file.set_modified(stamp).unwrap();
         drop(file);
         assert_eq!(std::fs::metadata(&new).unwrap().modified().unwrap(), stamp);
-        let sql = "UPDATE own_paths SET path=?1, time=?2 WHERE path=?3";
-        let changed = db
-            .execute(sql, (new.to_str().unwrap(), time, &old))
-            .unwrap();
+        // Record the path as when posting. On Windows even TEMP can have
+        // a short name that differs from the path of the opened file.
+        let path = new.canonicalize().unwrap();
+        let disk = lalia_node::disk_of_folder(path.parent().unwrap()).unwrap();
+        let disk = disk.unwrap();
+        let sql = "UPDATE own_paths SET path=?1, disk=?2, time=?3 WHERE path=?4";
+        let row = (path.to_str().unwrap(), disk.to_str().unwrap(), time, &old);
+        let changed = db.execute(sql, row).unwrap();
         assert_eq!(changed, 1);
     }
 }

@@ -1121,27 +1121,31 @@ void main() {
   );
 
   for (final failure in ['exit', 'wrong request', 'missing generation']) {
-    test('$failure releases startup without replacing a checkpoint', () async {
-      await start();
-      if (failure == 'exit') {
-        await peer.lines.close();
-      } else {
-        peer.lines.add(
-          jsonEncode({
-            'draft_reply': failure == 'wrong request' ? 9 : 1,
-            'entries': [],
-          }),
-        );
-      }
-      expect(await store.flushDrafts(), isFalse);
-      expect(store.draftError, isNotNull);
-      store.dispatch(const SelectChat(_chat));
-      store.dispatch(const DraftChanged(_chat, 'new', 0, 0));
-      expect(await store.requestExit(button: 'Open account setup'), isFalse);
-      // The old checkpoint stays, so without new typing nothing is lost.
-      store.dispatch(const DraftChanged(_chat, '', 0, 0));
-      expect(await store.requestExit(button: 'Open account setup'), isTrue);
-    }, skip: needsDrafts);
+    test(
+      '$failure releases startup without replacing a checkpoint',
+      () async {
+        await start();
+        if (failure == 'exit') {
+          await peer.lines.close();
+        } else {
+          peer.lines.add(
+            jsonEncode({
+              'draft_reply': failure == 'wrong request' ? 9 : 1,
+              'entries': [],
+            }),
+          );
+        }
+        expect(await store.flushDrafts(), isFalse);
+        expect(store.draftError, isNotNull);
+        store.dispatch(const SelectChat(_chat));
+        store.dispatch(const DraftChanged(_chat, 'new', 0, 0));
+        expect(await store.requestExit(button: 'Open account setup'), isFalse);
+        // The old checkpoint stays, so without new typing nothing is lost.
+        store.dispatch(const DraftChanged(_chat, '', 0, 0));
+        expect(await store.requestExit(button: 'Open account setup'), isTrue);
+      },
+      skip: needsDrafts,
+    );
   }
 
   test(
@@ -1303,71 +1307,79 @@ void main() {
     });
   });
 
-  test('a protected composer blocks switching but not another save', () async {
-    await start();
-    peer.lines.add(
-      jsonEncode({
-        'draft_reply': 1,
-        'generation': '1' * 64,
-        'entries': [
-          [
-            _chat,
-            '',
-            _body({
-              'required': ['later'],
-            }),
+  test(
+    'a protected composer blocks switching but not another save',
+    () async {
+      await start();
+      peer.lines.add(
+        jsonEncode({
+          'draft_reply': 1,
+          'generation': '1' * 64,
+          'entries': [
+            [
+              _chat,
+              '',
+              _body({
+                'required': ['later'],
+              }),
+            ],
           ],
-        ],
-      }),
-    );
-    await until(store, (s) => s.baseline);
-    store.dispatch(const SelectChat(_chat));
-    store.dispatch(const DraftChanged(_chat, 'not saved', 0, 0));
-    expect(await store.flushDrafts(), isFalse);
-    expect(store.unsavedDrafts, contains('newer Lalia'));
-    expect(store.draftWarning, contains('newer Lalia'));
-    final safe = safeChannel.id;
-    store.dispatch(SelectChat(safe));
-    store.dispatch(DraftChanged(safe, 'save me', 0, 0));
-    expect((await next())['batch'], {
-      'save': {
-        'generation': '1' * 64,
-        'changes': [
-          [safe, '', _body(_entry(safe, 'save me'))],
-        ],
-      },
-    });
-    peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
-    expect(await store.requestExit(button: 'Open account setup'), isFalse);
-    expect(peer.lines.isClosed, isFalse);
-    expect(store.draftError, isNull);
-    store.dispatch(const Escape());
-    store.dispatch(const SelectChat(_chat));
-    store.dispatch(const DraftChanged(_chat, '', 0, 0));
-    expect(await store.flushDrafts(), isTrue);
-    expect(store.unsavedDrafts, isNull);
-  }, skip: needsDrafts);
+        }),
+      );
+      await until(store, (s) => s.baseline);
+      store.dispatch(const SelectChat(_chat));
+      store.dispatch(const DraftChanged(_chat, 'not saved', 0, 0));
+      expect(await store.flushDrafts(), isFalse);
+      expect(store.unsavedDrafts, contains('newer Lalia'));
+      expect(store.draftWarning, contains('newer Lalia'));
+      final safe = safeChannel.id;
+      store.dispatch(SelectChat(safe));
+      store.dispatch(DraftChanged(safe, 'save me', 0, 0));
+      expect((await next())['batch'], {
+        'save': {
+          'generation': '1' * 64,
+          'changes': [
+            [safe, '', _body(_entry(safe, 'save me'))],
+          ],
+        },
+      });
+      peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
+      expect(await store.requestExit(button: 'Open account setup'), isFalse);
+      expect(peer.lines.isClosed, isFalse);
+      expect(store.draftError, isNull);
+      store.dispatch(const Escape());
+      store.dispatch(const SelectChat(_chat));
+      store.dispatch(const DraftChanged(_chat, '', 0, 0));
+      expect(await store.flushDrafts(), isTrue);
+      expect(store.unsavedDrafts, isNull);
+    },
+    skip: needsDrafts,
+  );
 
-  test('a damaged entry warns until its replacement is acknowledged', () async {
-    await start();
-    peer.lines.add(
-      jsonEncode({
-        'draft_reply': 1,
-        'generation': '1' * 64,
-        'entries': [
-          [_chat, '', '/w=='],
-        ],
-      }),
-    );
-    await until(store, (s) => s.baseline);
-    store.dispatch(const SelectChat(_chat));
-    store.dispatch(const DraftChanged(_chat, 'replacement', 0, 0));
-    await next();
-    expect(store.draftWarning, isNotNull);
-    peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
-    expect(await store.flushDrafts(), isTrue);
-    expect(store.draftWarning, isNull);
-  }, skip: needsDrafts);
+  test(
+    'a damaged entry warns until its replacement is acknowledged',
+    () async {
+      await start();
+      peer.lines.add(
+        jsonEncode({
+          'draft_reply': 1,
+          'generation': '1' * 64,
+          'entries': [
+            [_chat, '', '/w=='],
+          ],
+        }),
+      );
+      await until(store, (s) => s.baseline);
+      store.dispatch(const SelectChat(_chat));
+      store.dispatch(const DraftChanged(_chat, 'replacement', 0, 0));
+      await next();
+      expect(store.draftWarning, isNotNull);
+      peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
+      expect(await store.flushDrafts(), isTrue);
+      expect(store.draftWarning, isNull);
+    },
+    skip: needsDrafts,
+  );
 
   property('the committed delta reconstructs every target across reopen', (
     tc,

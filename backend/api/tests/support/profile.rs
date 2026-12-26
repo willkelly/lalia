@@ -139,9 +139,17 @@ impl Person {
         eprintln!("session {}: request {done:?}", self.id);
         assert!(do_want_file(self.id, key.clone(), to).unwrap());
         let of = |f: &SessionFrameDto| {
-            let mut files = f.files.iter().flatten();
-            let file = files.find(|f| f.key == key && f.state == done);
-            file.map(|f| f.saved_path.clone())
+            use FileStateDto::*;
+            let file = f.files.as_ref()?.iter().find(|f| f.key == key)?;
+            // These two people have every file. They can still be connecting,
+            // but nobody will replace a missing file or fix a failed save.
+            match file.state {
+                Moved | NobodyHasIt | NobodyLeft | Mismatch | StoreFault | CannotSave
+                | NotThere | NoAccess | Unreadable | NoRoom | DiskAway => {
+                    panic!("file from {name}: {:?} {:?}", file.state, file.reason)
+                }
+                state => (state == done).then(|| file.saved_path.clone()),
+            }
         };
         of(&self.until(|f| of(f).is_some())).unwrap()
     }

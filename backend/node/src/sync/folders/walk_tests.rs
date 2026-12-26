@@ -252,8 +252,15 @@ impl Made<'_> {
 
 /// Its name must not begin with a dot, or the folder counts as hidden. On a
 /// Mac the usual place for such folders is hidden: set `TMPDIR` to another.
+/// On Windows, TEMP can be below hidden AppData. Use the build directory.
 fn place() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("walk").tempdir().unwrap()
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("walk");
+    #[cfg(windows)]
+    let dir = builder.tempdir_in(std::env::current_exe().unwrap().parent().unwrap());
+    #[cfg(not(windows))]
+    let dir = builder.tempdir();
+    dir.unwrap()
 }
 
 #[test]
