@@ -17,17 +17,9 @@ picture() { # PICTURE: into the log, since this job keeps no files
     echo "== end of picture"
 }
 status=0
-# As lalia-share would be: plain programs that this one starts. The one of
-# which less is expected is first, so that nothing is left over from another.
-echo "== prohibited"
-./picker prohibited prohibited.jpg || echo "  so it needs more than that"
-echo "== accessory"
-./picker accessory accessory.jpg || status=1
-echo "== ends with the picker open"
-./picker accessory killed.jpg killed || status=1
-echo "== the next one, which finds what is left over"
-./picker accessory after.jpg || status=1
-# An app of its own, that nobody has given the permission.
+# The picker stays on the screen, whatever its program does. So only the first
+# try finds a clean one, with 8 windows. It is an app of its own, that nobody has
+# given the permission.
 mkdir -p Trial.app/Contents/MacOS
 cp picker Trial.app/Contents/MacOS/trial
 cat > Trial.app/Contents/Info.plist <<'P'
@@ -45,5 +37,8 @@ echo "== an app without the permission"
 open -n -W --stdout "$PWD/trial.log" --stderr "$PWD/trial.log" Trial.app --args accessory "$PWD/trial.jpg" || status=1
 cat trial.log
 grep -q "IT CAME UP" trial.log || status=1
-for one in accessory after trial; do picture $one.jpg; done
+# As lalia-share would be: a plain program that this one starts.
+echo "== accessory, over the picker of the first one"
+./picker accessory accessory.jpg || echo "  nothing new"
+for one in trial accessory; do picture $one.jpg; done
 exit $status

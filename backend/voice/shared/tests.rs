@@ -232,6 +232,8 @@ fn a_core_that_is_slow_loses_old_sound_and_one_that_is_gone_ends_it() {
     // The newest is there: 40 ms wait for the next packet.
     let clock = u32::try_from(line.now / 960).unwrap();
     assert!(clock - all.last().unwrap() <= 2);
-    line.core.shutdown(std::net::Shutdown::Both).unwrap();
+    // Dropped, as the core does it. A socket that is only shut down still takes
+    // sound on macOS.
+    line.core = UnixStream::pair().unwrap().0;
     assert!(!line.play(4, 0.3));
 }

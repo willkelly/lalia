@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
     if (!killed)
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
                      dispatch_get_main_queue(), ^{
+                       [picker removeObserver:watcher];
                        picker.active = NO;
                      });
     [app run];

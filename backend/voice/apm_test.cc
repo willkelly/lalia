@@ -1,4 +1,7 @@
 #include "apm.h"
+#include "echo_factory.h"
+
+#include <api/audio/audio_processing.h>
 
 #include <algorithm>
 #include <array>
@@ -16,6 +19,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Block = std::array<float, LALIA_VOICE_SAMPLES>;
@@ -162,6 +166,35 @@ static double power(const float* sound, int count) {
   return sum / count;
 }
 
+// Noise as drawn numbers with a normal distribution (Marsaglia's polar way). The
+// one of the standard library draws other numbers in each library, and then
+// each system would be judged by another sound.
+class Bell {
+ public:
+  float operator()(std::mt19937& draw) {
+    if (std::exchange(waits_, false)) return next_;
+    float x, y, r;
+    do {
+      x = between(draw);
+      y = between(draw);
+      r = x * x + y * y;
+    } while (r > 1 || r == 0);
+    const float stretch = std::sqrt(-2 * std::log(r) / r);
+    waits_ = true;
+    next_ = x * stretch;
+    return y * stretch;
+  }
+
+ private:
+  // From -1 to 1.
+  static float between(std::mt19937& draw) {
+    return 2 * std::min(float(draw()) / 4294967296.f, std::nextafter(1.f, 0.f)) -
+           1;
+  }
+  float next_ = 0;
+  bool waits_ = false;
+};
+
 // Phrases of drawn syllables. No two are the same, so a canceller cannot
 // learn that both people always speak at once.
 struct Talk {
@@ -221,7 +254,7 @@ static void presses(double echo, double near) {
     const auto between = [&draw](double a, double b) {
       return a + (b - a) * (double(draw()) / 4294967296.);
     };
-    std::normal_distribution<float> noise(0, 1);
+    Bell noise;
     const Talk me(draw, 210, near, count);
     Talk other(draw, 120, 0.1, count);
     std::vector<int> since(count / kBlock, -1);  // blocks of this press
@@ -679,39 +712,86 @@ static void breaks() {
   check(middle > 40 && tenth > 13, "echo comes through after a break");
 }
 
+// WebRTC's echo control alone, without any code of the app.
+class BareEchoControl {
+ public:
+  explicit BareEchoControl(const webrtc::EchoCanceller3Config& setting) {
+    webrtc::AudioProcessing::Config config;
+    config.echo_canceller.enabled = true;
+    config.echo_canceller.enforce_high_pass_filtering = false;
+    apm_ = webrtc::AudioProcessingBuilder()
+               .SetConfig(config)
+               .SetEchoControlFactory(lalia_echo_factory(setting))
+               .Create();
+    webrtc::ProcessingConfig streams;
+    for (auto& stream : streams.streams) stream = mono_;
+    check(apm_ && apm_->Initialize(streams) == 0, "no bare echo control");
+  }
+  void process(const float* played, const float* input, float* output) {
+    check(apm_->AnalyzeReverseStream(&played, mono_) == 0 &&
+              apm_->set_stream_delay_ms(40) == 0 &&
+              apm_->ProcessStream(&input, mono_, mono_, &output) == 0,
+          "the bare echo control failed");
+  }
+
+ private:
+  const webrtc::StreamConfig mono_{kSecond, 1};
+  rtc::scoped_refptr<webrtc::AudioProcessing> apm_;
+};
+
 // The setting of the echo control that the owner chose by ear is in force. Two
-// people talk at once, and this is what was left in each 200 ms of the last
-// six seconds, in dB. With the default setting it is up to 1.2 dB off.
+// people talk at once, and the app must sound like WebRTC with that setting,
+// and not like WebRTC with its own. All three run here, because each kind of
+// processor rounds in its own way: numbers from another one say little.
 static void gentle_echo_control() {
-  constexpr int kPieces = 30, kPiece = kSecond / 5, kStart = 6 * kSecond;
-  constexpr double expected[kPieces] = {
-      -67.59, -70.88, -70.82, -70.19, -29.20, -28.77, -28.07, -36.86,
-      -27.91, -25.01, -25.80, -39.26, -35.96, -23.93, -24.47, -23.85,
-      -43.62, -70.21, -69.91, -70.25, -72.38, -21.90, -26.86, -23.94,
-      -36.98, -69.46, -69.82, -70.83, -30.94, -27.83};
+  webrtc::EchoCanceller3Config chosen;
+  auto& nearend = chosen.suppressor.nearend_tuning;
+  nearend.mask_lf = {2.f, 3.f, .3f};
+  nearend.mask_hf = {.5f, 1.f, .3f};
+  nearend.max_inc_factor = 2.f;
+  nearend.max_dec_factor_lf = .25f;
+  BareEchoControl right(chosen), usual{webrtc::EchoCanceller3Config{}};
   std::mt19937 draw(11);
   const Talk me(draw, 210, 0.07, 12 * kSecond);
   const Talk other(draw, 120, 0.1, 12 * kSecond);
   auto* apm = lalia_apm_create(false, true, true, 0, nullptr);
-  Sound output(12 * kSecond);
+  // What the app does before its echo control.
+  auto* before = lalia_apm_create(true, true, true, 0, nullptr);
+  // The app begins with the last 50 ms that were played.
+  const Block silence{};
+  Block output{};
+  for (int n = 0; n < 4; ++n)
+    for (auto* bare : {&right, &usual})
+      bare->process(silence.data(), silence.data(), output.data());
+  double sound = 0, from_right = 0, from_usual = 0;
   for (int n = 4; n < 1200; ++n) {
-    Block input{};
+    const float* played = &other.sound[n * kBlock];
+    Block input{}, begins{}, as_right{}, as_usual{};
     for (int i = 0; i < kBlock; ++i)
       input[i] = me.sound[n * kBlock + i] +
                  0.5f * other.sound[(n - 4) * kBlock + i];
-    check(lalia_apm_process(apm, &other.sound[n * kBlock], 40, input.data(),
-                            &output[n * kBlock]),
+    check(lalia_apm_process(apm, played, 40, input.data(), output.data()) &&
+              lalia_apm_process(before, played, 40, input.data(),
+                                begins.data()),
           "echo control failed");
+    right.process(played, begins.data(), as_right.data());
+    usual.process(played, begins.data(), as_usual.data());
+    if (n < 600) continue;
+    sound += power(output.data(), kBlock);
+    for (int i = 0; i < kBlock; ++i) {
+      from_right += std::pow(double(output[i]) - as_right[i], 2) / kBlock;
+      from_usual += std::pow(double(output[i]) - as_usual[i], 2) / kBlock;
+    }
   }
   lalia_apm_destroy(apm);
-  double worst = 0;
-  for (int i = 0; i < kPieces; ++i) {
-    // Below that there is only the last bit of the sound.
-    const double left = db(power(&output[kStart + i * kPiece], kPiece) + 1e-8);
-    worst = std::max(worst, std::abs(left - expected[i]));
-  }
-  std::printf("Echo control: %.2f dB from the chosen setting\n", worst);
-  check(worst < 0.2, "not the chosen setting of the echo control");
+  lalia_apm_destroy(before);
+  const double same = db(from_right / sound + 1e-12);
+  const double apart = db(from_usual / sound + 1e-12);
+  std::printf("Echo control: %.0f dB from the chosen setting, %.0f dB from "
+              "WebRTC's own\n",
+              same, apart);
+  check(same < -80, "not the chosen setting of the echo control");
+  check(apart > -40, "the check cannot tell the two settings apart");
 }
 
 // The strong noise suppression with its real model: it takes over from the
@@ -722,7 +802,7 @@ static void strong_noise_suppression() {
   constexpr int kCount = 12 * kSecond;
   std::mt19937 draw(3);
   const Talk me(draw, 180, 0.1, kCount);
-  std::normal_distribution<float> noise(0, 1);
+  Bell noise;
   // Clicks as of a keyboard.
   Sound keys(kCount);
   for (int at = 0; at + 2400 < kCount; at += 3000 + int(draw() % 9000))
@@ -773,12 +853,16 @@ static void strong_noise_suppression() {
                     ("lalia-noise-" + std::to_string(std::random_device{}()));
   files::create_directory(copy);  // The other one may not be written to.
   files::copy(folder, copy, files::copy_options::recursive);
-  const std::string model = copy.u8string();
+  // From C++20 on that is a string of another kind.
+  const auto name = copy.u8string();
+  const std::string model(name.begin(), name.end());
   auto* noise_suppression = lalia_noise_create(model.c_str());
   no_time = true;
   const Result strong = run(noise_suppression);
   no_time = false;
   const int state = lalia_noise_state(noise_suppression);
+  uint32_t slowest[4];
+  lalia_noise_slowest(noise_suppression, slowest);
   lalia_noise_destroy(noise_suppression);
   files::remove_all(copy);
   auto* next = lalia_noise_create(model.c_str());
@@ -788,13 +872,14 @@ static void strong_noise_suppression() {
         "the next call reads the model again");
   lalia_noise_destroy(next);
   std::printf("Strong noise suppression: %.0f dB of keys left, light %.0f dB; "
-              "%.1f and %.1f ms late\n",
-              strong.noise, light.noise, strong.late / 48., light.late / 48.);
+              "%.1f and %.1f ms late; slowest blocks of 10 ms: %u, %u, %u, %u us\n",
+              strong.noise, light.noise, strong.late / 48., light.late / 48.,
+              slowest[0], slowest[1], slowest[2], slowest[3]);
   check(state != LALIA_NOISE_BROKEN, "the model does not load");
+  check(state != LALIA_NOISE_SLOW, "this computer is too slow for the strong one");
   check(std::abs(strong.late - light.late) <= 48, "the two are not at one time");
   check(strong.voice > 0.7 * light.voice, "the strong one takes the voice away");
-  check(state == LALIA_NOISE_STRONG && strong.noise < light.noise - 6,
-        "the strong one is not heard");
+  check(strong.noise < light.noise - 6, "the strong one is not heard");
 }
 
 // Whatever is switched, rumble goes and the lowest voices stay.
@@ -1132,21 +1217,27 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "voice: there is no case %s\n", argv[1]);
     return 1;
   }
+  // Where its clock cannot stand still, this one needs the computer for
+  // itself.
+  const auto run = [&](const char* name) {
+    auto call = std::string("\"") + argv[0] + "\" " + name;
+#ifdef _WIN32
+    call = "\"" + call + "\"";  // Its shell takes away one pair.
+#endif
+    if (std::system(call.c_str()) == 0) return true;
+    std::fprintf(stderr, "voice: %s failed\n", name);
+    return false;
+  };
+  constexpr auto kAlone = "strong_noise_suppression";
+  std::atomic<bool> failed = !run(kAlone);
   std::atomic<size_t> next = 0;
-  std::atomic<bool> failed = false;
   std::vector<std::thread> workers(
       std::max(1u, std::thread::hardware_concurrency()));
   for (auto& worker : workers) {
     worker = std::thread([&] {
       for (size_t at; (at = next++) < std::size(kCases);) {
-        auto call = std::string("\"") + argv[0] + "\" " + kCases[at].name;
-#ifdef _WIN32
-        call = "\"" + call + "\"";  // Its shell takes away one pair.
-#endif
-        if (std::system(call.c_str()) != 0) {
-          std::fprintf(stderr, "voice: %s failed\n", kCases[at].name);
-          failed = true;
-        }
+        const char* name = kCases[at].name;
+        if (std::strcmp(name, kAlone) != 0 && !run(name)) failed = true;
       }
     });
   }
