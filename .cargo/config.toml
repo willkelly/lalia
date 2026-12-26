@@ -3,3 +3,7 @@
 # refuses this backend on other architectures. RUSTFLAGS in the environment replace these flags.
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ['--cfg', 'curve25519_dalek_backend="avx512"']
+
+# Windows N has no Media Foundation. Without this Lalia would not start there at all.
+[target.x86_64-pc-windows-msvc]
+rustflags = ['-C', 'link-arg=/DELAYLOAD:mfplat.dll', '-C', 'link-arg=delayimp.lib']

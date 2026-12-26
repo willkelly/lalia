@@ -6,7 +6,11 @@ Apache-2.0), without its examples, benches, development dependencies and the
 sample pictures and videos of its tests, so those tests do not compile here. The
 licence texts are from https://github.com/moq-dev/moq, since the package has none.
 
-Five changes, all in `src/capture/pipewire.rs`, the last one in `portal.rs` beside it
+Six changes. One is in `src/mf.rs`, with one more feature of `windows`: Windows N has
+no Media Foundation, and the library is now looked for before its first use. A share
+then uses OpenH264. `.cargo/config.toml` lets the program start without it.
+
+The other five are in `src/capture/pipewire.rs`, the last one in `portal.rs` beside it
 too (`settle.rs` only lost a user):
 
 - `Dequeued::new` built its value also for a null buffer. Dropping that gave the
@@ -49,5 +53,5 @@ What is left, measured with that screen when it stays still after a new size:
 Waiting for the stop before the new start did not help (6 losses in 204, against 4 in
 340 before). So the histories of `tests/nodes.rs` need a newer PipeWire than 0.3.48.
 
-To take a newer version, copy its source here and make the five changes again.
+To take a newer version, copy its source here and make the six changes again.
 When upstream has them all, delete this folder and the `[patch.crates-io]` entry.

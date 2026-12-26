@@ -7,7 +7,8 @@ use windows::Win32::Media::MediaFoundation::{
 	MFCreateMemoryBuffer, MFSTARTUP_FULL, MFShutdown, MFStartup,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
-use windows::core::{GUID, PWSTR};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{GUID, PWSTR, w};
 
 use crate::Error;
 use crate::frame::d3d11;
@@ -172,6 +173,11 @@ impl ComGuard {
 				.ok()
 				.map_err(|e| mf_err("CoInitializeEx", e))?;
 			let mut guard = Self { started: false };
+			// Windows N comes without Media Foundation. Lalia is linked so that this
+			// library is loaded at its first use, where a missing one would end the
+			// whole program. So it is looked for here, and stays loaded.
+			LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+				.map_err(|e| mf_err("load Media Foundation", e))?;
 			MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| mf_err("MFStartup", e))?;
 			guard.started = true;
 			Ok(guard)
