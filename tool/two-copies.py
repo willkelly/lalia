@@ -28,6 +28,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
 LIMIT = 120  # Seconds for any one step. Reaching it is a failure.
@@ -235,6 +236,12 @@ class Mac:
 
     owner = None
 
+    def __init__(self):
+        # Before anything is timed. The folder goes with this object.
+        self.folder = tempfile.TemporaryDirectory()
+        subprocess.run(["swiftc", "-O", Path(__file__).with_name("quit-event.swift"),
+                        "-o", Path(self.folder.name, "quit-event")], check=True)
+
     def _script(self, process, *lines):
         text = "\n".join(["on run argv", 'tell application "System Events"',
                           "tell (first process whose unix id is (item 1 of argv as integer))",
@@ -279,19 +286,9 @@ class Mac:
 
     def quit(self, window, *reason):
         """Sends the quit event of Cmd+Q, or with a reason the one of a log off."""
-        done = subprocess.run(["osascript", "-l", "JavaScript", "-e", """
-            ObjC.import("Foundation");
-            const code = word => [...word].reduce((sum, c) => sum * 256 + c.charCodeAt(0), 0);
-            function run([pid, reason]) {
-              const make = $.NSAppleEventDescriptor;
-              const quit = make.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
-                code("aevt"), code("quit"), make.descriptorWithProcessIdentifier(+pid), -1, 0);
-              if (reason) quit.setAttributeDescriptorForKeyword(make.descriptorWithTypeCode(code(reason)), code("why?"));
-              const error = Ref();
-              const reply = quit.sendEventWithOptionsTimeoutError(3, 5, error);  // 3 waits for the reply.
-              return reply.isNil() ? "error " + error[0].code : "reply " + ObjC.unwrap(reply.description);
-            }""", str(window.pid), *reason], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(f"The quit event {reason}: {done.stdout.strip()}, osascript ended with {done.returncode}", flush=True)
+        done = subprocess.run([Path(self.folder.name, "quit-event"), str(window.pid), *reason],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(f"The quit event {reason}: {done.stdout.strip()}, its sender ended with {done.returncode}", flush=True)
         if done.returncode or not done.stdout.strip() or "-1743" in done.stdout:
             raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
         return done.stdout
