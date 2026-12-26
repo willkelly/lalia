@@ -773,7 +773,7 @@ static void strong_noise_suppression() {
                     ("lalia-noise-" + std::to_string(std::random_device{}()));
   files::create_directory(copy);  // The other one may not be written to.
   files::copy(folder, copy, files::copy_options::recursive);
-  const std::string model = copy.string();
+  const std::string model = copy.u8string();
   auto* noise_suppression = lalia_noise_create(model.c_str());
   no_time = true;
   const Result strong = run(noise_suppression);

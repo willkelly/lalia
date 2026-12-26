@@ -13,11 +13,11 @@ on:
     inputs:
       part:
         type: choice
-        options: [core, sound, player]
+        options: [core, sound, player, picker]
       system:
-        description: The first one is Windows, then a Mac with an Apple processor and one with an Intel processor
+        description: The first one is Windows, then a Mac with an Apple processor and one with an Intel processor. macos-26 is not in "all"
         type: choice
-        options: [all, windows-2025, macos-15, macos-15-intel]
+        options: [all, windows-2025, macos-15, macos-15-intel, macos-26]
 
 permissions:
   contents: read

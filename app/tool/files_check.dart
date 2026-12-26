@@ -3,7 +3,7 @@
 // the paperclip: flutter build SYSTEM -t tool/files_check.dart
 //
 // LALIA_FILES_LOG names a file that gets one line for each: "file PATH", or
-// "picture NAME LENGTH SHA-256". The first line is "ready". The last picture is
+// "picture NAME LENGTH SHA-256", or "text TEXT" if a message is sent. The first line is "ready". The last picture is
 // beside it, with ".picture" at the end of the name.
 import 'dart:io';
 import 'dart:typed_data';
@@ -38,6 +38,9 @@ class _Writer extends PictureCore {
         final bytes = args['bytes']! as Uint8List;
         File('${_log.path}.picture').writeAsBytesSync(bytes);
         line('picture $name ${bytes.length} ${sha256.convert(bytes)}');
+      case 'submit':
+        line('text ${args['text']}');
+        return;
       case 'remove_file':
         break;
       default:

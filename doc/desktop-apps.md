@@ -97,8 +97,8 @@ app started. A real desktop with a graphics card was not part of it.
 Fedora Silverblue has everything already, and nobody has to add a package. In
 its unchanged official images 44 and 45 two copies exchanged messages and files
 on 2026-12-24 with [`silverblue.py`](../tool/silverblue.py), and with OpenGL ES
-taken away Lalia named the command. It also kept running on GNOME's Wayland
-compositor the day before.
+taken away Lalia named the command. That was an older app, and the script has
+changed since. It also kept running on GNOME's Wayland compositor the day before.
 NOT CHECKED there: the drawn window on Wayland, the file dialog, SELinux (a
 container does not show it) and a graphics card. Kinoite and Bluefin were not
 tried. Fedora builds Mesa without H.264 and H.265 for the graphics chip, so
@@ -238,7 +238,8 @@ Intel and with an Apple processor.
 
 The workflow also pastes, drops and chooses files and pictures in the real
 window (`tool/desktop-files.py`), with a core that only writes down what comes.
-All of it came as it should on Windows and on the Macs with both processors.
+On 24 December all of it came as it should on Windows and on the Macs with both
+processors, in an older form of this check and of the app.
 
 NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and
 on a real Mac, with files made for the test:

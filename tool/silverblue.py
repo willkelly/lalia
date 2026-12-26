@@ -38,10 +38,11 @@ def main():
         if folder:
             for file in ("lalia-linux.tar.gz", "lalia-linux.tar.gz.sha256", "tools/lalia-profile"):
                 files[f"got/{name}/{Path(file).name}"] = folder / file
-    code, result = packing.run(args.docker, f"lalia-silverblue-{args.number}", f"quay.io/fedora/fedora-silverblue:{args.number}",
-                               packing.bundle(files), "result", "--entrypoint=")
-    if result:
-        packing.unpack(result, args.out)
+    image = f"quay.io/fedora/fedora-silverblue:{args.number}"
+    with packing.run(args.docker, f"lalia-silverblue-{args.number}", image, packing.bundle(files), "result",
+                     "--entrypoint=") as (code, result, _):
+        if result:
+            packing.unpack(result, args.out)
     raise SystemExit(code)
 
 

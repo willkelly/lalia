@@ -1157,6 +1157,15 @@ mod tests {
                 let (whole, truth) = load(hash, &at, None, false);
                 whole.unwrap();
                 let (sent, to) = load(hash, &at, Some(edit), is_open);
+                // Windows allows this way for no file that is open anywhere.
+                // Lalia has it open for one block at a time, so the program
+                // is refused only in that moment, and nothing is harmed.
+                if name == "replaced the old way" && is_open {
+                    to.edited.expect("no edit").expect_err("it is allowed now");
+                    sent.expect("the file is as it was");
+                    assert!(to.got == truth.got);
+                    continue;
+                }
                 if let Err(error) = to.edited.expect("no edit") {
                     refused.push(format!("{name}, open {is_open}: {error}"));
                     continue;

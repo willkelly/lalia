@@ -86,7 +86,8 @@ target_link_options(worker_check PRIVATE LINKER:--wrap=lalia_apm_create,--wrap=l
 add_executable(sound_check EXCLUDE_FROM_ALL app_sound_test.cc app_sound.cc)
 target_compile_definitions(sound_check PRIVATE LALIA_VOICE_CHECK)
 apply_standard_settings(sound_check)
-target_link_libraries(sound_check PRIVATE voice_engine PkgConfig::PULSE PkgConfig::GST)
+# GTK for GIO, with which it opens a link. Not every GStreamer brings that along.
+target_link_libraries(sound_check PRIVATE voice_engine PkgConfig::PULSE PkgConfig::GST PkgConfig::GTK)
 target_link_options(sound_check PRIVATE
   LINKER:--wrap=lalia_recording_create,--wrap=lalia_recording_destroy
   LINKER:--wrap=lalia_recording_hear,--wrap=lalia_recording_rest

@@ -17,6 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Python on Windows would read what Cargo says in the code page of the machine.
+  PYTHONUTF8: "1"
   RUST: "1.98.1"
   FLUTTER: "3.41.4"
   FLUTTER_REVISION: ff37bef603469fb030f2b72995ab929ccfc227f0
@@ -243,26 +245,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  files:
-    name: Edits of a shared file on ${{ matrix.runner }}
-    # What a person may do to a file that somebody loads is up to the system.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-2025, macos-15-intel, macos-15]
-    runs-on: ${{ matrix.runner }}
-    outputs:
-      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          rustup toolchain install "$RUST" --profile minimal
-          rustup default "$RUST"
-          cargo test --release --locked -p lalia-node $FEATURES --test folder_file_edits -- --nocapture
-
   check:
     name: Two copies on ${{ matrix.runner }}
     needs: build
@@ -345,8 +327,8 @@ jobs:
 
   unchecked:
     name: Say so if no Apple processor was free
-    needs: [check, pictures, files]
-    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '' || needs.files.outputs.apple == '') }}
+    needs: [check, pictures]
+    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."

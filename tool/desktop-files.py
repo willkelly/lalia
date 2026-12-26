@@ -84,7 +84,7 @@ class Windows(copies.Windows):
         for char in str(path):  # As characters, not as keys: 4.
             self._send(0, ord(char), 4)
             self._send(0, ord(char), 6)
-        time.sleep(1)
+        time.sleep(1)  # The dialog completes the name while it is typed.
         self._send(0x0D, 0x1C, 0)
         self._send(0x0D, 0x1C, 2)
 
@@ -153,7 +153,7 @@ def main(app, source, out):
         ("a small picture without a file", [f"png={one}"], bytes_of[one]),
         ("a picture file with its picture", [f"png={big}", f"file={one}"], file),
     ]
-    # That the text itself was pasted is only seen in end.png: "words" in the message field.
+    # No file comes from it. That its text was pasted shows at the end, when it is sent.
     copied = [("text with its picture", [f"text={text}", f"png={one}"], None)]
     dragged = []
     if mac:
@@ -216,6 +216,12 @@ def main(app, source, out):
         if mac:  # The paperclip is further right in a wide window.
             desk.resize(window)
 
+        def field():
+            """Clicks into the message field."""
+            left, _, _, bottom = desk.inside(window, process)
+            desk.mouse(("move", left + 520, bottom - 36), ("down", left + 520, bottom - 36),
+                       ("up", left + 520, bottom - 36))
+
         def hand_over(way, offers):
             """Copies or drags. Returns the program that has to live until the paste is done."""
             left, top, right, bottom = desk.inside(window, process)
@@ -232,14 +238,13 @@ def main(app, source, out):
                         # What was copied before would be pasted, or nothing, and could pass for the case.
                         raise SystemExit(f"FAILED: this check could not copy {offers}: {said}")
                 desk.show(window)
-                desk.mouse(("move", left + 520, bottom - 36), ("down", left + 520, bottom - 36),
-                           ("up", left + 520, bottom - 36))
+                field()
                 desk.paste(window)
                 return owner
             owner = subprocess.Popen([source, "DRAG", *offers], stdout=subprocess.PIPE, text=True)
             try:
                 owner.stdout.readline()
-                time.sleep(1)
+                time.sleep(1)  # Its window has to be drawn before the mouse can take hold of it.
                 to = left + 600, top + 200
                 desk.mouse(("move", 50, 60), ("down", 50, 60), ("drag", 60, 70), ("drag", 80, 90),
                            ("drag", to[0] - 60, to[1] - 40), ("drag", to[0] - 20, to[1]), ("drag", *to), ("up", *to))
@@ -278,7 +283,7 @@ def main(app, source, out):
             desk.mouse(("move", left + 353, bottom - 36), ("down", left + 353, bottom - 36),
                        ("up", left + 353, bottom - 36))
             copies.until("dialog", lambda: desk.asks(window, process))
-            time.sleep(1)
+            time.sleep(1)  # The dialog takes keys a little after it is there, and nothing says when.
 
         paperclip()
         desk.picture(out / "dialog.png")
@@ -289,6 +294,9 @@ def main(app, source, out):
         desk.choose(window, plain)
         judge("paperclip", took(), f"file {plain}")
         desk.picture(out / "end.png")
+        field()
+        desk.type(window, "")  # Only Enter.
+        judge("the pasted text, sent", took(), "text words")
         if red:
             raise SystemExit(f"FAILED: {len(red)}: " + "; ".join(red))
         print("GREEN: every file and picture came as it should")
