@@ -509,6 +509,7 @@ jobs:
             -Direction Outbound -RemoteAddress Internet -Action Block
       - name: Run the app suite with voice and films
         id: suite
+        timeout-minutes: 60
         working-directory: app
         env:
           LALIA_API_LIB: ${{ github.workspace }}\target\release\lalia_api.dll

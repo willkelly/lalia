@@ -19,6 +19,7 @@ void main() {
     });
     FlutterError.onError = null;
     final log = AppLog(logPath('${dir.path}/new/profile'));
+    addTearDown(log.close);
     log.line('open');
     const words = 'meet me at six';
     FlutterError.onError!(

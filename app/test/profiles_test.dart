@@ -51,7 +51,7 @@ void main() {
         ['-NoProfile', '-NonInteractive', '-Command', script],
         environment: {'LALIA_TEST_LOCAL': local, 'LALIA_TEST_ENTRIES': entries},
       );
-      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(result.exitCode, 0, reason: '$entries: ${result.stderr}');
     }
 
     rights('create');

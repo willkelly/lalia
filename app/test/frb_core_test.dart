@@ -1221,7 +1221,7 @@ void main() {
       bob.send(Command.saveFile(generalChannel.id, row.eventId!, 0), 1);
       final use = (await saved).fileUses!.single;
       expect((use.item, use.part), (row.eventId, 0));
-      expect(use.savedPath, '$folder/a list.txt');
+      expect(use.savedPath, '$folder${Platform.pathSeparator}a list.txt');
       expect(await File(use.savedPath!).readAsString(), 'content');
 
       // A folder in place of a file is refused, and says so.

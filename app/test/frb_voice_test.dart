@@ -42,7 +42,9 @@ void main() {
       final root = await Directory.systemTemp.createTemp('lalia-voice-');
       addTearDown(() => root.delete(recursive: true));
       final ada = await foundCore('${root.path}/ada', memberName: 'Ada');
+      addTearDown(ada.close);
       final bob = await joinCore(ada, '${root.path}/bob', memberName: 'Bob');
+      addTearDown(bob.close);
       final sound = VoiceWorkers(messenger);
       addTearDown(sound.close);
       final sounds = StreamIterator(sound.opened);

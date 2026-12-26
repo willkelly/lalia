@@ -137,6 +137,9 @@ class _Switch implements FriendProfiles {
 }
 
 void main() {
+  final needsDrafts = Platform.isLinux
+      ? null
+      : 'needs the Linux LineCore draft worker';
   test(
     'opening pages cannot change selection, repeat or answer commands',
     () async {
@@ -225,6 +228,7 @@ void main() {
         expect(peer.others.map((line) => jsonDecode(line)['op']), ['snapshot']);
       }
     },
+    skip: needsDrafts,
   );
 
   testWidgets('first paint ends on row 105 with 108 unread after it', (
@@ -713,7 +717,7 @@ void main() {
     );
     await until(store, (s) => s.baseline);
     expect(store.state.conv(_chat).draft, 'recovered');
-  });
+  }, skip: needsDrafts);
 
   test('Reopening a hold allows draft editing but not submissions', () async {
     await start(held: true);
@@ -744,7 +748,7 @@ void main() {
     peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '3' * 64}));
     expect(await store.flushDrafts(), isTrue);
     expect(peer.others.join(), isNot(contains('submit')));
-  });
+  }, skip: needsDrafts);
 
   test(
     'Fresh sign-in keeps the original held even if a source is ready',
@@ -762,6 +766,7 @@ void main() {
       expect(peer.others.last, '{"op":"keep_held"}');
       expect(peer.lines.isClosed, isTrue);
     },
+    skip: needsDrafts,
   );
 
   testWidgets(
@@ -924,7 +929,7 @@ void main() {
     ]);
     expect(draft.postId, isNull);
     expect(peer.others.join(), isNot(contains('submit')));
-  });
+  }, skip: needsDrafts);
 
   testWidgets('Failed recovery publication keeps the error on screen', (
     tester,
@@ -1112,6 +1117,7 @@ void main() {
       expect(peer.lines.isClosed, isTrue);
       expect(peer.others.join(), isNot(contains('submit')));
     },
+    skip: needsDrafts,
   );
 
   for (final failure in ['exit', 'wrong request', 'missing generation']) {
@@ -1135,7 +1141,7 @@ void main() {
       // The old checkpoint stays, so without new typing nothing is lost.
       store.dispatch(const DraftChanged(_chat, '', 0, 0));
       expect(await store.requestExit(button: 'Open account setup'), isTrue);
-    });
+    }, skip: needsDrafts);
   }
 
   test(
@@ -1234,7 +1240,7 @@ void main() {
     expect(posts(), hasLength(2));
     expect(posts().last['id'], first['id']);
     expect(posts().last['text'], 'again');
-  });
+  }, skip: needsDrafts);
 
   test('a disk read failure is not a stale editor or a full disk', () async {
     final writer = PeerDraftStorage((_) async => {'failed': true, 'io': true});
@@ -1340,7 +1346,7 @@ void main() {
     store.dispatch(const DraftChanged(_chat, '', 0, 0));
     expect(await store.flushDrafts(), isTrue);
     expect(store.unsavedDrafts, isNull);
-  });
+  }, skip: needsDrafts);
 
   test('a damaged entry warns until its replacement is acknowledged', () async {
     await start();
@@ -1361,7 +1367,7 @@ void main() {
     peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
     expect(await store.flushDrafts(), isTrue);
     expect(store.draftWarning, isNull);
-  });
+  }, skip: needsDrafts);
 
   property('the committed delta reconstructs every target across reopen', (
     tc,

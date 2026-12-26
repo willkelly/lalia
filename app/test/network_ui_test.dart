@@ -294,6 +294,9 @@ Future<void> _copyAuthor(WidgetTester tester, Row row) async {
 }
 
 void main() {
+  final needsDrafts = Platform.isLinux
+      ? null
+      : 'needs the Linux local draft file worker';
   final wire = {
     'rev': 1,
     'online': false,
@@ -1852,6 +1855,7 @@ void main() {
       expect(store.state.activeChat, _general);
       expect(driver.ops('submit'), isEmpty);
     },
+    skip: needsDrafts,
   );
 
   testWidgets('busy saved Safe mode wins; only the foreground log advances', (
@@ -3348,7 +3352,7 @@ void main() {
     expect(find.text('unfinished'), findsOneWidget);
     expect(driver.ops('displayed'), isEmpty);
     expect(driver.ops('submit'), isEmpty);
-  });
+  }, skip: needsDrafts != null);
 
   testWidgets('update holds preserve General drafts and allow Safe help', (
     tester,
@@ -4969,6 +4973,7 @@ void main() {
       await open(_author, _local);
       await open(_network, _local, saved: true);
     },
+    skip: needsDrafts,
   );
 
   group('network chat checkpoints', () {
@@ -5259,5 +5264,5 @@ void main() {
         expect(saved(dir).existsSync(), isFalse);
       },
     );
-  });
+  }, skip: needsDrafts);
 }

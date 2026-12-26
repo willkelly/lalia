@@ -3,7 +3,13 @@
 # in which systems differ. See .github/workflows/part.yml.
 set -euo pipefail
 features=(--no-default-features --features bundled-sqlite)
-cargo build --release --locked -p lalia-api --lib "${features[@]}"
+case ${2:-all} in
+    compile-upgrade)
+        exec cargo test --release --locked -p lalia-api "${features[@]}" --test upgrade --no-run ;;
+    upgrade) ;;
+    all|except-upgrade) cargo build --release --locked -p lalia-api --lib "${features[@]}" ;;
+    *) exit 64 ;;
+esac
 # The usual place for temporary files is hidden on a Mac, and Lalia shares nothing hidden.
 if [ "$(uname -s)" = Darwin ]; then
     export TMPDIR=$PWD/target/temporary
@@ -35,6 +41,12 @@ check() {
     fi
     cat "$log"
 }
+# The upgrade target signs two people in with an in-memory roster and
+# checks their chats offline before reconnecting them on loopback.
+if [[ ${2:-all} == upgrade ]]; then
+    check lalia-api upgrade --test upgrade
+    exit "$failed"
+fi
 for group in "${groups[@]}" only_local_drives_can_rely_on_notices \
         files::save::windows files::save::tests files::save::publish link_timer::sleep; do
     check lalia-node "$group" --lib "$group"
@@ -43,9 +55,9 @@ for group in writer_and_backup_inherit_local_access_rules ports_are_only_for_cop
         a_saved_draft_lives_until_its_own_message_is_saved a_note_through_the_app a_search_comes_in_answers; do
     check lalia-api "$group" --lib "$group"
 done
-# The upgrade target signs two people in with an in-memory roster and
-# checks their chats offline before reconnecting them on loopback.
-check lalia-api upgrade --test upgrade
+if [[ ${2:-all} == all ]]; then
+    check lalia-api upgrade --test upgrade
+fi
 check lalia-api file_pictures --test file_pictures
 join=a_join_that_is_cut_off_still_tells_of_the_loss_that_it_found
 check lalia-api "$join" --test profile_history "$join"

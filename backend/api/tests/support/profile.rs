@@ -32,9 +32,24 @@ impl Person {
     }
 
     /// Frames until one is as `wanted`. Only news ends the wait for the next.
+    #[track_caller]
     fn until(&mut self, wanted: impl Fn(&SessionFrameDto) -> bool) -> SessionFrameDto {
+        let line = std::panic::Location::caller().line();
+        eprintln!("session {}: settle for profile.rs:{line}", self.id);
         let mut frame = self.frames.settle().unwrap();
         while !wanted(&frame) {
+            let files = frame.files.as_ref().map(|files| {
+                files
+                    .iter()
+                    .map(|f| (f.state, f.done, &f.reason))
+                    .collect::<Vec<_>>()
+            });
+            let channels = &frame.channels.channels;
+            let unconfirmed: Vec<_> = channels.iter().map(|c| c.unconfirmed).collect();
+            eprintln!(
+                "session {}: waiting at profile.rs:{line}, frame {}, show {}, unconfirmed {unconfirmed:?}, files {files:?}",
+                self.id, frame.number, frame.show_number
+            );
             frame = self.frames.next().unwrap();
         }
         frame
@@ -121,6 +136,7 @@ impl Person {
             folder: folder.to_str().unwrap().to_owned(),
             is_own: false,
         });
+        eprintln!("session {}: request {done:?}", self.id);
         assert!(do_want_file(self.id, key.clone(), to).unwrap());
         let of = |f: &SessionFrameDto| {
             let mut files = f.files.iter().flatten();

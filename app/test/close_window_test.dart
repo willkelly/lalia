@@ -89,12 +89,13 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('lalia-close-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final before = (FlutterError.onError, PlatformDispatcher.instance.onError);
-    final path = AppLog('${dir.path}/log.txt').path;
+    final appLog = AppLog('${dir.path}/log.txt');
+    addTearDown(appLog.close);
     final (answer, asked) = await _close(tester, _Broken());
     FlutterError.onError = before.$1;
     PlatformDispatcher.instance.onError = before.$2;
     expect(tester.takeException(), isStateError);
-    final log = File(path).readAsStringSync();
+    final log = File(appLog.path).readAsStringSync();
     expect('error '.allMatches(log), hasLength(1));
     expect(log, contains(' error StateError '));
     expect(log, contains('close_window_test.dart'));

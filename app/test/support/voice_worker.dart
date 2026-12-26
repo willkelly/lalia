@@ -70,7 +70,7 @@ class _Worker {
     final write = control.write.asFunction<_Transfer>();
     final count = write(control.end, buffer, frame.length);
     if (count == 0) return close();
-    expect(count, frame.length);
+    expectSync(count, frame.length);
   }
 
   void _pump() {

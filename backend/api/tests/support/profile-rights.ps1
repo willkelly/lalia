@@ -72,7 +72,7 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
             $read = $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and
                     $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band 1) }
-            if (!$read) { throw 'Removed an expected inherited read grant' }
+            if (!$read) { throw "Removed an expected inherited read grant on $name" }
         } elseif (($name -eq 'lalia-profiles' -and !$acl.AreAccessRulesProtected) -or
                   !(Private $acl $item.PSIsContainer)) {
             throw ('Unexpected access rules on ' + $name)
