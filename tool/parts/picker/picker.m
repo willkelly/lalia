@@ -1,6 +1,8 @@
-// Puts up Apple's picker and says which windows of others came with it.
+// Puts up Apple's picker, says which windows of others came with it, and
+// whether they go away again.
 //
-//     picker accessory|prohibited
+//     picker accessory|prohibited PICTURE   closes the picker before it ends
+//     picker accessory|prohibited PICTURE killed   ends without that, as a stop does
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
@@ -39,12 +41,14 @@ static NSDictionary<NSNumber *, NSString *> *windows(void) {
 int main(int argc, char **argv) {
   @autoreleasepool {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc != 2) return 2;
+    if (argc < 3) return 2;
     const BOOL accessory = !strcmp(argv[1], "accessory");
+    const BOOL killed = argc > 3;
+    NSString *picture = @(argv[2]);
     NSApplication *app = NSApplication.sharedApplication;
     app.activationPolicy = accessory ? NSApplicationActivationPolicyAccessory
                                      : NSApplicationActivationPolicyProhibited;
-    printf("== %s\n  permission \"Screen Recording\": %s\n", argv[1],
+    printf("  permission \"Screen Recording\": %s\n",
            CGPreflightScreenCaptureAccess() ? "yes" : "no");
     Watcher *watcher = [Watcher new];
     SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
@@ -56,37 +60,45 @@ int main(int argc, char **argv) {
     [picker addObserver:watcher];
     picker.active = YES;
     NSDictionary *before = windows();
+    printf("  %lu windows before\n", (unsigned long)before.count);
     dispatch_async(dispatch_get_main_queue(), ^{
       [picker present];
     });
-    __block int new = 0;
-    // The system tells nobody that the picker is there, so this looks once,
-    // long after it should have come.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      NSDictionary *after = windows();
-      for (NSNumber *number in after) {
+    // The system tells nobody that the picker came or went, so this looks
+    // twice, each time long after it should have happened.
+    __block int looks = 0;
+    __block int came = 0;
+    dispatch_source_t look =
+        dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(look, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC),
+                              10 * NSEC_PER_SEC, 0);
+    dispatch_source_set_event_handler(look, ^{
+      NSDictionary *now = windows();
+      int new = 0;
+      for (NSNumber *number in now) {
         if (before[number]) continue;
-        printf("  new window: %s\n", [after[number] UTF8String]);
         ++new;
+        if (!looks) printf("  new window: %s\n", [now[number] UTF8String]);
       }
-      printf("  %lu windows before, %lu after\n", (unsigned long)before.count,
-             (unsigned long)after.count);
-      picker.active = NO;
-      [app stop:nil];
-      // It stops after the next event.
-      [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                        location:NSZeroPoint
-                                   modifierFlags:0
-                                       timestamp:0
-                                    windowNumber:0
-                                         context:nil
-                                         subtype:0
-                                           data1:0
-                                           data2:0]
-             atStart:YES];
+      printf("  %lu windows, %d of them new\n", (unsigned long)now.count, new);
+      if (looks++ == 0) {
+        came = new;
+        NSTask *shot =
+            [NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture"
+                                     arguments:@[ @"-x", @"-t", @"jpg", picture ]];
+        [shot waitUntilExit];
+        if (!killed) return;
+      }
+      printf(came ? "  IT CAME UP%s\n" : "  NOTHING CAME UP%s\n",
+             killed ? ", and the program ends" : new ? ", AND STAYS" : ", and went away");
+      _Exit(came ? 0 : 1);
     });
+    dispatch_resume(look);
+    if (!killed)
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
+                     dispatch_get_main_queue(), ^{
+                       picker.active = NO;
+                     });
     [app run];
-    printf(new ? "  IT CAME UP\n" : "  NOTHING CAME UP\n");
-    return new ? 0 : 1;
   }
 }

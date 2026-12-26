@@ -15,7 +15,7 @@ is contacted.
 | --- | --- | --- | --- |
 | Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL, libpulse. PipeWire to share a screen | nothing |
 | Windows | Windows Server 2025 | Windows 10 or 11 | voice, player |
-| macOS | macOS 15, Intel | macOS 10.15 | voice, player |
+| macOS | macOS 15, Intel | macOS 14 | voice, player |
 
 `desktop-pack.py` refuses an app that needs anything else, or that holds other
 fonts than the source. `hook_check.py` finds the hooks for our tests in a

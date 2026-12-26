@@ -28,7 +28,7 @@ concurrency:
 
 env:
   RUST: "1.98.1"
-  MACOSX_DEPLOYMENT_TARGET: "10.15"
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
   PART: ${{ inputs.part }}
 
 defaults:

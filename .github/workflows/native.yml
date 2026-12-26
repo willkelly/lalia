@@ -94,7 +94,7 @@ jobs:
         run: python3 tool/desktop-notices-test.py
       - name: Build the Rust library
         env:
-          MACOSX_DEPLOYMENT_TARGET: "10.15"
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           targets=
           if [ "${{ matrix.system }}" = macos ]; then

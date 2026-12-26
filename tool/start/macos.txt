@@ -6,7 +6,7 @@ Lalia for macOS (Apple and Intel processors)
    Trash".
 3. Open System Settings, Privacy & Security, scroll down to the line about
    lalia, and choose "Open Anyway". Confirm with your password. You need to do
-   this once for each version. (On macOS 14 and older a right-click on the app
+   this once for each version. (On macOS 14 a right-click on the app
    and "Open" does the same.)
 
 Do this only if you got the file from the person who invited you. If macOS
