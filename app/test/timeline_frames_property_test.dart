@@ -41,6 +41,8 @@ FoldersDto _comparable(FoldersDto folders) => FoldersDto(
   known: folders.known,
   can: folders.can,
   newFiles: folders.newFiles,
+  asked: _one(folders.asked),
+  waited: _one(folders.waited),
   chosen: switch (folders.chosen) {
     null => null,
     final c => ChosenFolderDto(
@@ -114,10 +116,11 @@ class Reader {
       lastNumber: last?.frame.number ?? BigInt.zero,
     );
     if (frame == null) return null;
-    // Files and folders have no state number of their own: a new one comes with
-    // the two numbers of the last frame.
+    // Files, folders and writer names can change without either number moving.
     final had = last?.frame;
-    if ((frame.files == null || listEquals(frame.files, had?.files)) &&
+    if ((frame.writerNames == null ||
+            listEquals(frame.writerNames, had?.writerNames)) &&
+        (frame.files == null || listEquals(frame.files, had?.files)) &&
         (frame.folders == null ||
             (had != null &&
                 _comparable(frame.folders!) == _comparable(had.folders!)))) {
@@ -159,6 +162,8 @@ class Reader {
     final seen = frames.last.frame;
     expect(
       SessionFrameDto(
+        writerNames: full.writerNames,
+        reading: full.reading,
         alerts: full.alerts,
         number: full.number,
         showNumber: seen.showNumber,
@@ -175,6 +180,7 @@ class Reader {
       seen.files!.map((f) => (f.key.part_, f.file.name, f.state)),
       full.files!.map((f) => (f.key.part_, f.file.name, f.state)),
     );
+    expect(seen.writerNames, full.writerNames);
     expect(_comparable(seen.folders!), _comparable(full.folders!));
     expect(seen.folderViews, full.folderViews);
     for (final (i, now) in full.windows.indexed) {
@@ -556,6 +562,16 @@ void main() {
         await File('${films.path}/old/é.txt').writeAsString('four');
         await File('${films.path}/.hidden').writeAsString('x');
         await doStartFolders(sessionId: sid, downloads: '${dir.path}/Lalia');
+        // Even an absent writer has an answer. The next post leaves it out.
+        await showWriterNames(
+          sessionId: sid,
+          number: BigInt.one,
+          writers: const ['9'],
+        );
+        await until((f) => f.writerNames!.isNotEmpty);
+        expect(reader.frames.last.frame.writerNames, const [
+          WriterNameDto(writer: '9'),
+        ]);
         expect(
           await doChooseFolder(
             sessionId: sid,

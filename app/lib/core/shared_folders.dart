@@ -20,6 +20,9 @@ bool isUnreadFilm(PostedFilm film) {
   return isFolderFilm(film) && item.length > at && item.startsWith('75', at);
 }
 
+/// Its owner has not read a file yet, and I have asked for it.
+const fileAskedFor = 'Not ready yet, asked for';
+
 /// Why a film of a folder ends or does not begin, alone and together. True
 /// also if only the film is gone from the folder.
 const folderFilmGone = 'This film is no longer shared.';
@@ -33,6 +36,8 @@ const noFolders = FoldersDto(
   can: FoldersCanDto(share: false, load: false, follow: false, watch: false),
   shared: [],
   newFiles: 0,
+  asked: [],
+  waited: [],
 );
 
 /// A core with shared folders. What comes of each call stands in [folders] and
@@ -57,6 +62,16 @@ abstract interface class FolderStore implements Core {
   /// together. Null while its owner has not read it, except for that owner, who
   /// can play it alone.
   PostedFilm? filmOf(FolderFileDto row);
+
+  /// The same once its owner has read it: they are asked to do that first.
+  /// While this goes on the file stands among [FoldersDto.waited]. Null if the
+  /// file is not shared any more, or after [cancelRead].
+  Future<PostedFilm?> filmWhenRead(FolderFileDto row);
+  void cancelRead(String share, String path);
+
+  /// Gets a file as soon as its owner has read it, or not any more. It stands
+  /// among [FoldersDto.asked] until then.
+  Future<void> getWhenRead(String share, String path, {required bool on});
 
   /// Every file that fits the question and is not here, also those that no
   /// answer has shown and those that are not ready yet.

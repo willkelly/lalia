@@ -411,6 +411,7 @@
   variant lalia_proto::files::Turn::Chosen
   variant lalia_proto::files::Turn::First
   variant lalia_proto::files::Turn::Followed
+  variant lalia_proto::files::Turn::Watched
   variant lalia_proto::folders::FoldersPayload::List { stamp_ms: i64, share: crate::chat::MessageRef, hash: crate::ids::BlobHash, size: u64, files: u64, bytes: u64, device: crate::ids::DeviceId }
   variant lalia_proto::folders::FoldersPayload::Share { stamp_ms: i64, name: String }
   variant lalia_proto::folders::FoldersPayload::Stop { stamp_ms: i64, share: crate::chat::MessageRef }
@@ -2480,6 +2481,7 @@ pub lalia_proto::chat::UnknownPayload::fn target(self: &Self) -> Option<MessageR
 pub lalia_proto::dm::HmacSecretOutput::fn as_bytes(self: &Self) -> &[u8; 32]
 pub lalia_proto::dm::HmacSecretOutput::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::dm::HmacSecretOutput::fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self
+pub lalia_proto::files::Exchange::fn access(self: &Self) -> &A
 pub lalia_proto::files::Exchange::fn chats_for(self: &Self, peer: DeviceId, hash: BlobHash) -> Vec<AudienceId>
 pub lalia_proto::files::Exchange::fn disk_waits(self: &Self, peer: DeviceId) -> bool
 pub lalia_proto::files::Exchange::fn finished(self: &mut Self, peer: DeviceId, outcome: Outcome)
@@ -2491,6 +2493,7 @@ pub lalia_proto::files::Exchange::fn is_missed(self: &Self, hash: BlobHash) -> b
 pub lalia_proto::files::Exchange::fn is_up(self: &Self, link: LinkId) -> bool
 pub lalia_proto::files::Exchange::fn link_down(self: &mut Self, link: LinkId)
 pub lalia_proto::files::Exchange::fn link_up(self: &mut Self, peer: DeviceId) -> LinkId
+pub lalia_proto::files::Exchange::fn missed(self: &Self) -> Vec<(DeviceId, FileId)>
 pub lalia_proto::files::Exchange::fn moment(self: &Self, file: FileId) -> Moment
 pub lalia_proto::files::Exchange::fn new(local: DeviceId, access: A) -> Self
 pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self) -> Option<Fetch>
@@ -2504,6 +2507,7 @@ pub lalia_proto::files::Exchange::fn say_disk(self: &mut Self, peer: DeviceId, h
 pub lalia_proto::files::Exchange::fn set_access(self: &mut Self, access: A)
 pub lalia_proto::files::Exchange::fn set_here(self: &mut Self, here: BTreeSet<FileId>) -> bool
 pub lalia_proto::files::Exchange::fn set_wanted(self: &mut Self, wanted: Vec<(FileId, u64, Turn)>) -> bool
+pub lalia_proto::files::Exchange::fn set_wished(self: &mut Self, wished: BTreeSet<(DeviceId, FileId)>) -> bool
 pub lalia_proto::files::Exchange::fn take_refused(self: &mut Self) -> BTreeSet<BlobHash>
 pub lalia_proto::files::Exchange::fn unsent(self: &Self, link: LinkId) -> usize
 pub lalia_proto::files::Exchange::fn wanted(self: &Self) -> &[(FileId, u64, Turn)]
@@ -2515,6 +2519,7 @@ pub lalia_proto::files::Outbox::fn is_empty(self: &Self) -> bool
 pub lalia_proto::files::Outbox::fn len(self: &Self) -> usize
 pub lalia_proto::files::Outbox::fn pop(self: &mut Self) -> Option<Note>
 pub lalia_proto::files::Outbox::fn push(self: &mut Self, note: Note) -> Option<Note>
+pub lalia_proto::files::Turn::fn priority(self: Self, size: u64) -> (Self, u8)
 pub lalia_proto::folders::FoldersPayload::fn share(self: &Self) -> Option<MessageRef>
 pub lalia_proto::folders::FoldersPayload::fn stamp_ms(self: &Self) -> i64
 pub lalia_proto::ids::AudienceId::fn as_bytes(self: &Self) -> &[u8; 32]

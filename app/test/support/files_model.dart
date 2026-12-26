@@ -426,6 +426,8 @@ class FilesModel {
     final (String? state, String? words, String? button) = switch (row) {
       _ when isGone && isHere => ('your copy stays', null, null),
       _ when isGone => ('no longer there', null, null),
+      _ when core.getsLater.contains((row.share, row.path)) =>
+        (null, 'Not ready yet, asked for', 'Cancel'),
       _ when row.own => ('yours', _unread(row), null),
       _ when row.file != null => switch (row.file!.state) {
         FileStateDto.saved => ('here', null, null),
@@ -443,7 +445,7 @@ class FilesModel {
       _ when row.hashHex == null => (
         null,
         "Not ready yet on ${owner(row.share)}'s computer",
-        null,
+        row.olderHere ? 'Update' : 'Get',
       ),
       _ => (null, null, row.olderHere ? 'Update' : 'Get'),
     };

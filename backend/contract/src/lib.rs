@@ -745,6 +745,11 @@ pub trait FeatureDef: 'static {
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State>;
     fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>);
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView;
+    /// External writer of a shown item. A writer without a name supersedes
+    /// earlier spellings too.
+    fn writer(_data: &[u8]) -> Option<(u64, Option<String>)> {
+        None
+    }
     /// The files that this item names now. A deleted item names none.
     fn files(_state: &Self::State) -> Vec<FileRef> {
         Vec::new()
@@ -821,6 +826,7 @@ pub struct FileRef {
 
 /// Type-erased row fold function stored in `FeatureOps`.
 pub type FoldRowFn = fn(&[u8], &[RawEntryRow<'_>], Option<AuthorId>) -> Option<Projection>;
+pub type WriterFn = fn(&[u8]) -> Option<(u64, Option<String>)>;
 
 /// Candidates for one item, using the signed times decoded from the payloads.
 /// Combine pages by retaining the first Create and the last Slot per author.
@@ -851,6 +857,7 @@ pub struct FeatureOps {
     pub readable_signed_time: fn(&[u8]) -> Option<i64>,
     pub count: fn(&[u8]) -> Option<i64>,
     pub fold_row: FoldRowFn,
+    pub writer: WriterFn,
     pub select: for<'a> fn(&[u8], &[RawEntryRow<'a>]) -> FoldPage<'a>,
     pub start_fold: StartFoldFn,
     pub view_fingerprint: fn(&ItemRowView) -> [u8; 32],
@@ -951,6 +958,7 @@ impl FeatureOps {
             readable_signed_time: readable_signed_time_fn::<F>,
             count: |payload| F::count(&classify::<F>(payload).2).and_then(checked_count),
             fold_row: project::<F>,
+            writer: F::writer,
             select: select_page::<F>,
             start_fold: start_fold::<F>,
             view_fingerprint: F::view_fingerprint,

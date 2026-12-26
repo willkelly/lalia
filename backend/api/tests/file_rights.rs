@@ -136,9 +136,8 @@ fn leaves_in_the_middle(stays: bool, from: Leaving) {
     std::fs::write(sub("large.bin"), vec![7; SIZE]).unwrap();
     let file = choose_file(a, chat.clone(), sub("large.bin"), false)
         .unwrap()
-        .unwrap()
-        .file;
-    let hash: iroh_blobs::Hash = file.hash_hex.parse().unwrap();
+        .unwrap();
+    let hash: iroh_blobs::Hash = file.file.hash_hex.parse().unwrap();
     do_send_post(
         a,
         chat.clone(),
@@ -205,9 +204,8 @@ fn a_member_can_only_get_files() {
     std::fs::write(sub("sent.txt"), "sent").unwrap();
     let file = choose_file(a, chat.clone(), sub("sent.txt"), false)
         .unwrap()
-        .unwrap()
-        .file;
-    let sent: iroh_blobs::Hash = file.hash_hex.parse().unwrap();
+        .unwrap();
+    let sent: iroh_blobs::Hash = file.file.hash_hex.parse().unwrap();
     do_send_post(
         a,
         chat,

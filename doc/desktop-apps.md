@@ -92,6 +92,19 @@ for all three systems on any of them, so run it after a change of `Cargo.lock`.
 source at the commit of the build. So an app for others is built from the
 published copy.
 
+On Linux, [linux.txt](../tool/notice-supplements/linux.txt) lists the packages
+for voice, playback and screen sharing, including code inside other libraries.
+Each line gives the SHA-256 of the upstream notices as printed by `text_of`
+in file order, the package and the license. When changing a package, check its
+source and the files built into the app before updating the line. The packer
+compares both the build folders and the finished download with this list.
+It also checks the entry for each program and shared library in the download.
+
+Rubber Band 4.0.0 permits version 2 or later of the GPL. We use version 3
+and include its text from Ubuntu alongside the upstream `COPYING`. The `dca`
+and `truehd` decoders are part of FFmpeg 8.1.2 (`libavcodec/dcadec.c` and
+`mlpdec.c`, LGPL-2.1-or-later), built into the gst-libav plug-in.
+
 ## Starting on Linux
 
 The program `lalia` in the download is a small static one,

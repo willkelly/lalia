@@ -183,7 +183,7 @@ impl History {
 
         // A second signer may already have covered the same tuple. Only
         // the loss of its last effective copy calls for a new local wrap.
-        let needs = self.owed(&self.view(p, r, high), r);
+        let needs = self.owed(&self.view(&self.peers[i], r, high), r);
         let need = (id(seed), sender, key);
         assert!(needs.iter().all(|n| *n == need));
         let shared = self.shared;

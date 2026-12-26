@@ -108,7 +108,11 @@ class _DraftQueue {
     }
     _withhold([
       for (final seq in _posts.keys)
-        if (!state.canReleasePost(state.pending[seq]!)) seq,
+        // A click can arrive while the draft is being written, before the
+        // adapter even knows this message exists.
+        if (event is TakeBack && event.id == state.pending[seq]!.id ||
+            !state.canReleasePost(state.pending[seq]!))
+          seq,
     ]);
     if (failure != null && _refused == null) return;
     try {

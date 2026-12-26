@@ -1,6 +1,20 @@
 import 'dart:async';
 import 'dart:io';
 
+/// The system cannot answer the warning about a file still being read.
+/// Scope this to the exit request: a failed save can leave the app running.
+int _terminations = 0;
+bool get terminating => _terminations > 0;
+
+Future<T> onSystemExit<T>(Future<T> Function() close) async {
+  _terminations++;
+  try {
+    return await close();
+  } finally {
+    _terminations--;
+  }
+}
+
 /// An empty file that a new start touches when it wants [profile]. The lock
 /// of the profile alone says who has it.
 File _marker(String profile) => File('$profile/network.draining');

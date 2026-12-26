@@ -239,6 +239,7 @@ impl Peer {
         } else {
             Node::manual(setup).await.unwrap()
         };
+        worker::watch(&node);
         let model = Model {
             local: seed,
             ..Model::empty()
@@ -1509,14 +1510,15 @@ impl History {
         );
     }
 
-    fn check(&self, settled: bool) {
+    fn check(&mut self, settled: bool) {
         self.check_ways();
         let posts = self.posts.iter();
         let locked = posts.filter(|&(&(r, ..), &(_, key))| self.locked(r, key));
         let locked =
             locked.map(|(&(r, device, event_id), _)| (r.a(), MessageRef { device, event_id }));
         let locked: BTreeSet<_> = locked.collect();
-        for p in &self.peers {
+        for i in 0..self.peers.len() {
+            let p = &self.peers[i];
             let n = &p.node;
             assert_eq!(n.now_ms(), p.now);
             for other in &self.peers {
@@ -1567,9 +1569,21 @@ impl History {
                     );
                 }
             }
-            let snap = n.observe_snapshot().unwrap();
+            // A Link can return a forgotten wrap between worker turns.
+            // Count what is already here, then allow for a receive racing
+            // the snapshot, just as on a manual turn.
+            let returning = !settled && self.restored.any();
+            if returning {
+                self.give_up(i, i64::MAX);
+            }
+            let snap = self.peers[i].node.observe_snapshot().unwrap();
             let book = snap.key_book().unwrap();
             let keys = self.installed(&book);
+            if returning && keys != self.peers[i].model.keys {
+                self.give_up_by(i, &keys);
+            }
+            let p = &self.peers[i];
+            let n = &p.node;
             assert_eq!(keys, p.model.keys, "peer={} settled={settled}", p.seed);
             // The first private chat writes both sets. A learner joining
             // after the last copy was lost starts without one too.

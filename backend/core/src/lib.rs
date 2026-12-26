@@ -56,6 +56,7 @@ mod unreadable;
 pub mod window;
 pub mod worker;
 mod writer;
+mod writer_names;
 
 pub use changes::StateObservation;
 #[cfg(feature = "convert")]
@@ -69,8 +70,8 @@ pub use files::{
     PlaceData, Save, SaveTo,
 };
 pub use folders::{
-    FolderUse, Follow, LISTS_BY_THEMSELVES, OwnShare, ReadFile, SharedContent, SharedFile, film_of,
-    folder_film, is_below, unread_film, unread_of,
+    FolderUse, FolderWish, Follow, LISTS_BY_THEMSELVES, OwnShare, ReadFile, SharedContent,
+    SharedFile, film_of, folder_film, is_below, unread_film, unread_of, waiting_hash, wish_hash,
 };
 pub use lost::flush;
 #[cfg(any(test, feature = "test-support"))]
@@ -103,3 +104,4 @@ pub use worker::{
     StepWorkerOutcome,
 };
 pub use writer::{StoreInUse, Writer};
+pub use writer_names::WriterName;

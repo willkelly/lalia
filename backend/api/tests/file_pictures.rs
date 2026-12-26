@@ -114,8 +114,11 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         (bill.number, None),
     ];
     assert_eq!(said, expected);
+    for draft in [&half, &film, &photo, &paste, &bill] {
+        assert_eq!(draft.may_have_place, draft.number == film.number);
+    }
 
-    let named = looked(a, vec![photo.file.clone(), film.file]).unwrap();
+    let named = looked(a, vec![photo.clone(), film]).unwrap();
     let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, named);
     let item = sent.unwrap().item.unwrap();
     // Another device draws the box from the message alone, and has no pixels
@@ -156,7 +159,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         "z".into(),
         String::new(),
         None,
-        looked(a, vec![paste.file.clone()]).unwrap(),
+        looked(a, vec![paste.clone()]).unwrap(),
     );
     let key = FileKeyDto {
         item: sent.unwrap().item.unwrap(),
@@ -200,7 +203,7 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     let chat = do_create_dm(a, members.to_vec()).unwrap().dm_id_hex;
     let picture = choose_picture(a, chat.clone(), "x.bmp".into(), pixels()).unwrap();
     // Nobody has sent it yet, and the message field shows it.
-    let file = picture.file;
+    let file = picture.file.clone();
     assert!(wait(do_picture(a, file.clone(), 100)).unwrap().is_some());
     let sent = do_send_post(
         a,
@@ -208,7 +211,7 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
         "x".into(),
         String::new(),
         None,
-        looked(a, vec![file.clone()]).unwrap(),
+        looked(a, vec![picture]).unwrap(),
     );
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
@@ -378,6 +381,10 @@ fn a_large_file_is_sent_as_it_was_judged_or_not_at_all() {
             _ => None,
         };
         assert_eq!(waits.place_data, expected, "{ending} of {len}, {behind}");
+        assert_eq!(
+            added.may_have_place,
+            expected == Some(PlaceDataDto::Unknown)
+        );
         if large {
             bytes[len - 1] = if change == 2 { b'c' } else { bytes[len - 1] };
             seen[2] += 1;

@@ -8,7 +8,7 @@
 #
 # Windows has no pkg-config: there it is PREFIX/bin/pkgconf.exe.
 # For kept.sh, everything it reads:
-# Made of: tool/echo-factory.sh tool/rnnoise.cmake backend/voice/echo_factory.cc backend/voice/echo_factory.h
+# Made of: tool/fetch.py tool/echo-factory.sh tool/rnnoise.cmake backend/voice/echo_factory.cc backend/voice/echo_factory.h
 set -euo pipefail
 tool=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
@@ -22,31 +22,32 @@ esac
 work=$prefix/build
 mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
-get() { # SHA-256 URL
-    curl -fsSLo "$work/${2##*/}" "$2"
-    # macOS has no sha256sum.
-    [[ $(cmake -E sha256sum "$work/${2##*/}") == "$1 "* ]] || {
-        echo "$2 is not the file that we know" >&2
-        exit 1
-    }
+get() { # SHA-256 URL MIRROR
+    python3 "$tool/fetch.py" "$work/${2##*/}" "$1" "$2" "$3"
     echo "$2 SHA-256 $1" >> "$work/sources"
 }
 # The versions of tool/linux-runtime.scm: voice-libs-test.py compares them.
 get 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 \
-    https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+    https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz \
+    https://distfiles.gentoo.org/distfiles/cb/opus-1.6.1.tar.gz
 # The version that the last one names itself.
 get f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3 \
-    https://github.com/abseil/abseil-cpp/releases/download/20240722.0/abseil-cpp-20240722.0.tar.gz
+    https://github.com/abseil/abseil-cpp/releases/download/20240722.0/abseil-cpp-20240722.0.tar.gz \
+    https://distfiles.alpinelinux.org/distfiles/v3.21/abseil-cpp-20240722.0.tar.gz
 get ae9302824b2038d394f10213cab05312c564a038434269f11dbf68f511f9f9fe \
-    https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/webrtc-audio-processing-2.1.tar.xz
+    https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/webrtc-audio-processing-2.1.tar.xz \
+    https://distfiles.gentoo.org/distfiles/8e/webrtc-audio-processing-2.1.tar.xz
 # The Meson of Ubuntu 22.04 is too old for the last one.
 get 82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38 \
-    https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl
+    https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl \
+    https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl
 get 90fce4b00b9ff24c08dbfe31b82ffd43bae383d85c5535676d28b0a2b11c0d37 \
-    https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz
+    https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz \
+    https://sources.buildroot.net/rnnoise/rnnoise-0.2.tar.gz
 if [ $system = Windows ]; then
     get e7906bb5ec1d0d074e397466075a8545f1c50cb11710768644f222ba8acebc7f \
-        https://files.pythonhosted.org/packages/e2/53/37ee781984b17e16c9b09726c438a327b242721166213411623814b89ddf/pkgconf-3.0.7.post0-py3-none-win_amd64.whl
+        https://files.pythonhosted.org/packages/e2/53/37ee781984b17e16c9b09726c438a327b242721166213411623814b89ddf/pkgconf-3.0.7.post0-py3-none-win_amd64.whl \
+        https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/e2/53/37ee781984b17e16c9b09726c438a327b242721166213411623814b89ddf/pkgconf-3.0.7.post0-py3-none-win_amd64.whl
 fi
 cd "$work"
 for archive in *.tar.*; do cmake -E tar xf "$archive"; done

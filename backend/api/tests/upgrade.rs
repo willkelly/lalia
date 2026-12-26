@@ -1,8 +1,11 @@
 //! Every landed version has to open the profiles of the versions before it.
 //! `tests/profiles/VERSION` holds synthetic ones, as `examples/write_profile.rs`
 //! wrote them in that version, with what each person saw then.
-#![cfg(unix)]
+//! Only the offline checker and legacy converter need Unix, along with the
+//! tests that deny access by changing permissions.
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
@@ -14,6 +17,15 @@ use lalia_node::{FIRST_FORM, STORE_FORM};
 #[path = "support/profile.rs"]
 mod profile;
 use profile::{PEOPLE, Person, file_of, shown, text_with_file};
+
+// This pair already had form 7 when copy_parts was added.
+const BEFORE_COPY_PARTS: &str = "dedcae88c";
+
+fn has_copy_parts(dir: &Path) -> bool {
+    let db = rusqlite::Connection::open(dir.join("lalia.sqlite3")).unwrap();
+    let sql = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='copy_parts'";
+    db.prepare(sql).unwrap().exists([]).unwrap()
+}
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir(to).unwrap();
@@ -29,12 +41,14 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A message without an edit, answer or reaction, in the older form.
+#[cfg(unix)]
 const ALONE: &str = "SELECT e.rowid FROM entries e WHERE e.mark=0 AND length(e.payload)>0
     AND e.item=CAST(e.device||e.event AS BLOB) AND NOT EXISTS(SELECT 1 FROM entries o
         WHERE o.chat=e.chat AND o.feature=e.feature AND o.item=e.item AND o.nr<>e.nr) LIMIT 1";
 
 /// The older app ended without closing the store, so its last write is only in
 /// the WAL. So is what an earlier try at the conversion left.
+#[cfg(unix)]
 fn crashed(database: &Path) {
     let beside = |end: &str| database.with_file_name(format!("lalia.{end}"));
     // Such a message is found again only by the rebuild.
@@ -70,7 +84,10 @@ fn last_write(db: &rusqlite::Connection) -> i64 {
 /// The form that the database says it has. No number was there at first.
 fn form(database: &Path) -> u32 {
     // `user_version` in the head of the file. So nothing opens a stored one.
-    let bytes = std::fs::read(database).unwrap();
+    let bytes = match std::fs::read(database) {
+        Ok(bytes) => bytes,
+        Err(e) => panic!("{database:?}: {e}"),
+    };
     u32::from_be_bytes(bytes[60..64].try_into().unwrap())
 }
 
@@ -79,22 +96,26 @@ fn form(database: &Path) -> u32 {
 /// raised the number in the identity, before the database has changed.
 fn interrupt(dir: &Path) {
     let database = dir.join("lalia.sqlite3");
-    unclosed(&database, None);
-    let saved = || {
-        let db = rusqlite::Connection::open(&database).unwrap();
-        assert_eq!(last_write(&db), 7, "what stood only in the WAL");
-        records(&db)
-    };
-    let before = saved();
+    let identity = || std::fs::read(dir.join("identity.cbor")).unwrap();
+    let (old, before_change) = (identity(), form(&database));
     let run = |sql| {
         let db = rusqlite::Connection::open(&database).unwrap();
         db.execute_batch(sql).unwrap();
     };
-    let identity = || std::fs::read(dir.join("identity.cbor")).unwrap();
-    let (old, before_change) = (identity(), form(&database));
     // The transaction with the changes fails near its end: the name of an
-    // index is taken.
+    // index is taken. Arrange this before leaving the last write in the WAL.
     run("DROP INDEX idx_sent_entry; CREATE TABLE idx_sent_entry(x)");
+    unclosed(&database, None);
+    let saved = || {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        // Looking must not checkpoint the write before the app sees it.
+        let keep = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        db.set_db_config(keep, true).unwrap();
+        assert_eq!(last_write(&db), 7, "what stood only in the WAL");
+        records(&db)
+    };
+    let before = saved();
+    assert!(dir.join("lalia.sqlite3-wal").metadata().unwrap().len() > 32);
     let start = start_session(dir.to_str().unwrap().to_owned(), true);
     assert!(start.is_err() || start.unwrap().state != StartStateDto::Open);
     run("DROP TABLE idx_sent_entry");
@@ -117,6 +138,7 @@ fn records(db: &rusqlite::Connection) -> Vec<(i64, [Option<Vec<u8>>; 3])> {
 /// Convert a copy, and end once before every step.
 /// What is there then opens in the older version or in none, and the next run
 /// goes on. The older version reads the identity first, and no key above 6.
+#[cfg(unix)]
 fn convert(dir: &Path) {
     let database = dir.join("lalia.sqlite3");
     let bytes = |path: &Path| std::fs::read(path).unwrap();
@@ -184,6 +206,7 @@ fn convert(dir: &Path) {
 }
 
 /// Somebody puts the old store back after the conversion.
+#[cfg(unix)]
 #[test]
 fn an_old_store_that_was_put_back_is_not_converted_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -210,6 +233,7 @@ fn an_old_store_that_was_put_back_is_not_converted_again() {
 
 /// A text that stands only in the view of the older store, without the record
 /// that says it.
+#[cfg(unix)]
 #[test]
 fn a_text_without_its_record_stops_the_conversion() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,6 +304,7 @@ fn files(dir: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
 }
 
 /// What `examples/check_profile.rs` says. It leaves nothing behind.
+#[cfg(unix)]
 fn checked(dir: &Path, stop: bool) -> Result<String, String> {
     let place = tempfile::tempdir().unwrap();
     let said = check_profile(dir, place.path(), &stop.into());
@@ -297,6 +322,7 @@ fn add_lock_file(dir: &Path) {
         .unwrap();
 }
 
+#[cfg(unix)]
 fn said_good(dir: &Path) {
     add_lock_file(dir);
     let before = files(dir);
@@ -316,6 +342,7 @@ fn said_good(dir: &Path) {
 }
 
 /// A start does not read the messages, so only this finds it at once.
+#[cfg(unix)]
 #[test]
 fn a_store_that_lacks_a_key_is_said_not_to_be_good() {
     let dir = tempfile::tempdir().unwrap();
@@ -387,15 +414,18 @@ fn a_store_that_already_has_what_a_step_adds_is_named() {
             }
             db.execute_batch(change).unwrap();
             db.close().unwrap();
-            add_lock_file(&bo);
-            let before = files(&bo);
-            let said = checked(&bo, false).unwrap_err();
-            let named = format!("Steps to form {step}: {why}");
-            assert!(said.ends_with(&named), "{said}");
-            assert!(said.contains(&format!("has form {old}, but")), "{said}");
-            assert_eq!(files(&bo), before);
+            #[cfg(unix)]
+            {
+                add_lock_file(&bo);
+                let before = files(&bo);
+                let said = checked(&bo, false).unwrap_err();
+                let named = format!("Steps to form {step}: {why}");
+                assert!(said.ends_with(&named), "{said}");
+                assert!(said.contains(&format!("has form {old}, but")), "{said}");
+                assert_eq!(files(&bo), before);
+            }
             let start = start_session(bo.to_str().unwrap().into(), true).unwrap();
-            assert_eq!(start.state, StartStateDto::DatabaseUnreadable);
+            assert_eq!(start.state, StartStateDto::DatabaseUnreadable, "{why}");
             met.insert(step);
         }
     }
@@ -403,7 +433,7 @@ fn a_store_that_already_has_what_a_step_adds_is_named() {
 }
 
 /// From form 5 on a sent file is given from where it lies. It lies beside the
-/// profile here, as old as it was, so only its folder has another name.
+/// profile here. A Windows file time can represent only whole 100 ns ticks.
 fn put_files_back(dir: &Path) {
     let database = dir.join("lalia.sqlite3");
     if form(&database) < 5 {
@@ -421,25 +451,43 @@ fn put_files_back(dir: &Path) {
         let name = new.file_stem().unwrap().to_str().unwrap();
         std::fs::write(&new, file_of(name)).unwrap();
         let file = std::fs::File::options().write(true).open(&new).unwrap();
-        let time = Duration::from_nanos(time.try_into().unwrap());
-        file.set_modified(UNIX_EPOCH + time).unwrap();
-        let sql = "UPDATE own_paths SET path=?1 WHERE path=?2";
-        db.execute(sql, [new.to_str().unwrap(), &old]).unwrap();
+        #[cfg(windows)]
+        let time = time / 100 * 100;
+        let stamp = UNIX_EPOCH + Duration::from_nanos(time.try_into().unwrap());
+        file.set_modified(stamp).unwrap();
+        drop(file);
+        assert_eq!(std::fs::metadata(&new).unwrap().modified().unwrap(), stamp);
+        let sql = "UPDATE own_paths SET path=?1, time=?2 WHERE path=?3";
+        let changed = db
+            .execute(sql, (new.to_str().unwrap(), time, &old))
+            .unwrap();
+        assert_eq!(changed, 1);
     }
 }
 
 /// Both people see what they saw before, can write to each other, and still
 /// see everything after the next start. True if they had sent files.
 fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
+    // A configured peer could repair a missing message before comparison.
+    assert!(std::env::var_os("LALIA_V2_PEER_PORTS").is_none());
     let dir = tempfile::tempdir().unwrap();
     let folder = |name: &str| dir.path().join(name);
     let mut people = PEOPLE.map(|name| {
         copy(&from.join(name), &folder(name));
+        if from.ends_with(BEFORE_COPY_PARTS) {
+            assert!(!has_copy_parts(&folder(name)), "{name} is already upgraded");
+        }
         prepare(&folder(name));
+        #[cfg(unix)]
         said_good(&folder(name));
         let mut person = Person::open(&folder(name));
-        let open = checked(&folder(name), false);
-        assert_eq!(open, Err(ApiError::ProfileInUse.to_string()));
+        let second = start_session(folder(name).to_str().unwrap().into(), true);
+        assert!(matches!(second, Err(ApiError::ProfileInUse)));
+        #[cfg(unix)]
+        {
+            let open = checked(&folder(name), false);
+            assert_eq!(open, Err(ApiError::ProfileInUse.to_string()));
+        }
         let frame = person.watch();
         let before = std::fs::read_to_string(from.join(format!("{name}.txt"))).unwrap();
         assert_eq!(shown(&frame, person.id), before, "{name} in {from:?}");
@@ -496,7 +544,10 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
     close_session(new.unwrap().session_id).unwrap();
     let fresh = made_of(&folder("new").join("lalia.sqlite3"));
     for name in PEOPLE {
-        let own = made_of(&folder(name).join("lalia.sqlite3"));
+        let database = folder(name).join("lalia.sqlite3");
+        assert_eq!(form(&database), STORE_FORM, "{name} in {from:?}");
+        assert!(has_copy_parts(&folder(name)), "{name} in {from:?}");
+        let own = made_of(&database);
         let differs: Vec<_> = own.symmetric_difference(&fresh).collect();
         assert!(differs.is_empty(), "{name} in {from:?}: {differs:#?}");
     }
@@ -506,14 +557,52 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
 #[test]
 fn profiles_of_earlier_versions_open_and_go_on() {
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/profiles");
+    // This pair predates copy_parts but already has form 7. A freshly written
+    // profile of the same form cannot stand in for it.
+    let kept = all.join(BEFORE_COPY_PARTS);
+    let omitted = all.with_file_name("omitted-profiles.txt");
+    if omitted.try_exists().unwrap() {
+        let version = std::fs::read_to_string(omitted).unwrap();
+        assert_eq!(version.trim_end(), BEFORE_COPY_PARTS);
+        assert!(!kept.try_exists().unwrap());
+        // Visible even when the test runner captures successful tests.
+        writeln!(
+            std::io::stderr(),
+            "NOT CHECKED: kept form 7 profiles (dedcae88c) omitted from public snapshot"
+        )
+        .unwrap();
+    } else {
+        for name in PEOPLE {
+            assert_eq!(form(&kept.join(name).join("lalia.sqlite3")), 7);
+        }
+    }
     let versions: Vec<_> = std::fs::read_dir(all).unwrap().collect();
     assert!(!versions.is_empty());
     let mut forms = Vec::new();
     for version in versions {
         let version = version.unwrap().path();
-        let form = form(&version.join("ada/lalia.sqlite3"));
-        if form < FIRST_FORM {
+        let old = form(&version.join("ada/lalia.sqlite3"));
+        assert_eq!(form(&version.join("bo/lalia.sqlite3")), old);
+        if old < FIRST_FORM {
+            // Even without the converter a start must leave this pair intact.
+            let tmp = tempfile::tempdir().unwrap();
+            for name in PEOPLE {
+                let dir = tmp.path().join(name);
+                copy(&version.join(name), &dir);
+                add_lock_file(&dir);
+                let before = files(&dir);
+                let start = start_session(dir.to_str().unwrap().into(), true);
+                assert!(matches!(start, Err(ApiError::IncompatibleStore(_))));
+                assert_eq!(files(&dir), before);
+            }
+            #[cfg(unix)]
             goes_on(&version, convert);
+            #[cfg(not(unix))]
+            writeln!(
+                std::io::stderr(),
+                "NOT CHECKED: legacy conversion, check_profile and permission tests require Unix"
+            )
+            .unwrap();
         } else {
             let had_files = goes_on(&version, put_files_back);
             let interrupted = goes_on(&version, |dir| {
@@ -522,9 +611,9 @@ fn profiles_of_earlier_versions_open_and_go_on() {
             });
             assert_eq!(interrupted, had_files);
             // Form 4 is the last in which every sent file has a copy.
-            assert!(had_files || form < 4, "{version:?} has no files");
+            assert!(had_files || old < 4, "{version:?} has no files");
         }
-        forms.push(form);
+        forms.push(old);
     }
     // Whoever adds a form keeps a profile of the one before it.
     let missing: Vec<_> = (FIRST_FORM..STORE_FORM)
@@ -572,11 +661,15 @@ fn a_profile_that_cannot_come_back_stays_as_it_is() {
         let dir = path.to_str().unwrap().to_owned();
         let made = create_profile(dir.clone(), "Ada".into(), true).unwrap();
         close_session(made.session_id).unwrap();
-        let said = checked(&path, false).unwrap();
-        assert!(said.ends_with("only sign in to a new profile."), "{said}");
+        #[cfg(unix)]
+        {
+            let said = checked(&path, false).unwrap();
+            assert!(said.ends_with("only sign in to a new profile."), "{said}");
+        }
         spoil(&path);
         let before = files(&path);
         // The check, which works on a copy, does not call it a new profile.
+        #[cfg(unix)]
         if state == StartStateDto::IdentityUnreadable {
             let said = checked(&path, false).unwrap_err();
             assert!(said.starts_with("damaged identity"), "{said}");
@@ -641,12 +734,15 @@ fn damage_that_a_search_finds_leads_to_the_question() {
         std::task::Poll::Ready(later.as_mut().poll(cx).is_ready())
     }));
     close_session(id).unwrap();
-    let open = std::fs::read_dir("/proc/self/fd").unwrap();
-    let open = open.filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok());
-    let database_files: Vec<_> = open
-        .filter(|file| file.starts_with(&ada) && file.to_string_lossy().contains("sqlite3"))
-        .collect();
-    assert!(database_files.is_empty(), "{database_files:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let open = std::fs::read_dir("/proc/self/fd").unwrap();
+        let open = open.filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok());
+        let database_files: Vec<_> = open
+            .filter(|file| file.starts_with(&ada) && file.to_string_lossy().contains("sqlite3"))
+            .collect();
+        assert!(database_files.is_empty(), "{database_files:?}");
+    }
     let start = start_session(ada_dir.clone(), true).unwrap();
     assert_eq!(start.state, StartStateDto::DatabaseUnreadable);
     let after = go_on_without_database(ada_dir).unwrap();
@@ -663,12 +759,17 @@ fn damage_that_a_search_finds_leads_to_the_question() {
 /// again or goes on where it stopped.
 #[test]
 fn a_failed_continue_can_be_done_again() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/profiles");
     let mut all = std::fs::read_dir(all).unwrap().map(|v| v.unwrap().path());
     let last = all.find(|v| form(&v.join("bo/lalia.sqlite3")) + 1 == STORE_FORM);
     let last = last.unwrap().join("bo");
-    for marked in [false, true] {
+    for marked in [
+        #[cfg(unix)]
+        false,
+        true,
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let bo = tmp.path().join("bo");
         copy(&last, &bo);
@@ -681,6 +782,7 @@ fn a_failed_continue_can_be_done_again() {
         let start = start_session(dir.clone(), true).unwrap();
         assert_eq!(start.state, StartStateDto::DatabaseUnreadable);
 
+        #[cfg(unix)]
         let rights = |mode| {
             std::fs::set_permissions(&bo, std::fs::Permissions::from_mode(mode)).unwrap();
         };
@@ -690,9 +792,11 @@ fn a_failed_continue_can_be_done_again() {
             std::fs::write(bo.join("lost-database"), "backup-1\n").unwrap();
             std::fs::write(&blocked, "").unwrap();
         } else {
+            #[cfg(unix)]
             rights(0o500);
         }
         let refused = go_on_without_database(dir.clone());
+        #[cfg(unix)]
         rights(0o700);
         assert!(refused.is_err(), "{marked}");
         assert_eq!(std::fs::read(&database).unwrap(), bytes);
@@ -791,6 +895,7 @@ fn no_changed_byte_of_the_first_page_is_a_dead_end() {
 
 /// A database that is whole, and only cannot be used now. The person hears the
 /// reason and is not asked to give it up.
+#[cfg(unix)]
 #[test]
 fn a_whole_database_that_cannot_be_used_now_is_not_asked_about() {
     use std::os::unix::fs::PermissionsExt;

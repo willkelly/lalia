@@ -61,7 +61,7 @@ impl One {
         fs::write(&path, name).unwrap();
         let path = path.to_str().unwrap().to_owned();
         let file = choose_file(self.session, self.chat.clone(), path, false);
-        let files = looked(self.session, vec![file.unwrap().unwrap().file]).unwrap();
+        let files = looked(self.session, vec![file.unwrap().unwrap()]).unwrap();
         let (chat, action) = (self.chat.clone(), name.to_owned());
         let sent = do_send_post(self.session, chat, action, String::new(), None, files);
         FileKeyDto {

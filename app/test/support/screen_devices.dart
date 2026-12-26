@@ -5,10 +5,12 @@ import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/protocol.dart' show Row, generalChannel, wellFormed;
+import 'package:lalia/core/protocol.dart'
+    show PlaceData, Row, generalChannel, wellFormed;
 import 'package:lalia/main.dart' show waitingScreen;
 import 'package:lalia/ui/calendar_time.dart' show dayAbove, utcOffset;
 import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/message_file.dart' show MessageFile;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/sidebar.dart' show markerLabel;
 import 'package:lalia/ui/store.dart';
@@ -44,7 +46,46 @@ sealed class Device {
   var active = true;
   Store? _store;
   Store get store => _store!;
-  set store(Store store) => _store = store;
+  set store(Store store) {
+    _store = store;
+    var before = store.state;
+    store.addListener(() {
+      final now = store.state;
+      for (final MapEntry(:key, value: post) in now.pending.entries) {
+        if (before.pending.containsKey(key) || post.files.isEmpty) continue;
+        core.warnings[key] = _warningsAtClick(before, post.chat);
+      }
+      before = now;
+    });
+  }
+
+  // Read the previous frame, before the new held line replaces the files.
+  // Never use the command's own claim about which warnings were there.
+  Set<int> _warningsAtClick(UiState before, String chat) {
+    const warning = 'May contain the place where it was taken';
+    bool warns(Finder line) => find
+        .descendant(of: line, matching: find.textContaining(warning))
+        .evaluate()
+        .isNotEmpty;
+    Finder card(int number) => find.byWidgetPredicate(
+      (w) => w is MessageFile && w.use?.item == '' && w.use?.part == number,
+    );
+    // The store can already have the ready file while its progress line
+    // is still on the screen. Both have the same number.
+    bool onScreen(int number) =>
+        warns(card(number)) || warns(find.byKey(ValueKey(('reading', number))));
+    return {
+      for (final use in before.waitingFiles(chat))
+        if (this is Windowed
+            ? onScreen(use.part)
+            : use.placeData == PlaceData.unknown)
+          use.part,
+      for (final read in before.readingFiles(chat))
+        if (before.core.chosenFiles[read.key] case final choice?)
+          if (this is Windowed ? onScreen(choice.number) : choice.mayHavePlace)
+            choice.number,
+    };
+  }
 
   /// Of this start of the app. An app that died let go of its films.
   late GoodPlayer player;

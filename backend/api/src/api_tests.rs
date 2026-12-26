@@ -457,7 +457,14 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_send_post", said(send("late"))),
         (
             "do_look_before_send",
-            said(wait(do_look_before_send(sid, vec![named()]))),
+            said(wait(do_look_before_send(
+                sid,
+                vec![DraftFileDto {
+                    number: 1,
+                    file: named(),
+                    may_have_place: false,
+                }],
+            ))),
         ),
         (
             "do_edit_post",
@@ -648,10 +655,12 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         "close_session",
         // Notes what the app wants to see. The call for a frame answers.
         "show_windows",
+        "show_writer_names",
         // Has nothing to wait for, so that the app can end.
         "stop_session",
         // They end with a film, and without a session there is none.
         "do_film_gone",
+        "do_film_load",
         "drop_film",
         // Reads the clock of this computer.
         "film_clock_us",
@@ -660,6 +669,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         "do_recover_dms",
     ];
     show_windows(sid, 2, Vec::new(), Vec::new()).unwrap();
+    show_writer_names(sid, 1, vec!["1".into()]).unwrap();
     stop_session(sid).unwrap();
     let named: BTreeSet<_> = calls
         .iter()
@@ -740,13 +750,12 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     std::fs::write(&source, "content").unwrap();
     let file = choose_file(session.session_id, chat.clone(), source, false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     let list = vec![
         draft("", "new", "a new message", ""),
         draft(&parent, "answer", "an answer", ""),
         DraftDto {
-            files: vec![file],
+            files: vec![file.file.clone()],
             ..draft("", "file", "a message with a file", "")
         },
         draft(&parent, "change", "an edit", "0123"),
@@ -768,7 +777,8 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
             "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text, None).unwrap()),
             _ => {
                 let on = Some(on).filter(|on| !on.is_empty());
-                let files = looked(id, done.files.clone()).unwrap();
+                let waits = done.files.iter().map(|_| file.clone()).collect();
+                let files = looked(id, waits).unwrap();
                 do_send_post(id, chat.clone(), op.clone(), text, on, files).unwrap();
             }
         }

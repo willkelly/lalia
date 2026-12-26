@@ -44,7 +44,9 @@ class Trial:
         return self.versions / f"{version}.{name}"
 
     def marks(self):
-        return sorted(path.name for path in self.versions.iterdir() if path.is_file())
+        # Version numbers have no leading zeroes. Count digits first so 9 precedes 10.
+        names = (path.name for path in self.versions.iterdir() if path.is_file())
+        return sorted(names, key=lambda name: (len(name.partition(".")[0]), name))
 
     def copy(self, old, new):
         """A further version that somebody has unpacked or loaded."""

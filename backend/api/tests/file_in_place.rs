@@ -92,13 +92,13 @@ impl Two {
         self.dir.path().join("home").join(name)
     }
 
-    fn choose(&self, name: &str) -> FileRefDto {
+    fn choose(&self, name: &str) -> DraftFileDto {
         let path = self.path(name).to_str().unwrap().to_owned();
         let added = choose_file(self.a, self.chat.clone(), path, false);
-        added.unwrap().unwrap().file
+        added.unwrap().unwrap()
     }
 
-    fn post(&self, action: &str, file: FileRefDto) -> Result<AnswerDto, ApiError> {
+    fn post(&self, action: &str, file: DraftFileDto) -> Result<AnswerDto, ApiError> {
         let (chat, action) = (self.chat.clone(), action.into());
         let files = looked(self.a, vec![file])?;
         do_send_post(self.a, chat, action, String::new(), None, files)
@@ -160,6 +160,23 @@ impl Two {
             .run
             .block_on(async { tokio::time::timeout(LIMIT, found).await });
         assert!(found.is_ok(), "never {what}, but {last:?}");
+    }
+
+    /// The newest state of the sender, once this holds.
+    fn frame(&self, done: impl Fn(&SessionFrameDto) -> bool) -> SessionFrameDto {
+        let found = async {
+            let mut seen = 0;
+            loop {
+                let frame = next_frame(self.a, seen).await.unwrap().unwrap();
+                seen = frame.number;
+                if done(&frame) {
+                    // With everything in it.
+                    return next_frame(self.a, 0).await.unwrap().unwrap();
+                }
+            }
+        };
+        let found = async { tokio::time::timeout(LIMIT, found).await };
+        self.run.block_on(found).expect("never shown")
     }
 
     fn state(&mut self, who: usize, key: &FileKeyDto, state: FileStateDto) {
@@ -528,16 +545,16 @@ fn a_dead_disk_at_choosing_holds_up_only_its_own_files() {
         let chat = chat.clone();
         move || choose_file(a, chat, path, false)
     };
-    let file = |added: Result<Option<DraftFileDto>, ApiError>| added.unwrap().unwrap().file;
-    let shown = file(choose(there("shown.txt"))());
-    let sent = shown.clone();
-    let here = file(choose(two.path("here.txt").to_str().unwrap().into())());
+    let file = |added: Result<Option<DraftFileDto>, ApiError>| added.unwrap().unwrap();
+    let sent = file(choose(there("shown.txt"))());
+    let shown = sent.file.clone();
+    let here = file(choose(two.path("here.txt").to_str().unwrap().into())()).file;
 
     let node = session_node(a).unwrap();
     let holds = node.disk_holds();
     // First nothing says on which disk it is, then its first read hangs, then
     // the one that hashes it.
-    for pass in 0..4 {
+    for pass in [0, 1, 3, 4] {
         let held = holds.lock().unwrap();
         let mut hanging = Vec::new();
         let hung = node.only_hung(nas.path().into(), pass);
@@ -607,6 +624,171 @@ fn a_dead_disk_at_choosing_holds_up_only_its_own_files() {
     within("the end of sending", move || sending.join().unwrap()).unwrap_err();
 }
 
+/// Stop after the signature, before even the first 64 MiB have been read.
+#[test]
+fn the_place_warning_reaches_the_reader_before_the_long_read() {
+    use std::os::unix::fs::FileExt;
+
+    let two = Two::start();
+    let film = two.path("recording.bin");
+    let mut file = fs::File::create(&film).unwrap();
+    file.write_all(b"\0\0\0\x18ftypmp42").unwrap();
+    file.set_len(lalia_pictures::MAX_BYTES + 1).unwrap();
+    let node = session_node(two.a).unwrap();
+    two.run.block_on(node.files_loaded()).unwrap();
+    let holds = node.disk_holds();
+    let held = holds.lock().unwrap();
+    let hung = node.only_hung(film.clone(), 2);
+    let (a, chat, path) = (two.a, two.chat.clone(), film.to_str().unwrap().to_owned());
+    let number = do_next_draft_file(a).unwrap();
+    let changes = node.watch_files();
+    let reading = std::thread::spawn(move || wait(do_add_draft_file(a, number, chat, path, false)));
+    hung.recv_timeout(LIMIT).expect("nothing hangs");
+    assert!(
+        changes.has_changed().unwrap(),
+        "no news for the file reader"
+    );
+    let frame = App::open(a).next().unwrap();
+    assert_eq!(
+        frame.reading,
+        [ReadingFileDto {
+            number,
+            done: 0,
+            size: 0,
+            may_have_place: true,
+        }],
+        "MP4 without the ending needs its warning before the long read"
+    );
+    // A change just beyond the signature must be part of the judged bytes.
+    // If preparation already read it, the comparison at hashing will fail.
+    file.write_all_at(b"x", 4096).unwrap();
+    drop(held);
+    let added = reading.join().unwrap().unwrap().unwrap();
+    assert_eq!(added.number, number);
+    assert!(added.may_have_place, "the finished MP4 lost its warning");
+}
+
+#[test]
+fn the_place_warning_belongs_to_the_draft_even_for_the_same_bytes() {
+    let two = Two::start();
+    let paste = |name: &str, bytes: &[u8]| {
+        choose_picture(two.a, two.chat.clone(), name.into(), bytes.to_vec()).unwrap()
+    };
+    let mp4 = b"\0\0\0\x18ftypmp42";
+    fs::write(two.path("small.bin"), mp4).unwrap();
+    let chosen = two.choose("small.bin");
+    let pasted = paste("small.bin", mp4);
+    assert!(chosen.may_have_place, "a small MP4 needs a warning");
+    assert!(pasted.may_have_place, "a pasted MP4 needs a warning");
+    assert_ne!(chosen.number, pasted.number);
+    assert_eq!(chosen.file, pasted.file);
+
+    // Plain text needs none. If only the start is text, the final answer
+    // must take the rest into account, also when another file has its hash.
+    let mut bytes = vec![b'a'; 4096];
+    assert!(!paste("text.mp4", &bytes).may_have_place);
+    bytes.push(0);
+    let other = paste("other.bin", &bytes);
+    fs::write(two.path("late.mp4"), bytes).unwrap();
+    let late = two.choose("late.mp4");
+    assert_eq!(other.file.hash_hex, late.file.hash_hex);
+    assert_ne!(other.number, late.number);
+    assert!(!other.may_have_place);
+    assert!(late.may_have_place, "the start alone looked like text");
+    do_remove_draft_file(two.a, chosen.number).unwrap();
+    two.run
+        .block_on(session_node(two.a).unwrap().files_loaded())
+        .unwrap();
+    let rows = read_files(two.a, &two.chat).unwrap();
+    assert!(rows.iter().all(|row| row.key.part != chosen.number));
+    for draft in [pasted, other, late] {
+        let row = rows
+            .iter()
+            .find(|row| row.key.part == draft.number)
+            .unwrap();
+        assert_eq!(
+            row.place_data == Some(PlaceDataDto::Unknown),
+            draft.may_have_place
+        );
+    }
+}
+
+/// A small file does not wait for a film on the same disk.
+#[test]
+fn a_film_that_is_read_holds_up_no_picture() {
+    let two = Two::start();
+    // The first size that has to wait for others of its kind.
+    let film = two.path("film.mkv");
+    fs::write(&film, vec![7; 20_000_001]).unwrap();
+    fs::write(two.path("photo.txt"), "small").unwrap();
+    let node = session_node(two.a).unwrap();
+    let holds = node.disk_holds();
+    let held = holds.lock().unwrap();
+    // Where it lies, its signature, preparation, whether it can stay, then hashing.
+    let hung = node.only_hung(film.clone(), 4);
+    let number = do_next_draft_file(two.a).unwrap();
+    let (a, chat, path) = (two.a, two.chat.clone(), film.to_str().unwrap().to_owned());
+    let reading = std::thread::spawn(move || wait(do_add_draft_file(a, number, chat, path, false)));
+    hung.recv_timeout(LIMIT).expect("nothing hangs");
+    let path = two.path("photo.txt").to_str().unwrap().to_owned();
+    let chat = two.chat.clone();
+    let photo = within("a photo beside a film", move || {
+        choose_file(a, chat, path, false)
+    })
+    .unwrap()
+    .unwrap();
+    assert!(photo.number > number);
+    let expected = ReadingFileDto {
+        number,
+        done: 0,
+        size: 0,
+        may_have_place: true,
+    };
+    let frame = two.frame(|frame| {
+        frame.reading == std::slice::from_ref(&expected)
+            && frame
+                .files
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|row| row.key.part == photo.number))
+    });
+    let waits = frame.files.unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].key.part, photo.number);
+    let chat = two.chat.clone();
+    let sent = within("sending the photo", move || {
+        let files = looked(a, vec![photo])?;
+        do_send_post(a, chat, "photo".into(), String::new(), None, files)
+    });
+    let item = sent.unwrap().item.unwrap();
+    // A retry with a fresh number but the same signed content is a replay.
+    // It has no claim on the file that was chosen for another message.
+    let again = two.choose("photo.txt");
+    let next = again.number;
+    let replay = two.post("photo", again).unwrap();
+    assert_eq!(replay.refusal, None);
+    assert_eq!(replay.item, Some(item));
+    two.run.block_on(node.files_loaded()).unwrap();
+    let waits = read_files(a, &two.chat).unwrap();
+    assert!(
+        waits
+            .iter()
+            .any(|f| f.key.item.is_empty() && f.key.part == next)
+    );
+
+    // The five-byte file needs no check values. Only the film would.
+    assert_eq!(two.checks(), 0);
+    // Removing just the unfinished read is news, even when every saved
+    // row stays the same.
+    let mut app = App::open(a);
+    assert_eq!(app.next().unwrap().reading, [expected]);
+    do_remove_draft_file(a, number).unwrap();
+    assert!(app.next().unwrap().reading.is_empty());
+    drop(held);
+    let error = reading.join().unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "This file was left out.");
+    assert_eq!(two.checks(), 0, "it was read to its end");
+}
+
 /// What the app does when the person closes Lalia while the look before
 /// sending hangs: the message is saved without the look, never without the
 /// file. What the look would have found comes out later.
@@ -623,7 +805,7 @@ fn a_message_saved_while_its_disk_was_dead_still_names_its_file() {
         fs::write(&path, whole(name)).unwrap();
         let path = path.to_str().unwrap().to_owned();
         let added = choose_file(two.a, two.chat.clone(), path, false);
-        added.unwrap().unwrap().file
+        added.unwrap().unwrap()
     });
     let node = session_node(two.a).unwrap();
     let holds = node.disk_holds();
@@ -633,7 +815,7 @@ fn a_message_saved_while_its_disk_was_dead_still_names_its_file() {
     let look = std::thread::spawn(move || looked(a, named));
     hung.recv_timeout(LIMIT).expect("nothing hangs");
     let keys = files.map(|file| {
-        let (chat, name) = (two.chat.clone(), file.name.clone());
+        let (chat, name) = (two.chat.clone(), file.file.name.clone());
         let unlooked = vec![LookedFileDto { file }];
         let post = move || do_send_post(a, chat, name, "words".into(), None, unlooked);
         FileKeyDto {
@@ -714,7 +896,7 @@ fn after_a_failed_read_it_is_used_again_from_its_place() {
     };
     for first in [true, false] {
         fs::write(&store, "no database").unwrap();
-        let picture = do_picture(two.a, file.clone(), 100);
+        let picture = do_picture(two.a, file.file.clone(), 100);
         two.run.block_on(picture).unwrap_err();
         fs::remove_file(&store).unwrap();
         // The device tries again at once after the first one, and after the

@@ -7,11 +7,15 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <mutex>
 
 // The film's bytes: the core answers "offset, length" on this socket with
 // exactly that many. One for the whole open, including the container probe.
 // Only appsrc's serialized byte pulls use it after the probe. GTK can
 // interrupt either operation with shutdown; close waits for the last user.
+// While a film loads, an answer can take as long as it likes. A seek flushes
+// the pull that waits: a question of length 0 gives it up, and the core
+// answers it at once with as many bytes, which mean nothing.
 class StreamInput {
  public:
   // The socket is ours from here on.
@@ -58,6 +62,15 @@ class StreamInput {
       static_cast<StreamInput*>(data)->pull(src, length);
     };
     gst_app_src_set_callbacks(src, &callbacks, this, nullptr);
+    g_autoptr(GstPad) pad = gst_element_get_static_pad(GST_ELEMENT(src), "src");
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+        [](GstPad*, GstPadProbeInfo* info, gpointer data) {
+          auto type = GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info));
+          static_cast<StreamInput*>(data)->flush(type == GST_EVENT_FLUSH_START);
+          return GST_PAD_PROBE_OK;
+        },
+        this, nullptr);
   }
 
  private:
@@ -66,6 +79,34 @@ class StreamInput {
   size_t received = 0;
   guint64 position = 0;
   static constexpr guint max_request = 1024 * 1024;
+  std::mutex turn;
+  // Both under `turn`.
+  bool waits = false;
+  bool flushing = false;
+
+  void flush(bool starts) {
+    std::lock_guard<std::mutex> lock(turn);
+    if (starts && !flushing && waits) request(0, 0);
+    flushing = starts;
+  }
+
+  // False once a flush has begun: nobody wants the answer.
+  bool ask(guint32 length) {
+    std::lock_guard<std::mutex> lock(turn);
+    waits = !flushing && request(position, length);
+    return waits;
+  }
+
+  bool answered() {
+    std::lock_guard<std::mutex> lock(turn);
+    waits = false;
+    return !flushing;
+  }
+
+  bool gave_up() {
+    std::lock_guard<std::mutex> lock(turn);
+    return flushing;
+  }
 
   bool request(guint64 offset, guint32 length) {
     guint8 message[12];
@@ -86,7 +127,7 @@ class StreamInput {
     // asks for a sample larger than one protocol request.
     while (length) {
       guint chunk = std::min(length, guint(max_request));
-      if (!request(position, chunk)) return false;
+      if (!ask(chunk)) return false;
       while (chunk) {
         auto n = recv(fd, out, chunk, 0);
         if (n < 0 && errno == EINTR) continue;
@@ -96,6 +137,7 @@ class StreamInput {
         length -= n;
         chunk -= n;
       }
+      if (!answered()) return false;
     }
     return true;
   }
@@ -115,11 +157,16 @@ class StreamInput {
     GstMapInfo map;
     if (buffer && gst_buffer_map(buffer, &map, GST_MAP_WRITE)) {
       GST_BUFFER_OFFSET(buffer) = position;
+      const guint64 start = position;
       const bool ok = read(map.data, length);
       gst_buffer_unmap(buffer, &map);
       if (ok) {
         GST_BUFFER_OFFSET_END(buffer) = position;
         gst_app_src_push_buffer(src, g_steal_pointer(&buffer));
+        return;
+      }
+      if (gave_up()) {
+        position = start;
         return;
       }
     }

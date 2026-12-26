@@ -161,7 +161,13 @@ void _addFile(
   );
 }
 
-void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
+void _submitChat(
+  UiState s,
+  List<Effect> effects,
+  String chat,
+  int? nowMs,
+  Set<int> warned,
+) {
   final c = s.convs[chat];
   if (c == null || !s.canSubmit(chat)) return;
   s._forgetRefusals(chat);
@@ -320,6 +326,7 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
           draft: c.composer,
           destination: destination,
           nowMs: nowMs,
+          warned: warned,
         ),
       );
       return;
@@ -342,6 +349,9 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
   final draft = (text: body, quote: c.quote, base: end, extent: end);
   final paired = s.core.networkId == null;
   final files = destination == chat ? s.waitingFiles(chat) : const <FileUse>[];
+  final reading = destination == chat
+      ? s.readingFiles(chat)
+      : const <MapEntry<int, AddingFile>>[];
   s.pending[s.nextSeq] = PendingSubmit(
     destination,
     id,
@@ -353,7 +363,12 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
       rename: null,
     ),
     retry: retry != null,
-    files: files,
+    files: [
+      for (final use in files)
+        (name: use.file.name, number: use.part, asked: null),
+      for (final MapEntry(:key, value: file) in reading)
+        (name: splitPath(file.path).$2, number: null, asked: key),
+    ],
   );
   _send(
     s,
@@ -364,7 +379,9 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
       text: wellFormed(body),
       reply: c.quote,
       ts: nowMs,
-      files: [for (final use in files) use.file],
+      files: {for (final use in files) use.part: use.file},
+      reading: [for (final file in reading) file.key],
+      warned: destination == chat ? warned : const {},
     ),
   );
   remember();

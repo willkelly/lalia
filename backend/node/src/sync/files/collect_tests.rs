@@ -234,36 +234,39 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     let path = dir.path().join("one.mp4");
     std::fs::write(&path, b"first film").unwrap();
     let number = node.next_draft_file().await.unwrap();
-    let one = node
+    let (one, _) = node
         .add_draft_file(number, chat, FeatureLabel::Chat, path, false)
         .await
         .unwrap()
         .unwrap();
     let outcome = node
-        .command::<ChatFeature>(CommandRequest {
-            chat,
-            action_id: "post-one".into(),
-            base_nr: None,
-            base_fingerprint: None,
-            explicit_event_id: None,
-            command: ChatCommand::Post {
-                text: "one".into(),
-                reply_to: None,
-                requested_ms: None,
-                attachments: Some(vec![AttachmentRef {
-                    blob_hash: one.hash,
-                    size: one.size,
-                    name: one.name.clone(),
-                    mime: None,
-                    blind_ref: None,
-                    width: None,
-                    height: None,
-                }]),
-                link_preview: None,
-                mentioned_member_ids: None,
-                poll: None,
+        .command_with::<ChatFeature>(
+            CommandRequest {
+                chat,
+                action_id: "post-one".into(),
+                base_nr: None,
+                base_fingerprint: None,
+                explicit_event_id: None,
+                command: ChatCommand::Post {
+                    text: "one".into(),
+                    reply_to: None,
+                    requested_ms: None,
+                    attachments: Some(vec![AttachmentRef {
+                        blob_hash: one.hash,
+                        size: one.size,
+                        name: one.name.clone(),
+                        mime: None,
+                        blind_ref: None,
+                        width: None,
+                        height: None,
+                    }]),
+                    link_preview: None,
+                    mentioned_member_ids: None,
+                    poll: None,
+                },
             },
-        })
+            vec![number],
+        )
         .await
         .unwrap();
     let CommandOutcome::Done {
@@ -321,36 +324,39 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     let path = dir.path().join("two.mp4");
     std::fs::write(&path, b"second film").unwrap();
     let number = node.next_draft_file().await.unwrap();
-    let two = node
+    let (two, _) = node
         .add_draft_file(number, chat, FeatureLabel::Chat, path, false)
         .await
         .unwrap()
         .unwrap();
     let outcome = node
-        .command::<ChatFeature>(CommandRequest {
-            chat,
-            action_id: "post-two".into(),
-            base_nr: None,
-            base_fingerprint: None,
-            explicit_event_id: None,
-            command: ChatCommand::Post {
-                text: "two".into(),
-                reply_to: None,
-                requested_ms: None,
-                attachments: Some(vec![AttachmentRef {
-                    blob_hash: two.hash,
-                    size: two.size,
-                    name: two.name.clone(),
-                    mime: None,
-                    blind_ref: None,
-                    width: None,
-                    height: None,
-                }]),
-                link_preview: None,
-                mentioned_member_ids: None,
-                poll: None,
+        .command_with::<ChatFeature>(
+            CommandRequest {
+                chat,
+                action_id: "post-two".into(),
+                base_nr: None,
+                base_fingerprint: None,
+                explicit_event_id: None,
+                command: ChatCommand::Post {
+                    text: "two".into(),
+                    reply_to: None,
+                    requested_ms: None,
+                    attachments: Some(vec![AttachmentRef {
+                        blob_hash: two.hash,
+                        size: two.size,
+                        name: two.name.clone(),
+                        mime: None,
+                        blind_ref: None,
+                        width: None,
+                        height: None,
+                    }]),
+                    link_preview: None,
+                    mentioned_member_ids: None,
+                    poll: None,
+                },
             },
-        })
+            vec![number],
+        )
         .await
         .unwrap();
     assert!(
@@ -417,6 +423,107 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     node.shutdown().await.unwrap();
 }
 
+/// The file that still does not fit may look just the same, but whoever
+/// advances the clock needs to hear that there is a next try.
+#[tokio::test]
+async fn a_new_folder_deadline_wakes_file_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.files_rest().await.unwrap();
+    node.lists_read().await.unwrap();
+    let mut files = node.watch_files();
+    assert_eq!(node.files_due(), None);
+    node.folder_failed().await;
+    let due = node.files_due().unwrap();
+    assert!(files.has_changed().unwrap(), "no sign of the next try");
+    files.borrow_and_update();
+    node.folder_failed().await;
+    assert_eq!(node.files_due(), Some(due));
+    assert!(!files.has_changed().unwrap(), "the same try woke readers");
+    node.folder_worked(0).await;
+    assert_eq!(node.files_due(), None);
+    assert!(files.has_changed().unwrap(), "no sign that the wait ended");
+    node.shutdown().await.unwrap();
+}
+
+/// A source has answered. Somebody looking now sees Waiting. The fetch
+/// itself may never answer, so its start must be visible on its own.
+#[tokio::test]
+async fn the_start_of_a_fetch_wakes_file_readers() {
+    use super::super::relays::tests::peers;
+    use lalia_proto::files::Note;
+    use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.apply_roster(peers::roster(1, &[(1, true), (2, true)], &[1, 2]))
+        .await
+        .unwrap();
+    node.files_ready().await.unwrap();
+    let mut channel = [1; 32];
+    channel[0] = AUDIENCE_TAG_CHANNEL;
+    let file = FileId {
+        chat: AudienceId::from_bytes(channel),
+        hash: BlobHash::from_bytes([1; 32]),
+    };
+    // One step on the node's thread, before the fetch gets a turn.
+    let here = node.clone();
+    let told = node
+        .tasks
+        .node(async move {
+            let files = &here.files;
+            let peer = peers::device(2);
+            let link = {
+                let mut exchange = files.exchange();
+                let link = exchange.link_up(peer);
+                exchange.set_wanted(vec![(file, 1, Turn::First)]);
+                assert!(exchange.note(link, Note::Answer(file, true)));
+                assert_eq!(exchange.moment(file), Moment::Waiting);
+                link
+            };
+            let changed = here.watch_files();
+            let revision = locked(&files.view).revision;
+            files.step(&here, revision, false).await;
+            assert_eq!(files.exchange().moment(file), Moment::Fetching(peer));
+            files.exchange().link_down(link);
+            changed.has_changed().unwrap()
+        })
+        .await
+        .unwrap();
+    node.shutdown().await.unwrap();
+    assert!(told, "the fetch woke nobody");
+}
+
+/// The store asks what to keep even when all the files stay as they are.
+/// That alone must not set the readers of shared folders to work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_collection_leaves_the_files_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.files_ready().await.unwrap();
+    node.files.store().await.unwrap();
+    node.files_rest().await.unwrap();
+    node.lists_read().await.unwrap();
+    let mut files = node.watch_files();
+    assert_eq!(node.stored_files().await.unwrap(), Some(BTreeSet::new()));
+    assert!(!files.has_changed().unwrap(), "an idle run woke readers");
+
+    let chat = AudienceId::from_bytes([1; 32]);
+    let number = node.next_draft_file().await.unwrap();
+    node.add_draft_picture(number, chat, FeatureLabel::Chat, "note.txt".into(), vec![1])
+        .await
+        .unwrap();
+    node.files_rest().await.unwrap();
+    assert!(files.has_changed().unwrap(), "a new draft woke nobody");
+    files.borrow_and_update();
+    assert_eq!(node.stored_files().await.unwrap().unwrap().len(), 1);
+    assert!(
+        !files.has_changed().unwrap(),
+        "keeping a draft woke readers"
+    );
+    node.shutdown().await.unwrap();
+}
+
 /// A blob written to the store whose note was never saved (for example after a
 /// failed commit) must still be collected once the first collection run is
 /// already over.
@@ -461,7 +568,7 @@ async fn files_rest_while_a_failed_store_waits() {
     let chat = AudienceId::from_bytes([1; 32]);
     let number = node.next_draft_file().await.unwrap();
     let (name, bytes) = ("note.txt".into(), b"a pasted file".to_vec());
-    let file = node
+    let (file, _) = node
         .add_draft_picture(number, chat, FeatureLabel::Chat, name, bytes)
         .await
         .unwrap();
@@ -500,4 +607,75 @@ async fn files_rest_while_a_failed_store_waits() {
     assert_eq!(leaving(), BTreeSet::new());
     assert_eq!(node.stored_files().await.unwrap(), Some(BTreeSet::new()));
     node.shutdown().await.unwrap();
+}
+
+/// The person sees how far a chosen file is read, and can leave it out.
+#[tokio::test]
+async fn a_chosen_file_says_how_far_it_is_read_and_ends_when_it_is_left_out() {
+    use lalia_proto::files::SMALL;
+    use std::task::{Context, Waker};
+
+    const SIZE: u64 = 10_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("film.mkv");
+    std::fs::write(&path, vec![7; usize::try_from(SIZE).unwrap()]).unwrap();
+    let read = |files: &Arc<Files>, ends_at: Option<u64>| {
+        let mut film = ReadingFile::new(5);
+        film.may_have_place = true;
+        locked(&files.view).reading.insert(5, film);
+        let mut said = Vec::new();
+        let seen = std::cell::RefCell::new(&mut said);
+        let goes_on = files.reads(5, SIZE);
+        let taken = in_place::take_in(
+            std::fs::File::open(&path).unwrap(),
+            path.to_str().unwrap().into(),
+            String::new(),
+            None,
+            |done| {
+                if ends_at.is_some_and(|end| done >= end) {
+                    locked(&files.view).reading.remove(&5);
+                }
+                let before = *files.changed.borrow();
+                let goes_on = goes_on(done);
+                let told = *files.changed.borrow() - before;
+                seen.borrow_mut().push((done, told, goes_on));
+                goes_on
+            },
+        );
+        (taken, said)
+    };
+    let files = Arc::new(open(dir.path()).0);
+    // Check the two reads can start together without timing either disk.
+    let film = files.choose_turn("disk", SMALL + 1).await;
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut photo = std::pin::pin!(files.choose_turn("disk", SMALL));
+    let photo = photo.as_mut().poll(&mut cx);
+    assert!(photo.is_ready(), "a photo waits for a film");
+    for size in [1, SMALL + 1] {
+        let mut next = std::pin::pin!(files.choose_turn("disk", size));
+        assert!(next.as_mut().poll(&mut cx).is_pending(), "a third read");
+    }
+    drop((film, photo));
+    let (taken, said) = read(&files, None);
+    assert_eq!(taken.unwrap().unwrap().at.size, SIZE);
+    assert!(locked(&files.view).reading[&5].may_have_place);
+    // Each percent is told once, though there are more pieces.
+    let told = said.iter().filter(|(_, told, _)| *told > 0);
+    let told: Vec<_> = told
+        .map(|&(done, told, _)| (done * 100 / SIZE, told))
+        .collect();
+    let percents = said.last().unwrap().0 * 100 / SIZE;
+    assert!(percents >= 99 && said.len() > 101, "{} pieces", said.len());
+    assert_eq!(told, (0..=percents).map(|n| (n, 1)).collect::<Vec<_>>());
+
+    let (taken, said) = read(&files, Some(SIZE / 2));
+    assert!(taken.is_err());
+    let (last, before) = said.split_last().unwrap();
+    assert!(
+        !last.2
+            && before
+                .iter()
+                .all(|(done, _, goes_on)| *goes_on && *done < SIZE / 2)
+    );
+    assert!(locked(&files.view).reading.is_empty(), "it came back");
 }

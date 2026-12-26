@@ -6,6 +6,7 @@ into the app for its engine and every Dart package. SOURCES.txt says where the
 source of each part is. check() looks for all of it in the finished archive.
 """
 import gzip
+import hashlib
 import itertools
 import json
 import os
@@ -20,16 +21,36 @@ EXTRA = ROOT / "tool/notice-supplements"
 FLUTTER = "Its license is in the app: Settings, Licenses and source."
 APACHE = "The Apache License is at the end."
 LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine", "GNU C library"
+GPL3 = Path("/usr/share/common-licenses/GPL-3")
+BAND = "Library rubberband-4.0.0"
+NOTIFY = "Rust crate notify 8.2.2"
+# A plug-in can contain a whole library. Name its source package as well as
+# the libraries compiled into it. An unfamiliar libgst*.so needs review too.
+BASE, GOOD = "gst-plugins-base-1.28.9", "gst-plugins-good-1.28.9"
+GST = {
+    r"libgst(?:reamer|base)-1\.0\.so\.0|libgstcoreelements\.so": ["gstreamer-1.28.9"],
+    r"libgst(?:allocators|app|audio|pbutils|riff|rtp|tag|video)-1\.0\.so\.0": [BASE],
+    r"libgst(?:app|audioconvert|audioresample|videoconvertscale|volume)\.so": [BASE],
+    r"libgst(?:audioparsers|autodetect|avi|isomp4|matroska|pulseaudio)\.so": [GOOD],
+    r"libgstlibav\.so": ["gst-libav-1.28.9", "ffmpeg-8.1.2"],
+    r"libgstvpx\.so": [GOOD, "libvpx-1.17.0"],
+    r"libgstogg\.so": [BASE, "libogg-1.3.6"],
+    r"libgsttheora\.so": [BASE, "libtheora-1.2.0"],
+    r"libgstvorbis\.so": [BASE, "libvorbis-1.3.7"],
+    r"libgstopus\.so": [BASE, "opus-1.5.2"],
+}
 # Every program and library of the archives, where its licenses are, and the parts
 # whose text and source the archive must hold for it.
 PARTS = {
     r"(?:lib)?lalia_api\.(?:so|dll|dylib)": ("Lalia, with the Rust libraries below.", [LALIA, RUST]),
-    r"lalia-app": ("Lalia, with Dart packages and the libraries for voice below. "
-                   "The licenses of the packages are in the app too.", [LALIA]),
+    r"lalia-app": ("Lalia, with Dart packages, Rubber Band and the libraries for voice below. "
+                   "The licenses of the packages are in the app too.",
+                   [LALIA, BAND, "Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
+                    "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]),
     r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
-                     [LALIA, RUST]),
-    # check() asks for each library that the build has made, also for those in here.
-    r"libgst\w+(?:-1\.0)?\.so[.0-9]*": ("GStreamer. Its plug-ins hold FFmpeg and the codecs below.", []),
+                     [LALIA, RUST, "Library pipewire-0.3.65"]),
+    **{pattern: ("GStreamer: " + ", with ".join(names), [f"Library {name}" for name in names])
+       for pattern, names in GST.items()},
     r"lalia\.exe|Lalia|(?:lib)?app\.so|App": (
         "Lalia, with Dart packages. Their licenses are in the app too.", [LALIA]),
     r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": (f"The Flutter engine. {FLUTTER}", [ENGINE]),
@@ -124,15 +145,33 @@ def crate(package):
     return f"Rust crate {package['name']} {package['version']}"
 
 
-def libraries():
+def linux_licenses():
+    """Reviewed SHA-256 of the upstream texts as packed by text_of(), package and terms."""
+    reviewed = {}
+    for line in (EXTRA / "linux.txt").read_text("utf-8").splitlines():
+        digest, name, terms = line.split(" ", 2)
+        if f"Library {name}" in reviewed or not re.fullmatch("[0-9a-f]{64}", digest):
+            refuse(f"check the entry for {name} in linux.txt")
+        reviewed[f"Library {name}"] = digest, terms
+    return reviewed
+
+
+def libraries(root=ROOT / "target/libs"):
     """Every library that voice-libs.sh, noise-model.sh and player-libs.sh have
     left for the app: the folder with its license texts, and its source."""
-    for sources in sorted((ROOT / "target/libs").glob("*/licenses/SOURCES.txt")):
+    built = {}
+    for sources in sorted(root.glob("*/licenses/SOURCES.txt")):
         places = dict(line.split(": ", 1) for line in sources.read_text("utf-8").splitlines())
         folders = {folder.name: folder for folder in sorted(sources.parent.iterdir()) if folder.is_dir()}
         if places.keys() != folders.keys():
             refuse(f"{sources} does not name the same libraries as the folders beside it")
-        yield from ((folder, places[name]) for name, folder in folders.items())
+        for name, folder in folders.items():
+            if library(folder) in built:
+                refuse(f"two copies of {name} in {root}")
+            built[library(folder)] = folder, places[name]
+    if different := sorted(built.keys() ^ linux_licenses().keys()):
+        refuse("the libraries built and those in linux.txt differ: " + ", ".join(different))
+    return built.values()
 
 
 def library(folder):
@@ -152,7 +191,8 @@ def dart_packages():
 
 def sources(system):
     """Where the source of each part is, as (part, address)."""
-    yield LALIA, f"{SOURCE}/tree/{os.environ.get('GITHUB_SHA', 'main')}"
+    revision = f"{SOURCE}/tree/{os.environ.get('GITHUB_SHA', 'main')}"
+    yield LALIA, revision
     yield RUST, "https://github.com/rust-lang/rust/tree/" + re.search(r"release: (.+)", output("rustc", "-vV"))[1]
     # On Windows it is flutter.bat, which only a full path starts.
     flutter = output(shutil.which("flutter"), "--version", "--machine")
@@ -164,12 +204,19 @@ def sources(system):
             yield library(folder), address
     for name, version, sha256 in dart_packages():
         yield f"Dart package {name}", f"https://pub.dev/api/archives/{name}-{version}.tar.gz SHA-256 {sha256}"
+    yield from crate_sources(crates(system), revision)
+
+
+def crate_sources(packages, revision):
     # Without tomllib, which the Python of our oldest build system does not have.
     sums = {(name, version): sha256 for name, version, sha256 in re.findall(
         r'\nname = "(.+)"\nversion = "(.+)"\nsource = ".+"\nchecksum = "(\w+)"', (ROOT / "Cargo.lock").read_text())}
-    for package in crates(system):
+    for package in packages:
         name, version = package["name"], package["version"]
-        if sha256 := sums.get((name, version)):
+        if package["source"] is None:
+            path = Path(package["manifest_path"]).parent.relative_to(ROOT / "backend/vendor")
+            yield crate(package), f"{revision}/backend/vendor/{path.as_posix()}"
+        elif sha256 := sums.get((name, version)):
             yield crate(package), f"https://static.crates.io/crates/{name}/{name}-{version}.crate SHA-256 {sha256}"
         else:
             yield crate(package), package["source"]
@@ -182,14 +229,47 @@ def one(folder, name):
     return found[0]
 
 
-def texts_in(folder):
+def check_notify(entry):
+    # notify-types has different terms. Insist on notify's own CC0 text.
+    text = entry.partition("\n--- LICENSE-CC0\n")[2].strip()
+    cc0 = "3b9a96c5f74727eb1b07e68ded1a2e0b987579e0f2db18038614039f43e98046"
+    if not entry.startswith("License: CC0-1.0\n") or hashlib.sha256(text.encode()).hexdigest() != cc0:
+        refuse(f"{NOTIFY}: missing or changed CC0 notice")
+
+
+def check_linux(app, header, sections, reviewed, gpl3):
+    """Check the actual download even when an entire source folder was left out."""
+    for path in programs(app):
+        name = path.relative_to(app).as_posix()
+        if f"\n{name}\n    {about(path)[0]}\n" not in header:
+            refuse(f"{name}: missing entry in THIRD-PARTY.txt")
+    for part, (digest, terms) in reviewed.items():
+        label, _, text = sections.get(part, "").partition("\n")
+        if label != f"License: {terms}":
+            refuse(f"{part}: missing or wrong license entry")
+        if part == BAND:
+            if not text.endswith(gpl3):
+                refuse(f"{part}: missing GPL version 3")
+            text = text.removesuffix(gpl3)
+        if hashlib.sha256(text.encode()).hexdigest() != digest:
+            refuse(f"{part}: missing or changed upstream notices")
+
+
+def texts_in(folder, linux=False):
     """The license text of each part in an unpacked archive."""
     found = {LALIA: one(folder, "LICENSE.txt").read_text("utf-8"),
              RUST: one(folder, "RUST-LIBRARY.html").read_text("utf-8")}
-    _, *sections = one(folder, "THIRD-PARTY.txt").read_text("utf-8").split(f"\n{'=' * 70}\n")
+    header, *sections = one(folder, "THIRD-PARTY.txt").read_text("utf-8").split(f"\n{'=' * 70}\n")
+    entries = {}
     for title, _, text in (part.partition("\n") for part in sections):
         part = title if title == GLIBC or title.startswith("Library ") else f"Rust crate {title}"
+        if part in entries:
+            refuse(f"{part}: duplicate in THIRD-PARTY.txt")
+        entries[part] = text
         found[part] = re.sub(r"(?m)^(License: |Source: |--- ).*", "", text)
+    if linux:
+        check_notify(entries.get(NOTIFY, ""))
+        check_linux(folder / "lalia", header, entries, linux_licenses(), text_of(GPL3))
     if not found.get("Rust crate Apache License", "").strip():
         found = {part: text for part, text in found.items() if APACHE not in text}
     notices = gzip.decompress(one(folder, "NOTICES.Z").read_bytes()).decode("utf-8")
@@ -199,13 +279,20 @@ def texts_in(folder):
     return found
 
 
-def unnamed(folder, parts):
+def unnamed(folder, parts, linux=False):
     """What an unpacked archive does not say about its programs, its libraries and these other parts."""
     parts = set(parts)
     for path in programs(folder):
         parts.update(about(path)[1])
-    texts = texts_in(folder)
-    places = dict(line.split(": ", 1) for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines())
+    texts = texts_in(folder, linux)
+    places = {}
+    for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines():
+        part, address = line.split(": ", 1)
+        if part in places:
+            refuse(f"{part}: duplicate in SOURCES.txt")
+        if not re.fullmatch(r"https://[^/\s]+/\S+(?: SHA-256 [a-f0-9]{64})?", address):
+            refuse(f"{part}: invalid source in SOURCES.txt")
+        places[part] = address
     fonts = {path.name.removesuffix("-LICENSE.txt"): path.read_text("utf-8") for path in folder.rglob("*-LICENSE.txt")}
     return [f"{part}: no license text" for part in sorted(parts) if not texts.get(part, "").strip()] + \
         [f"{part}: not in SOURCES.txt" for part in sorted(parts) if not places.get(part, "").strip()] + \
@@ -216,11 +303,8 @@ def unnamed(folder, parts):
 def check(system, folder):
     parts = [*map(crate, crates(system)), *(f"Dart package {name}" for name, _, _ in dart_packages())]
     if system == "linux":
-        # Voice and the player go with every app for Linux.
-        if not (built := [library(folder) for folder, _ in libraries()]):
-            refuse("the libraries for voice and the player are not in target/libs")
-        parts += built
-    if missing := unnamed(folder, parts):
+        parts += linux_licenses()
+    if missing := unnamed(folder, parts, system == "linux"):
         refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
     print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
 
@@ -240,6 +324,16 @@ def text_of(path):
 
 def rust_notices():
     return Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust"
+
+
+def library_notices(built, gpl3):
+    reviewed = linux_licenses()
+    for folder, _ in built:
+        name = library(folder)
+        yield section(name, f"License: {reviewed[name][1]}")
+        yield from map(text_of, sorted(p for p in folder.rglob("*") if p.is_file()))
+        if name == BAND:
+            yield text_of(gpl3)
 
 
 def third_party(system, app):
@@ -263,9 +357,7 @@ def third_party(system, app):
             general = True
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
     if system == "linux":
-        for folder, _ in libraries():
-            yield section(library(folder))
-            yield from map(text_of, sorted(p for p in folder.rglob("*") if p.is_file()))
+        yield from library_notices(libraries(), GPL3)
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")
         yield text_of(Path("/usr/share/doc/libc6-dev/copyright"))
         yield text_of(Path("/usr/share/common-licenses/LGPL-2.1"))

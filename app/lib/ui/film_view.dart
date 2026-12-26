@@ -6,7 +6,8 @@ import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
 import '../core/player_device.dart';
-import '../core/shared_folders.dart' show folderFilmGone;
+import '../core/protocol.dart' show FileUseState;
+import '../core/shared_folders.dart' show fileAskedFor, folderFilmGone;
 import '../core/voice.dart';
 import 'decoders.dart';
 import 'film.dart';
@@ -305,12 +306,24 @@ class _FilmViewState extends State<FilmView> {
   /// knows that only while it shows this chat.
   String get _waiting => switch (widget.store.filmFile) {
     final use? => fileUseText(use) ?? 'Waiting for the file',
+    null when widget.store.filmIsAskedFor => fileAskedFor,
     null => 'Waiting for the file',
+  };
+
+  /// How much is ahead, or why nothing comes.
+  String get _loading => switch (widget.store.filmFile?.state) {
+    null ||
+    FileUseState.fetching ||
+    FileUseState.waiting => 'Loading, ${film.aheadMs ~/ 1000} s ahead',
+    final state when state.isHere => 'Loading, ${film.aheadMs ~/ 1000} s ahead',
+    _ => _waiting,
   };
 
   String get _status => switch (film.phase) {
     FilmPhase.noFile => _waiting,
+    FilmPhase.opening when film.reads => _waiting,
     FilmPhase.opening => 'Opening',
+    FilmPhase.moving || FilmPhase.standing when film.starved => _loading,
     FilmPhase.moving when film.waits => 'Loading',
     FilmPhase.moving => 'Moving',
     FilmPhase.standing => 'Paused',
@@ -414,6 +427,11 @@ class _FilmViewState extends State<FilmView> {
                     padding: const EdgeInsets.symmetric(horizontal: margin),
                     max: duration.toDouble(),
                     value: at,
+                    // A lighter line, as far as the film is here.
+                    secondaryTrackValue: film.loadedMs?.toDouble().clamp(
+                      at,
+                      duration.toDouble(),
+                    ),
                     onChangeStart: (ms) => setState(() => _dragged = ms),
                     onChanged: moves
                         ? (ms) => setState(() => _dragged = ms)

@@ -85,6 +85,14 @@ fn waiting(rt: &Runtime, session: u64, chat: &str) -> Vec<FileDto> {
         .collect()
 }
 
+fn waiting_file(row: FileDto) -> DraftFileDto {
+    DraftFileDto {
+        number: row.key.part,
+        file: row.file,
+        may_have_place: row.place_data == Some(PlaceDataDto::Unknown),
+    }
+}
+
 #[hegel::test(test_cases = 60)]
 fn a_picture_and_its_original_change_places(tc: TestCase) {
     let rt = Runtime::new().unwrap();
@@ -223,7 +231,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
             _ if tc.draw(gs::booleans()) => {
                 posts += 1;
                 let files = waiting(&rt, a, &chat).into_iter();
-                let named = files.map(|f| f.file).collect();
+                let named = files.map(waiting_file).collect();
                 let id = format!("post {posts}");
                 let named = looked(a, named).unwrap();
                 let sent = do_send_post(a, chat.clone(), id, String::new(), None, named);
@@ -310,6 +318,7 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
         } else {
             choose_picture(open.0, chat.clone(), name.clone(), photo.clone()).unwrap()
         };
+        assert!(!added.may_have_place, "a cleaned picture has a warning");
         let original = tc.draw(gs::booleans());
         wait(do_use_original(open.0, added.number, original)).unwrap();
         tc.note(&format!("{name} {kind:?} {turn:?} original: {original}"));
@@ -317,7 +326,7 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
     }
     let waits = waiting(&rt, open.0, &chat);
     assert_eq!(waits.len(), photos.len());
-    let named = waits.iter().map(|f| f.file.clone()).collect();
+    let named = waits.iter().cloned().map(waiting_file).collect();
     let named = looked(open.0, named).unwrap();
     let sent = do_send_post(open.0, chat.clone(), "x".into(), String::new(), None, named);
     let item = sent.unwrap().item.unwrap();

@@ -110,11 +110,22 @@ impl App {
         let lost = std::mem::take(&mut self.lost);
         let parts = [
             frame.files.is_some(),
+            frame.writer_names.is_some(),
             frame.folders.is_some(),
+            self.last
+                .as_ref()
+                .is_some_and(|f| f.reading != frame.reading),
             frame.folder_views.iter().any(|view| view.answer.is_some()),
         ];
         let news = Some(covers) != before || parts.contains(&true);
         assert!(lost || news, "a frame without news");
+        let held = self.last.as_ref().and_then(|f| f.writer_names.as_ref());
+        if let Some(names) = &frame.writer_names {
+            assert!(lost || Some(names) != held, "writer names sent again");
+        } else {
+            assert!(!lost, "writer names missing after a lost frame");
+            frame.writer_names = Some(held.expect("first frame gives writer names").clone());
+        }
         for window in &mut frame.windows {
             let same = |w: &&WindowDto| {
                 (&w.chat_id_hex, w.feature, &w.item)
@@ -327,7 +338,7 @@ pub fn wait<T>(work: impl Future<Output = T>) -> T {
 
 /// What the app asks before it sends these files.
 #[frb(ignore)]
-pub fn looked(id: u64, files: Vec<FileRefDto>) -> Result<Vec<files::LookedFileDto>, ApiError> {
+pub fn looked(id: u64, files: Vec<DraftFileDto>) -> Result<Vec<files::LookedFileDto>, ApiError> {
     wait(files::do_look_before_send(id, files))
 }
 

@@ -162,7 +162,7 @@ extension SavedEdits on UiState {
       c!.editing = e._refused(_editFirst);
     } else {
       _forgetRefusals(chat);
-      notTaken.add((chat: chat, text: _whileSaving));
+      notTaken.add((chat: chat, text: _whileSaving, unread: null));
     }
     return true;
   }

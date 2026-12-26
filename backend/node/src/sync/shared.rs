@@ -53,6 +53,15 @@ pub(crate) struct Shared {
     ended: watch::Sender<()>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod observe {
+    impl super::Shared {
+        pub(in crate::sync) fn is_held(&self) -> bool {
+            self.state.is_held()
+        }
+    }
+}
+
 impl Shared {
     pub(super) fn new(state: State, tasks: Arc<NodeTasks>) -> Self {
         Self {

@@ -8,9 +8,9 @@ import 'api/folders.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `alerts`, `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`, `watched`
+// These functions are ignored because they are not marked as `pub`: `alerts`, `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `parse`, `post_command`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NotParsed`, `Parsed`, `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -158,6 +158,18 @@ Future<void> showWindows({
   showNumber: showNumber,
   windows: windows,
   lookingAt: lookingAt,
+);
+
+/// Replace the set of writers whose names are needed on screen. Like
+/// `show_windows`, the highest numbered call wins, also when the set is empty.
+Future<void> showWriterNames({
+  required BigInt sessionId,
+  required BigInt number,
+  required List<String> writers,
+}) => RustLib.instance.api.crateApiShowWriterNames(
+  sessionId: sessionId,
+  number: number,
+  writers: writers,
 );
 
 Future<AnswerDto> doSendPost({
@@ -1183,10 +1195,17 @@ class DraftFileDto {
   final int number;
   final FileRefDto file;
 
-  const DraftFileDto({required this.number, required this.file});
+  /// The bytes that will be sent have unknown place data.
+  final bool mayHavePlace;
+
+  const DraftFileDto({
+    required this.number,
+    required this.file,
+    required this.mayHavePlace,
+  });
 
   @override
-  int get hashCode => number.hashCode ^ file.hashCode;
+  int get hashCode => number.hashCode ^ file.hashCode ^ mayHavePlace.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1194,7 +1213,8 @@ class DraftFileDto {
       other is DraftFileDto &&
           runtimeType == other.runtimeType &&
           number == other.number &&
-          file == other.file;
+          file == other.file &&
+          mayHavePlace == other.mayHavePlace;
 }
 
 /// Every feature with items that the app can show.
@@ -1958,6 +1978,39 @@ class ReactionViewDto {
           memberEndpoints == other.memberEndpoints;
 }
 
+/// A chosen file that is being read, by its number.
+class ReadingFileDto {
+  final int number;
+  final BigInt done;
+
+  /// 0 until its reading has begun.
+  final BigInt size;
+
+  /// The start already calls for a warning. The finished draft decides.
+  final bool mayHavePlace;
+
+  const ReadingFileDto({
+    required this.number,
+    required this.done,
+    required this.size,
+    required this.mayHavePlace,
+  });
+
+  @override
+  int get hashCode =>
+      number.hashCode ^ done.hashCode ^ size.hashCode ^ mayHavePlace.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReadingFileDto &&
+          runtimeType == other.runtimeType &&
+          number == other.number &&
+          done == other.done &&
+          size == other.size &&
+          mayHavePlace == other.mayHavePlace;
+}
+
 class RecoveredDmDto {
   final String dmIdHex;
   final BigInt installed;
@@ -2043,7 +2096,15 @@ class SessionFrameDto {
 
   /// The files of the shown chats. Absent if they are as in the last frame.
   final List<FileDto>? files;
+
+  /// The chosen files of all chats that are being read. They get a line in
+  /// `files` once they wait.
+  final List<ReadingFileDto> reading;
   final AlertsDto alerts;
+
+  /// Answers for visible mentions. Absent if unchanged. A writer who is
+  /// still being looked for has no answer in the list yet.
+  final List<WriterNameDto>? writerNames;
 
   /// The folders of this device. Absent if they are as in the last frame.
   final FoldersDto? folders;
@@ -2058,7 +2119,9 @@ class SessionFrameDto {
     required this.channels,
     required this.windows,
     this.files,
+    required this.reading,
     required this.alerts,
+    this.writerNames,
     this.folders,
     required this.folderViews,
   });
@@ -2071,7 +2134,9 @@ class SessionFrameDto {
       channels.hashCode ^
       windows.hashCode ^
       files.hashCode ^
+      reading.hashCode ^
       alerts.hashCode ^
+      writerNames.hashCode ^
       folders.hashCode ^
       folderViews.hashCode;
 
@@ -2086,7 +2151,9 @@ class SessionFrameDto {
           channels == other.channels &&
           windows == other.windows &&
           files == other.files &&
+          reading == other.reading &&
           alerts == other.alerts &&
+          writerNames == other.writerNames &&
           folders == other.folders &&
           folderViews == other.folderViews;
 }
@@ -2389,4 +2456,24 @@ class WindowRequestDto {
           item == other.item &&
           limit == other.limit &&
           at == other.at;
+}
+
+class WriterNameDto {
+  final String writer;
+
+  /// Absent once the reader knows there is no name.
+  final String? name;
+
+  const WriterNameDto({required this.writer, this.name});
+
+  @override
+  int get hashCode => writer.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WriterNameDto &&
+          runtimeType == other.runtimeType &&
+          writer == other.writer &&
+          name == other.name;
 }

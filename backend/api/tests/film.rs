@@ -62,7 +62,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let bytes: Vec<u8> = (0..1_u32 << 18).flat_map(u32::to_le_bytes).collect();
     fs::write(sub("film.mp4"), &bytes).unwrap();
     let file = choose_file(a, chat.clone(), sub("film.mp4"), true);
-    let file = file.unwrap().unwrap().file;
+    let file = file.unwrap().unwrap();
     let post = |a, op: &str, files| {
         let sent = do_send_post(
             a,
@@ -107,11 +107,21 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         read(&mut player, 1 << 19, 9).unwrap(),
         bytes[1 << 19..][..9]
     );
+    let known = Some(FilmLoadDto {
+        waits: false,
+        at: (1 << 19) + 9,
+        to: first.size,
+    });
+    let progress = do_film_load(a, first.id, None);
+    assert_eq!(ends(&run, "after the read", progress).unwrap(), known);
     assert!(!ends(&run, "a closed film", do_film_gone(a, second.id)).unwrap());
     {
         let mut gone = pin!(do_film_gone(a, first.id));
         assert!(waits(gone.as_mut()), "the player still has it");
+        let mut more = pin!(do_film_load(a, first.id, known));
+        assert!(waits(more.as_mut()), "unchanged load reported twice");
         drop(player);
+        assert_eq!(ends(&run, "the last load", more).unwrap(), None);
         assert!(
             !ends(&run, "a closed film", gone).unwrap(),
             "only the player closed"
@@ -132,6 +142,8 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     }
     read(&mut player, 0, 1).unwrap_err();
     assert!(!ends(&run, "a closed session", do_film_gone(a, third.id)).unwrap());
+    let progress = do_film_load(a, third.id, None);
+    assert_eq!(ends(&run, "a closed session", progress).unwrap(), None);
 
     // The store lost the bytes. The click waits until somebody has them.
     a = open_local_session(sub("a"), true).unwrap().session_id;

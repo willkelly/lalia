@@ -31,6 +31,10 @@ impl Files {
 
     pub(super) fn after_copy(&self) {}
 
+    pub(super) async fn before_piece(&self) {}
+
+    pub(super) fn requested(&self, _: DeviceId, _: u64) {}
+
     pub(super) fn stays(&self) -> bool {
         false
     }
@@ -66,7 +70,7 @@ pub(super) use drawn::Probe;
 
 #[cfg(feature = "test-support")]
 mod drawn {
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
 
     use iroh_blobs::Hash;
 
@@ -96,6 +100,9 @@ mod drawn {
         /// Happens when a copy for the person has its name, and that is not
         /// known yet.
         after_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// So many more pieces come from other devices. None: all of them.
+        pieces: watch::Sender<Option<u64>>,
+        requested: watch::Sender<Option<(DeviceId, u64)>>,
         /// No read of a disk begins while a test holds this.
         disk_holds: Arc<Mutex<()>>,
         /// No step of the driver begins while a test holds this.
@@ -105,8 +112,8 @@ mod drawn {
         hung: Mutex<Option<Hung>>,
         /// A chosen file stays where it is, also in a folder that passes.
         stays: AtomicBool,
-        /// How often the store has asked.
-        runs: AtomicU64,
+        /// Only tests that wait for deletion need to hear of an idle run.
+        runs: watch::Sender<u64>,
         /// How often a file was said to wait until others are gone. That is over
         /// with the next run, so whoever only looks now and then misses it.
         made_room: AtomicUsize,
@@ -152,6 +159,25 @@ mod drawn {
             if let Some(change) = locked(&self.probe.after_copy).take() {
                 change();
             }
+        }
+
+        /// Whoever is slow to give is slow to be read here.
+        pub async fn before_piece(&self) {
+            let mut left = self.probe.pieces.subscribe();
+            // The sender lives in `self`.
+            left.wait_for(|left| *left != Some(0)).await.ok();
+            self.probe.pieces.send_if_modified(|left| {
+                *left = left.map(|left| left.saturating_sub(1));
+                false
+            });
+        }
+
+        pub fn requested(&self, peer: DeviceId, at: u64) {
+            self.probe.requested.send_replace(Some((peer, at)));
+        }
+
+        pub(in crate::sync) fn requests(&self) -> watch::Receiver<Option<(DeviceId, u64)>> {
+            self.probe.requested.subscribe()
         }
 
         pub fn stays(&self) -> bool {
@@ -204,8 +230,7 @@ mod drawn {
 
         /// The caller holds the view, so nobody sees half of this run.
         pub fn has_asked(&self) {
-            self.probe.runs.fetch_add(1, Ordering::SeqCst);
-            self.view_changed();
+            self.probe.runs.send_modify(|n| *n += 1);
         }
 
         pub fn count_making_room(&self, rows: &[FileRow]) {
@@ -264,7 +289,7 @@ mod drawn {
         }
 
         fn runs(&self) -> u64 {
-            self.probe.runs.load(Ordering::SeqCst)
+            *self.probe.runs.borrow()
         }
 
         /// For every wanted file how much counts as here, and how much is. Not for
@@ -284,7 +309,7 @@ mod drawn {
                     .map_err(Fault::error)?,
             ) {
                 let has = match self.opened().await? {
-                    Some(_) => self.here(file.hash, u64::MAX).await?,
+                    Some(_) => len(&self.stored_parts(file.hash).await?, u64::MAX),
                     None => 0,
                 };
                 counted.push((*file, come, has));
@@ -302,11 +327,9 @@ mod drawn {
             };
             // The run that begins next sees all rows of now. It is over when the
             // one after it begins.
-            let mut changed = self.changed.subscribe();
+            let mut runs = self.probe.runs.subscribe();
             let end = self.runs() + 2;
-            while self.runs() < end {
-                changed.changed().await?;
-            }
+            runs.wait_for(|&n| n >= end).await?;
             let stored = store.blobs().list().hashes().await?;
             let stored = stored.into_iter().filter(|&h| h != Hash::EMPTY);
             let stored = stored.map(|h| BlobHash::from_bytes(*h.as_bytes()));
@@ -355,10 +378,12 @@ mod drawn {
         pub(in crate::sync) async fn rests(&self, node: &Node) -> Result<()> {
             let mut changed = self.changed.subscribe();
             let mut rested = self.probe.rested.subscribe();
+            let mut runs = self.probe.runs.subscribe();
             let mut from = self.runs();
             loop {
                 changed.borrow_and_update();
                 rested.borrow_and_update();
+                runs.borrow_and_update();
                 let moves = node.files_move().is_some();
                 {
                     let view = locked(&self.view);
@@ -381,6 +406,7 @@ mod drawn {
                 tokio::select! {
                     result = changed.changed() => result?,
                     result = rested.changed() => result?,
+                    result = runs.changed() => result?,
                 }
             }
         }
@@ -390,6 +416,10 @@ mod drawn {
                 Some(_) => self.all_stored().await,
                 None => Ok(Vec::new()),
             }
+        }
+
+        pub(in crate::sync) fn let_come(&self, pieces: Option<u64>) {
+            self.probe.pieces.send_replace(pieces);
         }
 
         pub(in crate::sync) fn made_room(&self) -> usize {

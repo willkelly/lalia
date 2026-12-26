@@ -665,7 +665,7 @@ impl Run<'_> {
     }
 
     // After one settled Link its two ends hold the same originals.
-    fn check_edge(&self, leaf: usize) {
+    fn check_edge(&mut self, leaf: usize) {
         self.h.check(false);
         for &(r, hash) in self.h.originals.keys() {
             let held = [0, leaf].map(|i| self.h.held(i, r, hash));

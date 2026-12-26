@@ -157,6 +157,10 @@ pub(crate) struct Changes {
     pub(crate) damage: Vec<StoreDamageRow>,
     /// A row of `files` changed.
     pub(crate) files: bool,
+    pub(crate) writers: crate::writer_names::Report,
+    /// The command took its numbered drafts. Forget their originals only
+    /// after SQLite has saved the message.
+    pub(crate) took_drafts: bool,
 }
 
 impl Changes {
@@ -229,6 +233,16 @@ impl Changes {
         self.rows.insert(chat);
     }
 
+    pub(crate) fn writer(
+        &mut self,
+        chat: AudienceId,
+        feature: lalia_proto::sync_gate::FeatureLabel,
+        item: &[u8],
+        view: Option<&lalia_contract::ItemRowView>,
+    ) {
+        self.writers.item(&self.registry, chat, feature, item, view);
+    }
+
     pub(crate) fn channels_changed(&mut self) {
         self.global = true;
     }
@@ -283,6 +297,10 @@ impl Changes {
             .extend(self.notices.into_iter().map(|(chat, _)| chat));
         for (chat, before) in self.before {
             let after = chat_status(&tx, chat, self.version, None)?;
+            let ready = matches!(after, ChatStatus::Ready { .. });
+            if changed.contains(&chat) || ready != matches!(before, ChatStatus::Ready { .. }) {
+                self.writers.reset.insert(chat, ready);
+            }
             if !same_status(&before, &after)
                 || (!matches!(after, ChatStatus::Denied) && self.rows.contains(&chat))
             {
@@ -291,6 +309,7 @@ impl Changes {
         }
         commit.check()?;
         wakes.commit(tx)?;
+        wakes.writers.get_mut().committed(self.writers);
         if let Some(listed) = self.listed {
             self.global |= listed != wakes.listed;
             wakes.listed = listed;
@@ -330,6 +349,7 @@ pub(crate) struct Wakes {
     pub(crate) tokens: BTreeMap<AudienceId, u64>,
     pub(crate) global: Arc<Global>,
     pub(crate) files: watch::Sender<u64>,
+    pub(crate) writers: std::cell::RefCell<crate::writer_names::Writers>,
 }
 
 /// Shared with the writer's post-commit WAL hook to publish maintenance changes.
@@ -386,7 +406,16 @@ impl Wakes {
                 row.device_raw.clone(),
                 row.event_raw.clone(),
             );
-            reports.entry(key).or_insert_with(|| row.clone());
+            // The next read of the same broken window must not undo the
+            // walk that already found a replacement name.
+            if let std::collections::btree_map::Entry::Vacant(entry) = reports.entry(key) {
+                entry.insert(row.clone());
+                if let Ok(id) = row.chat_raw.as_slice().try_into() {
+                    self.writers
+                        .borrow_mut()
+                        .damaged(AudienceId::from_bytes(id));
+                }
+            }
         }
         reports.len() != old_len
     }

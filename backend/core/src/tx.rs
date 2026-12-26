@@ -161,6 +161,9 @@ pub struct TxPlan {
     /// The item that the command makes or changes, and the files that it named
     /// before if it was there.
     pub written: Option<(Vec<u8>, Option<Vec<FileRef>>)>,
+    /// The numbers of the waiting files that go with it, in the order in which
+    /// it names them. None if it takes no waiting file.
+    pub waiting: Vec<u32>,
     pub clear_draft: Option<(FeatureLabel, AudienceId, Vec<u8>, String)>,
 }
 
@@ -344,12 +347,14 @@ pub(crate) fn commit_tx_plan_inner(
     local_author: Option<AuthorId>,
     view_version: u32,
     sync: &mut crate::sync::State,
+    originals: &mut BTreeMap<u32, crate::files::Original>,
     plan: &TxPlan,
 ) -> Result<CommitPlanResult> {
     let tx = &transaction;
     let mut res = CommitPlanResult::default();
     let before = tx.raw().total_changes();
     let mut changes = Changes::new(view_version, registry);
+    changes.writers.active = wakes.writers.get_mut().active;
     let pending = sync.apply(tx, plan, &mut changes, &mut res.sync)?;
     if pending.skip {
         // Nothing of this plan is saved, also not `own_after`. Without a
@@ -455,12 +460,19 @@ pub(crate) fn commit_tx_plan_inner(
         let new = New {
             arrived,
             written: plan.written.as_ref(),
+            waiting: &plan.waiting,
         };
         refold_items_tx(tx, registry, aud, refs, local_author, new, &mut changes)?;
     }
 
     res.wrote = tx.raw().total_changes() > before;
+    let took_drafts = changes.took_drafts;
     res.visible_changed_chats = changes.commit(transaction, wakes, fault)?;
+    if took_drafts {
+        for number in &plan.waiting {
+            originals.remove(number);
+        }
+    }
     res.applied = true;
     if let Some(next) = pending.next {
         *sync = next;
@@ -481,14 +493,16 @@ impl crate::CoreStore {
     /// ONE shared generic `T2` command transaction (`structure-gate.md` §2 & §6, `S1`/`S2b-d`):
     /// executes ALL 6 T2 checks -> `decide` -> calls `stage_envelope(event_id, &payload, author_seq)`
     /// ONLY AFTER checks + `decide` pass -> commits via the SAME `commit_tx_plan_inner` in ONE tx!
+    /// `waiting` is as in [`TxPlan`]: it stays on this device and is no part of the fingerprint.
     pub fn execute_command_tx<F: FeatureDef, R>(
         &mut self,
         req: &CommandRequest<F::Command>,
+        waiting: &[u32],
         actor: &CommandActor,
         now_ms: i64,
         stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
     ) -> (CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult) {
-        match execute_command_tx_inner::<F, R>(self, req, actor, now_ms, stage_envelope) {
+        match execute_command_tx_inner::<F, R>(self, req, waiting, actor, now_ms, stage_envelope) {
             Ok(res) => res,
             Err(e) => (
                 CommandOutcome::Refused(refused(&e)),
@@ -829,6 +843,7 @@ impl crate::CoreStore {
 fn execute_command_tx_inner<F: FeatureDef, R>(
     store: &mut crate::CoreStore,
     req: &CommandRequest<F::Command>,
+    waiting: &[u32],
     actor: &CommandActor,
     now_ms: i64,
     stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
@@ -900,6 +915,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             fingerprint: fingerprint.to_vec(),
         }),
         written,
+        waiting: waiting.to_vec(),
         clear_draft: Some((F::LABEL, req.chat, target, req.action_id.clone())),
         ..TxPlan::default()
     };
@@ -923,6 +939,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         local_author,
         view_version,
         &mut store.sync,
+        &mut store.originals,
         &plan,
     )?;
     let nr = res

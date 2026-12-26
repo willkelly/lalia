@@ -7,8 +7,8 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `attachments`, `file_key`, `new`, `of`, `take_film`, `until_closed`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `attachments`, `draft`, `file_key`, `new`, `of`, `take_film`, `until_closed`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Take a copy of a file, to be sent with the next message of this chat. It
 /// answers once the copy is complete and safe. Place and camera data of a
@@ -42,7 +42,7 @@ Future<int> doNextDraftFile({required BigInt sessionId}) =>
 /// ends with the session.
 Future<List<LookedFileDto>> doLookBeforeSend({
   required BigInt sessionId,
-  required List<FileRefDto> files,
+  required List<DraftFileDto> files,
 }) => RustLib.instance.api.crateApiFilesDoLookBeforeSend(
   sessionId: sessionId,
   files: files,
@@ -119,7 +119,18 @@ Future<String?> doFileName({
   key: key,
 );
 
-/// Fetches a film if its bytes are not here, and waits for them. None if the
+/// Ends when this is no longer `known`. None once nobody reads the film.
+Future<FilmLoadDto?> doFilmLoad({
+  required BigInt sessionId,
+  required int id,
+  FilmLoadDto? known,
+}) => RustLib.instance.api.crateApiFilesDoFilmLoad(
+  sessionId: sessionId,
+  id: id,
+  known: known,
+);
+
+/// Fetches a film if it is not here, and ends with its first bytes. None if the
 /// item is not in the chat, or goes meanwhile, or the session closes.
 Future<FilmDto?> doFilm({required BigInt sessionId, required FileKeyDto key}) =>
     RustLib.instance.api.crateApiFilesDoFilm(sessionId: sessionId, key: key);
@@ -192,11 +203,35 @@ class FilmDto {
           size == other.size;
 }
 
+/// How far the player of a film can read on. Its places count bytes.
+class FilmLoadDto {
+  /// It waits for bytes now.
+  final bool waits;
+  final BigInt at;
+
+  /// The end of the film, if nothing is missing any more on the way there.
+  final BigInt to;
+
+  const FilmLoadDto({required this.waits, required this.at, required this.to});
+
+  @override
+  int get hashCode => waits.hashCode ^ at.hashCode ^ to.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmLoadDto &&
+          runtimeType == other.runtimeType &&
+          waits == other.waits &&
+          at == other.at &&
+          to == other.to;
+}
+
 /// A file that is as it was chosen, as `do_look_before_send` says. Nobody else
 /// makes one, except whoever closes Lalia while the disk does not answer: then
 /// the message is saved with its files, and without that look.
 class LookedFileDto {
-  final FileRefDto file;
+  final DraftFileDto file;
 
   const LookedFileDto({required this.file});
 

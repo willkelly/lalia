@@ -1,8 +1,8 @@
 // Search in all messages, see doc/design/search.md.
 
 import 'core.dart';
+import 'links.dart';
 import 'protocol.dart';
-import 'spoilers.dart';
 
 /// What is asked for. Without a [chat] all of them are searched.
 typedef SearchQuestion = ({String words, String? chat});
@@ -64,9 +64,13 @@ bool hasWords(String text, List<String> words) {
 /// How many characters before the first word stay in a [snippet].
 const _before = 16;
 
-/// One line of [text] with its [marks]. It begins shortly before the first
+/// One line of [message] with its [marks]. It begins shortly before the first
 /// of them, and what a spoiler hides is not in it.
-List<({String text, bool marked})> snippet(String text, List<Mark> marks) {
+List<({String text, bool marked})> snippet(
+  MessageText message,
+  List<Mark> marks,
+) {
+  final text = message.text;
   final pieces = <({String text, bool marked})>[];
   void add(String text, {required bool marked}) {
     final line = text.replaceAll(RegExp(r'\s+'), ' ');
@@ -74,21 +78,38 @@ List<({String text, bool marked})> snippet(String text, List<Mark> marks) {
   }
 
   var at = 0;
+  var index = 0;
+  void advance() {
+    while (index < marks.length && marks[index].end <= at) {
+      index++;
+    }
+  }
+
   // Up to [end], with the marks that lie before it.
   void plain(int end) {
-    for (final (:start, end: last) in marks) {
-      if (start < at || last > end) continue;
+    while (index < marks.length && marks[index].start < end) {
+      final mark = marks[index];
+      final start = mark.start.clamp(at, end);
+      final last = mark.end.clamp(start, end);
       add(text.substring(at, start), marked: false);
       add(text.substring(start, last), marked: true);
       at = last;
+      advance();
+      if (at == end) break;
     }
     if (at < end) add(text.substring(at, end), marked: false);
   }
 
-  for (final (:start, :end) in spoilers(text, open: true)) {
-    plain(start);
-    add('(spoiler)', marked: false);
-    at = end;
+  // A match in any part of a sign marks the entire displayed label.
+  for (final sign in message.signs(hideSpoilers: true)) {
+    plain(sign.start);
+    add(
+      sign.label,
+      marked:
+          !sign.hidden && index < marks.length && marks[index].start < sign.end,
+    );
+    at = sign.end;
+    advance();
   }
   plain(text.length);
 

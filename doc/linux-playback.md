@@ -65,8 +65,11 @@ The pitch of other speeds is kept by
 [Rubber Band 4.0.0](https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2),
 GPL-2.0-or-later, used under GPLv3 beside Lalia's AGPLv3 (§13). It is built with
 its own Fourier transform and resampler, so neither FFTW nor libsamplerate
-comes along, and its own `COPYING` is the only notice.
-The runtime FFmpeg build uses GPLv3 or later. Its H.264, HEVC, WebP and
+comes along. The Linux download carries its `COPYING` and the text of GPLv3.
+The grant of version 2 or later is in `src/RubberBandStretcher.cpp` and
+`meson.build` in the source archive.
+
+The Guix runtime's FFmpeg build uses GPLv3 or later. Its H.264, HEVC, WebP and
 MPEG-4 Part 2 decoders are built in. Only the separate test fixture generator
 needs x264 and x265. The runtime omits those encoders, Xvid, vidstab,
 TwoLAME, the alternate AV1 libraries (keeping dav1d), Blu-ray and CD
@@ -269,11 +272,31 @@ The runner serializes transitions: pause, accurate flushing seek, then
 optionally play. When the room's [play origin](watch.md) matches a
 settled pause, the client can request that exact position and rate.
 This reuses the preroll instead of decoding the same frames a second time.
-A superseded seek finishes without publishing its preroll
-or emitting `aligned`. Only the latest unapplied target is kept. The
+Only the latest unapplied target is kept. A superseded seek neither
+publishes its preroll nor emits `aligned`. The
 client must match player **and** revision and check the actual alignment
 against its room before reporting readiness. Position is queried on frame
 notifications and state changes. There is no polling clock.
+
+### Replacing a seek while loading
+
+With 384 KiB of a fast-start film here and the giver away, a jump to
+32 s can wait indefinitely for its first picture. Jumping back to 240 ms
+must cancel that read and align while the giver is **still away**.
+Sending a seek and waiting for its preroll are separate states for a
+film on a socket. Local files keep their existing order.
+
+| State | Newer target | What advances the player |
+|---|---|---|
+| Paused | Send the flushing seek on the existing pool unless reusing the settled preroll | The player is now sending |
+| Sending | Replace the desired target; never start a second call alongside the first | On the worker's reply, send the latest target if superseded. Otherwise check for preroll |
+| Waiting for preroll | Send the replacement immediately. Its flush cancels the pending pull and discards the previous sample | Once the pipeline is paused, present or start playing |
+| Closed, including listener cancellation | No player to command | Remove the bus watch and shut down the socket. A worker in the call keeps only the playback alive |
+
+Older and duplicate revisions have no effect. A pipeline `ASYNC_DONE`
+can arrive before the worker's reply or belong to a previous flush. It
+only prompts a nonblocking check of the current state. While sending,
+the reply will make that check. Each player has its own bus.
 
 ## Native check
 
@@ -282,6 +305,14 @@ with that core. `python3 tool/linux-player-test.py -v` still runs in the build
 shell. `Transcript` checks simulated runner output. `NativeCardDelay` feeds
 timestamped GStreamer samples to the watch fixture queue, including skipped
 frames, clear and overflow. Neither plays media.
+
+`python3 tool/linux-player.py BUNDLE --stream` runs just the replacement
+case with a `tool/player_check.dart` bundle. Run under the build's time
+limit: a missing flush leaves the reader waiting. The check hands the
+player a socket through a stand-in `liblalia_api.so` built in scratch.
+It serves only the first 384 KiB of a generated H.264/DTS MP4. Each
+blocked read (32 s, then 44 s) triggers the next jump. Both reads must
+be cancelled on the socket; only the final jump to 240 ms may align.
 
 The switch between playback alone and playback in a call is checked
 without a device by `worker_check --handoff`; a call beside a real player

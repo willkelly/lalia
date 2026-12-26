@@ -163,27 +163,27 @@ fn history(older: Older, limit: Option<u64>) {
     connect_sessions(a.session, b.session).unwrap();
     b.shows(&[&chat]);
 
-    let choose = |device: &Device, name: &str| {
+    let choose = |device: &Device, chat: &str, name: &str| {
         // Some are larger than what the store keeps inside its database.
         let size = if name == "own.bin" { 100_000 } else { 1_000 };
         fs::write(sub(name), name.repeat(size)).unwrap();
-        let added = choose_file(device.session, chat.clone(), sub(name), false);
-        added.unwrap().unwrap().file
+        let added = choose_file(device.session, chat.to_owned(), sub(name), false);
+        added.unwrap().unwrap()
     };
-    let send = |device: &Device, chat: &String, name: &str| {
-        let file = choose(device, name);
-        let hash = file.hash_hex.clone();
+    let send = |device: &Device, chat: &str, name: &str| {
+        let file = choose(device, chat, name);
+        let hash = file.file.hash_hex.clone();
         let files = looked(device.session, vec![file]).unwrap();
         let sent = do_send_post(
             device.session,
-            chat.clone(),
+            chat.to_owned(),
             name.into(),
             String::new(),
             None,
             files,
         );
         let key = FileKeyDto {
-            chat_id_hex: chat.clone(),
+            chat_id_hex: chat.to_owned(),
             feature: FeatureDto::Chat,
             item: sent.unwrap().item.unwrap(),
             part: 0,
@@ -208,7 +208,7 @@ fn history(older: Older, limit: Option<u64>) {
     c.shows(&[&chat, &private]);
     c.has_message(&of_secret);
     // Nothing ever names this one.
-    let nobodys = choose(&b, "nobodys.bin").hash_hex;
+    let nobodys = choose(&b, &chat, "nobodys.bin").file.hash_hex;
 
     let remove = || {
         for path in database(&profile) {

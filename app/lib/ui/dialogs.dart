@@ -27,6 +27,7 @@ import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
 import 'message_picture.dart' show PictureView;
+import 'message_text.dart';
 import 'model.dart';
 import 'notes_screen.dart';
 import 'pane.dart' show DragLabel, Glyph, buttonSize, lineHeight, lineScale;
@@ -1397,7 +1398,7 @@ class _PickerState extends State<_Picker> {
     for (final (:row, :marks) in s.search?.hits ?? const <FoundMessage>[]) {
       final name = names[row.chat];
       if (name == null || d.beside && row.chat == s.activeChat) continue;
-      final pieces = snippet(row.text, marks);
+      final pieces = snippet(store.messageText(row), marks);
       final id = ident('picker-message', row.chat, row.eventId ?? row.id);
       _firstFound ??= id;
       yield (

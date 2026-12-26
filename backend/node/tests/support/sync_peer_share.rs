@@ -232,10 +232,14 @@ impl History {
                 let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
                 rows.iter().take_while(|row| row.sequence < end).any(|row| {
                     let w = p.node.record(r.a(), row.key.id()).unwrap().unwrap();
-                    w.kind == Kind::Wrap && w.key_id == Some(self.keys[&(r, k)]) && {
-                        let to = share::device(w.recipient.unwrap());
-                        p.model.barred(r, share::device(w.signer), to)
+                    if w.kind != Kind::Wrap
+                        || w.sender != Some(id(k.0))
+                        || w.key_id != Some(self.keys[&(r, k)])
+                    {
+                        return false;
                     }
+                    let to = share::device(w.recipient.unwrap());
+                    p.model.barred(r, share::device(w.signer), to)
                 })
             })
             .collect();

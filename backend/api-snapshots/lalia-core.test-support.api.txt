@@ -178,6 +178,7 @@
   pub field lalia_core::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::TxPlan.waiting: Vec<u32>
   pub field lalia_core::TxPlan.written: Option<(Vec<u8>, Option<Vec<lalia_contract::FileRef>>)>
   pub field lalia_core::UnreadRow.after: Option<&'a [u8]>
   pub field lalia_core::UnreadRow.at: Place
@@ -533,6 +534,7 @@
   pub field lalia_core::tx::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::tx::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::tx::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::tx::TxPlan.waiting: Vec<u32>
   pub field lalia_core::tx::TxPlan.written: Option<(Vec<u8>, Option<Vec<lalia_contract::FileRef>>)>
   pub field lalia_core::window::VoiceChoices.muted: bool
   pub field lalia_core::window::VoiceChoices.places: std::collections::BTreeMap<lalia_proto::ids::MemberId, i8>
@@ -589,6 +591,9 @@
   variant lalia_core::StoreFault::FailNextRebuildChunk(String)
   variant lalia_core::StoreFault::NoRoomForRecords { refused: std::sync::Arc<std::sync::atomic::AtomicUsize> }
   variant lalia_core::StoreFault::None
+  variant lalia_core::WriterName::Absent
+  variant lalia_core::WriterName::Named(String)
+  variant lalia_core::WriterName::Pending
   variant lalia_core::fault::StoreFault::CommitHook { fail_at: Option<usize>, counter: std::sync::Arc<std::sync::atomic::AtomicUsize> }
   variant lalia_core::fault::StoreFault::DiskFull
   variant lalia_core::fault::StoreFault::FailNextCommit(String)
@@ -736,6 +741,7 @@ impl Clone for lalia_core::SystemClock
 impl Clone for lalia_core::Unreadable
 impl Clone for lalia_core::UnreadableRecord
 impl Clone for lalia_core::WorkerObservation
+impl Clone for lalia_core::WriterName
 impl Clone for lalia_core::clock::SystemClock
 impl Clone for lalia_core::fault::StoreFault
 impl Clone for lalia_core::files::Asked
@@ -902,6 +908,7 @@ impl Debug for lalia_core::TxPlan
 impl Debug for lalia_core::Unreadable
 impl Debug for lalia_core::UnreadableRecord
 impl Debug for lalia_core::WorkerObservation
+impl Debug for lalia_core::WriterName
 impl Debug for lalia_core::clock::SystemClock
 impl Debug for lalia_core::fault::StoreFault
 impl Debug for lalia_core::files::Asked
@@ -1064,6 +1071,7 @@ impl Eq for lalia_core::Summary
 impl Eq for lalia_core::Unreadable
 impl Eq for lalia_core::UnreadableRecord
 impl Eq for lalia_core::WorkerObservation
+impl Eq for lalia_core::WriterName
 impl Eq for lalia_core::files::Asked
 impl Eq for lalia_core::files::Bytes
 impl Eq for lalia_core::files::Collected
@@ -1181,6 +1189,7 @@ impl PartialEq for lalia_core::Summary
 impl PartialEq for lalia_core::Unreadable
 impl PartialEq for lalia_core::UnreadableRecord
 impl PartialEq for lalia_core::WorkerObservation
+impl PartialEq for lalia_core::WriterName
 impl PartialEq for lalia_core::files::Asked
 impl PartialEq for lalia_core::files::Bytes
 impl PartialEq for lalia_core::files::Collected
@@ -1283,6 +1292,7 @@ impl StructuralPartialEq for lalia_core::Summary
 impl StructuralPartialEq for lalia_core::Unreadable
 impl StructuralPartialEq for lalia_core::UnreadableRecord
 impl StructuralPartialEq for lalia_core::WorkerObservation
+impl StructuralPartialEq for lalia_core::WriterName
 impl StructuralPartialEq for lalia_core::files::Asked
 impl StructuralPartialEq for lalia_core::files::Bytes
 impl StructuralPartialEq for lalia_core::files::Collected
@@ -1375,6 +1385,7 @@ pub enum lalia_core::Save
 pub enum lalia_core::SnapshotVersion
 pub enum lalia_core::StepWorkerOutcome
 pub enum lalia_core::StoreFault
+pub enum lalia_core::WriterName
 pub enum lalia_core::fault::StoreFault
 pub enum lalia_core::files::Asked
 pub enum lalia_core::files::Bytes
@@ -1410,6 +1421,8 @@ pub fn lalia_core::folders::folder_film(chat: lalia_proto::ids::AudienceId, shar
 pub fn lalia_core::folders::is_below(path: &str, folder: &str) -> bool
 pub fn lalia_core::folders::unread_film(chat: lalia_proto::ids::AudienceId, share: &[u8], path: &str) -> crate::files::FileKey
 pub fn lalia_core::folders::unread_of(key: &crate::files::FileKey) -> Option<(&[u8], &str)>
+pub fn lalia_core::folders::waiting_hash(share: &[u8], path: &str) -> lalia_proto::ids::BlobHash
+pub fn lalia_core::folders::wish_hash(share: &[u8], path: &str) -> lalia_proto::ids::BlobHash
 pub fn lalia_core::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
 pub fn lalia_core::is_below(path: &str, folder: &str) -> bool
 pub fn lalia_core::is_disk_full(error: &dyn std::error::Error + 'static) -> bool
@@ -1422,6 +1435,8 @@ pub fn lalia_core::snapshot(store: &crate::CoreStore, worker: Option<WorkerObser
 pub fn lalia_core::unix_now_ms() -> i64
 pub fn lalia_core::unread_film(chat: lalia_proto::ids::AudienceId, share: &[u8], path: &str) -> crate::files::FileKey
 pub fn lalia_core::unread_of(key: &crate::files::FileKey) -> Option<(&[u8], &str)>
+pub fn lalia_core::waiting_hash(share: &[u8], path: &str) -> lalia_proto::ids::BlobHash
+pub fn lalia_core::wish_hash(share: &[u8], path: &str) -> lalia_proto::ids::BlobHash
 pub lalia_core::Bytes::fn may_be_read(self: Self) -> bool
 pub lalia_core::Bytes::fn should_be_here(self: Self) -> bool
 pub lalia_core::CoreConfig::fn memory(features: Vec<FeatureOps>) -> Self
@@ -1454,7 +1469,7 @@ pub lalia_core::CoreStore::fn drop_films(self: &mut Self, films: &[FileKey]) -> 
 pub lalia_core::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
 pub lalia_core::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
-pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
 pub lalia_core::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>
@@ -1477,6 +1492,7 @@ pub lalia_core::CoreStore::fn first_seen(self: &mut Self, chat: AudienceId, shar
 pub lalia_core::CoreStore::fn folder(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Option<FolderState>>
 pub lalia_core::CoreStore::fn folder_films(self: &Self) -> Result<Vec<FileKey>>
 pub lalia_core::CoreStore::fn folder_lists(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Vec<FileRow>>
+pub lalia_core::CoreStore::fn folder_wishes(self: &Self) -> Result<Vec<FolderWish>>
 pub lalia_core::CoreStore::fn follow(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, only_later: Option<&[ListedFile]>) -> Result<()>
 pub lalia_core::CoreStore::fn follow_list(self: &mut Self, chat: AudienceId, share: &[u8], list: BlobHash, files: &[ListedFile], is_there: bool) -> Result<()>
 pub lalia_core::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
@@ -1552,8 +1568,10 @@ pub lalia_core::CoreStore::fn start_chat_rebuild_version(self: &mut Self, aud: A
 pub lalia_core::CoreStore::fn start_live_measurement(self: &Self) -> Result<()>
 pub lalia_core::CoreStore::fn start_wal_measurement(self: &Self) -> Result<()>
 pub lalia_core::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::CoreStore::fn step_writer_names<F: FeatureDef>(self: &mut Self, worker: &RebuildWorker, network_id: NetworkId) -> Result<bool>
 pub lalia_core::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
+pub lalia_core::CoreStore::fn stop_watching(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>>
 pub lalia_core::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
@@ -1564,13 +1582,17 @@ pub lalia_core::CoreStore::fn uses_of_file(self: &Self, hash: BlobHash) -> Resul
 pub lalia_core::CoreStore::fn view_version(self: &Self) -> u32
 pub lalia_core::CoreStore::fn want_file(self: &mut Self, key: &FileKey, to: Option<&SaveTo>, disk: Option<&str>) -> Result<Asked>
 pub lalia_core::CoreStore::fn want_lists(self: &mut Self, chat: AudienceId, lists: Vec<(Vec<u8>, FolderList)>, opened: &BTreeSet<Vec<u8>>) -> Result<()>
+pub lalia_core::CoreStore::fn watch_file(self: &mut Self, key: &FileKey) -> Result<Asked>
 pub lalia_core::CoreStore::fn watch_files(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
+pub lalia_core::CoreStore::fn watch_writer_names(self: &Self) -> watch::Receiver<u64>
 pub lalia_core::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> std::result::Result<WindowPage, WindowReadError>
 pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::CoreStore::fn wish_folder_file(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, on: bool) -> Result<()>
 pub lalia_core::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
 pub lalia_core::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
+pub lalia_core::CoreStore::fn writer_names(self: &mut Self, writers: &[u64]) -> Vec<WriterName>
 pub lalia_core::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
 pub lalia_core::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Result<Option<Projection>, Failed>
 pub lalia_core::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
@@ -1688,7 +1710,7 @@ pub lalia_core::store::CoreStore::fn drop_films(self: &mut Self, films: &[FileKe
 pub lalia_core::store::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
 pub lalia_core::store::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
-pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::store::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
 pub lalia_core::store::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::store::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>
@@ -1711,6 +1733,7 @@ pub lalia_core::store::CoreStore::fn first_seen(self: &mut Self, chat: AudienceI
 pub lalia_core::store::CoreStore::fn folder(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Option<FolderState>>
 pub lalia_core::store::CoreStore::fn folder_films(self: &Self) -> Result<Vec<FileKey>>
 pub lalia_core::store::CoreStore::fn folder_lists(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Vec<FileRow>>
+pub lalia_core::store::CoreStore::fn folder_wishes(self: &Self) -> Result<Vec<FolderWish>>
 pub lalia_core::store::CoreStore::fn follow(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, only_later: Option<&[ListedFile]>) -> Result<()>
 pub lalia_core::store::CoreStore::fn follow_list(self: &mut Self, chat: AudienceId, share: &[u8], list: BlobHash, files: &[ListedFile], is_there: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
@@ -1786,8 +1809,10 @@ pub lalia_core::store::CoreStore::fn start_chat_rebuild_version(self: &mut Self,
 pub lalia_core::store::CoreStore::fn start_live_measurement(self: &Self) -> Result<()>
 pub lalia_core::store::CoreStore::fn start_wal_measurement(self: &Self) -> Result<()>
 pub lalia_core::store::CoreStore::fn state_rev(self: &Self) -> u64
+pub lalia_core::store::CoreStore::fn step_writer_names<F: FeatureDef>(self: &mut Self, worker: &RebuildWorker, network_id: NetworkId) -> Result<bool>
 pub lalia_core::store::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::store::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
+pub lalia_core::store::CoreStore::fn stop_watching(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>>
 pub lalia_core::store::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::store::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
@@ -1798,13 +1823,17 @@ pub lalia_core::store::CoreStore::fn uses_of_file(self: &Self, hash: BlobHash) -
 pub lalia_core::store::CoreStore::fn view_version(self: &Self) -> u32
 pub lalia_core::store::CoreStore::fn want_file(self: &mut Self, key: &FileKey, to: Option<&SaveTo>, disk: Option<&str>) -> Result<Asked>
 pub lalia_core::store::CoreStore::fn want_lists(self: &mut Self, chat: AudienceId, lists: Vec<(Vec<u8>, FolderList)>, opened: &BTreeSet<Vec<u8>>) -> Result<()>
+pub lalia_core::store::CoreStore::fn watch_file(self: &mut Self, key: &FileKey) -> Result<Asked>
 pub lalia_core::store::CoreStore::fn watch_files(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::store::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
+pub lalia_core::store::CoreStore::fn watch_writer_names(self: &Self) -> watch::Receiver<u64>
 pub lalia_core::store::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> std::result::Result<WindowPage, WindowReadError>
 pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::store::CoreStore::fn wish_folder_file(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, on: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
 pub lalia_core::store::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
+pub lalia_core::store::CoreStore::fn writer_names(self: &mut Self, writers: &[u64]) -> Vec<WriterName>
 pub lalia_core::sync::Position::fn partial_share(self: &Self) -> Result<Option<(Need, DeviceId)>>
 pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
 pub lalia_core::sync::Read::fn damaged_chats(self: &Self) -> Result<u64>
@@ -1996,7 +2025,9 @@ pub struct lalia_core::worker::RebuildWorker
 pub struct lalia_core::worker::StalledRun
 pub trait lalia_core::Clock
 pub trait lalia_core::clock::Clock
+pub type lalia_core::FolderWish = ((lalia_proto::ids::AudienceId, Vec<u8>), String)
 pub type lalia_core::Place = (i64, Vec<u8>)
+pub type lalia_core::folders::FolderWish = ((lalia_proto::ids::AudienceId, Vec<u8>), String)
 pub type lalia_core::sync::Need = (lalia_proto::ids::DeviceId, lalia_proto::ids::DeviceId, lalia_proto::ids::KeyId)
 pub use lalia_core::AcceptedEntryWrite (= tx::AcceptedEntryWrite)
 pub use lalia_core::Asked (= files::Asked)
@@ -2021,6 +2052,7 @@ pub use lalia_core::FeatureRegistry (= registry::FeatureRegistry)
 pub use lalia_core::FileKey (= files::FileKey)
 pub use lalia_core::FileRow (= files::FileRow)
 pub use lalia_core::FolderUse (= folders::FolderUse)
+pub use lalia_core::FolderWish (= folders::FolderWish)
 pub use lalia_core::Follow (= folders::Follow)
 pub use lalia_core::IncompatibleSqlite (= sqlite::IncompatibleSqlite)
 pub use lalia_core::IncompatibleStore (= sync::IncompatibleStore)
@@ -2069,6 +2101,7 @@ pub use lalia_core::UnreadableRecord (= store::UnreadableRecord)
 pub use lalia_core::WindowVerifyCtx (= window::WindowVerifyCtx)
 pub use lalia_core::WorkerObservation (= observe::WorkerObservation)
 pub use lalia_core::Writer (= writer::Writer)
+pub use lalia_core::WriterName (= writer_names::WriterName)
 pub use lalia_core::film_of (= folders::film_of)
 pub use lalia_core::fitting (= page::fitting)
 pub use lalia_core::flush (= lost::flush)
@@ -2107,3 +2140,5 @@ pub use lalia_core::sync::Work (= jobs::Work)
 pub use lalia_core::unix_now_ms (= clock::unix_now_ms)
 pub use lalia_core::unread_film (= folders::unread_film)
 pub use lalia_core::unread_of (= folders::unread_of)
+pub use lalia_core::waiting_hash (= folders::waiting_hash)
+pub use lalia_core::wish_hash (= folders::wish_hash)

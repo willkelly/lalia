@@ -97,6 +97,7 @@ pub struct Dial {
 struct Gate {
     endpoint: Endpoint,
     dials: mpsc::UnboundedSender<Dial>,
+    file_connections: watch::Sender<u64>,
 }
 
 impl Transport for Gate {
@@ -125,7 +126,11 @@ impl Transport for Gate {
 
     /// Needs [`Device::knows`].
     fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
-        self.endpoint.files(peer)
+        Box::pin(async move {
+            let conn = self.endpoint.files(peer).await?;
+            self.file_connections.send_modify(|n| *n += 1);
+            Ok(conn)
+        })
     }
 }
 
@@ -242,6 +247,7 @@ pub async fn endpoint(seed: u8) -> Endpoint {
 pub struct Device {
     pub id: DeviceId,
     pub node: Arc<Node>,
+    pub file_connections: watch::Receiver<u64>,
     seed: u8,
     dir: PathBuf,
     time: Arc<Time>,
@@ -260,6 +266,7 @@ impl Device {
         let time = Arc::new(Time::default());
         let wall = Arc::new(ManualClock::new(NOW));
         let (tx, dials) = mpsc::unbounded_channel();
+        let (connections, file_connections) = watch::channel(0);
         let node = Node::open(Setup {
             store: CoreConfig::persistent(dir.join(format!("{seed}.sqlite")), builtin_features()),
             limits: Default::default(),
@@ -270,6 +277,7 @@ impl Device {
             transport: Arc::new(Gate {
                 endpoint: endpoint.clone(),
                 dials: tx,
+                file_connections: connections,
             }),
             endpoint,
             deadlines: time.clone(),
@@ -279,8 +287,10 @@ impl Device {
         })
         .await
         .unwrap();
+        crate::worker::watch(&node);
         Self {
             id: seed_dev(seed),
+            file_connections,
             progress: node.watch_progress().unwrap(),
             state: node.watch_state(),
             tick: time.tick.subscribe(),

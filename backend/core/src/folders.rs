@@ -38,7 +38,8 @@ pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS shares (chat BLOB NO
          CREATE TABLE IF NOT EXISTS loaded_folders (share BLOB PRIMARY KEY, folder TEXT NOT NULL) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS folder_seen (share BLOB PRIMARY KEY, first INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS follows (chat BLOB NOT NULL, share BLOB NOT NULL, path TEXT NOT NULL, later INTEGER NOT NULL, PRIMARY KEY(share,path)) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS follow_skip (share BLOB NOT NULL, follow TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(share,follow,path)) WITHOUT ROWID;";
+         CREATE TABLE IF NOT EXISTS follow_skip (share BLOB NOT NULL, follow TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(share,follow,path)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS folder_wishes (chat BLOB NOT NULL, share BLOB NOT NULL, path TEXT NOT NULL, PRIMARY KEY(share,path)) WITHOUT ROWID;";
 /// The share x'' is a folder that the person has looked at and not shared
 /// yet. It does not outlive the app.
 pub(crate) const CLEAR: &str =
@@ -64,6 +65,10 @@ const WATCHED: u8 = b'w';
 const UNREAD: u8 = b'u';
 /// So much is fetched of all lists together before anybody opens a folder.
 pub const LISTS_BY_THEMSELVES: u64 = 64_000_000;
+
+/// A file that comes once its owner has read it: the chat, the share and the
+/// path.
+pub type FolderWish = ((AudienceId, Vec<u8>), String);
 
 /// A file out of a shared folder that this device wants or has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +121,26 @@ pub fn film_of(key: &FileKey) -> Option<(&[u8], BlobHash)> {
     let known = key.feature == FeatureLabel::Folders && kind == WATCHED && key.part == 0;
     let hash = BlobHash::from_bytes(hash.try_into().ok()?);
     known.then_some((share, hash))
+}
+
+fn made_up(context: &str, share: &[u8], path: &str) -> BlobHash {
+    let mut h = blake3::Hasher::new_derive_key(context);
+    h.update(&(share.len() as u64).to_le_bytes());
+    h.update(share).update(path.as_bytes());
+    BlobHash::from_bytes(*h.finalize().as_bytes())
+}
+
+/// What a device asks for instead of a file that has no hash yet, as long as
+/// somebody waits for it before the screen. Only who has the share can tell
+/// which file it is (`doc/design/folders.md` 5.6).
+pub fn waiting_hash(share: &[u8], path: &str) -> BlobHash {
+    let context = "lalia 2026-12-26 somebody waits for a file of a share";
+    made_up(context, share, path)
+}
+
+/// The same for a file that is to be saved some time.
+pub fn wish_hash(share: &[u8], path: &str) -> BlobHash {
+    made_up("lalia 2026-12-26 wish for a file of a share", share, path)
 }
 
 /// An own file that nobody has read yet, as a film. It has no hash, so it goes
@@ -492,21 +517,25 @@ impl CoreStore {
         self.wakes.commit(tx)
     }
 
+    /// Readers need to hear of any write to the folder tables, even if
+    /// the rows of files stay the same. `files_tx` ignores empty writes.
+    fn folder_tx<T>(&mut self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.files_tx(|db| Ok((run(db)?, true)))
+    }
+
     /// The list with these files has gone out, so the ready ones are offered.
     pub fn list_sent(&mut self, share: &[u8], files: &[SharedFile]) -> Result<()> {
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             let mut offer = db.prepare(
                 "UPDATE shared_files SET listed=1
                  WHERE share=?1 AND path=?2 AND hash=?3 AND NOT listed",
             )?;
-            let mut changed = 0;
             for file in files {
                 if let Some(hash) = &file.hash {
-                    changed += offer.execute(params![share, file.path, hash.as_bytes()])?;
+                    offer.execute(params![share, file.path, hash.as_bytes()])?;
                 }
             }
-            drop(offer);
-            Ok(((), changed > 0))
+            Ok(())
         })
     }
 
@@ -538,7 +567,7 @@ impl CoreStore {
         unread: &[String],
         looked_ms: i64,
     ) -> Result<bool> {
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             let root = db
                 .query_row(
                     "UPDATE shares SET looked=?2 WHERE share=?1 RETURNING root",
@@ -547,10 +576,10 @@ impl CoreStore {
                 )
                 .optional()?;
             let Some(root) = root else {
-                return Ok((false, false));
+                return Ok(false);
             };
             save(db, share, &root, files, unread)?;
-            Ok((true, true))
+            Ok(true)
         })
     }
 
@@ -606,7 +635,7 @@ impl CoreStore {
         size: u64,
     ) -> Result<()> {
         let key = list_key(chat, share, hash);
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             files::hold(db, hash, size, None)?;
             files::hold(db, hash, size, Some(chat))?;
             files::put(
@@ -618,8 +647,7 @@ impl CoreStore {
                     name: String::new(),
                     shape: None,
                 },
-            )?;
-            Ok(((), true))
+            )
         })
     }
 
@@ -647,11 +675,11 @@ impl CoreStore {
         if lacks.is_empty() {
             return Ok(());
         }
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             for (key, file) in &lacks {
                 files::put(db, key, file)?;
             }
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -693,7 +721,7 @@ impl CoreStore {
                 &of_kind,
             )?);
         }
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             for row in uses {
                 if matches!(row.save, files::Save::Asked { .. }) {
                     files::ask_save(db, &row.key, folder)?;
@@ -704,7 +732,7 @@ impl CoreStore {
                  ON CONFLICT(share) DO UPDATE SET folder=excluded.folder",
                 params![share, folder],
             )?;
-            Ok(((), false))
+            Ok(())
         })
     }
 
@@ -716,7 +744,7 @@ impl CoreStore {
         share: &[u8],
         chosen: &[FolderFile],
     ) -> Result<()> {
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             let folder = loaded_folder(db, share)?.context("no folder for these files")?;
             for file in chosen {
                 let hash = file.hash.context("its owner has not read this file")?;
@@ -729,7 +757,7 @@ impl CoreStore {
                 }
                 want(db, &key, &file.path, (hash, file.size), &folder)?;
             }
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -756,8 +784,7 @@ impl CoreStore {
             uses.extend(files::uses_of_item(&self.conn, chat, label, &of_kind)?);
         }
         let follows = follows_of(&self.conn, share)?;
-        self.files_tx(|db| {
-            let mut changed = false;
+        self.folder_tx(|db| {
             let mut known = BTreeSet::new();
             for row in uses {
                 let Some(file) = FolderUse::of(&row.key) else {
@@ -769,7 +796,7 @@ impl CoreStore {
                     continue;
                 }
                 let Some(listed) = listed else {
-                    changed |= files::remove(db, &row.key)?;
+                    files::remove(db, &row.key)?;
                     continue;
                 };
                 let content = listed.file.hash.map(|hash| (hash, listed.file.size));
@@ -779,11 +806,10 @@ impl CoreStore {
                 };
                 if content != (row.file.hash, row.file.size) {
                     want(db, &row.key, &file.path, content, folder)?;
-                    changed = true;
                 }
             }
             let Some(folder) = loaded_folder(db, share)?.filter(|_| is_there) else {
-                return Ok(((), changed));
+                return Ok(());
             };
             let mut skips = db.prepare(SKIPS)?;
             for listed in files.iter().filter(|listed| !listed.newer) {
@@ -794,11 +820,9 @@ impl CoreStore {
                 if !known.contains(path) && followed(&follows, &mut skips, path)? {
                     let key = file_key(chat, share, FOLLOWED, path);
                     want(db, &key, path, (hash, *size), &folder)?;
-                    changed = true;
                 }
             }
-            drop(skips);
-            Ok(((), changed))
+            Ok(())
         })
     }
 
@@ -818,13 +842,13 @@ impl CoreStore {
             name: name(&file.path).to_owned(),
             shape: None,
         };
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             files::put(db, film, &file)?;
             if hash.as_bytes() == blake3::hash(b"").as_bytes() {
                 // Nobody has to give it, also not this device to itself.
                 files::hold(db, hash, 0, Some(film.chat))?;
             }
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -838,7 +862,7 @@ impl CoreStore {
         path: &str,
         only_later: Option<&[ListedFile]>,
     ) -> Result<()> {
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             let later = only_later.is_some();
             let new = db.execute(
                 "INSERT INTO follows(chat,share,path,later) VALUES(?1,?2,?3,?4)
@@ -846,7 +870,7 @@ impl CoreStore {
                 params![chat.as_bytes(), share, path, later],
             )?;
             if new == 0 {
-                return Ok(((), false));
+                return Ok(());
             }
             let mut leave =
                 db.prepare("INSERT INTO follow_skip(share,follow,path) VALUES(?1,?2,?3)")?;
@@ -855,8 +879,7 @@ impl CoreStore {
                     leave.execute(params![share, path, listed.file.path])?;
                 }
             }
-            drop(leave);
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -870,7 +893,7 @@ impl CoreStore {
         let label = FeatureLabel::Folders;
         let prefix = [share, &[FOLLOWED]].concat();
         let uses = files::uses_of_item(&self.conn, gone.chat, label, &prefix)?;
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             stop_follow(db, &gone)?;
             let mut skips = db.prepare(SKIPS)?;
             for row in uses {
@@ -885,7 +908,7 @@ impl CoreStore {
                     files::remove(db, &row.key)?;
                 }
             }
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -894,28 +917,57 @@ impl CoreStore {
     pub fn leave_share(&mut self, chat: AudienceId, share: &[u8]) -> Result<()> {
         let uses = files::uses_of_item(&self.conn, chat, FeatureLabel::Folders, share)?;
         let follows = follows(&self.conn)?;
-        self.files_tx(|db| {
-            let mut changed = false;
+        self.folder_tx(|db| {
             for row in uses {
                 let saves = matches!(row.save, files::Save::Asked { .. });
                 if !saves || !row.bytes.may_be_read() {
-                    changed |= files::remove(db, &row.key)?;
+                    files::remove(db, &row.key)?;
                 }
             }
             for follow in follows.iter().filter(|f| f.share == share) {
                 stop_follow(db, follow)?;
-                changed = true;
             }
             db.execute("DELETE FROM folder_seen WHERE share=?1", [share])?;
-            Ok(((), changed))
+            db.execute("DELETE FROM folder_wishes WHERE share=?1", [share])?;
+            Ok(())
         })
+    }
+
+    /// Get this file when its owner has read it, or no more.
+    pub fn wish_folder_file(
+        &mut self,
+        chat: AudienceId,
+        share: &[u8],
+        path: &str,
+        on: bool,
+    ) -> Result<()> {
+        if on {
+            let sql = "INSERT OR IGNORE INTO folder_wishes(chat,share,path) VALUES(?1,?2,?3)";
+            self.conn
+                .execute(sql, params![chat.as_bytes(), share, path])?;
+        } else {
+            let sql = "DELETE FROM folder_wishes WHERE share=?1 AND path=?2";
+            self.conn.execute(sql, params![share, path])?;
+        }
+        Ok(())
+    }
+
+    pub fn folder_wishes(&self) -> Result<Vec<FolderWish>> {
+        let sql = "SELECT chat,share,path FROM folder_wishes";
+        let mut stmt = self.conn.prepare(sql)?;
+        let wishes = stmt.query_map([], |r| {
+            let share = (AudienceId::from_bytes(r.get(0)?), r.get(1)?);
+            Ok((share, r.get(2)?))
+        })?;
+        Ok(wishes.collect::<rusqlite::Result<_>>()?)
     }
 
     /// All shares out of which this device wants or has something.
     pub fn used_shares(&self) -> Result<BTreeSet<(AudienceId, Vec<u8>)>> {
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT chat,substr(item,1,?2) FROM files WHERE feature=?1
-             UNION SELECT chat,share FROM follows",
+             UNION SELECT chat,share FROM follows
+             UNION SELECT chat,share FROM folder_wishes",
         )?;
         let label = FeatureLabel::Folders.to_tag();
         let shares = stmt.query_map(params![label, i64::try_from(SHARE)?], |r| {
@@ -955,7 +1007,7 @@ impl CoreStore {
         let label = FeatureLabel::Folders;
         let before = [share, &[SEEN]].concat();
         let before = files::uses_of_item(&self.conn, chat, label, &before)?;
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             for row in &before {
                 files::remove(db, &row.key)?;
             }
@@ -969,7 +1021,7 @@ impl CoreStore {
                  ON CONFLICT(share) DO UPDATE SET first=excluded.first",
                 params![share, first],
             )?;
-            Ok(((), true))
+            Ok(())
         })
     }
 
@@ -1012,12 +1064,11 @@ impl CoreStore {
         if films.is_empty() {
             return Ok(());
         }
-        self.files_tx(|db| {
-            let mut changed = false;
+        self.folder_tx(|db| {
             for film in films {
-                changed |= files::remove(db, film)?;
+                files::remove(db, film)?;
             }
-            Ok(((), changed))
+            Ok(())
         })
     }
 
@@ -1047,11 +1098,11 @@ impl CoreStore {
         if uses.is_empty() {
             return Ok(());
         }
-        self.files_tx(|db| {
+        self.folder_tx(|db| {
             for row in &uses {
                 files::remove(db, &row.key)?;
             }
-            Ok(((), true))
+            Ok(())
         })
     }
 

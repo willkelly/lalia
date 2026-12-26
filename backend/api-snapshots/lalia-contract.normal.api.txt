@@ -17,6 +17,7 @@
   lalia_contract::FeatureDef::fn start(create: Option<&ItemEntry<'_, <Self>::Decoded>>) -> Option<<Self>::State>
   lalia_contract::FeatureDef::fn view_fingerprint(view: &ItemRowView) -> [u8; 32]
   lalia_contract::FeatureDef::fn who(entry: &ItemEntry<'_, <Self>::Decoded>) -> WriteWho
+  lalia_contract::FeatureDef::fn writer(_data: &[u8]) -> Option<(u64, Option<String>)>
   lalia_contract::RowFold::fn add(self: &mut Self, row: ItemEntry<'_>)
   lalia_contract::RowFold::fn finish(self: Box<Self>, changed: i64, local_author: Option<AuthorId>) -> Option<Projection>
   pub field lalia_contract::AcceptedInput.author: lalia_proto::chat::AuthorId
@@ -58,6 +59,7 @@
   pub field lalia_contract::FeatureOps.start_fold: StartFoldFn
   pub field lalia_contract::FeatureOps.view_fingerprint: fn(&ItemRowView) -> [u8; 32]
   pub field lalia_contract::FeatureOps.view_version: u32
+  pub field lalia_contract::FeatureOps.writer: WriterFn
   pub field lalia_contract::FileRef.hash: lalia_proto::ids::BlobHash
   pub field lalia_contract::FileRef.name: String
   pub field lalia_contract::FileRef.shape: Option<(u32, u32)>
@@ -462,3 +464,4 @@ pub type lalia_contract::AimFn = fn(lalia_proto::ids::DeviceId, lalia_proto::ids
 pub type lalia_contract::FoldRowFn = fn(&[u8], &[RawEntryRow<'_>], Option<lalia_proto::chat::AuthorId>) -> Option<Projection>
 pub type lalia_contract::StartFoldFn = fn(Option<ItemEntry<'_>>) -> Option<Box<dyn RowFold>>
 pub type lalia_contract::SummaryEffectFn<S> = fn(&S) -> Option<SummaryEffect>
+pub type lalia_contract::WriterFn = fn(&[u8]) -> Option<(u64, Option<String>)>

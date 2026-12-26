@@ -23,6 +23,32 @@ def build(source, out):
     subprocess.run(["cc", "-static", "-Os", "-Wall", "-Wextra", "-Werror", "-o", out, source], check=True)
 
 
+class Profiles(unittest.TestCase):
+    def test_private_directory(self):
+        with tempfile.TemporaryDirectory(prefix="lälia start ") as home:
+            script = Path(home, "start.sh")
+            script.write_bytes((HERE / "linux.sh").read_bytes())
+            data = Path(home, "data")
+            profiles = data / "lalia-profiles"
+
+            def start():
+                # No app beside start.sh, so it must write its diagnostic.
+                result = subprocess.run(["sh", script], umask=0, stderr=subprocess.PIPE,
+                                        env={"HOME": home, "XDG_DATA_HOME": str(data), "PATH": os.environ["PATH"]})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("not started.", (profiles / "default-log.txt").read_text())
+                self.assertEqual(profiles.stat().st_mode & 0o777, 0o700)
+
+            start()
+            other = profiles / "other-log.txt"
+            other.write_text("old")
+            other.chmod(0o644)
+            profiles.chmod(0o755)
+            start()
+            self.assertEqual(other.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(other.read_text(), "old")
+
+
 class Start(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="lälia start ")
@@ -71,8 +97,10 @@ class Start(unittest.TestCase):
             time.sleep(0.01)
 
     def test_highest_with_a_mark(self):
-        self.version(9, "", "opened")
+        # The other tests install the oldest first. On tmpfs readdir then
+        # happens to return the highest first, even without a comparison.
         self.version(10, "", "opened")
+        self.version(9, "", "opened")
         self.version(11)
         self.version(12, "", "failed")
         self.assertEqual(self.run_it("a b", ""), (0, ["10 a b "]))
@@ -256,7 +284,7 @@ FAULTS = {
 def red():
     """The tests that fail."""
     with open(os.devnull, "w") as nowhere:
-        result = unittest.TextTestRunner(stream=nowhere).run(unittest.defaultTestLoader.loadTestsFromTestCase(Start))
+        result = unittest.TextTestRunner(stream=nowhere).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
     return sorted({str(test).split()[0] for test, _ in result.failures + result.errors})
 
 

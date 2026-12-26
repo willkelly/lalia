@@ -42,6 +42,80 @@ use std::sync::atomic::Ordering;
 
 const K: usize = 1000;
 
+#[test]
+fn writer_names_wake_for_a_packed_page_and_a_live_rename() {
+    use lalia_node::sync::WriterName::{Absent, Named, Pending};
+    use lalia_proto::origin::{Changing, Fixed, Origin};
+    use lalia_proto::roster::{DeviceKind, DeviceRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let core = CoreConfig::persistent(dir.path().join("names.sqlite"), builtin_features());
+    let chat = seed_aud(1);
+    let mut b = TestRosterBuilder::new(network(), 250)
+        .member(1, Role::Founder, true)
+        .device(1, 1, true)
+        .audience(chat, AudienceKind::Channel, &[1]);
+    b.audiences[0].bridged = Some(true);
+    b.devices.push(DeviceRecord {
+        device_id: seed_dev(2),
+        kind: DeviceKind::BridgeDevice {
+            enc_key: seed_enc_pub(2),
+        },
+        active: true,
+    });
+    let page = |id: u64, name: &str| {
+        let origin = Origin {
+            fixed: Fixed {
+                id,
+                writer: Some(9),
+                name: Some(name.into()),
+                ..Default::default()
+            },
+            now: Changing::default(),
+        };
+        let command = ChatCommand::Mirror {
+            text: "test".into(),
+            origin: Box::new(origin),
+            reply_to: None,
+            requested_ms: id.try_into().unwrap(),
+            quiet: true,
+        };
+        (seed_event(id), command)
+    };
+    worker::run(async {
+        let node = harness::manual(2, &core, None).await;
+        node.apply_roster(b.sign()).await.unwrap();
+        let posts = vec![page(1, "one"), page(2, "two")];
+        assert_eq!(
+            node.import::<ChatFeature>(chat, posts)
+                .await
+                .unwrap()
+                .unwrap(),
+            2
+        );
+        node.shutdown().await.unwrap();
+        let node = harness::manual(2, &core, None).await;
+        let ids = &[9, 42, 9];
+        let mut changed = node.watch_writer_names();
+        let state = node.watch_state();
+        assert_eq!(node.writer_names(ids).unwrap(), [Pending, Pending, Pending]);
+        changed.changed().await.unwrap();
+        let expected = |name: &str| [Named(name.into()), Absent, Named(name.into())];
+        assert_eq!(node.writer_names(ids).unwrap(), expected("two"));
+        assert!(!state.has_changed().unwrap());
+        let posts = vec![page(3, "three"), page(4, "four")];
+        assert_eq!(
+            node.import::<ChatFeature>(chat, posts)
+                .await
+                .unwrap()
+                .unwrap(),
+            2
+        );
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(node.writer_names(ids).unwrap(), expected("four"));
+        node.shutdown().await.unwrap();
+    });
+}
+
 fn store(core: &CoreConfig) -> CoreStore {
     CoreStore::open(
         core.clone(),

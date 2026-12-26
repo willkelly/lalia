@@ -640,8 +640,8 @@ class PendingSubmit {
   final String id;
   final DraftCopy copy;
 
-  /// They wait no more, unless the message comes back.
-  final List<FileUse> files;
+  /// They belong to this message, unless it comes back.
+  final List<SentFile> files;
   final bool retry;
   String get draft => copy.draft.text;
   String? get quote => copy.draft.quote;
@@ -654,9 +654,20 @@ class PendingSubmit {
   };
 }
 
-/// What has not gone yet: a message, or a poll, which has no [id] because it
-/// cannot be taken back alone.
-typedef NotGone = ({String? id, String words, List<String> files});
+/// A file of a message that has been sent: its number, or the `seq` of the
+/// request that chose it if it was still being read then.
+typedef SentFile = ({String name, int? number, int? asked});
+
+/// A message that has not gone yet. [reading] is the first of its files that
+/// is not read to the end, and how much of it is, once that is known.
+typedef NotGone = ({
+  String id,
+  String words,
+  List<String> files,
+  ({String name, int? percent, bool mayHavePlace})? reading,
+});
+
+const _wasReading = 'This file was still being read.';
 
 /// A reaction change the core has not answered yet.
 class PendingReact {
@@ -877,7 +888,8 @@ class UiState {
   final Map<int, PendingSubmit> pending = {};
   final Map<int, PendingReact> reacting = {};
 
-  /// Files that are still being copied for the next message.
+  /// Files that are still being read, for the next message or for one that has
+  /// been sent.
   final Map<int, AddingFile> adding = {};
 
   /// Their place and camera data could not be removed. The person decides,
@@ -886,13 +898,36 @@ class UiState {
 
   /// Why files were not taken, each with its name, until the next file or
   /// message of the chat. The answer for another file must not wipe it out.
-  final List<({String chat, String text})> notTaken = [];
+  /// [unread]: the name of one that the last run had not read to its end.
+  final List<({String chat, String text, String? unread})> notTaken = [];
 
   void _forgetRefusals(String chat) =>
       notTaken.removeWhere((file) => file.chat == chat);
 
-  void _refuse(String chat, String name, String reason) =>
-      notTaken.add((chat: chat, text: '${isolated(name)}: $reason'));
+  void _refuse(String chat, String name, String reason) => notTaken.add((
+    chat: chat,
+    text: '${isolated(name)}: $reason',
+    unread: null,
+  ));
+
+  /// The files of [chat] that a start after this run has to name: they were
+  /// chosen, and nothing waits for them on the disk.
+  List<String> unreadFiles(String chat) => [
+    for (final file in notTaken)
+      if (file.chat == chat) ?file.unread,
+    for (final file in adding.values)
+      if (file.chat == chat) splitPath(file.path).$2,
+  ];
+
+  /// What [unreadFiles] was at the end of the last run.
+  void sayUnread(String chat, List<String> names) => notTaken.addAll([
+    for (final name in names)
+      (
+        chat: chat,
+        text: '${isolated(name)}: $_wasReading Choose it again.',
+        unread: name,
+      ),
+  ]);
 
   /// Waiting pictures that change places with their originals, or back.
   final Map<int, FileUse> exchanging = {};
@@ -1923,7 +1958,9 @@ class UiState {
   bool canPostDraft(String id) {
     final c = conv(id);
     return canSendText(id) &&
-        (c.draft.trim().isNotEmpty || waitingFiles(id).isNotEmpty) &&
+        (c.draft.trim().isNotEmpty ||
+            waitingFiles(id).isNotEmpty ||
+            readingFiles(id).isNotEmpty) &&
         filesPause(id) == null &&
         replyPause(id, c.composer) == null &&
         !overTextLimit(id);
@@ -1934,11 +1971,8 @@ class UiState {
     if (undecided.values.any((file) => file.chat == chat)) {
       return 'Choose first: send the original or leave it out.';
     }
-    if (adding.values.any((file) => file.chat == chat) ||
-        exchanges(chat).isNotEmpty) {
-      return 'A file is being prepared.';
-    }
-    // The core sends by content, so it could take the one that goes.
+    if (exchanges(chat).isNotEmpty) return 'A file is being prepared.';
+    // If that fails, the file is there again, and the message is not.
     if (removing.values.any((use) => use.chat == chat) ||
         leaving.values.contains(chat)) {
       return 'A file is being removed.';
@@ -1946,38 +1980,79 @@ class UiState {
     return null;
   }
 
-  /// The messages of [chat] that wait for the disk with their files, and what
-  /// is behind them, in their order.
-  Iterable<NotGone> held(String chat) {
-    final all = <(int, NotGone)>[
-      for (final MapEntry(key: seq, value: sent) in pending.entries)
-        if (sent.chat == chat)
-          (
-            seq,
-            (
-              id: sent.id,
-              words: sent.draft,
-              files: [for (final use in sent.files) use.file.name],
-            ),
-          ),
-      if (_asked<PollDialog>((d) => d.sent != null && d.chat == chat)
-          case final d?)
-        (d.sent!, (id: null, words: d.question, files: const [])),
-    ]..sort((a, b) => a.$1.compareTo(b.$1));
-    return all.map((one) => one.$2).skipWhile((one) => one.files.isEmpty);
+  /// The messages of [chat] that wait for their files, in the order in which
+  /// they were sent.
+  Iterable<NotGone> held(String chat) => [
+    for (final sent in pending.values)
+      if (sent.chat == chat && sent.files.isNotEmpty)
+        (
+          id: sent.id,
+          words: sent.draft,
+          files: [
+            for (final file in [
+              ...sent.files,
+            ]..sort((a, b) => (_numberOf(a) ?? 0).compareTo(_numberOf(b) ?? 0)))
+              file.name,
+          ],
+          reading: [
+            for (final file in sent.files)
+              if (adding.containsKey(file.asked))
+                (
+                  name: file.name,
+                  percent: core.chosenFiles[file.asked]?.percent,
+                  mayHavePlace:
+                      core.chosenFiles[file.asked]?.mayHavePlace ?? false,
+                ),
+          ].firstOrNull,
+        ),
+  ];
+
+  /// The files that are being read for the next message of [chat].
+  List<MapEntry<int, AddingFile>> readingFiles(String chat) {
+    final held = {
+      for (final sent in pending.values)
+        for (final file in sent.files) ?file.asked,
+    };
+    return [
+      for (final file in adding.entries)
+        if (file.value.chat == chat && !held.contains(file.key)) file,
+    ];
   }
 
   /// The files that go with the next message of [chat].
-  List<FileUse> waitingFiles(String chat) => [
-    for (final use in core.fileUses ?? const <FileUse>[])
-      if (use.chat == chat &&
-          use.item.isEmpty &&
-          !removing.values.any((other) => other.part == use.part) &&
-          !pending.values.any(
-            (sent) => sent.files.any((other) => other.part == use.part),
-          ))
-        use,
-  ];
+  List<FileUse> waitingFiles(String chat) {
+    final busy = {
+      for (final seq in adding.keys) ?core.chosenFiles[seq]?.number,
+      for (final use in removing.values) use.part,
+      for (final sent in pending.values)
+        for (final file in sent.files) ?file.number,
+    };
+    return [
+      for (final use in core.fileUses ?? const <FileUse>[])
+        if (use.chat == chat && use.item.isEmpty && !busy.contains(use.part))
+          use,
+    ];
+  }
+
+  int? _numberOf(SentFile file) =>
+      file.number ?? core.chosenFiles[file.asked]?.number;
+
+  /// Only the lines of the next message count. The core can already have a
+  /// draft row while the field still shows progress, or another post owns it.
+  Set<int> placeWarnings(String chat) => {
+    if (conv(chat).editing == null)
+      for (final use in waitingFiles(chat))
+        if (use.state == FileUseState.draft &&
+            use.placeData == PlaceData.unknown)
+          use.part,
+    for (final file in readingFiles(chat))
+      if (core.chosenFiles[file.key] case (
+        :final number,
+        percent: _,
+        mayHavePlace: true,
+      ))
+        number,
+  };
 
   /// Whether the waiting picture [use] and its original can change places.
   bool canExchange(FileUse use) =>
@@ -4257,7 +4332,37 @@ void _onSnapshot(
   if (snap.alreadySent != null && s.pending.containsKey(seq)) message = null;
   if (snap.placeDataStays && s.adding.containsKey(seq)) message = null;
   if (snap.error == takenBack) message = null;
+  if (snap.error == stillReading) {
+    message = null;
+    final sent = s.pending[seq];
+    for (final file in sent?.files ?? const <SentFile>[]) {
+      if (!s.adding.containsKey(file.asked)) continue;
+      const kept = 'The message has not been sent.';
+      s._refuse(sent!.chat, file.name, '$_wasReading $kept');
+    }
+  }
   final file = s.adding.remove(seq);
+  // The next frame no longer lists this request. Keep the numbered row
+  // with its post until the post goes or comes back to the field.
+  if (snap.waitingFile case final number? when file != null) {
+    for (final MapEntry(:key, value: post) in s.pending.entries) {
+      if (!post.files.any((f) => f.asked == seq)) continue;
+      s.pending[key] = PendingSubmit(
+        post.chat,
+        post.id,
+        post.copy,
+        retry: post.retry,
+        files: [
+          for (final f in post.files)
+            if (f.asked == seq)
+              (name: f.name, number: number, asked: null)
+            else
+              f,
+        ],
+      );
+      break;
+    }
+  }
   s.leaving.remove(seq);
   final waiting = s.removing.remove(seq) ?? s.exchanging.remove(seq);
   if (message != null && seq != null) {
@@ -4427,10 +4532,14 @@ void _restore(
           rename: null,
         )
       : sent.copy;
-  if (c.hasDraft ||
+  if (c.editing != null ||
+      c.hasDraft ||
       c.composer.tail.isNotEmpty ||
       ambiguous && s.core.networkId != null) {
-    c.copies.add(copy);
+    // Its files are above the field again. Without words nothing else is left.
+    if (ambiguous || copy.draft.text.isNotEmpty || copy.draft.quote != null) {
+      c.copies.add(copy);
+    }
   } else {
     c.composer = copy;
   }
@@ -5265,7 +5374,7 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case FilesRefused(:final chat, :final reason, :final afterwards):
       if (!afterwards) _focus(s, chat);
       s._forgetRefusals(chat);
-      s.notTaken.add((chat: chat, text: reason));
+      s.notTaken.add((chat: chat, text: reason, unread: null));
     case SaveFile(:final row, :final part):
       final item = row.eventId;
       if (s.coreStopped != null || item == null) return;
@@ -5273,6 +5382,12 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       _send(s, effects, Command.saveFile(row.chat, item, part));
     case LeaveOut(:final id):
       if (s.coreStopped != null) return;
+      // The button may be from the frame before Send.
+      if (s.pending.values.any(
+        (sent) => sent.files.any((file) => file.asked == id),
+      )) {
+        return;
+      }
       final file = s.adding.remove(id);
       if (file == null) return;
       s.leftOut.add(id);

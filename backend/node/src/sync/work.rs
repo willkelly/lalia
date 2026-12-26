@@ -39,6 +39,8 @@ pub enum WorkItem {
 #[derive(Default)]
 pub(crate) struct Work {
     pub(super) notify: Arc<Notify>,
+    pub(super) writers: Arc<Notify>,
+    pub(super) writers_failed: bool,
     pub(super) attest: BTreeSet<AudienceId>,
     next: usize,
     generation: i64,
@@ -283,6 +285,10 @@ impl State {
 
     /// Everything that a fault of this device stopped. True if anything was.
     fn resume(&mut self) -> bool {
+        let writers = std::mem::take(&mut self.work.writers_failed);
+        if writers {
+            self.work.writers.notify_one();
+        }
         let read_failed = std::mem::take(&mut self.work.read_failed);
         let work = !self.work.stalled.is_empty() || read_failed;
         if work {
@@ -299,7 +305,7 @@ impl State {
             self.wake_network();
         }
         let pairs = self.retry_pairs(Reason::Local);
-        work || offers || pairs
+        work || offers || pairs || writers
     }
 
     /// Signed entries that a read found different from the view. True if they

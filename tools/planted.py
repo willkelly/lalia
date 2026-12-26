@@ -75,7 +75,7 @@ START = time.monotonic()
 ENDINGS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HISTORY = "commands_loss_and_restart"
 SEED = "145"
-# The limit of the kit itself, in support/sync_peer_progress.rs.
+# The limit of the kit itself, in support/worker.rs.
 STOOD_STILL = "no node moved for"
 DRAWN = ", a batch that draws the case"
 NO_OTHER = "\n  no other batch is tried"

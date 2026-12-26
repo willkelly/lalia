@@ -274,7 +274,9 @@ class _World {
       for (final t in tester.widgetList<Text>(
         find.byType(Text, skipOffstage: false),
       ))
-        if ((t.data ?? '').startsWith('Preparing ')) t.data!,
+        if (t.data case final String line
+            when line.startsWith('Preparing ') || line.startsWith('Reading '))
+          line,
     ];
     expect(texts, model.preparingLines, reason: after);
     checkWaiting(after);
@@ -411,6 +413,8 @@ void main() {
   testWidgets('choosing, pasting and dropping', (tester) async {
     // The core sends by content, so it could take the copy that goes.
     var heldBackTwins = 0;
+    // Messages that were sent while a file was read: it was read, or refused.
+    var readOnTheWay = 0, cameBack = 0;
     // An exchange is refused after its file was removed.
     var refusedGone = 0, leftOut = 0;
     // What the person did before the clipboard answered, or the chooser.
@@ -495,7 +499,14 @@ void main() {
         // is slow and the person does something else meanwhile.
         final kind = switch (opening) {
           null => draw(
-            sampled(const ['all', 'photos', 'photos', 'slow', 'pastes']),
+            sampled(const [
+              'all',
+              'photos',
+              'photos',
+              'slow',
+              'pastes',
+              'send early',
+            ]),
           ),
           'twins' || 'outrun' => 'photos',
           'leave out' => 'all',
@@ -504,6 +515,7 @@ void main() {
         };
         final photos = kind == 'photos', slow = kind == 'slow';
         final pastes = kind == 'pastes';
+        final early = kind == 'send early';
         // What is typed is always another sign, so where it was typed is
         // certain from the text alone. NOT COVERED: an "a" typed in front of
         // "aa" looks as if typed behind it, and the paste lands before it.
@@ -524,7 +536,12 @@ void main() {
           );
           final at = overtakes >= 0 && (outrun && !outran || draw(booleans()))
               ? overtakes
-              : draw(integers(min: 0, max: model.open.length - 1));
+              : draw(
+                  sampled([
+                    for (final (i, q) in model.open.indexed)
+                      if (model.canAnswer(q)) i,
+                  ]),
+                );
           final q = model.open[at];
           final (command, _) = core.open[at];
           final w = q.exchange;
@@ -641,28 +658,63 @@ void main() {
               _ => null,
             },
           );
+          if (q.goes case final sent?) {
+            if (waits != null && took != Took.unknown) {
+              readOnTheWay++;
+            } else {
+              // It does not go without its file or before its warning.
+              cameBack++;
+              core.answer(
+                // Both lists have the same order, and one has lost [q].
+                at: [
+                  ...model.open.where((other) => other != q),
+                ].indexWhere((other) => other.send == sent),
+                error: takenBack,
+              );
+            }
+          }
           model.answer(q, took);
           return what;
         }
 
         /// What the core was told to send is what the person saw.
-        void checkSent(String after) => expect(
-          [
-            for (final (command, _) in core.open)
-              if (command.op == 'submit')
-                [
-                  command.args['text'],
-                  for (final file in command.args['files'] as List? ?? const [])
-                    (file as NamedFile).hash,
-                ],
-          ],
-          [
-            for (final q in model.open)
-              if (q.send case final sent?)
-                [sent.text, for (final w in sent.files) w.content],
-          ],
-          reason: after,
-        );
+        void checkSent(String after) {
+          for (final (command, _) in core.open) {
+            if (command.op != 'submit') continue;
+            final ready = command.args['files'] as Map<int, NamedFile>?;
+            expect(
+              command.args['warned'] ?? const <int>[],
+              unorderedEquals([
+                for (final number in ready?.keys ?? const <int>[])
+                  if (core.waiting(number)?.placeData == PlaceData.unknown)
+                    number,
+              ]),
+              reason: '$after: only warnings in the field at Send',
+            );
+          }
+          expect(
+            [
+              for (final (command, _) in core.open)
+                if (command.op == 'submit')
+                  [
+                    command.args['text'],
+                    for (final file
+                        in (command.args['files'] as Map<int, NamedFile>? ??
+                                const {})
+                            .values)
+                      file.hash,
+                    for (final seq
+                        in command.args['reading'] as List<int>? ?? const [])
+                      core.name(seq),
+                  ],
+            ],
+            [
+              for (final q in model.open)
+                if (q.send case final sent?) [sent.text, ...sent.told],
+            ],
+            reason: after,
+          );
+        }
 
         if (world.wide) {
           store.dispatch(SelectChat(_b, beside: true));
@@ -671,7 +723,9 @@ void main() {
         }
         expect(store.state.activeChat, model.active, reason: 'at the start');
         final leaves = opening == 'leave out';
-        final steps = draw(integers(min: photos || leaves ? 7 : 1, max: 9));
+        final steps = draw(
+          integers(min: photos || leaves || early ? 7 : 1, max: 9),
+        );
         for (var step = 0; step < steps; step++) {
           // The person waits until the line at the bottom has gone. Any other
           // would cover what they press next.
@@ -687,9 +741,14 @@ void main() {
           final twins = few && !heldBack;
           final outruns = outrun && !outran;
           final String deed;
-          final first = twins && step < 2 || (outruns || leaves) && step == 0;
+          final first =
+              twins && step < 2 || (outruns || leaves || early) && step == 0;
           if (first) {
             deed = 'drop';
+          } else if (early && step == 1) {
+            deed = 'send';
+          } else if (early && step == 2) {
+            deed = 'answer';
           } else if (leaves && step == 1 && model.reading.isNotEmpty) {
             deed = 'leave out';
           } else if (twins && model.twinGoes) {
@@ -1065,6 +1124,7 @@ void main() {
               deed != 'remove twin' &&
               !(outruns && deed.contains('exchange')) &&
               !(leaves && step == 0) &&
+              !(early && step < 2) &&
               (photos && deed != 'exchange' || draw(booleans()))) {
             while (core.open.isNotEmpty) {
               what = await answer();
@@ -1092,6 +1152,8 @@ void main() {
         );
       }
     }
+    expect(readOnTheWay, greaterThan(0));
+    expect(cameBack, greaterThan(0));
     expect(heldBackTwins, greaterThan(0));
     expect(refusedGone, greaterThan(0));
     expect(leftOut, greaterThan(0));

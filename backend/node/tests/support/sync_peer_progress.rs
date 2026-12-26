@@ -1,16 +1,11 @@
 //! Wait for the next step of any of several nodes. Their own signal covers
-//! all that a wait here looks at, so a quiet minute means a lost step.
+//! all that a wait here looks at, so one that never comes is a lost step.
 use super::*;
 use lalia_node::sync::Observation;
 use lalia_proto::sync::Network;
 use lalia_proto::sync::pair::{Demand, Pair};
-use std::fmt::Write;
-use std::sync::Weak;
 use std::task::Poll;
-use std::time::Duration;
 use tokio::sync::watch::Receiver;
-
-const QUIET: Duration = Duration::from_secs(60);
 
 type Wants = BTreeMap<(DeviceId, AudienceId), (Handle, u64)>;
 
@@ -117,37 +112,39 @@ impl End<'_> {
     }
 }
 
-/// It keeps no device open. Waiting for one that has closed panics.
-pub(super) struct Moves(Vec<(Weak<Node>, Receiver<()>)>);
+/// Changes of several devices, seen from their own signals. It keeps no device
+/// open. Waiting for one that has closed panics.
+pub(super) struct Moves<T = ()>(Vec<Receiver<T>>);
 
 impl Moves {
     pub(super) fn new<'a>(nodes: impl IntoIterator<Item = &'a Arc<Node>>) -> Self {
-        let watch = |n: &Arc<Node>| (Arc::downgrade(n), n.watch_progress().unwrap());
+        let watch = |n: &Arc<Node>| n.watch_progress().unwrap();
         Self(nodes.into_iter().map(watch).collect())
     }
+}
 
+impl Moves<u64> {
+    /// Of what they have saved, and of their files.
+    pub(super) fn saved(peers: &[Peer]) -> Self {
+        let of = |p: &Peer| [p.node.watch_files(), p.node.watch_state()];
+        Self(peers.iter().flat_map(of).collect())
+    }
+}
+
+impl<T> Moves<T> {
     /// Call it before looking at the nodes.
     pub(super) fn seen(&mut self) {
-        for (_, watch) in &mut self.0 {
+        for watch in &mut self.0 {
             watch.borrow_and_update();
         }
     }
 
     pub(super) fn moved(&self) -> bool {
-        self.0.iter().any(|(_, w)| w.has_changed().unwrap())
+        self.0.iter().any(|w| w.has_changed().unwrap())
     }
 
     pub(super) async fn changed(&mut self) {
-        self.changed_or(String::new).await;
-    }
-
-    /// `missing` says what the wait still lacks when nothing moves any more.
-    pub(super) async fn changed_or(&mut self, missing: impl FnOnce() -> String) {
-        let mut waits: Vec<_> = self
-            .0
-            .iter_mut()
-            .map(|(_, watch)| Box::pin(watch.changed()))
-            .collect();
+        let mut waits: Vec<_> = self.0.iter_mut().map(|w| Box::pin(w.changed())).collect();
         let any = std::future::poll_fn(|cx| {
             let ready = waits.iter_mut().find_map(|w| match w.as_mut().poll(cx) {
                 Poll::Ready(result) => Some(result),
@@ -155,34 +152,6 @@ impl Moves {
             });
             ready.map_or(Poll::Pending, Poll::Ready)
         });
-        let next = tokio::time::timeout(QUIET, any).await;
-        drop(waits);
-        match next {
-            Ok(result) => result.unwrap(),
-            Err(_) => panic!("no node moved for {QUIET:?}\n{}{}", missing(), self.state()),
-        }
-    }
-
-    pub(super) fn state(&self) -> String {
-        let mut out = String::new();
-        for (n, watch) in self.0.iter().filter_map(|(n, w)| Some((n.upgrade()?, w))) {
-            let moved = watch.has_changed().unwrap();
-            let streams = n.live_streams();
-            let (device, jobs) = (n.device_id(), n.jobs(0).unwrap());
-            writeln!(out, "{device:?} moved={moved} jobs {jobs:?}").unwrap();
-            n.inspect_sync(|keeper, trust, _, pairs| {
-                for (&(peer, a), pair) in pairs {
-                    let (scope, synced) = (trust.session(peer, a), pair.in_sync(keeper, trust));
-                    let dirty = streams.get(&(peer, a)).map(|s| s.1);
-                    let (state, demand) = (pair.state(), pair.demand());
-                    writeln!(
-                        out,
-                        "  {peer:?} {a:?} {scope:?} in_sync={synced} dirty={dirty:?} {demand:?} {state:?}"
-                    )
-                    .unwrap();
-                }
-            });
-        }
-        out
+        any.await.unwrap();
     }
 }

@@ -42,7 +42,7 @@ esac
 
 echo "$why" >&2
 log=${XDG_DATA_HOME:-$HOME/.local/share}/lalia-profiles/default-log.txt
-mkdir -p "${log%/*}" &&
+mkdir -p -m 700 "${log%/*}" && chmod 700 "${log%/*}" &&
   printf 'not started. %s\n%s\n' "$why" "$lacks" | sed "s/^[[:space:]]*/$(date +%s)000 app /" >> "$log"
 if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
   # Whatever a program answers, one window is enough.

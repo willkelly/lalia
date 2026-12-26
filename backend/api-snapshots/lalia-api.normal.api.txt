@@ -83,6 +83,7 @@
   pub field lalia_api::api::DraftDto.item_hex: String
   pub field lalia_api::api::DraftDto.text: String
   pub field lalia_api::api::DraftFileDto.file: FileRefDto
+  pub field lalia_api::api::DraftFileDto.may_have_place: bool
   pub field lalia_api::api::DraftFileDto.number: u32
   pub field lalia_api::api::Fido2EnrolledDto.reader_device_hex: String
   pub field lalia_api::api::Fido2EnrolledDto.roster_cbor: Vec<u8>
@@ -187,6 +188,10 @@
   pub field lalia_api::api::ReactionViewDto.authors: Vec<String>
   pub field lalia_api::api::ReactionViewDto.emoji: String
   pub field lalia_api::api::ReactionViewDto.member_endpoints: Vec<String>
+  pub field lalia_api::api::ReadingFileDto.done: u64
+  pub field lalia_api::api::ReadingFileDto.may_have_place: bool
+  pub field lalia_api::api::ReadingFileDto.number: u32
+  pub field lalia_api::api::ReadingFileDto.size: u64
   pub field lalia_api::api::RecoveredDmDto.already_present: u64
   pub field lalia_api::api::RecoveredDmDto.dm_id_hex: String
   pub field lalia_api::api::RecoveredDmDto.installed: u64
@@ -197,9 +202,11 @@
   pub field lalia_api::api::SessionFrameDto.folder_views: Vec<folders::FolderViewDto>
   pub field lalia_api::api::SessionFrameDto.folders: Option<folders::FoldersDto>
   pub field lalia_api::api::SessionFrameDto.number: u64
+  pub field lalia_api::api::SessionFrameDto.reading: Vec<ReadingFileDto>
   pub field lalia_api::api::SessionFrameDto.show_number: u64
   pub field lalia_api::api::SessionFrameDto.state_rev: u64
   pub field lalia_api::api::SessionFrameDto.windows: Vec<WindowDto>
+  pub field lalia_api::api::SessionFrameDto.writer_names: Option<Vec<WriterNameDto>>
   pub field lalia_api::api::SessionOpenDto.default_chat_id_hex: String
   pub field lalia_api::api::SessionOpenDto.device_id_hex: String
   pub field lalia_api::api::SessionOpenDto.local_endpoint: String
@@ -239,11 +246,16 @@
   pub field lalia_api::api::Wished.channel: u64
   pub field lalia_api::api::Wished.name: String
   pub field lalia_api::api::Wished.now: Option<String>
+  pub field lalia_api::api::WriterNameDto.name: Option<String>
+  pub field lalia_api::api::WriterNameDto.writer: String
   pub field lalia_api::api::files::FileRoomDto.limit: Option<u64>
   pub field lalia_api::api::files::FileRoomDto.own: u64
   pub field lalia_api::api::files::FilmDto.id: u32
   pub field lalia_api::api::files::FilmDto.size: u64
-  pub field lalia_api::api::files::LookedFileDto.file: FileRefDto
+  pub field lalia_api::api::files::FilmLoadDto.at: u64
+  pub field lalia_api::api::files::FilmLoadDto.to: u64
+  pub field lalia_api::api::files::FilmLoadDto.waits: bool
+  pub field lalia_api::api::files::LookedFileDto.file: DraftFileDto
   pub field lalia_api::api::files::SaveToDto.folder: String
   pub field lalia_api::api::files::SaveToDto.is_own: bool
   pub field lalia_api::api::folders::ChosenFolderDto.bytes: u64
@@ -296,6 +308,8 @@
   pub field lalia_api::api::folders::FolderQuestionDto.place: FolderPlaceDto
   pub field lalia_api::api::folders::FolderQuestionDto.share: Option<String>
   pub field lalia_api::api::folders::FolderQuestionDto.words: String
+  pub field lalia_api::api::folders::FolderSpotDto.path: String
+  pub field lalia_api::api::folders::FolderSpotDto.share: String
   pub field lalia_api::api::folders::FolderViewAskDto.key: String
   pub field lalia_api::api::folders::FolderViewAskDto.limit: u32
   pub field lalia_api::api::folders::FolderViewAskDto.question: FolderQuestionDto
@@ -305,11 +319,13 @@
   pub field lalia_api::api::folders::FoldersCanDto.load: bool
   pub field lalia_api::api::folders::FoldersCanDto.share: bool
   pub field lalia_api::api::folders::FoldersCanDto.watch: bool
+  pub field lalia_api::api::folders::FoldersDto.asked: Vec<FolderSpotDto>
   pub field lalia_api::api::folders::FoldersDto.can: FoldersCanDto
   pub field lalia_api::api::folders::FoldersDto.chosen: Option<ChosenFolderDto>
   pub field lalia_api::api::folders::FoldersDto.known: bool
   pub field lalia_api::api::folders::FoldersDto.new_files: u32
   pub field lalia_api::api::folders::FoldersDto.shared: Vec<SharedFolderDto>
+  pub field lalia_api::api::folders::FoldersDto.waited: Vec<FolderSpotDto>
   pub field lalia_api::api::folders::FollowDto.only_later: bool
   pub field lalia_api::api::folders::FollowDto.open: u32
   pub field lalia_api::api::folders::FollowDto.path: String
@@ -664,6 +680,7 @@ impl Clone for lalia_api::api::PlaceDataDto
 impl Clone for lalia_api::api::PollBodyDto
 impl Clone for lalia_api::api::PollVoteDto
 impl Clone for lalia_api::api::ReactionViewDto
+impl Clone for lalia_api::api::ReadingFileDto
 impl Clone for lalia_api::api::RecoveredDmDto
 impl Clone for lalia_api::api::RecoveryStatusDto
 impl Clone for lalia_api::api::RecoveryStopDto
@@ -680,8 +697,10 @@ impl Clone for lalia_api::api::StretchDto
 impl Clone for lalia_api::api::WindowDto
 impl Clone for lalia_api::api::WindowRequestDto
 impl Clone for lalia_api::api::Wished
+impl Clone for lalia_api::api::WriterNameDto
 impl Clone for lalia_api::api::files::FileRoomDto
 impl Clone for lalia_api::api::files::FilmDto
+impl Clone for lalia_api::api::files::FilmLoadDto
 impl Clone for lalia_api::api::files::LookedFileDto
 impl Clone for lalia_api::api::files::SaveToDto
 impl Clone for lalia_api::api::folders::ChosenFolderDto
@@ -697,6 +716,7 @@ impl Clone for lalia_api::api::folders::FolderPickDto
 impl Clone for lalia_api::api::folders::FolderPickStateDto
 impl Clone for lalia_api::api::folders::FolderPlaceDto
 impl Clone for lalia_api::api::folders::FolderQuestionDto
+impl Clone for lalia_api::api::folders::FolderSpotDto
 impl Clone for lalia_api::api::folders::FolderViewAskDto
 impl Clone for lalia_api::api::folders::FolderViewDto
 impl Clone for lalia_api::api::folders::FoldersCanDto
@@ -751,6 +771,7 @@ impl Copy for lalia_api::api::SessionEndDto
 impl Copy for lalia_api::api::StartStateDto
 impl Copy for lalia_api::api::StateDto
 impl Copy for lalia_api::api::files::FileRoomDto
+impl Copy for lalia_api::api::files::FilmLoadDto
 impl Copy for lalia_api::api::folders::ChosenStateDto
 impl Copy for lalia_api::api::folders::FileChangeDto
 impl Copy for lalia_api::api::folders::FileKindDto
@@ -819,6 +840,7 @@ impl Debug for lalia_api::api::PlaceDataDto
 impl Debug for lalia_api::api::PollBodyDto
 impl Debug for lalia_api::api::PollVoteDto
 impl Debug for lalia_api::api::ReactionViewDto
+impl Debug for lalia_api::api::ReadingFileDto
 impl Debug for lalia_api::api::RecoveredDmDto
 impl Debug for lalia_api::api::RecoveryStatusDto
 impl Debug for lalia_api::api::RecoveryStopDto
@@ -835,8 +857,10 @@ impl Debug for lalia_api::api::StretchDto
 impl Debug for lalia_api::api::WindowDto
 impl Debug for lalia_api::api::WindowRequestDto
 impl Debug for lalia_api::api::Wished
+impl Debug for lalia_api::api::WriterNameDto
 impl Debug for lalia_api::api::files::FileRoomDto
 impl Debug for lalia_api::api::files::FilmDto
+impl Debug for lalia_api::api::files::FilmLoadDto
 impl Debug for lalia_api::api::files::LookedFileDto
 impl Debug for lalia_api::api::files::SaveToDto
 impl Debug for lalia_api::api::folders::ChosenFolderDto
@@ -852,6 +876,7 @@ impl Debug for lalia_api::api::folders::FolderPickDto
 impl Debug for lalia_api::api::folders::FolderPickStateDto
 impl Debug for lalia_api::api::folders::FolderPlaceDto
 impl Debug for lalia_api::api::folders::FolderQuestionDto
+impl Debug for lalia_api::api::folders::FolderSpotDto
 impl Debug for lalia_api::api::folders::FolderViewAskDto
 impl Debug for lalia_api::api::folders::FolderViewDto
 impl Debug for lalia_api::api::folders::FoldersCanDto
@@ -932,6 +957,7 @@ impl Eq for lalia_api::api::PlaceDataDto
 impl Eq for lalia_api::api::PollBodyDto
 impl Eq for lalia_api::api::PollVoteDto
 impl Eq for lalia_api::api::ReactionViewDto
+impl Eq for lalia_api::api::ReadingFileDto
 impl Eq for lalia_api::api::RecoveredDmDto
 impl Eq for lalia_api::api::RecoveryStatusDto
 impl Eq for lalia_api::api::RecoveryStopDto
@@ -945,8 +971,10 @@ impl Eq for lalia_api::api::StatusDto
 impl Eq for lalia_api::api::StretchDto
 impl Eq for lalia_api::api::WindowRequestDto
 impl Eq for lalia_api::api::Wished
+impl Eq for lalia_api::api::WriterNameDto
 impl Eq for lalia_api::api::files::FileRoomDto
 impl Eq for lalia_api::api::files::FilmDto
+impl Eq for lalia_api::api::files::FilmLoadDto
 impl Eq for lalia_api::api::files::LookedFileDto
 impl Eq for lalia_api::api::files::SaveToDto
 impl Eq for lalia_api::api::folders::ChosenFolderDto
@@ -962,6 +990,7 @@ impl Eq for lalia_api::api::folders::FolderPickDto
 impl Eq for lalia_api::api::folders::FolderPickStateDto
 impl Eq for lalia_api::api::folders::FolderPlaceDto
 impl Eq for lalia_api::api::folders::FolderQuestionDto
+impl Eq for lalia_api::api::folders::FolderSpotDto
 impl Eq for lalia_api::api::folders::FolderViewAskDto
 impl Eq for lalia_api::api::folders::FolderViewDto
 impl Eq for lalia_api::api::folders::FoldersCanDto
@@ -1002,7 +1031,6 @@ impl Eq for lalia_api::api::voice::VoiceUnheardDto
 impl Eq for lalia_api::api::voice::VoiceWayDto
 impl Error for lalia_api::api::ApiError
 impl From<&Question> for lalia_api::api::folders::FolderQuestionDto
-impl From<(u32, FileRef)> for lalia_api::api::DraftFileDto
 impl From<AlertLevel> for lalia_api::api::AlertLevelDto
 impl From<AlertLevelDto> for lalia_api::api::AlertLevelDto
 impl From<ApiError> for lalia_api::api::ApiError
@@ -1059,6 +1087,7 @@ impl IntoDart for lalia_api::api::PlaceDataDto
 impl IntoDart for lalia_api::api::PollBodyDto
 impl IntoDart for lalia_api::api::PollVoteDto
 impl IntoDart for lalia_api::api::ReactionViewDto
+impl IntoDart for lalia_api::api::ReadingFileDto
 impl IntoDart for lalia_api::api::RecoveredDmDto
 impl IntoDart for lalia_api::api::RecoveryStatusDto
 impl IntoDart for lalia_api::api::RecoveryStopDto
@@ -1075,8 +1104,10 @@ impl IntoDart for lalia_api::api::StatusDto
 impl IntoDart for lalia_api::api::StretchDto
 impl IntoDart for lalia_api::api::WindowDto
 impl IntoDart for lalia_api::api::WindowRequestDto
+impl IntoDart for lalia_api::api::WriterNameDto
 impl IntoDart for lalia_api::api::files::FileRoomDto
 impl IntoDart for lalia_api::api::files::FilmDto
+impl IntoDart for lalia_api::api::files::FilmLoadDto
 impl IntoDart for lalia_api::api::files::LookedFileDto
 impl IntoDart for lalia_api::api::files::SaveToDto
 impl IntoDart for lalia_api::api::folders::ChosenFolderDto
@@ -1092,6 +1123,7 @@ impl IntoDart for lalia_api::api::folders::FolderPickDto
 impl IntoDart for lalia_api::api::folders::FolderPickStateDto
 impl IntoDart for lalia_api::api::folders::FolderPlaceDto
 impl IntoDart for lalia_api::api::folders::FolderQuestionDto
+impl IntoDart for lalia_api::api::folders::FolderSpotDto
 impl IntoDart for lalia_api::api::folders::FolderViewAskDto
 impl IntoDart for lalia_api::api::folders::FolderViewDto
 impl IntoDart for lalia_api::api::folders::FoldersCanDto
@@ -1170,6 +1202,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::PlaceDataDto
 impl IntoDartExceptPrimitive for lalia_api::api::PollBodyDto
 impl IntoDartExceptPrimitive for lalia_api::api::PollVoteDto
 impl IntoDartExceptPrimitive for lalia_api::api::ReactionViewDto
+impl IntoDartExceptPrimitive for lalia_api::api::ReadingFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::RecoveredDmDto
 impl IntoDartExceptPrimitive for lalia_api::api::RecoveryStatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::RecoveryStopDto
@@ -1186,8 +1219,10 @@ impl IntoDartExceptPrimitive for lalia_api::api::StatusDto
 impl IntoDartExceptPrimitive for lalia_api::api::StretchDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowRequestDto
+impl IntoDartExceptPrimitive for lalia_api::api::WriterNameDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::FileRoomDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::FilmDto
+impl IntoDartExceptPrimitive for lalia_api::api::files::FilmLoadDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::LookedFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::SaveToDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::ChosenFolderDto
@@ -1203,6 +1238,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderPickDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderPickStateDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderPlaceDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderQuestionDto
+impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderSpotDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderViewAskDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FolderViewDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::FoldersCanDto
@@ -1273,6 +1309,7 @@ impl IntoIntoDart<FileRoomDto> for lalia_api::api::files::FileRoomDto
 impl IntoIntoDart<FileStateDto> for lalia_api::api::FileStateDto
 impl IntoIntoDart<FilmDto> for lalia_api::api::files::FilmDto
 impl IntoIntoDart<FilmIdDto> for lalia_api::api::voice::FilmIdDto
+impl IntoIntoDart<FilmLoadDto> for lalia_api::api::files::FilmLoadDto
 impl IntoIntoDart<FilmSignDto> for lalia_api::api::voice::FilmSignDto
 impl IntoIntoDart<FilmStepDto> for lalia_api::api::voice::FilmStepDto
 impl IntoIntoDart<FilmWaitsDto> for lalia_api::api::voice::FilmWaitsDto
@@ -1285,6 +1322,7 @@ impl IntoIntoDart<FolderPickDto> for lalia_api::api::folders::FolderPickDto
 impl IntoIntoDart<FolderPickStateDto> for lalia_api::api::folders::FolderPickStateDto
 impl IntoIntoDart<FolderPlaceDto> for lalia_api::api::folders::FolderPlaceDto
 impl IntoIntoDart<FolderQuestionDto> for lalia_api::api::folders::FolderQuestionDto
+impl IntoIntoDart<FolderSpotDto> for lalia_api::api::folders::FolderSpotDto
 impl IntoIntoDart<FolderViewAskDto> for lalia_api::api::folders::FolderViewAskDto
 impl IntoIntoDart<FolderViewDto> for lalia_api::api::folders::FolderViewDto
 impl IntoIntoDart<FoldersCanDto> for lalia_api::api::folders::FoldersCanDto
@@ -1317,6 +1355,7 @@ impl IntoIntoDart<PlaceDataDto> for lalia_api::api::PlaceDataDto
 impl IntoIntoDart<PollBodyDto> for lalia_api::api::PollBodyDto
 impl IntoIntoDart<PollVoteDto> for lalia_api::api::PollVoteDto
 impl IntoIntoDart<ReactionViewDto> for lalia_api::api::ReactionViewDto
+impl IntoIntoDart<ReadingFileDto> for lalia_api::api::ReadingFileDto
 impl IntoIntoDart<RecoveredDmDto> for lalia_api::api::RecoveredDmDto
 impl IntoIntoDart<RecoveryStatusDto> for lalia_api::api::RecoveryStatusDto
 impl IntoIntoDart<RecoveryStopDto> for lalia_api::api::RecoveryStopDto
@@ -1354,6 +1393,7 @@ impl IntoIntoDart<VoiceWayDto> for lalia_api::api::voice::VoiceWayDto
 impl IntoIntoDart<WideDto> for lalia_api::api::folders::WideDto
 impl IntoIntoDart<WindowDto> for lalia_api::api::WindowDto
 impl IntoIntoDart<WindowRequestDto> for lalia_api::api::WindowRequestDto
+impl IntoIntoDart<WriterNameDto> for lalia_api::api::WriterNameDto
 impl Ord for lalia_api::api::FeatureDto
 impl PartialEq for lalia_api::api::AlertDto
 impl PartialEq for lalia_api::api::AlertLevelDto
@@ -1386,6 +1426,7 @@ impl PartialEq for lalia_api::api::PlaceDataDto
 impl PartialEq for lalia_api::api::PollBodyDto
 impl PartialEq for lalia_api::api::PollVoteDto
 impl PartialEq for lalia_api::api::ReactionViewDto
+impl PartialEq for lalia_api::api::ReadingFileDto
 impl PartialEq for lalia_api::api::RecoveredDmDto
 impl PartialEq for lalia_api::api::RecoveryStatusDto
 impl PartialEq for lalia_api::api::RecoveryStopDto
@@ -1399,8 +1440,10 @@ impl PartialEq for lalia_api::api::StatusDto
 impl PartialEq for lalia_api::api::StretchDto
 impl PartialEq for lalia_api::api::WindowRequestDto
 impl PartialEq for lalia_api::api::Wished
+impl PartialEq for lalia_api::api::WriterNameDto
 impl PartialEq for lalia_api::api::files::FileRoomDto
 impl PartialEq for lalia_api::api::files::FilmDto
+impl PartialEq for lalia_api::api::files::FilmLoadDto
 impl PartialEq for lalia_api::api::files::LookedFileDto
 impl PartialEq for lalia_api::api::files::SaveToDto
 impl PartialEq for lalia_api::api::folders::ChosenFolderDto
@@ -1416,6 +1459,7 @@ impl PartialEq for lalia_api::api::folders::FolderPickDto
 impl PartialEq for lalia_api::api::folders::FolderPickStateDto
 impl PartialEq for lalia_api::api::folders::FolderPlaceDto
 impl PartialEq for lalia_api::api::folders::FolderQuestionDto
+impl PartialEq for lalia_api::api::folders::FolderSpotDto
 impl PartialEq for lalia_api::api::folders::FolderViewAskDto
 impl PartialEq for lalia_api::api::folders::FolderViewDto
 impl PartialEq for lalia_api::api::folders::FoldersCanDto
@@ -1486,6 +1530,7 @@ impl StructuralPartialEq for lalia_api::api::PlaceDataDto
 impl StructuralPartialEq for lalia_api::api::PollBodyDto
 impl StructuralPartialEq for lalia_api::api::PollVoteDto
 impl StructuralPartialEq for lalia_api::api::ReactionViewDto
+impl StructuralPartialEq for lalia_api::api::ReadingFileDto
 impl StructuralPartialEq for lalia_api::api::RecoveredDmDto
 impl StructuralPartialEq for lalia_api::api::RecoveryStatusDto
 impl StructuralPartialEq for lalia_api::api::RecoveryStopDto
@@ -1499,8 +1544,10 @@ impl StructuralPartialEq for lalia_api::api::StatusDto
 impl StructuralPartialEq for lalia_api::api::StretchDto
 impl StructuralPartialEq for lalia_api::api::WindowRequestDto
 impl StructuralPartialEq for lalia_api::api::Wished
+impl StructuralPartialEq for lalia_api::api::WriterNameDto
 impl StructuralPartialEq for lalia_api::api::files::FileRoomDto
 impl StructuralPartialEq for lalia_api::api::files::FilmDto
+impl StructuralPartialEq for lalia_api::api::files::FilmLoadDto
 impl StructuralPartialEq for lalia_api::api::files::LookedFileDto
 impl StructuralPartialEq for lalia_api::api::files::SaveToDto
 impl StructuralPartialEq for lalia_api::api::folders::ChosenFolderDto
@@ -1516,6 +1563,7 @@ impl StructuralPartialEq for lalia_api::api::folders::FolderPickDto
 impl StructuralPartialEq for lalia_api::api::folders::FolderPickStateDto
 impl StructuralPartialEq for lalia_api::api::folders::FolderPlaceDto
 impl StructuralPartialEq for lalia_api::api::folders::FolderQuestionDto
+impl StructuralPartialEq for lalia_api::api::folders::FolderSpotDto
 impl StructuralPartialEq for lalia_api::api::folders::FolderViewAskDto
 impl StructuralPartialEq for lalia_api::api::folders::FolderViewDto
 impl StructuralPartialEq for lalia_api::api::folders::FoldersCanDto
@@ -1559,9 +1607,12 @@ pub async fn lalia_api::api::files::do_add_draft_file(session_id: u64, number: u
 pub async fn lalia_api::api::files::do_file_name(session_id: u64, key: FileKeyDto) -> Result<Option<String>, ApiError>
 pub async fn lalia_api::api::files::do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>, ApiError>
 pub async fn lalia_api::api::files::do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError>
-pub async fn lalia_api::api::files::do_look_before_send(session_id: u64, files: Vec<FileRefDto>) -> Result<Vec<LookedFileDto>, ApiError>
+pub async fn lalia_api::api::files::do_film_load(session_id: u64, id: u32, known: Option<FilmLoadDto>) -> Result<Option<FilmLoadDto>, ApiError>
+pub async fn lalia_api::api::files::do_look_before_send(session_id: u64, files: Vec<DraftFileDto>) -> Result<Vec<LookedFileDto>, ApiError>
 pub async fn lalia_api::api::files::do_picture(session_id: u64, file: FileRefDto, side: u32) -> Result<Option<PictureDto>, ApiError>
 pub async fn lalia_api::api::files::do_use_original(session_id: u64, number: u32, original: bool) -> Result<(), ApiError>
+pub async fn lalia_api::api::folders::do_get_when_ready(session_id: u64, file: FolderSpotDto, on: bool) -> Result<(), ApiError>
+pub async fn lalia_api::api::folders::do_wait_for_file(session_id: u64, file: FolderSpotDto) -> Result<Option<String>, ApiError>
 pub async fn lalia_api::api::folders::is_in_shared_folder(session_id: u64, folder: String) -> Result<bool, ApiError>
 pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Result<Option<SessionFrameDto>, SessionEndDto>
 pub async fn lalia_api::api::search::search_messages(session_id: u64, search: SearchDto) -> Option<SearchPageDto>
@@ -1647,6 +1698,7 @@ pub fn lalia_api::api::files::do_set_file_limit(session_id: u64, limit: Option<u
 pub fn lalia_api::api::files::do_want_file(session_id: u64, key: FileKeyDto, to: Option<SaveToDto>) -> Result<bool, ApiError>
 pub fn lalia_api::api::files::drop_film(session_id: u64, id: u32)
 pub fn lalia_api::api::folders::do_cancel_choice(session_id: u64) -> Result<(), ApiError>
+pub fn lalia_api::api::folders::do_cancel_wait(session_id: u64, file: FolderSpotDto) -> Result<(), ApiError>
 pub fn lalia_api::api::folders::do_check_folder_picks(session_id: u64, picks: Vec<FolderPickDto>) -> Result<Vec<FolderPickStateDto>, ApiError>
 pub fn lalia_api::api::folders::do_choose_folder(session_id: u64, chat_id_hex: String, path: String) -> Result<bool, ApiError>
 pub fn lalia_api::api::folders::do_folder_room(session_id: u64) -> Result<Option<u64>, ApiError>
@@ -1676,6 +1728,7 @@ pub fn lalia_api::api::prepare_bridge(dir: &str) -> Result<String, ApiError>
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
 pub fn lalia_api::api::prepare_sign_in(data_dir: String, member_name: String, member_id_hex: String, network_id_hex: String, service_signer_hex: String) -> Result<Option<Vec<u8>>, ApiError>
 pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>, looking_at: Vec<String>) -> Result<(), String>
+pub fn lalia_api::api::show_writer_names(session_id: u64, number: u64, writers: Vec<String>) -> Result<(), String>
 pub fn lalia_api::api::sign_in_service() -> Result<lalia_node::service_client::ServiceClient, String>
 pub fn lalia_api::api::start_log(path: String) -> Result<(), String>
 pub fn lalia_api::api::start_session(data_dir: String, local_only: bool) -> Result<StartDto, ApiError>
@@ -1771,6 +1824,7 @@ pub struct lalia_api::api::PictureDto
 pub struct lalia_api::api::PollBodyDto
 pub struct lalia_api::api::PollVoteDto
 pub struct lalia_api::api::ReactionViewDto
+pub struct lalia_api::api::ReadingFileDto
 pub struct lalia_api::api::RecoveredDmDto
 pub struct lalia_api::api::SessionFrameDto
 pub struct lalia_api::api::SessionOpenDto
@@ -1781,8 +1835,10 @@ pub struct lalia_api::api::StretchDto
 pub struct lalia_api::api::WindowDto
 pub struct lalia_api::api::WindowRequestDto
 pub struct lalia_api::api::Wished
+pub struct lalia_api::api::WriterNameDto
 pub struct lalia_api::api::files::FileRoomDto
 pub struct lalia_api::api::files::FilmDto
+pub struct lalia_api::api::files::FilmLoadDto
 pub struct lalia_api::api::files::LookedFileDto
 pub struct lalia_api::api::files::SaveToDto
 pub struct lalia_api::api::folders::ChosenFolderDto
@@ -1791,6 +1847,7 @@ pub struct lalia_api::api::folders::FolderFileDto
 pub struct lalia_api::api::folders::FolderInsideDto
 pub struct lalia_api::api::folders::FolderPickDto
 pub struct lalia_api::api::folders::FolderQuestionDto
+pub struct lalia_api::api::folders::FolderSpotDto
 pub struct lalia_api::api::folders::FolderViewAskDto
 pub struct lalia_api::api::folders::FolderViewDto
 pub struct lalia_api::api::folders::FoldersCanDto

@@ -3,7 +3,6 @@
 use super::*;
 use lalia_node::LinkClock;
 use lalia_node::voice::Notice;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Closing {
@@ -99,11 +98,13 @@ impl Peer {
     async fn reaches(&self, what: &str, found: impl Fn(&Self) -> bool) {
         let mut steps = self.route.asked.subscribe();
         while !found(self) {
-            let step = tokio::time::timeout(Duration::from_secs(60), steps.changed());
-            if step.await.is_err() {
+            let missing = || {
                 let (now, due, contacts) = (self.route.time(), self.route.due(), self.contacts());
-                panic!("{what} never came: now {now}, due {due:?}, {contacts:?}");
-            }
+                format!("now {now}, due {due:?}, {contacts:?}")
+            };
+            worker::waits_or(what, missing, steps.changed())
+                .await
+                .unwrap();
         }
     }
 

@@ -374,6 +374,7 @@ impl crate::CoreStore {
             local_author,
             view_version,
             &mut self.sync,
+            &mut self.originals,
             &plan,
         )?;
         let written = messages.iter().map(|m| m.event).collect();

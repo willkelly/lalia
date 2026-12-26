@@ -1250,6 +1250,13 @@ impl Live<'_> {
         self.settle().await;
         self.check();
         assert!(node.rebuild(Channel.a()).await.is_err());
+        // Every device of this person lost the channel. Check its players
+        // now: once the rows are back, only the players remember the loss.
+        for j in 0..self.h.peers.len() {
+            if self.person(self.device(j)) == person {
+                self.h.look_at_films(j).await;
+            }
+        }
         let head = bar(&self.h.head, None);
         self.roster(steps % self.h.peers.len(), head).await;
     }
@@ -1899,8 +1906,8 @@ impl Live<'_> {
             }
             assert!(
                 rounds < ROUNDS,
-                "went round {ROUNDS} times without anything new\n{}",
-                progress.state()
+                "STILL BUSY: went round {ROUNDS} times without anything new\n{}",
+                worker::owed()
             );
             progress.seen();
             let mut ran = false;
@@ -1923,7 +1930,7 @@ impl Live<'_> {
             let Some(waits) = waits else { break };
             eprintln!("peer-live-wait {waits}");
             assert!(!cuts.iter().any(|cut| cut.is_cancelled()), "lost a Link");
-            progress.changed_or(|| waits).await;
+            worker::waits(&waits, progress.changed()).await;
         }
     }
 

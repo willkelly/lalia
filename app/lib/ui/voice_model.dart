@@ -193,10 +193,10 @@ extension FilmRooms on UiState {
   /// yet has no room either.
   bool canJoinFilm(PostedFilm film) =>
       !isUnreadFilm(film) &&
-      hasSound &&
-      voice != null &&
       !inFilm(film) &&
-      _open(film.$1);
+      canStartFilmIn(film.$1);
+
+  bool canStartFilmIn(String chat) => hasSound && voice != null && _open(chat);
 
   /// Null as long as nobody else is there and I am not.
   String? watchWords(PostedFilm film) {

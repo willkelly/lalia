@@ -148,7 +148,9 @@ class MessageLine extends StatefulWidget {
     required this.onReveal,
     this.previous,
     required _LogEntry entry,
-  }) : _entry = entry;
+    required List<_Inset> parts,
+  }) : _entry = entry,
+       _parts = parts;
 
   /// Brings the given post into view even if its display ID has changed.
   final void Function(Row row) onReveal;
@@ -157,6 +159,7 @@ class MessageLine extends StatefulWidget {
   final Row row;
   final Row? previous;
   final _LogEntry _entry;
+  final List<_Inset> _parts;
 
   @override
   State<MessageLine> createState() => _MessageLineState();
@@ -190,7 +193,7 @@ class _MessageLineState extends State<MessageLine> {
     final network = s.core.networkId != null;
     final msg = row.eventId;
     final edited = msg != null && s.conv(row.chat).editing?.msg == msg;
-    final (quoted, excerpt) = _replyLine(s, row);
+    final (quoted, excerpt) = _replyLine(store, s, row);
     // Keep pending and failed sends visible. Confirmations are available
     // from the message menu without adding another line to a short post.
     final label = row.confirmed ? null : deliveryLabel(row);
@@ -555,7 +558,7 @@ class _MessageLineState extends State<MessageLine> {
   /// for the text.
   Widget _text(String? label, bool unsent, double scale, {bool body = true}) {
     final spans = <InlineSpan>[];
-    final insets = body ? _insets(store.state, row) : const <_Inset>[];
+    final insets = body ? widget._parts : const <_Inset>[];
     final open = [
       for (final spoiler in spoilers(row.text))
         if (store.state.spoilerOpen(row, spoiler.start)) spoiler,
@@ -580,18 +583,42 @@ class _MessageLineState extends State<MessageLine> {
       at = max(at, end);
     }
 
-    for (final (:start, :end, :link, :closing) in insets) {
+    for (final _Inset(:start, :end, :link, :label, :closing) in insets) {
       plain(start);
       at = end;
       if (closing) {
         spans.add(const WidgetSpan(child: SizedBox.shrink()));
         continue;
       }
-      if (link == null) {
+      if (label == null) {
         spans.add(_spoiler(start));
         continue;
       }
-      final label = _linkLabel(store.state, link);
+      if (link == null) {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: MediaQuery.withNoTextScaling(
+              child: Text(
+                label,
+                key: widget._entry.insets.putIfAbsent(start, GlobalKey.new),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _styleFor(label).copyWith(
+                  fontSize: _logFontSize,
+                  color: Lalia.text,
+                  backgroundColor:
+                      open.any((s) => start >= s.start && start < s.end)
+                      ? Lalia.panelRaised
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        continue;
+      }
       final chat = channelAt(link);
       final opens = chat == null || store.state.listed(chat);
       var mouse = false;
@@ -625,7 +652,11 @@ class _MessageLineState extends State<MessageLine> {
                   final log = context.findAncestorStateOfType<_LogState>();
                   if (log?._copyMenu(details.globalPosition) != true) {
                     Clipboard.setData(
-                      ClipboardData(text: label.replaceAll(_isolates, '')),
+                      ClipboardData(
+                        text: chat == null
+                            ? label.replaceAll(_isolates, '')
+                            : copiedLabel(label),
+                      ),
                     );
                   }
                 },
@@ -825,7 +856,7 @@ class _MessageLineState extends State<MessageLine> {
     final spoken = [
       label,
       if (time.isNotEmpty) time,
-      if (authorId != null && reply) _excerpt(s, row),
+      if (authorId != null && reply) _excerpt(store, s, row),
     ].join(', ');
     return Semantics(
       key: const ValueKey('message-menu'),
@@ -876,9 +907,8 @@ class _MessageLineState extends State<MessageLine> {
                 child: Text(name),
               ),
           PopupMenuItem<String>(
-            onTap: () => Clipboard.setData(
-              ClipboardData(text: _whole(store.state, row)),
-            ),
+            onTap: () =>
+                Clipboard.setData(ClipboardData(text: _whole(store, row))),
             child: const Text('Copy text'),
           ),
           if (authorId != null)

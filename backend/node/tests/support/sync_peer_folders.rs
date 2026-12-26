@@ -8,6 +8,7 @@
 //! on whose disk, and that no others do. The rows of the product are only
 //! compared with that.
 use super::live::{Done, Live};
+use super::worker::waits;
 use super::*;
 use lalia_core::{Bytes, FileRow, FolderUse, PathState, Save};
 use lalia_node::FolderList;
@@ -17,13 +18,8 @@ use lalia_node::sync::folders::{
 use lalia_proto::ids::BlobHash;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::task::Poll;
 use std::time::{Duration, UNIX_EPOCH};
-use tokio::time::Instant;
 
-/// Nothing that a device does here may take so long, also on a full machine.
-const WAIT: Duration = Duration::from_secs(300);
 /// What can lie in a folder. The last one is hidden.
 const PATHS: [&str; 6] = ["a.txt", "b/c.txt", "b/d/e.txt", "b/é.txt", "f", "b/.hidden"];
 /// The larger ones come in several parts.
@@ -418,7 +414,11 @@ async fn looks_settle(p: &Peer) {
     let mut rounds = 0;
     loop {
         rounds += 1;
-        assert!(rounds < 200, "{} looks again without end", p.seed);
+        assert!(
+            rounds < 200,
+            "STILL BUSY: {} looks again without end",
+            p.seed
+        );
         let looks = p.node.looks_end();
         ends(p, "the looks at its folders", looks).await.unwrap();
         let Some(due) = p.node.folders_due() else {
@@ -428,23 +428,10 @@ async fn looks_settle(p: &Peer) {
     }
 }
 
-/// A history that never ends says nothing. This one says what it waits for.
-async fn ends<T>(p: &Peer, what: &str, work: impl Future<Output = T>) -> T {
-    let ended = tokio::time::timeout(WAIT, work).await;
-    ended.unwrap_or_else(|_| {
-        let (moves, node) = (p.node.files_move(), &p.node);
-        let due = (node.files_due(), node.folders_due());
-        panic!(
-            "device {} waits without end: {what}, {moves:?}, {due:?}",
-            p.seed
-        )
-    })
-}
-
-/// The same for steps of the whole history, which are many waits in one.
-async fn in_time<T>(what: &str, work: impl Future<Output = T>) -> T {
-    let ended = tokio::time::timeout(2 * WAIT, work).await;
-    ended.unwrap_or_else(|_| panic!("waits without end until {what}"))
+/// The words for a wait at one device.
+#[track_caller]
+fn ends<F: Future>(p: &Peer, what: &str, work: F) -> impl Future<Output = F::Output> + use<F> {
+    waits(&format!("{what} at device {}", p.seed), work)
 }
 
 /// The device has read every list and every row that is saved.
@@ -482,50 +469,26 @@ fn content(row: &FileRow) -> (u64, Hash) {
     (row.file.size, *row.file.hash.as_bytes())
 }
 
-/// Until something changes at one of these devices. The file store tells of
-/// each time it cleaned up, so changes alone do not show that it goes on.
+/// Count distinct waits and actual clock advances. Unrelated news can
+/// wake the same waiter several times. The heartbeat watches each wait.
 struct Changes {
-    watches: Vec<tokio::sync::watch::Receiver<u64>>,
-    /// What was last waited for, and since when.
-    lacks: Option<(String, Instant)>,
+    moves: Moves<u64>,
+    lacks: Option<String>,
     rounds: usize,
     tries: usize,
 }
 
 impl Changes {
     fn new(peers: &[Peer]) -> Self {
-        let of = |p: &Peer| [p.node.watch_files(), p.node.watch_state()];
         Self {
-            watches: peers.iter().flat_map(of).collect(),
+            moves: Moves::saved(peers),
             lacks: None,
             rounds: 0,
             tries: 0,
         }
     }
 
-    fn seen(&mut self) {
-        for watch in &mut self.watches {
-            watch.borrow_and_update();
-        }
-    }
-
-    async fn next(&mut self) {
-        let mut waits: Vec<Pin<Box<_>>> = (self.watches.iter_mut())
-            .map(|w| Box::pin(w.changed()))
-            .collect();
-        std::future::poll_fn(|cx| {
-            let ready = waits.iter_mut().any(|w| w.as_mut().poll(cx).is_ready());
-            if ready {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-    }
-
-    /// Until something changes after `seen`, while this is still not there.
-    /// Time goes on to where a device tries again what its disk refused.
+    /// Advance to the next try of a device whose disk refused.
     async fn wait_for(&mut self, peers: &[Peer], lacks: String) {
         for p in peers {
             if let Some(due) = p.node.files_due().filter(|&due| due > p.route.time()) {
@@ -533,19 +496,17 @@ impl Changes {
                 self.tries += 1;
             }
         }
-        assert!(self.tries < 100, "tried without end: {lacks}");
-        let since = match self.lacks.take() {
-            Some((old, since)) if old == lacks => since,
-            _ => {
-                self.rounds += 1;
-                eprintln!("peer-folders-wait {}: {lacks}", self.rounds);
-                Instant::now()
-            }
-        };
-        assert!(self.rounds < 200, "changes without end: {lacks}");
-        let next = tokio::time::timeout_at(since + WAIT, self.next()).await;
-        assert!(next.is_ok(), "it never comes: {lacks}");
-        self.lacks = Some((lacks, since));
+        assert!(self.tries < 100, "STILL BUSY: tried without end: {lacks}");
+        if self.lacks.as_ref() != Some(&lacks) {
+            self.rounds += 1;
+            eprintln!("peer-folders-wait {}: {lacks}", self.rounds);
+        }
+        assert!(
+            self.rounds < 200,
+            "STILL BUSY: changes without end: {lacks}"
+        );
+        waits(&lacks, self.moves.changed()).await;
+        self.lacks = Some(lacks);
     }
 }
 
@@ -581,7 +542,7 @@ impl Live<'_> {
         let chats: BTreeSet<_> = own.map(|s| s.key.0).collect();
         let is_open = |p: &Peer| chats.iter().all(|&a| features::Kit::is_open(p, a));
         while !is_open(&self.h.peers[i]) {
-            let works = in_time("a chat is read", self.work(i)).await;
+            let works = waits("a chat is read", self.work(i)).await;
             assert!(works, "nobody reads the chat to its end");
         }
         let p = &self.h.peers[i];
@@ -752,8 +713,8 @@ impl Live<'_> {
         };
         let mut changes = Changes::new(&self.h.peers);
         loop {
-            in_time("all is quiet", self.settle()).await;
-            changes.seen();
+            waits("all is quiet", self.settle()).await;
+            changes.moves.seen();
             for p in &self.h.peers {
                 all_read(p).await;
             }
@@ -902,7 +863,7 @@ impl Live<'_> {
         };
         let mut changes = Changes::new(&self.h.peers);
         loop {
-            changes.seen();
+            changes.moves.seen();
             for p in &self.h.peers {
                 all_read(p).await;
             }
@@ -942,7 +903,7 @@ impl Live<'_> {
                 Ok(())
             }
             Act::Restart => {
-                in_time("a device opens again", self.reopen_simply(i)).await;
+                waits("a device opens again", self.reopen_simply(i)).await;
                 self.folders.as_ref().unwrap().count("restarted");
                 Ok(())
             }
@@ -1165,8 +1126,8 @@ impl Live<'_> {
     async fn newest_list(&mut self, i: usize, s: usize) {
         let mut changes = Changes::new(&self.h.peers);
         loop {
-            changes.seen();
-            in_time("all is quiet", self.settle()).await;
+            changes.moves.seen();
+            waits("all is quiet", self.settle()).await;
             all_read(&self.h.peers[i]).await;
             let share = &self.folders.as_ref().unwrap().shares[s];
             let known = known(&self.h.peers[i], &share.key);
@@ -1421,8 +1382,8 @@ impl Live<'_> {
         let newest = list_of(&self.h.peers[owner], &key);
         let mut changes = Changes::new(&self.h.peers);
         loop {
-            in_time("all is quiet", self.settle()).await;
-            changes.seen();
+            waits("all is quiet", self.settle()).await;
+            changes.moves.seen();
             let p = &self.h.peers[i];
             all_read(p).await;
             let known = known(p, &key).unwrap();
@@ -1448,7 +1409,7 @@ impl Live<'_> {
             .unwrap()
             .count("the folder for copies was gone");
         // A start asks for the folder again.
-        in_time("a device opens again", self.reopen_simply(i)).await;
+        waits("a device opens again", self.reopen_simply(i)).await;
         Ok(())
     }
 }

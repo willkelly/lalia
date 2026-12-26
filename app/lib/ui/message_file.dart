@@ -15,13 +15,15 @@ import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
+const placeWarning = 'May contain the place where it was taken';
+
 /// What is said of a file, or null when its name and size are enough.
 String? fileUseText(FileUse use) => switch (use.state) {
   FileUseState.draft => switch (use.placeData) {
     PlaceData.removed =>
       'Place and camera data removed${use.originalKnown ? '. The original keeps them.' : ''}',
     PlaceData.kept => 'With place and camera data',
-    PlaceData.unknown => 'May contain the place where it was taken',
+    PlaceData.unknown => placeWarning,
     null => null,
   },
   FileUseState.here => null,
@@ -74,8 +76,8 @@ bool isFileProblem(FileUse? use) => switch (use?.state) {
 typedef FileStep = ({String label, IconData icon, VoidCallback? press});
 
 /// The steps of a file in this state, the most likely one last. [onSave] gets
-/// a file that this device has not saved yet. What comes out of a share has
-/// one folder, so nothing leads [elsewhere].
+/// a file that this device has not saved yet. [elsewhere] lets the person
+/// choose another folder for just this file if saving fails.
 List<FileStep> fileSteps(
   Store store,
   FileUse? use,

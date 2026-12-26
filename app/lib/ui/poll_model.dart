@@ -230,11 +230,7 @@ class SetPollClosed extends PollEvent {
 
 /// As for the text of a message, only the button gives up what was typed.
 void _closePoll(UiState s, PollDialog d) {
-  if (d.sent != null) {
-    // The way out for the message before it is behind this form.
-    if (s.held(d.chat).isNotEmpty) _toChats(s);
-    return;
-  }
+  if (d.sent != null) return;
   s.dialog = d.changed
       ? d._next(action: d.action, error: 'Create this poll or discard it.')
       : null;

@@ -246,6 +246,14 @@ impl Own {
         waits.map(|file| file.due).min()
     }
 
+    /// The noted files that are to be asked again, and when the next one is.
+    pub(super) fn asked_by(&self, now: u64) -> (impl Iterator<Item = &String>, Option<u64>) {
+        let waits = || self.noted.iter().filter(|(_, file)| !file.same);
+        let next = waits().map(|(_, file)| file.due).filter(|due| *due > now);
+        let due = waits().filter(move |(_, file)| file.due <= now);
+        (due.map(|(path, _)| path), next.min())
+    }
+
     /// Asking or reading has failed for a reason of its own.
     pub(super) fn ask_later(&mut self, now: u64) {
         for file in self.noted.values_mut() {
@@ -389,20 +397,21 @@ impl Node {
         share: &OwnShare,
     ) -> Result<Vec<SharedFile>> {
         let now = self.driver.clock.now();
-        let due: Vec<(String, PathBuf)> = {
+        let due: Vec<_> = {
             let view = self.folders.view();
             let noted = view.own.get(key).map(|own| own.noted.iter());
             let due = noted.into_iter().flatten();
             due.filter(|(_, file)| !file.same && file.due <= now)
-                .map(|(path, _)| (path.clone(), share.place(path)))
+                .map(|(path, file)| (path.clone(), file.mark, share.place(path)))
                 .collect()
         };
         let answers = if due.is_empty() {
             Vec::new()
         } else {
             let asked = apart(move || {
-                let ask = |(path, at): (String, PathBuf)| (path, walk::mark(&at));
-                due.into_iter().map(ask).collect::<Vec<_>>()
+                due.into_iter()
+                    .map(|(path, mark, at)| (path, mark, walk::mark(&at)))
+                    .collect::<Vec<_>>()
             });
             asked.await?
         };
@@ -412,14 +421,23 @@ impl Node {
                 return Ok(Vec::new());
             };
             let now = self.driver.clock.now();
-            for (path, answer) in answers {
+            for (path, asked, answer) in answers {
                 let Some(file) = own.noted.get_mut(&path) else {
                     continue;
                 };
+                // A look during the question may have noted the very size
+                // and time we got back. Its own minute must pass first.
+                if file.mark != asked || file.due > now {
+                    continue;
+                }
                 match answer {
                     Ok(Some(mark)) if mark != file.mark => file.changed(mark, now),
                     // It cannot be read, although it is finished.
-                    Ok(Some(_)) if file.failed => drop(own.noted.remove(&path)),
+                    Ok(Some(_)) if file.failed => {
+                        own.noted.remove(&path);
+                        own.unreadable.insert(path);
+                        self.folders.waits.send_modify(|n| *n = n.wrapping_add(1));
+                    }
                     Ok(Some(_)) => file.same = true,
                     Ok(None) => {
                         own.noted.remove(&path);
@@ -442,7 +460,7 @@ impl Node {
             })
             .collect()
         };
-        files.sort_by_key(|file| file.size);
+        files.sort_by_key(|file| (view::kind_of(&file.path) == view::Kind::Other, file.size));
         if !files.is_empty() {
             let (share, marks) = (key.1.clone(), files.clone());
             self.save_input(move |s| s.store.mark_files(&share, &marks))
@@ -466,5 +484,66 @@ impl Node {
                 (noted.same, noted.failed, noted.due) = (false, true, 0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::input_tests;
+    use std::task::{Context, Waker};
+
+    #[tokio::test]
+    async fn a_new_look_gets_its_own_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = input_tests::open(&dir.path().join("store.db")).await;
+        let share = OwnShare {
+            chat: AudienceId::from_bytes([1; 32]),
+            share: b"share".to_vec(),
+            root: text(dir.path()).unwrap().into(),
+            looked_ms: 0,
+        };
+        let key = (share.chat, share.share.clone());
+        let files = ["same", "size", "time"].map(|path| {
+            let at = share.place(path);
+            std::fs::write(&at, b"second").unwrap();
+            let (size, time) = walk::mark(&at).unwrap().unwrap();
+            SharedFile {
+                path: path.into(),
+                size,
+                time,
+                hash: None,
+            }
+        });
+        let mut first = files.clone();
+        first[1].size -= 1;
+        first[2].time -= 1;
+        {
+            let mut view = node.folders.view();
+            let own = view.own.entry(key.clone()).or_default();
+            own.reads = true;
+            note(&mut own.noted, &[], &first, 0);
+        }
+        node.end_folder_minute();
+        // The disk answers the first question with exactly what the second
+        // look found. Only the unchanged file has stood still for a minute.
+        let held = observe::silence::drive(dir.path().to_owned());
+        let mut ask = std::pin::pin!(node.finished_files(&key, &share));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(ask.as_mut().poll(&mut cx).is_pending());
+        held.is_asked();
+        {
+            let mut view = node.folders.view();
+            let own = view.own.get_mut(&key).unwrap();
+            note(&mut own.noted, &[], &files, node.driver.clock.now());
+        }
+        drop(held);
+        assert_eq!(ask.await.unwrap(), files[..1]);
+        assert_eq!(node.folders.view().own[&key].written(), ["size", "time"]);
+        node.was_read(&key, &files[0], true);
+        node.end_folder_minute();
+        let ready = node.finished_files(&key, &share).await.unwrap();
+        assert_eq!(ready, files[1..]);
+        node.shutdown().await.unwrap();
     }
 }

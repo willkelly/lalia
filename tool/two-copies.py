@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -431,10 +432,36 @@ WRITTEN = list(SAID.values())  # and what is written beside the files
 CHAT = 0  # the tag of the feature
 
 
+def windows_app(app, data):
+    """Run the unpacked directory intact from a path outside the ANSI code page."""
+    folder = data / "Lalia 東京"
+    if folder.is_relative_to(app.parent):
+        raise SystemExit("FAILED: put OUT outside the app directory")
+    shutil.copytree(app.parent, folder)
+    return folder / app.name
+
+
+def check_zone(saved):
+    """The final name on NTFS must carry the Internet mark and no peer address."""
+    try:
+        mark = Path(f"{saved}:Zone.Identifier:$DATA").read_bytes()
+    except OSError as error:
+        raise SystemExit(f"FAILED: cannot read the Internet zone of {saved.name}: {error}") from error
+    if mark != b"[ZoneTransfer]\r\nZoneId=3\r\n":
+        raise SystemExit(f"FAILED: wrong Internet zone on {saved.name}")
+
+
+def local_env(environment):
+    # In particular, never pick up a profile or a library from another run.
+    return {key: value for key, value in environment.items() if not key.upper().startswith("LALIA_")} | {
+        "LALIA_V2_LOCAL_ONLY": "1",
+    }
+
+
 class Copy:
     def __init__(self, desk, app, out, name, env, profile):
         self.desk, self.app, self.out, self.name = desk, app, out, name
-        self.env, self.profile = {**os.environ, **env}, profile
+        self.env, self.profile = {**local_env(os.environ), **env}, profile
         self.runs = 0
         self.process = None
 
@@ -474,6 +501,18 @@ class Copy:
                 " WHERE entries.feature=? AND mark=0", (CHAT,))]
             return sorted(next((t for t in WRITTEN if t.encode() in body), "another message") for body in bodies)
 
+    def drafts(self):
+        path = self.profile / "lalia.sqlite3"
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as store:
+            return [row[0] for row in store.execute("SELECT text FROM drafts WHERE feature=?", (CHAT,))]
+
+    def check_saved(self, messages, drafts):
+        # Read before restarting. Sync could otherwise repair a loss.
+        if (found := self.texts()) != sorted(messages):
+            raise SystemExit(f"FAILED: {self.name} kept {found}, expected {sorted(messages)}")
+        if (found := self.drafts()) != drafts:
+            raise SystemExit(f"FAILED: {self.name} kept drafts {found}, expected {drafts}")
+
     def leave(self):
         """Asks the copy to close and returns its process once the window is gone."""
         asked = time.time()
@@ -506,7 +545,7 @@ class Copy:
             raise SystemExit(f"FAILED: {self.name} ended before its goodbye was over")
 
 
-def log_off(copy):
+def log_off(copy, peer):
     """Somebody logs off with a message sent and a text in the field, while the other copy is connected."""
     windows = sys.platform == "win32"
 
@@ -533,23 +572,30 @@ def log_off(copy):
     WRITTEN.append("sent before the end")
     copy.desk.type(copy.window, WRITTEN[-1])
     has_all()
-    copy.desk.type(copy.window, "words before the end", end="")
-    time.sleep(2)  # Nothing outside the window says when the text is saved.
+    draft = "words before the end"
+    copy.desk.type(copy.window, draft, end="")
     if windows:
+        until("saved draft before log off", lambda: copy._alive() and copy.drafts() == [draft])
         copy.desk.end_session(copy.window, 1)
         copy.process.kill()  # Windows may do that now.
         copy.process.wait()
+        copy.check_saved(WRITTEN, [draft])
     else:
+        time.sleep(2)
         ends()
     copy.start()
     copy.logged("connected 1 direct 1")
     time.sleep(2)
     copy.desk.type(copy.window, "")
-    WRITTEN.append("words before the end")
+    WRITTEN.append(draft)
     has_all()
+    if windows:
+        until(f"restored draft at {peer.name}", lambda: peer.texts() == sorted(WRITTEN))
     # An update of a program ends no process on Windows, so this one has to end by itself.
     ends()
     copy.process = None
+    if windows:
+        copy.check_saved(WRITTEN, [])
     print("The log off kept the message and the words", flush=True)
 
 
@@ -565,13 +611,16 @@ def main():
     desk = {"linux": X11, "win32": Windows, "darwin": Mac}[sys.platform]()
     data = args.out / "data"
     data.mkdir()
+    if sys.platform == "win32":
+        args.app = windows_app(args.app, data)
+        print(f"Testing {args.app}", flush=True)
 
     def native(path):
         # Wine shows the whole file system as drive Z:.
         return "Z:" + str(path).replace("/", "\\") if wine else str(path)
 
     # Without a profile the app opens no connection. This holds even if that changes.
-    clean = {"LALIA_V2_LOCAL_ONLY": "1", "HOME": str(data), "XDG_DATA_HOME": str(data / "share"), "LOCALAPPDATA": native(data)}
+    clean = {"HOME": str(data), "XDG_DATA_HOME": str(data / "share"), "LOCALAPPDATA": native(data)}
     home = data
     if wine or sys.platform == "win32":
         del clean["HOME"], clean["XDG_DATA_HOME"]
@@ -606,7 +655,8 @@ def main():
         old_app, old_tool = args.old or (args.app, args.tool)
 
         def tool(*words):
-            done = subprocess.run([*wine, str(old_tool), *words], stdout=subprocess.PIPE, text=True)
+            done = subprocess.run([*wine, str(old_tool), *words], env={**local_env(os.environ), **clean},
+                                  stdout=subprocess.PIPE, text=True)
             if done.returncode:
                 raise SystemExit(f"FAILED: lalia-profile {words[0]} ended with {done.returncode}")
             return done.stdout.strip()
@@ -619,10 +669,16 @@ def main():
         tool("join", native(ben), tool("admit", native(anna), request))
 
         ports = {"anna": 47811, "ben": 47812}
+        homes = {}
         for path in (anna, ben):
             others = ",".join(str(p) for name, p in ports.items() if name != path.name)
             env = {**clean, "LALIA_V2_PROFILE": native(path),
                    "LALIA_V2_PORT": str(ports[path.name]), "LALIA_V2_PEER_PORTS": others}
+            homes[path.name] = home
+            if sys.platform == "win32":
+                homes[path.name] = data / f"{path.name} 私用"
+                homes[path.name].mkdir()
+                env["USERPROFILE"] = str(homes[path.name])
             copies.append(Copy(desk, [*wine, str(old_app)], args.out, path.name, env, path))
         pair = copies[1:]
         names = []
@@ -650,9 +706,11 @@ def main():
                 # The button of the last message. It is found by its place, so a new layout moves it.
                 # The newest message stands at the bottom, in a short chat too.
                 desk.click(taker.window, taker.process, 49, 120 + waits)
-                saved = home / "Downloads/Lalia" / file.name
+                saved = homes[taker.name] / "Downloads/Lalia" / file.name
                 until(f"{file.name!r} in the downloads of {taker.name}",
                       lambda: saved.exists() and saved.read_bytes() == file.read_bytes())
+                if sys.platform == "win32" and taker.app == [str(args.app)]:
+                    check_zone(saved)
                 print(f"{taker.name}: downloaded {file.name!r}", flush=True)
 
         for run in (1, 2):
@@ -676,19 +734,25 @@ def main():
             if run == 1:
                 for copy in pair:
                     copy.stop()
+                if sys.platform == "win32":
+                    for copy in pair:
+                        copy.check_saved(WRITTEN, [])
             pair[1].app = [*wine, str(args.app)]
         # A second start of a profile waits, and opens it when the first has ended. The other
         # copy is away: it would send again what the new app lost, before anybody could look.
         pair[1].stop()
         first_app = pair[0].process
         pair[0].app = [*wine, str(args.app)]
-        pair[0].start()
-        pair[0].logged("app start")
-        time.sleep(3)
-        if "app open" in pair[0].log()[pair[0].seen:]:
-            raise SystemExit("FAILED: two apps have the same profile open")
-        first_app.kill()
-        first_app.wait()
+        try:
+            pair[0].start()
+            pair[0].logged("app start")
+            time.sleep(3)
+            if "app open" in pair[0].log()[pair[0].seen:]:
+                raise SystemExit("FAILED: two apps have the same profile open")
+        finally:
+            if first_app.poll() is None:
+                first_app.kill()
+                first_app.wait()
         pair[0].logged("app open")
         until(lambda: f"{sorted(WRITTEN)} in the profile that anna took over, only {pair[0].texts()}",
               lambda: pair[0].texts() == sorted(WRITTEN))
@@ -726,7 +790,7 @@ def main():
                     stays.process.send_signal(signal.SIGCONT)
                 vanishes.start()
                 vanishes.logged("connected 1 direct 1")
-            log_off(stays)
+            log_off(stays, vanishes)
             vanishes.stop()
         else:
             stays.stop()

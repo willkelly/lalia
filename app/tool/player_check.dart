@@ -1,5 +1,6 @@
 // Linux smoke test. Run via tool/linux-player.py for fixtures and pixel checks.
 import 'dart:async';
+import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -175,6 +176,58 @@ Future<Never> checkPrimary(String role) async {
   exit(0);
 }
 
+// linux-player.py --stream supplies a socket and signals each distant
+// read on stdin. Neither distant target can ever finish its preroll.
+Future<Never> checkReplacement(String tmp, int size) async {
+  runApp(const SizedBox.shrink());
+  DynamicLibrary.open('$tmp/liblalia_api.so');
+  final aligned = Completer<void>();
+  final subscription = events.receiveBroadcastStream().listen((data) {
+    if (data case {
+      'player': 1,
+      'revision': 3,
+      'event': 'aligned',
+      'position_ms': 240,
+      'playing': false,
+    }) {
+      aligned.complete();
+    } else if (!aligned.isCompleted ||
+        data['event'] != 'position' ||
+        data['revision'] != 3) {
+      fail('unexpected event: $data');
+    }
+  }, onError: fail);
+  await player.invokeMethod<Object?>('open', {
+    'player': 1,
+    'revision': 0,
+    'session': 1,
+    'film': 1,
+    'size': size,
+  });
+  Future<void> jump(int revision, int ms) => command('target', {
+    'player': 1,
+    'revision': revision,
+    'position_ms': ms,
+    'playing': false,
+    'rate_milli': 1000,
+  });
+  final blocked = StreamIterator(stdin);
+  await jump(1, 32000);
+  check(await blocked.moveNext(), 'missing first read');
+  await jump(2, 44000);
+  check(await blocked.moveNext(), 'missing second read');
+  await blocked.cancel();
+  await jump(3, 240);
+  await jump(2, 32000);
+  await jump(3, 44000);
+  await aligned.future;
+  await command('close', {'player': 1});
+  await subscription.cancel();
+  stdout.writeln('player_check: PASS');
+  await stdout.flush();
+  exit(0);
+}
+
 Future<void> run() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) => fail(details.exception);
@@ -187,6 +240,9 @@ Future<void> run() async {
     fail('LALIA_PLAYER_FIXTURE must name an existing absolute file');
   }
   if (tmp == null || !tmp.startsWith('/')) fail('Set TMPDIR to scratch');
+  if (Platform.environment['LALIA_CHECK_STREAM'] == '1') {
+    await checkReplacement(tmp, File(path).lengthSync());
+  }
   if (Platform.environment['LALIA_LAUNCH_PROBE'] == '1') {
     const launcher = MethodChannel('lalia/launch');
     final launched = Directory(tmp)

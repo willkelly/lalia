@@ -95,9 +95,11 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     fs::write(dir.path().join("a list.bin"), &content).unwrap();
     let named = choose_file(a, chat.clone(), sub("a list.bin"), false)
         .unwrap()
-        .unwrap()
-        .file;
-    assert_eq!((&*named.name, named.size), ("a list.bin", 300_001));
+        .unwrap();
+    assert_eq!(
+        (&*named.file.name, named.file.size),
+        ("a list.bin", 300_001)
+    );
     // A folder is no file, and nothing waits after the refusal.
     choose_file(a, chat.clone(), sub("b"), false).unwrap_err();
     let send = |files| do_send_post(a, chat.clone(), "x".into(), String::new(), None, files);
@@ -138,15 +140,15 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     do_withdraw_post(a, chat.clone(), "y".into(), first).unwrap();
     let named = choose_file(a, chat.clone(), sub("a list.bin"), false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     assert_ne!(number(), first_number, "it named the sent file");
     // Somebody else's app sends whatever name it likes.
     let raw = "a\u{202e} l\u{2066}ist.\u{200b}bin";
-    let named = FileRefDto {
+    let file = FileRefDto {
         name: raw.into(),
-        ..named
+        ..named.file
     };
+    let named = DraftFileDto { file, ..named };
     let sent = do_send_post(
         a,
         chat,

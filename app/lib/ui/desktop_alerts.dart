@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../core/alerts.dart';
 import '../core/links.dart';
-import '../core/spoilers.dart';
+import 'calendar_time.dart';
 
 sealed class DesktopCall {
   const DesktopCall(this.chat);
@@ -42,8 +42,24 @@ String alertText(
   String text, [
   Map<String, String> channels = const {},
   String Function(String chat) label = _same,
+  Map<String, String?>? writers,
+  SignTime? time,
 ]) {
-  final line = alertLine(withChannels(withoutSpoilers(text), channels, label));
+  final message = MessageText(
+    text,
+    channels: channels,
+    channel: label,
+    writers: writers,
+    time:
+        time ??
+        (ms, style) => messageTime(
+          ms,
+          style,
+          deviceOffset,
+          DateTime.now().millisecondsSinceEpoch,
+        ),
+  );
+  final line = alertLine(message.read(hideSpoilers: true));
   final all = line.characters;
   return all.length <= 200 ? line : '${all.take(199)}…';
 }
@@ -66,6 +82,8 @@ class DesktopAlerts {
     required bool showText,
     required String Function(Alert) title,
     required String Function(String chat) channel,
+    Map<String, String?> writers = const {},
+    SignTime? time,
   }) {
     final closing = _open && !open;
     _open = open;
@@ -92,7 +110,7 @@ class DesktopAlerts {
       final next = (
         number: alert.number,
         title: alertLine(title(alert)),
-        body: _body(alert, showText, channel),
+        body: _body(alert, showText, channel, writers, time),
       );
       if (next == before) continue;
       _shown[alert.chat] = next;
@@ -113,10 +131,18 @@ class DesktopAlerts {
     Alert alert,
     bool showText,
     String Function(String chat) channel,
+    Map<String, String?> writers,
+    SignTime? time,
   ) => [
     if (alert.count > 1) '${alert.count} new messages',
     if (showText && alert.text.isNotEmpty)
-      alertText(alert.text, alert.channels, channel)
+      alertText(
+        alert.text,
+        alert.channels,
+        channel,
+        alert.outside == null ? null : writers,
+        time,
+      )
     else if (alert.count <= 1)
       'New message',
   ].join('\n');

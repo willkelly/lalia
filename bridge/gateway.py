@@ -732,6 +732,8 @@ class _Collector:
                            and (room := await self.call(places.gather, channel, write=False))):
                         _, waiting = await self.older(channel, before, min(room, 100))
                         before = await self.call(places.position, channel, write=False)
+                        if self.gateway.saved:
+                            self.gateway.saved.reached(channel, int(before), places.progress)
                 except _Closed:
                     await self.call(places.gathered)  # What is here already comes to Lalia.
                     raise
@@ -962,6 +964,8 @@ async def collect(token: str | None, guild: str, baselines: dict[str, str], spoo
 
 async def _run(gateway, spool, notify, *, look=False):
     owner = asyncio.get_running_loop()
+    if gateway.saved and gateway.places and gateway.places.reads_history():
+        gateway.saved.resume(gateway.places)
     collector = _Collector(gateway, spool, notify, owner, look)
     stop = Future()
 

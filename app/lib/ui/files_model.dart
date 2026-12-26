@@ -205,6 +205,15 @@ class FilesUi {
   SharedFolderDto? folder(String share) =>
       told.shared.where((folder) => folder.share == share).firstOrNull;
 
+  /// Whether I get this file as soon as its owner has read it.
+  bool isAskedFor(FolderFileDto row) =>
+      told.asked.contains(FolderSpotDto(share: row.share, path: row.path));
+
+  /// The same, or I want to play it then.
+  bool isWaitedFor(FolderFileDto row) =>
+      isAskedFor(row) ||
+      told.waited.contains(FolderSpotDto(share: row.share, path: row.path));
+
   /// The follow that brings what is in this folder, also from further above.
   FollowDto? followOf(FileSpot at) => folder(at.share)?.follows
       .where(
@@ -373,6 +382,7 @@ class CallFolders extends Effect {
 
 sealed class FilesEvent extends UiEvent {
   const FilesEvent();
+  const factory FilesEvent.failed(String why) = _FilesFailed;
 }
 
 class FoldersTold extends FilesEvent {
@@ -473,6 +483,13 @@ class GetTicked extends FilesEvent {
 class GetFile extends FilesEvent {
   const GetFile(this.row);
   final FolderFileDto row;
+}
+
+/// Get a file as soon as its owner has read it, or not any more.
+class GetLater extends FilesEvent {
+  const GetLater(this.row, {this.on = true});
+  final FolderFileDto row;
+  final bool on;
 }
 
 /// Everything in this folder that is not here.
@@ -910,6 +927,14 @@ extension FilesOnScreen on UiState {
       case GetFile(:final row):
         if (canTickFile(files.can, row) && row.hashHex != null) {
           _get(effects, (_) async => [_pickOf(row)]);
+        }
+      case GetLater(:final row, :final on):
+        if (on != files.isAskedFor(row) &&
+            (!on || canTickFile(files.can, row) && row.hashHex == null)) {
+          _callFolders(effects, (core) async {
+            await core.getWhenRead(row.share, row.path, on: on);
+            return null;
+          });
         }
       case GetFolder(:final key):
         if (folderAt(key) case final at?) {

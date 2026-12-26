@@ -32,8 +32,11 @@ class Saved:
             WHERE json_extract(data, '$.channel_id') IN (
                 SELECT id FROM histories WHERE status = 'histories_read')
         """)
-        self._newest = {str(channel): newest for channel, newest in self._db.execute(
-            "SELECT channel, max(id) FROM stands GROUP BY channel")}
+        self._newest, self._total = {}, 0
+        for channel, newest, count in self._db.execute(
+                "SELECT channel, max(id), count(*) FROM stands GROUP BY channel"):
+            self._newest[str(channel)] = newest
+            self._total += count
 
     def close(self):
         self._db.close()
@@ -44,6 +47,32 @@ class Saved:
     def covers(self, channel, before):
         """Whether everything of this channel before that message is here."""
         return int(before) <= self._newest.get(channel, 0)
+
+    def resume(self, places):
+        """How far the spool has walked through the saved history, including pages
+        read from Discord where the two overlap."""
+        self._high, self._done, self._percent = self._newest.copy(), 0, None
+        for channel in self._newest:
+            if before := places.before(channel):
+                self._count(channel, int(before))
+        self._show(places.progress)
+
+    def _count(self, channel, before):
+        high = self._high.get(channel, -1)
+        if before <= high:
+            count, = self._db.execute("SELECT count(*) FROM stands WHERE channel = ? "
+                                      "AND id BETWEEN ? AND ?", (int(channel), before, high)).fetchone()
+            self._done += count
+            self._high[channel] = before - 1
+
+    def reached(self, channel, before, progress):
+        self._count(channel, before)
+        self._show(progress)
+
+    def _show(self, progress):
+        if self._total and (percent := self._done * 100 // self._total) != self._percent:
+            self._percent = percent
+            progress(f"Saved history: {percent} % read, {self._done:,} of {self._total:,}")
 
     def page(self, channel, limit, before=2**63 - 1, after=0):
         """As Discord answers: the newest ones, or with after the next ones."""

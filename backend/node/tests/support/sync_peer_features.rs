@@ -967,11 +967,20 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         let command = F::command(&request.command);
         let files = F::brings(&before.tape, &req);
         let (drafts, _left) = files::choose(peer, kit.keeps, &kit.ways, a, F::LABEL, &files).await;
+        // A reply targets an existing message but writes a new one. Only
+        // a change to the message itself leaves the drafts in the field.
+        let waiting =
+            if drafts.is_empty() || F::changes(&F::propose_by(&before.tape, &req, by).write) {
+                Vec::new()
+            } else {
+                drafts.clone()
+            };
         let native = F::requested_time_ms(&request.command).is_none();
         let unread = Some(a).filter(|&chat| !before.ready(chat));
         let action = request.action_id.clone();
         let sent = || async {
-            let outcome = node.command::<F>(given.request()).await?;
+            let outcome = node.command_with::<F>(given.request(), waiting.clone());
+            let outcome = outcome.await?;
             if let CommandOutcome::Refused(CommandRefusal::StoreError(why)) = outcome {
                 return Err(anyhow::anyhow!(why));
             }
@@ -1043,10 +1052,23 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     assert_eq!(entry.first == nr, saved.item == fact.item);
                     assert!(*saved == kit.facts[&id]);
                 }
-                if F::changes(&fact) {
-                    // Only a new message takes what waited in the field.
+                if !drafts.is_empty() {
+                    // Judge the post at its commit, before any later arrival.
+                    // A deletion can have come back before the lost post.
+                    let mut written = seen.prefix(seen.nr());
+                    written.accept(fact.clone());
+                    let stays = F::changes(&fact)
+                        || F::LABEL == FeatureLabel::Chat
+                            && adapters::chat::withdrawn(&written, id);
+                    let rows = node.file_table().unwrap();
                     for number in drafts {
-                        peer.act("commit", || node.remove_draft_file(number)).await;
+                        let waits = rows
+                            .iter()
+                            .any(|r| r.bytes == lalia_core::Bytes::Draft && r.key.part == number);
+                        assert_eq!(waits, stays, "{command} {id:?} draft {number}: {files:?}");
+                        if stays {
+                            peer.act("commit", || node.remove_draft_file(number)).await;
+                        }
                     }
                 }
                 if key.is_some() {

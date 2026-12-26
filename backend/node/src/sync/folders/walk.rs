@@ -1,11 +1,11 @@
 //! What lies in a folder that is shared, and what of it stays private
-//! (`doc/design/folders.md` 3). Nothing is opened here, only looked at.
+//! (`doc/design/folders.md` 3). Only metadata is read here.
 //!
 //! The walk goes down from the shared folder and never follows a link. All
 //! of it can wait for a long time on a drive that is gone, so it belongs on
 //! a thread that nothing else waits for.
 use std::ffi::OsStr;
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,10 +77,14 @@ pub enum Wide {
 }
 
 /// Whether two looks saw the same folder or file.
+#[cfg_attr(windows, repr(C))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::sync) struct Place {
     disk: u64,
+    #[cfg(unix)]
     nr: u64,
+    #[cfg(windows)]
+    nr: [u8; 16],
 }
 
 impl Place {
@@ -93,18 +97,74 @@ impl Place {
         }
     }
 
-    /// Rust does not tell the number of a file here. Another disk can only
-    /// be mounted in a folder as a reparse point, which is left out as such.
-    /// NTFS gives a new file the time of one with the same name that went less
-    /// than 15 s ago. So `take_back` in `save.rs` needs the real number before
-    /// Lalia goes to anybody on Windows.
+    #[cfg(unix)]
+    pub(in crate::sync) fn opened(file: &File) -> Result<Self> {
+        Ok(Self::of(&file.metadata()?))
+    }
+
+    /// NTFS can give a replacement the original creation time. Ask for
+    /// FILE_ID_INFO: on ReFS even the 64-bit file index can be ambiguous.
     #[cfg(windows)]
-    pub(in crate::sync) fn of(meta: &Metadata) -> Self {
-        use std::os::windows::fs::MetadataExt;
-        Self {
-            disk: 0,
-            nr: meta.creation_time(),
+    pub(in crate::sync) fn opened(file: &File) -> Result<Self> {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        const FILE_ID_INFO: i32 = 18;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(
+                file: RawHandle,
+                class: i32,
+                info: *mut Place,
+                size: u32,
+            ) -> i32;
         }
+        let mut info = Place {
+            disk: 0,
+            nr: [0; 16],
+        };
+        let size = u32::try_from(size_of::<Place>()).expect("FILE_ID_INFO");
+        // SAFETY: the borrowed handle stays open. Place has the C layout of
+        // FILE_ID_INFO (ULONGLONG followed by 16 bytes), all bits valid.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle(), FILE_ID_INFO, &mut info, size)
+        };
+        if ok == 0 {
+            return Err(Error::last_os_error());
+        }
+        if info.disk == 0 || info.nr == [0; 16] {
+            return Err(Error::other("no volume or file number"));
+        }
+        Ok(info)
+    }
+}
+
+#[cfg(windows)]
+pub(in crate::sync) const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+#[cfg(windows)]
+pub(in crate::sync) fn open_for_attributes(path: &Path) -> Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    File::options()
+        .access_mode(READ_ATTRIBUTES)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// Look at the name itself. Take attributes and identity from one look,
+/// including for a directory or a junction.
+fn located(path: &Path) -> Result<(Metadata, Place)> {
+    #[cfg(unix)]
+    {
+        let meta = look_at(path)?;
+        let place = Place::of(&meta);
+        Ok((meta, place))
+    }
+    #[cfg(windows)]
+    {
+        wait_if_silent(path);
+        let file = open_for_attributes(path)?;
+        Ok((file.metadata()?, Place::opened(&file)?))
     }
 }
 
@@ -142,7 +202,7 @@ pub(super) fn is_unfinished(name: &OsStr) -> bool {
 }
 
 /// Symlinks, and on Windows everything else that leads somewhere else.
-fn is_link(meta: &Metadata) -> bool {
+pub(in crate::sync) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -226,15 +286,15 @@ pub(super) fn real(folder: &Path) -> PathBuf {
 
 /// Whether the file that was opened by this path lies there, without a link
 /// on the way and on the disk of the shared folder.
-pub(in crate::sync) fn is_inside(root: &Path, path: &Path, opened: &Metadata) -> Result<bool> {
-    let (top, found) = (look_at(root)?, look_at(path)?);
-    let (top, place) = (Place::of(&top), Place::of(&found));
+pub(in crate::sync) fn is_inside(root: &Path, path: &Path, opened: Place) -> Result<bool> {
+    let (_, top) = located(root)?;
+    let (found, place) = located(path)?;
     Ok(path.starts_with(root)
         && real_path(path)? == path
         && found.is_file()
         && !is_link(&found)
         && !is_marked_hidden(&found)
-        && place == Place::of(opened)
+        && place == opened
         && place.disk == top.disk)
 }
 
@@ -271,7 +331,7 @@ pub fn wide(root: &Path, home: Option<&Path>) -> Result<Option<Wide>> {
     if home.is_some_and(|home| home.starts_with(root)) {
         return Ok(Some(Wide::Home));
     }
-    let disk = |path| Ok::<_, Error>(Place::of(&look_at(path)?).disk);
+    let disk = |path| Ok::<_, Error>(located(path)?.1.disk);
     Ok((disk(root)? != disk(parent)?).then_some(Wide::Disk))
 }
 
@@ -299,11 +359,10 @@ pub(super) fn walk_entering(
     mut enter: impl FnMut(&Path),
     mut progress: impl FnMut(usize) -> bool,
 ) -> std::result::Result<Walked, NoWalk> {
-    let top = look_at(root)?;
-    if !is_plain_folder(&top) {
+    let (meta, top) = located(root)?;
+    if !is_plain_folder(&meta) {
         return Err(NoWalk::NoFolder);
     }
-    let top = Place::of(&top);
     let mut walked = Walked::default();
     let mut open = vec![Folder {
         path: String::new(),
@@ -365,8 +424,8 @@ pub(super) fn walk_entering(
 
 fn same_way(way: &[(PathBuf, Place)]) -> Result<()> {
     for (path, place) in way {
-        let meta = look_at(path)?;
-        if !is_plain_folder(&meta) || Place::of(&meta) != *place {
+        let (meta, now) = located(path)?;
+        if !is_plain_folder(&meta) || now != *place {
             return Err(Error::other("the folder was exchanged"));
         }
     }
@@ -403,7 +462,7 @@ fn look_into(
             above => format!("{above}/{name}"),
         });
         // What the folder itself says of a file can be old on Windows.
-        let meta = match look_at(&full) {
+        let (meta, place) = match located(&full) {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(_) => {
@@ -419,12 +478,12 @@ fn look_into(
             left_out.links += 1;
         } else if !meta.is_dir() && !meta.is_file() {
             left_out.special += 1;
-        } else if meta.is_dir() && Place::of(&meta).disk != top.disk {
+        } else if meta.is_dir() && place.disk != top.disk {
             left_out.disks += 1;
         } else if let Some(path) = path.filter(|p| is_shareable_path(p)) {
             if meta.is_dir() {
                 let mut way = folder.way.clone();
-                way.push((full, Place::of(&meta)));
+                way.push((full, place));
                 inside.push(Folder { path, way });
             } else {
                 found.files.push(Found {

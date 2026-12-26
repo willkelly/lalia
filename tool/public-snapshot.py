@@ -33,13 +33,14 @@ AUTHOR = "Lalia <noreply@lalia.invalid>"
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_WORDS = ROOT / "tool/private-words.txt"
 
+KEPT_PROFILE = "backend/api/tests/profiles/dedcae88c/"
 LEFT_OUT = {
     "doc/design/": "working notes",
     "doc/protocol/": "working notes",
     "doc/history.md": "working notes",
     "doc/speed.": "working notes",
     "old-sync-tests/": "not in the build",
-    "backend/api/tests/profiles/dedcae88c/": "NOT CHECKED in public builds: kept form 7 profiles",
+    KEPT_PROFILE: "NOT CHECKED in public builds: kept form 7 profiles",
     "bridge/IMPORT.md": "only for the owner's own import",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
@@ -182,9 +183,11 @@ def main():
 
     archive = tarfile.open(fileobj=io.BytesIO(git("-C", str(ROOT), "archive", "--format=tar", args.commit)))
     keep, refused = [], 0
+    omitted = False
     for member in archive:
         if reason := left_out(member.name):
             if member.isfile():
+                omitted |= member.name.startswith(KEPT_PROFILE)
                 print(f"left out  {member.name} ({reason})")
             continue
         keep.append(member)
@@ -202,6 +205,13 @@ def main():
             if not member.isdir():
                 print(f"publish   {member.name}")
     archive.extractall(args.out, keep, filter="data")
+    # A missing fixture in a private checkout must fail the upgrade test.
+    # Only this export deliberately omits it.
+    if omitted:
+        marker = Path(KEPT_PROFILE).parents[1] / "omitted-profiles.txt"
+        (args.out / marker).write_text(Path(KEPT_PROFILE).name + "\n", "utf-8")
+        if not args.on:
+            print(f"publish   {marker}")
     for path in args.out.rglob("*.md"):
         text = path.read_text("utf-8")
         plain = unlink(path.relative_to(args.out).as_posix(), text)
@@ -225,7 +235,8 @@ def main():
         diff = Path(f"{args.out}.diff")
         diff.write_bytes(git(*here, "diff", "--no-renames", "HEAD^"))
         print(git(*here, "diff", "--shortstat", "HEAD^", text=True).strip() + f", see {diff}")
-    print(f"{sum(not m.isdir() for m in keep)} files, commit {git(*here, 'rev-parse', 'HEAD', text=True).strip()}")
+    count = sum(not m.isdir() for m in keep) + int(omitted)
+    print(f"{count} files, commit {git(*here, 'rev-parse', 'HEAD', text=True).strip()}")
 
 
 if __name__ == "__main__":

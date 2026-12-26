@@ -63,7 +63,7 @@ the design of live sessions.
 | A Linux build without the sound worker | Joining is offered until it is tried. Then the same as above, with the sentence as the notice too, instead of "The sound stopped" | The runner has no voice channel, so the app closes both sockets and the core ends the join |
 | Session closed | No bar | Lets go of the key |
 | App closing | The bar until the drafts are saved, then closes | Waits for the drafts first, since saving can fail and keep the window. Then leaves. The runner ends the worker |
-| Computer slept | Not in voice after waking, also if I had just clicked to join | Nothing. The core ends the call when Linux tells it of the waking, and compares two clocks before any sound goes out or in |
+| Computer slept | Not in voice after waking, also if I had just clicked to join | Nothing. The core compares two clocks when told of a wake and before any sound goes out or in |
 
 A click can wait in the core while the computer goes to sleep. After
 waking, what would open something is dropped, because nobody expects it
@@ -85,6 +85,24 @@ any more. What only makes things quieter, or is a setting, still counts.
 
 A screen chosen in the desktop's dialog before a sleep is not shown after
 it either, as the sleep ends the call and the share with it.
+
+### Sleep on Windows and Mac
+
+The core uses the same rule
+for a call and for watching together. A film playing alone needs the
+runner's own notice before sleep.
+
+| What happens | What the core sees |
+| --- | --- |
+| First reading, even after earlier sleeps | Time since boot less time awake. This is the starting value |
+| Time passes awake, the screen locks, or the time of day changes | No sleep. Neither clock follows the time of day |
+| The thread stops between readings, or an older reading finishes last | Read the clock that includes sleep first, so waiting can only lower the difference. Keep the largest difference seen |
+| Sleep, with no notice | The next event sees the increase. More than one second since the last sleep counted ends the join before handling the event. Exactly one second does not |
+| Wake notice, even before the first poll of a wait | End every outstanding wait. Arm the next wait before checking the clocks |
+| A second notice for the same sleep, or a notice without sleep | Check again. Leave a fresh join alone |
+| A wait is dropped, or begins after a notice | No old notice carries over. Other waits go on |
+| The system refuses notices | Warn. The clocks keep guarding each event; an idle call may show the change only then |
+
 ### Removing and moving others
 
 Designed, not built. The owner decided on 2026-12-23 that anybody may

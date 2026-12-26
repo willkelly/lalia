@@ -1472,6 +1472,7 @@ class Snapshot {
     this.discordChannels,
     this.routes = const {},
     this.fileUses,
+    this.chosenFiles = const {},
     this.filePeer,
     this.fileMaxBytes,
     this.fileFreeBytes,
@@ -1532,6 +1533,16 @@ class Snapshot {
 
   /// Null for a core that announces no messages.
   Alerts? get alerts => alertsFrom(_extensions['alerts']);
+
+  /// A missing writer is being looked up. A null name is a final answer.
+  Map<String, String?> get writerNames => switch (_extensions['writer_names']) {
+    final Map<String, String?> names => names,
+    final Map<String, Object?> names => {
+      for (final e in names.entries)
+        if (e.value case final String? name) e.key: name,
+    },
+    _ => const {},
+  };
 
   // Never retain the enclosing wire object: account answers, paths and
   // private folder pages have shorter lifetimes than the snapshot.
@@ -1639,6 +1650,9 @@ class Snapshot {
     final int number => number,
     _ => null,
   };
+
+  /// Outstanding adds at the last frame, by request.
+  final Map<int, ChosenFile> chosenFiles;
 
   /// What a message says that is being edited in a chat on the screen.
   ({String text, bool deleted})? editedMessage(String chat, String msg) =>
@@ -2328,6 +2342,20 @@ class Snapshot {
     ];
     final snapshot = Snapshot(
       rev: _need<int>(j, 'rev'),
+      chosenFiles: {
+        for (final chosen in _opt<List>(j, 'chosen_files') ?? const [])
+          if (chosen case [
+            final int seq,
+            final int number,
+            final int? percent,
+            ...final more,
+          ])
+            seq: (
+              number: number,
+              percent: percent,
+              mayHavePlace: more.firstOrNull == true,
+            ),
+      },
       seq: _opt<int>(j, 'seq'),
       error: _opt<String>(j, 'error'),
       errorKind: _opt<String>(j, 'error_kind'),
@@ -2677,6 +2705,7 @@ class Snapshot {
     safeMode: safeMode,
     updateNeeded: updateNeeded,
     commandHistory: dropHistory ? null : commandHistory,
+    chosenFiles: chosenFiles,
     extensions: !answered && (createdChannel != null || selfNameSet != null)
         ? (Map.of(_extensions)
             ..remove('created_channel')
@@ -2736,6 +2765,11 @@ class Snapshot {
 
   Map<String, Object?> toJson() => {
     ..._extensions,
+    if (chosenFiles.isNotEmpty && !_extensions.containsKey('chosen_files'))
+      'chosen_files': [
+        for (final MapEntry(:key, :value) in chosenFiles.entries)
+          [key, value.number, value.percent, if (value.mayHavePlace) true],
+      ],
     if (commandHistory case final history?)
       'command_history': [
         for (final entry in history) [entry.text, entry.target],
@@ -2820,8 +2854,16 @@ class Snapshot {
 /// The message says something else than the person saw when they edited it.
 const editedMeanwhile = 'edited_meanwhile';
 
-/// The answer to a message that the person took back before it went.
+/// The answer to a message that the person took back before it went, or that a
+/// file has held back, which has its own answer.
 const takenBack = 'Taken back.';
+
+/// The answer to a message that could not wait any longer for its files.
+const stillReading = 'Its files were still being read.';
+
+/// The [FileUse.part] that a chosen file has or will have, and how much of it
+/// is read, while that is known.
+typedef ChosenFile = ({int number, int? percent, bool mayHavePlace});
 
 /// A command for the core.  [seq] is filled in by the sender.
 class Command {
@@ -2851,7 +2893,9 @@ class Command {
     required String text,
     String? reply,
     int? ts,
-    List<NamedFile> files = const [],
+    Map<int, NamedFile> files = const {},
+    List<int> reading = const [],
+    Set<int> warned = const {},
   }) : this('submit', {
          'chat': chat,
          'id': id,
@@ -2859,6 +2903,8 @@ class Command {
          'reply': reply,
          'ts': ts,
          if (files.isNotEmpty) 'files': files,
+         if (reading.isNotEmpty) 'reading': reading,
+         if (warned.isNotEmpty) 'warned': warned.toList(),
        });
 
   /// Take a copy of the file at [path] for the next message in [chat].

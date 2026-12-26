@@ -79,6 +79,7 @@ impl Post {
         let token = store.chat_token(a);
         let (answer, envelope, changes) = store.execute_command_tx::<ChatFeature, _>(
             &self.request,
+            &[],
             &actor,
             self.now,
             |event_id, payload, seq| {

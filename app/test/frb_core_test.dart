@@ -313,10 +313,56 @@ Uint8List _png(int filler, int secret) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     await ensureFrbInitialized(
       externalLibrary: ExternalLibrary.open(_findApiLibrary()),
     );
+  });
+
+  test('a superseded frame may carry the only change of writer names', () {
+    final chat = '01' * 32;
+    var state = FrbAdapterState.initial(
+      defaultChatIdHex: chat,
+      localEndpoint: 'ep-local',
+      networkIdHex: '07' * 32,
+    );
+    SessionFrameReceived? last;
+    var number = 0;
+    Snapshot? read(int show, [List<WriterNameDto>? names]) {
+      final event = SessionFrameReceived(
+        SessionFrameDto(
+          number: BigInt.from(++number),
+          showNumber: BigInt.from(show),
+          stateRev: BigInt.one,
+          channels: _channelsDto(chat, 1),
+          alerts: AlertsDto(rings: BigInt.zero, chats: const []),
+          writerNames: names,
+          reading: const [],
+          files: const [],
+          windows: const [],
+          folders: noFolders,
+          folderViews: const [],
+        ),
+        last,
+      );
+      last = event;
+      final (next, snap) = stepFrbAdapter(state, event);
+      state = next;
+      return snap;
+    }
+
+    state = stepFrbAdapter(state, ShowRequested(BigInt.two)).$1;
+    expect(
+      read(1, const [
+        WriterNameDto(writer: '4', name: 'Ada'),
+        WriterNameDto(writer: '9'),
+      ]),
+      isNull,
+    );
+    expect(read(2)!.writerNames, {'4': 'Ada', '9': null});
+    expect(read(2, const [])!.writerNames, isEmpty);
+    expect(read(2)!.writerNames, isEmpty);
   });
 
   property(
@@ -366,6 +412,7 @@ void main() {
                 folders: noFolders,
                 folderViews: const [],
                 files: const [],
+                reading: const [],
                 showNumber: currentShow,
                 stateRev: BigInt.from(i + 1),
                 channels: _channelsDto(
@@ -401,6 +448,7 @@ void main() {
                 folders: noFolders,
                 folderViews: const [],
                 files: const [],
+                reading: const [],
                 showNumber: staleShow,
                 stateRev: BigInt.from(i + 1),
                 channels: _channelsDto(defHex, i + 1),
@@ -512,6 +560,7 @@ void main() {
             channels: _channelsDto(chat, number),
             windows: [window],
             files: const [],
+            reading: const [],
             alerts: AlertsDto(rings: BigInt.zero, chats: const []),
             folders: noFolders,
             folderViews: const [],
@@ -607,6 +656,7 @@ void main() {
           channels: _channelsDto(chatA, sRev.toInt()),
           windows: wins,
           files: const [],
+          reading: const [],
           alerts: AlertsDto(rings: BigInt.zero, chats: const []),
         );
       }
@@ -895,6 +945,7 @@ void main() {
             folders: noFolders,
             folderViews: const [],
             files: const [],
+            reading: const [],
             showNumber: BigInt.one,
             stateRev: BigInt.one,
             channels: _channelsDto(defHex, 1),
@@ -1156,7 +1207,7 @@ void main() {
           chat: generalChannel.id,
           id: 'with-a-file',
           text: '',
-          files: [draft.file],
+          files: {draft.part: draft.file},
         ),
         2,
       );
@@ -1189,6 +1240,10 @@ void main() {
     await File(large).writeAsBytes(List.filled(40 << 20, 1));
     final chat = generalChannel.id;
     final all = alice.snapshots.firstWhere((s) => s.fileUses?.length == 2);
+    final answers = alice.snapshots
+        .where((s) => s.seq != null)
+        .take(3)
+        .toList();
     // The first is much slower, and a folder between them is refused.
     alice.send(Command.addFile(chat, large), 1);
     alice.send(Command.addFile(chat, tmp.path), 2);
@@ -1198,6 +1253,15 @@ void main() {
       'large.bin',
       'bill.pdf',
     ]);
+    expect((await answers).map((s) => s.seq), unorderedEquals([1, 2, 3]));
+    // Demand a fresh frame after both adds and the refusal. The two
+    // draft rows remain available without keeping any read requests.
+    final shown = alice.snapshots.firstWhere((s) => s.seq == 4);
+    alice.send(Command.openWindow(chat), 4);
+    final next = await shown;
+    expect(next.error, isNull);
+    expect(next.fileUses, hasLength(2));
+    expect(next.chosenFiles, isEmpty);
   });
 
   // What the simulated core of the picture and choose histories promises
@@ -1382,7 +1446,12 @@ void main() {
 
     final arrived = bob.snapshots.firstWhere((s) => s.rows.isNotEmpty);
     await answer(
-      Command.submit(chat: chat, id: 'picture', text: '', files: [draft.file]),
+      Command.submit(
+        chat: chat,
+        id: 'picture',
+        text: '',
+        files: {draft.part: draft.file},
+      ),
       4,
     );
     final row = (await arrived).rows.single;
@@ -1396,6 +1465,36 @@ void main() {
     final shown = await bob.picture(file, side: 100);
     expect((shown!.width, shown.height), (3, 1));
     expect(shown.rgba, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
+
+    // Clipboard bytes need not be pixels. No path or ending tells the app
+    // about this film, and Send precedes even the first progress report.
+    final film = Uint8List.fromList([
+      0, 0, 0, 20, ...'ftypisom'.codeUnits, 0, 0, 0, 0, ...'isom'.codeUnits,
+    ]);
+    final add = answer(Command.addPicture(chat, 'Clip', film), 5);
+    final back = await answer(
+      Command.submit(chat: chat, id: 'clip', text: '', reading: [5]),
+      6,
+    );
+    final number = (await add).waitingFile!;
+    expect(back.error, takenBack, reason: 'No warning yet for the pasted film');
+    expect(back.rows, hasLength(1));
+    final clip = back.fileUses!.singleWhere(
+      (f) => f.item.isEmpty && f.part == number,
+    );
+    expect(clip.placeData, PlaceData.unknown);
+    final sent = await answer(
+      Command.submit(
+        chat: chat,
+        id: 'clip',
+        text: '',
+        files: {number: clip.file},
+        warned: {number},
+      ),
+      7,
+    );
+    expect(sent.error, isNull);
+    expect(sent.rows.last.files.single.hash, clip.file.hash);
   });
 
   for (final founderName in const ['will', 'alice']) {
@@ -2401,6 +2500,7 @@ void main() {
           folders: noFolders,
           folderViews: const [],
           files: const [],
+          reading: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.one,
           channels: _channelsDto(defHex, 1),

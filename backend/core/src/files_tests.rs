@@ -838,17 +838,245 @@ fn a_saved_own_file_that_was_lost_is_offered_again_when_it_is_here() {
     }
 }
 
-/// The disk is not asked to save what changes nothing, so nobody takes that
-/// for a sign that it works.
+/// Folder choices can change without any file being wanted. Looking again
+/// at a choice that is already saved should leave readers asleep.
 #[test]
-fn what_changes_nothing_is_no_commit() {
+fn folder_choices_wake_file_readers_only_when_written() {
     let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let share = &[1; 48];
+    let mut files = store.watch_files();
+    store.set_loaded_folder(chat, share, "Films").unwrap();
+    assert!(files.has_changed().unwrap(), "no sign of the new folder");
+    files.borrow_and_update();
+    store.follow(chat, share, "", Some(&[])).unwrap();
+    assert!(files.has_changed().unwrap(), "no sign of the follow");
+    files.borrow_and_update();
+    store.follow(chat, share, "", Some(&[])).unwrap();
+    store.get_folder_files(chat, share, &[]).unwrap();
+    assert!(!files.has_changed().unwrap(), "nothing was written");
+    store.stop_follow(share, "").unwrap();
+    assert!(files.has_changed().unwrap(), "no sign of the stop");
+    assert!(store.files().unwrap().is_empty());
+}
+
+/// What only a film needs that nobody plays any more is not loaded on. Whatever
+/// the person asked for stays wanted, also if an older version of Lalia, which
+/// knows nothing of the mark, took that wish.
+#[test]
+fn closing_a_film_ends_only_the_wish_to_watch_it() {
+    let (mut ended, mut kept) = (false, false);
+    hegel::Hegel::new(|tc| {
+        let (one, other) = close_films(&tc);
+        ended |= one;
+        kept |= other;
+    })
+    .settings(hegel::Settings::new().test_cases(500))
+    .run();
+    assert!(ended, "nothing was wanted only for a film");
+    assert!(kept, "no wish outlasted a film");
+}
+
+/// Whether a wish ended with its film, and whether one that is more did not.
+fn close_films(tc: &TestCase) -> (bool, bool) {
+    #[derive(Clone, Copy)]
+    struct Wish {
+        only_watched: bool,
+        /// A copy is saved, and the bytes were not asked for since.
+        saved: bool,
+        at_rest: bool,
+    }
+    let mut store = store();
+    let files: Vec<_> = (0..2_u8)
+        .flat_map(|chat| (0..3).map(move |content| (chat, content)))
+        .map(|(chat, content)| {
+            let key = FileKey {
+                chat: AudienceId::from_bytes([chat; 32]),
+                feature: FeatureLabel::Chat,
+                item: vec![1],
+                part: content.into(),
+            };
+            let file = FileRef {
+                hash: BlobHash::from_bytes([content; 32]),
+                size: size(content),
+                name: "a".into(),
+                shape: None,
+            };
+            (key, file)
+        })
+        .collect();
+    let mut rows: BTreeMap<FileKey, Wish> = BTreeMap::new();
+    let mut here = BTreeSet::new();
+    let (mut ended, mut kept) = (false, false);
+    for _ in 0..number(tc, 16) {
+        let (key, file) = &files[usize::try_from(number(tc, 6)).unwrap()];
+        let lacks = !here.contains(&file.hash);
+        let what = number(tc, 9);
+        tc.note(&format!("{what} {:?} {}", key.chat, key.part));
+        match what {
+            0..=2 => {
+                store
+                    .files_tx(|db| Ok((watch(db, key, file)?, true)))
+                    .unwrap();
+                let new = Wish {
+                    only_watched: true,
+                    saved: false,
+                    at_rest: false,
+                };
+                let row = rows.entry(key.clone()).or_insert(new);
+                if lacks && row.at_rest {
+                    (row.only_watched, row.at_rest) = (true, false);
+                }
+            }
+            3 | 4 => {
+                // An older version leaves the mark as it was.
+                let marks = "CREATE TEMP TABLE before AS SELECT * FROM only_watched";
+                store.conn.raw().execute_batch(marks).unwrap();
+                store
+                    .files_tx(|db| Ok((want(db, key, file, None, None)?, true)))
+                    .unwrap();
+                let back = if what == 4 {
+                    "INSERT OR REPLACE INTO only_watched SELECT * FROM before;"
+                } else {
+                    ""
+                };
+                let sql = format!("{back} DROP TABLE before");
+                store.conn.raw().execute_batch(&sql).unwrap();
+                let row = rows.entry(key.clone()).or_insert(Wish {
+                    only_watched: false,
+                    saved: false,
+                    at_rest: false,
+                });
+                row.only_watched = false;
+                row.at_rest &= !lacks;
+            }
+            5 => {
+                store.cancel_file(key).unwrap();
+                if let Some(row) = rows.get_mut(key).filter(|_| lacks) {
+                    row.at_rest = row.saved;
+                    if !row.saved {
+                        rows.remove(key);
+                    }
+                }
+            }
+            6 => {
+                if lacks {
+                    store.file_arrived(key.chat, file.hash, file.size).unwrap();
+                    here.insert(file.hash);
+                } else {
+                    store.file_lost(file.hash).unwrap();
+                    here.remove(&file.hash);
+                }
+            }
+            7 => {
+                if let Some(row) = rows.get_mut(key).filter(|_| !lacks) {
+                    store
+                        .files_tx(|db| Ok((set_save(db, key, Some(("d", "n")), true)?, true)))
+                        .unwrap();
+                    (row.saved, row.at_rest) = (true, true);
+                }
+            }
+            _ => {
+                let open = files.iter().map(|f| f.0.clone());
+                let open: Vec<_> = open.filter(|_| number(tc, 3) == 0).collect();
+                let left = store.stop_watching(&open).unwrap();
+                let mut expected = BTreeSet::new();
+                for (key, file) in files.iter().filter(|f| !open.contains(&f.0)) {
+                    let Some(row) = rows.get_mut(key) else {
+                        continue;
+                    };
+                    let wanted = !here.contains(&file.hash) && !row.at_rest;
+                    kept |= wanted && !row.only_watched;
+                    if wanted && row.only_watched {
+                        expected.insert((key.clone(), file.hash));
+                        row.at_rest = row.saved;
+                        if !row.saved {
+                            rows.remove(key);
+                            continue;
+                        }
+                    }
+                    row.only_watched = false;
+                }
+                ended |= !expected.is_empty();
+                assert_eq!(left.into_iter().collect::<BTreeSet<_>>(), expected);
+            }
+        }
+        let wanted = store.files().unwrap().into_iter();
+        let wanted = wanted.filter(|row| row.bytes == Bytes::Wanted);
+        let wanted: BTreeSet<_> = wanted.map(|row| row.key).collect();
+        let expected = files.iter().filter(|(key, file)| {
+            !here.contains(&file.hash) && rows.get(key).is_some_and(|row| !row.at_rest)
+        });
+        assert_eq!(wanted, expected.map(|f| f.0.clone()).collect());
+    }
+    (ended, kept)
+}
+
+fn count_commits(store: &mut CoreStore) -> impl Fn() -> usize + use<> {
     let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     store.set_fault(crate::fault::StoreFault::CommitHook {
         fail_at: None,
         counter: counter.clone(),
     });
-    let commits = || counter.load(std::sync::atomic::Ordering::SeqCst);
+    move || counter.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn closing_another_film_leaves_old_folder_films_in_order() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let [first, second, picture, third] = [1, 2, 3, 4].map(|n| BlobHash::from_bytes([n; 32]));
+    let play = |store: &mut CoreStore, hash| {
+        let key = crate::folders::folder_film(chat, &[7; 48], hash);
+        let file = FolderFile {
+            path: "film.mp4".into(),
+            size: 1,
+            hash: Some(hash),
+            date_ms: None,
+        };
+        store.name_folder_film(&key, &file).unwrap();
+        assert_eq!(store.watch_file(&key).unwrap(), Asked::Done);
+        store.file_arrived(chat, hash, 1).unwrap();
+    };
+    for film in [first, second] {
+        play(&mut store, film);
+        assert!(store.stop_watching(&[]).unwrap().is_empty());
+    }
+    let key = FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![1],
+        part: 0,
+    };
+    let file = FileRef {
+        hash: picture,
+        size: 1,
+        name: "a.png".into(),
+        shape: Some((1, 1)),
+    };
+    want(&store.conn, &key, &file, None, None).unwrap();
+    store.file_arrived(chat, picture, 1).unwrap();
+    play(&mut store, third);
+
+    let order = |store: &CoreStore| may_go(&contents(&store.conn, &BTreeSet::new()).unwrap());
+    let before = order(&store);
+    assert_eq!(before, [first, second, picture, third].map(|h| (h, 1)));
+    let changes = store.changes();
+    let commits = count_commits(&mut store);
+    for when in ["close", "start"] {
+        assert!(store.stop_watching(&[]).unwrap().is_empty());
+        assert_eq!(order(&store), before, "{when}");
+        assert_eq!(store.changes(), changes, "{when}");
+        assert_eq!(commits(), 0, "{when}");
+    }
+}
+
+/// The disk is not asked to save what changes nothing, so nobody takes that
+/// for a sign that it works.
+#[test]
+fn what_changes_nothing_is_no_commit() {
+    let mut store = store();
+    let commits = count_commits(&mut store);
     let (hash, chat) = (
         BlobHash::from_bytes([1; 32]),
         AudienceId::from_bytes([0; 32]),
@@ -915,7 +1143,7 @@ fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
     store
         .files_tx(|db| {
             let named = std::slice::from_ref(&file);
-            let sent = sent(db, here, chat_feature, &[1], None, named)?;
+            let sent = sent(db, (here, chat_feature, &[1]), None, named, &[number])?;
             Ok((sent, true))
         })
         .unwrap();
@@ -974,7 +1202,12 @@ fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
     // The other round of cleaning does not touch it.
     store.collect_files(Some(0), 1, &BTreeSet::new()).unwrap();
     let named = std::slice::from_ref(&file);
-    let post = |db: &_| Ok((sent(db, here, chat_feature, &[3], None, named)?, true));
+    let post = |db: &_| {
+        Ok((
+            sent(db, (here, chat_feature, &[3]), None, named, &[])?,
+            true,
+        ))
+    };
     store.files_tx(post).unwrap();
     assert_eq!(
         now(&store, &key(here, 3)),
@@ -1000,7 +1233,7 @@ fn an_edit_registers_only_the_files_that_it_brings() {
     let [a, b, c] = [1, 2, 3].map(file);
     let write = |store: &mut CoreStore, before: Option<&[FileRef]>, now: &[FileRef]| {
         store.files_tx(|db| {
-            let found = sent(db, chat, FeatureLabel::Chat, &[1], before, now)?;
+            let found = sent(db, (chat, FeatureLabel::Chat, &[1]), before, now, &[])?;
             correct(db, chat, FeatureLabel::Chat, &[1], now)?;
             Ok((found, true))
         })
@@ -1036,7 +1269,7 @@ fn an_edit_registers_only_the_files_that_it_brings() {
     remove(&store.conn, &key).unwrap();
     assert!(!write(&mut store, Some(&all(&[&b, &a])), &all(&[&b, &a])).unwrap());
     assert_eq!(rows(&store), []);
-    // The same file waits in the message field. Only a new message takes it.
+    // An edit cannot take a file waiting in the message field.
     let field = FileKey {
         item: Vec::new(),
         ..key
@@ -1045,8 +1278,69 @@ fn an_edit_registers_only_the_files_that_it_brings() {
     hold(&store.conn, a.hash, a.size, None).unwrap();
     assert!(write(&mut store, Some(&all(&[&b])), &all(&[&b, &a])).unwrap());
     assert!(store.file(&field).unwrap().is_some());
-    assert!(write(&mut store, None, &all(&[&a])).unwrap());
-    assert!(store.file(&field).unwrap().is_none());
+}
+
+/// Two messages wait with the same content, and the later one goes first.
+#[test]
+fn a_message_takes_its_own_waiting_files_and_no_others() {
+    let mut store = store();
+    let [here, other] = [1, 2].map(|n| AudienceId::from_bytes([n; 32]));
+    let chat = FeatureLabel::Chat;
+    let file = |content, name: &str| FileRef {
+        hash: BlobHash::from_bytes([content; 32]),
+        size: 8,
+        name: name.into(),
+        shape: None,
+    };
+    let [one, same, second] = [file(1, "one"), file(1, "same"), file(2, "second")];
+    let numbers = [&one, &same, &second].map(|file| {
+        let number = store.next_draft_file().unwrap();
+        let chosen = Chosen::default();
+        store
+            .add_draft_file(number, here, chat, file, chosen)
+            .unwrap();
+        number
+    });
+    let [first, later, last] = numbers;
+    let waits = |store: &CoreStore| -> Vec<_> {
+        let rows = store.files().unwrap().into_iter();
+        let rows = rows.filter(|row| row.bytes == Bytes::Draft);
+        rows.map(|row| (row.key.part, row.file.name)).collect()
+    };
+    let all = [
+        (first, "one".into()),
+        (later, "same".into()),
+        (last, "second".into()),
+    ];
+    let send = |store: &mut CoreStore, (chat, feature), files: &[&FileRef], numbers: &[u32]| {
+        let files: Vec<_> = files.iter().copied().cloned().collect();
+        store.files_tx(|db| {
+            let found = sent(db, (chat, feature, &[1]), None, &files, numbers)?;
+            Ok((found, true))
+        })
+    };
+    // After a restart the same numbers can stand for other files.
+    let mine = (here, chat);
+    for (to, files, numbers) in [
+        (mine, vec![], vec![first]),
+        (mine, vec![&one], vec![last]),
+        (mine, vec![&one], vec![last + 1]),
+        (mine, vec![&one, &second], vec![last, first]),
+        (mine, vec![&one, &second], vec![first, later]),
+        (mine, vec![&one, &same], vec![first, first]),
+        (mine, vec![&one, &second], vec![first]),
+        ((other, chat), vec![&one], vec![first]),
+        ((here, FeatureLabel::Notes), vec![&one], vec![first]),
+    ] {
+        assert!(send(&mut store, to, &files, &numbers).is_err());
+        assert_eq!(waits(&store), all, "a refused message took a file");
+    }
+    assert!(send(&mut store, mine, &[&same, &second], &[later, last]).unwrap());
+    assert_eq!(waits(&store), all[..1]);
+    assert!(send(&mut store, mine, &[&one], &[]).unwrap());
+    assert_eq!(waits(&store), all[..1], "it named no waiting file");
+    assert!(send(&mut store, mine, &[&one], &[first]).unwrap());
+    assert!(waits(&store).is_empty());
 }
 
 /// On Discord the first of two equal files is taken out of the message. The

@@ -411,6 +411,8 @@ void main() {
     try {
       final environment = {'XDG_DATA_HOME': tmp.path};
       final all = await Directory('${tmp.path}/lalia-profiles').create();
+      // Let the first start restrict the directory before comparing modes.
+      expect(startProfile(environment), '${all.path}/default');
       const names = ['default', 'ab12', 'ab12-2'];
       for (final name in names) {
         if (tc.draw(booleans())) await Directory('${all.path}/$name').create();

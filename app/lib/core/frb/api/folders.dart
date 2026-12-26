@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `answer_dto`, `answer`, `answers`, `blob_hash`, `chosen`, `follows`, `number`, `own_folder`, `pick`, `same`, `share_key`, `share_text`, `shared`, `view`, `why`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// The name of a film in a shared folder, for every call that takes a file or
 /// the film of a room. Without a hash it is one that only the device where the
@@ -150,6 +150,34 @@ Future<void> doLookAgain({required BigInt sessionId, required String share}) =>
       sessionId: sessionId,
       share: share,
     );
+
+/// Wait for a file that its owner has not read yet, since a click on Play or
+/// "Watch together". Ends with the hash, and with null if there is no such file
+/// any more or `do_cancel_wait` was called.
+Future<String?> doWaitForFile({
+  required BigInt sessionId,
+  required FolderSpotDto file,
+}) => RustLib.instance.api.crateApiFoldersDoWaitForFile(
+  sessionId: sessionId,
+  file: file,
+);
+
+void doCancelWait({required BigInt sessionId, required FolderSpotDto file}) =>
+    RustLib.instance.api.crateApiFoldersDoCancelWait(
+      sessionId: sessionId,
+      file: file,
+    );
+
+/// Get a file as soon as its owner has read it, or no more. A restart keeps it.
+Future<void> doGetWhenReady({
+  required BigInt sessionId,
+  required FolderSpotDto file,
+  required bool on_,
+}) => RustLib.instance.api.crateApiFoldersDoGetWhenReady(
+  sessionId: sessionId,
+  file: file,
+  on_: on_,
+);
 
 /// Whether everybody could see a file that is saved in this folder.
 /// The disk of the folder may never answer.
@@ -560,6 +588,25 @@ class FolderQuestionDto {
           descending == other.descending;
 }
 
+/// A file of a shared folder by its path.
+class FolderSpotDto {
+  final String share;
+  final String path;
+
+  const FolderSpotDto({required this.share, required this.path});
+
+  @override
+  int get hashCode => share.hashCode ^ path.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FolderSpotDto &&
+          runtimeType == other.runtimeType &&
+          share == other.share &&
+          path == other.path;
+}
+
 /// Names a view for as long as it is open. The app chooses the key.
 class FolderViewAskDto {
   final String key;
@@ -654,12 +701,20 @@ class FoldersDto {
   final int newFiles;
   final ChosenFolderDto? chosen;
 
+  /// Got as soon as their owners have read them.
+  final List<FolderSpotDto> asked;
+
+  /// The person waits for these at the screen.
+  final List<FolderSpotDto> waited;
+
   const FoldersDto({
     required this.known,
     required this.can,
     required this.shared,
     required this.newFiles,
     this.chosen,
+    required this.asked,
+    required this.waited,
   });
 
   static Future<FoldersDto> default_() =>
@@ -671,7 +726,9 @@ class FoldersDto {
       can.hashCode ^
       shared.hashCode ^
       newFiles.hashCode ^
-      chosen.hashCode;
+      chosen.hashCode ^
+      asked.hashCode ^
+      waited.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -682,7 +739,9 @@ class FoldersDto {
           can == other.can &&
           shared == other.shared &&
           newFiles == other.newFiles &&
-          chosen == other.chosen;
+          chosen == other.chosen &&
+          asked == other.asked &&
+          waited == other.waited;
 }
 
 /// New files of this folder come here by themselves.

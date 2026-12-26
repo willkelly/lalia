@@ -38,6 +38,9 @@ pub struct KnownShare {
     pub shown: Option<BlobHash>,
     /// Sorted by path.
     pub files: Arc<Vec<ListedFile>>,
+    /// The files of the list itself. In an own folder `files` has also the
+    /// hashes of what was read since.
+    pub told: Arc<Vec<ListedFile>>,
     pub seen: Seen,
     /// Lists that are here and are none.
     pub(super) bad: Option<BlobHash>,
@@ -145,6 +148,9 @@ impl Node {
             let mut share = self.read_newest(&key, state, member, lists, old).await?;
             let seen = read.seen.get(&key.1).copied();
             self.read_seen(&key, &mut share, seen, is_own).await?;
+            if is_own {
+                share.files = self.with_read(&key.1, &share.told).await?;
+            }
             let is_newest = share.list == ListState::Here;
             // A folder that was not there may be back, or nobody follows it any
             // more. Only the store knows.
@@ -157,19 +163,29 @@ impl Node {
             }
             known.insert(key, share);
         }
+        self.publish_lists(known, &newer).await?;
+        self.drop_films(read.films).await
+    }
+
+    async fn publish_lists(
+        self: &Arc<Self>,
+        known: BTreeMap<ShareKey, KnownShare>,
+        newer: &[ShareKey],
+    ) -> Result<()> {
         let changed = {
             let mut view = self.folders.view();
             let changed = view.known.as_ref() != Some(&known);
             view.known = Some(known);
             changed
         };
-        for key in &newer {
+        for key in newer {
             self.follow_newest(key);
         }
+        // Readers of the list must hear before a Get can fail or wait on a disk.
         if changed {
             self.files.view_changed();
         }
-        self.drop_films(read.films).await
+        self.follow_wishes().await
     }
 
     /// A film that its folder has no more goes, unless it is open here. One
@@ -205,7 +221,7 @@ impl Node {
         old: Option<KnownShare>,
     ) -> Result<KnownShare> {
         let (mut shown, mut bad, mut files, seen) = match old {
-            Some(old) => (old.shown, old.bad, old.files, old.seen),
+            Some(old) => (old.shown, old.bad, old.told, old.seen),
             None => (None, None, Arc::default(), Seen::Nothing),
         };
         let newest = state.list;
@@ -256,10 +272,31 @@ impl Node {
             member,
             list,
             shown,
-            files,
+            files: files.clone(),
+            told: files,
             seen,
             bad,
         })
+    }
+
+    /// An own file is ready here as soon as it is read, before a list says so.
+    async fn with_read(
+        &self,
+        share: &[u8],
+        told: &Arc<Vec<ListedFile>>,
+    ) -> Result<Arc<Vec<ListedFile>>> {
+        if told.iter().all(|listed| listed.file.hash.is_some()) {
+            return Ok(told.clone());
+        }
+        let share = share.to_vec();
+        let read = self.input(move |s| s.store.shared_files(&share)).await?;
+        let read: BTreeMap<_, _> = read.iter().map(|file| (&file.path, file)).collect();
+        let mut files = told.to_vec();
+        for ListedFile { file, .. } in files.iter_mut().filter(|f| f.file.hash.is_none()) {
+            let read = read.get(&file.path).filter(|read| read.size == file.size);
+            file.hash = read.and_then(|read| read.hash);
+        }
+        Ok(Arc::new(files))
     }
 
     /// None if it cannot be read now. What folders there are is known all the
@@ -353,5 +390,100 @@ impl Node {
         if news {
             self.files.view_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::input_tests;
+    use lalia_proto::chat::AuthorId;
+    use lalia_proto::folders::FolderList;
+    use std::task::{Context, Poll, Waker};
+
+    fn listed(hash: Option<BlobHash>) -> KnownShare {
+        let device = DeviceId::from_bytes([2; 32]);
+        let files = ["get", "play"].map(|path| FolderFile {
+            path: path.into(),
+            size: 1,
+            hash,
+            date_ms: None,
+        });
+        let bytes = write_list(&files).unwrap();
+        let files = Arc::new(read_list(&bytes).unwrap());
+        let list = FolderList {
+            hash: BlobHash::from_bytes(*blake3::hash(&bytes).as_bytes()),
+            size: bytes.len() as u64,
+            files: 2,
+            bytes: 2,
+            stamp_ms: 1,
+        };
+        KnownShare {
+            state: FolderState {
+                author: AuthorId::Device(device),
+                device,
+                name: "shared".into(),
+                list: Some(list),
+                stopped: false,
+                stamp_ms: 0,
+                newer: false,
+            },
+            member: MemberId::from_bytes([3; 32]),
+            list: ListState::Here,
+            shown: Some(list.hash),
+            files: files.clone(),
+            told: files,
+            seen: Seen::Nothing,
+            bad: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_wakes_play_even_when_get_cannot_make_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = input_tests::open(&dir.path().join("store.db")).await;
+        let downloads = dir.path().join("downloads");
+        std::fs::write(&downloads, []).unwrap();
+        node.start_folders(text(&downloads).unwrap().into())
+            .await
+            .unwrap();
+        // Supply the two lists directly. No blob store runs to wake Play by chance.
+        node.files_rest().await.unwrap();
+        let _lists = node.hold_lists().await;
+        let key = (AudienceId::from_bytes([1; 32]), b"share".to_vec());
+        let known = |hash| BTreeMap::from([(key.clone(), listed(hash))]);
+        let newer = std::slice::from_ref(&key);
+        node.publish_lists(known(None), newer).await.unwrap();
+        node.get_when_ready(key.clone(), "get".into(), true)
+            .await
+            .unwrap();
+        let mut play = std::pin::pin!(node.wait_for_file(key.clone(), "play".into()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(play.as_mut().poll(&mut cx).is_pending());
+
+        let held = node.hold_clicks().await;
+        let files = node.watch_files();
+        let before = *files.borrow();
+        let hash = BlobHash::from_bytes([4; 32]);
+        let mut read = std::pin::pin!(node.publish_lists(known(Some(hash)), newer));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        // Let the writer answer which files to get. Only the folder now waits.
+        node.barrier().await.unwrap();
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(node.known_shares().unwrap()[0].1, listed(Some(hash)));
+        let during = *files.borrow();
+        drop(held);
+        let error = read.await.unwrap_err();
+        let kind = error.downcast::<std::io::Error>().unwrap().kind();
+        assert_eq!(kind, std::io::ErrorKind::AlreadyExists);
+        let after = *files.borrow();
+        node.publish_lists(known(Some(hash)), &[])
+            .await
+            .unwrap_err();
+        let revisions = [during, after, *files.borrow()];
+        let end = play.as_mut().poll(&mut cx);
+        assert_eq!(revisions, [before + 1; 3], "Play: {end:?}");
+        assert!(matches!(end, Poll::Ready(Ok(Waited::Ready(h))) if h == hash));
+        node.shutdown().await.unwrap();
     }
 }

@@ -126,9 +126,12 @@ pub enum Moment {
     Mismatch,
 }
 
-/// Which files go first, whatever their size.
+/// Why a file is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Turn {
+    /// A film that somebody watches. Only small files of the next kind go
+    /// before it.
+    Watched,
     /// The person waits for this one, or sees it.
     First,
     /// Chosen in a shared folder, perhaps with thousands of others.
@@ -141,6 +144,16 @@ pub enum Turn {
 /// without a click.
 pub const SMALL: u64 = 20_000_000;
 
+impl Turn {
+    /// The order for getting room on disk and a turn at the giver.
+    pub fn priority(self, size: u64) -> (Self, u8) {
+        match self {
+            Self::Watched => (Self::First, 1),
+            Self::First | Self::Chosen | Self::Followed => (self, if size > SMALL { 2 } else { 0 }),
+        }
+    }
+}
+
 pub struct Exchange<A> {
     local: DeviceId,
     access: A,
@@ -148,8 +161,11 @@ pub struct Exchange<A> {
     next: u64,
     /// The chats in which this device has a file to give.
     here: BTreeMap<BlobHash, BTreeSet<AudienceId>>,
-    /// By their turn, small ones first, then in the order in which the person asked.
+    /// As `before` says, then in the order in which the person asked.
     wanted: Vec<(FileId, u64, Turn)>,
+    /// What each of these devices is asked to have ready. Nothing of it is ever
+    /// fetched, whatever the answer (`doc/design/folders.md` 5.6).
+    wished: BTreeSet<(DeviceId, FileId)>,
     fetching: BTreeMap<DeviceId, Running>,
     /// Asked for since the last look, and answered with no.
     refused: BTreeSet<BlobHash>,
@@ -164,6 +180,7 @@ impl<A: Access> Exchange<A> {
             next: 0,
             here: BTreeMap::new(),
             wanted: Vec::new(),
+            wished: BTreeSet::new(),
             fetching: BTreeMap::new(),
             refused: BTreeSet::new(),
         }
@@ -245,6 +262,30 @@ impl<A: Access> Exchange<A> {
         news
     }
 
+    /// Everything that this device asks others to have ready. True if it is
+    /// news.
+    pub fn set_wished(&mut self, wished: BTreeSet<(DeviceId, FileId)>) -> bool {
+        let news = self.wished != wished;
+        self.wished = wished;
+        self.ask();
+        news
+    }
+
+    /// Every open question of a device that may read the chat, if this one
+    /// has not got what it asks for.
+    pub fn missed(&self) -> Vec<(DeviceId, FileId)> {
+        let asked = self.links.iter().flat_map(|(link, linked)| {
+            let missed = linked.asked.iter().filter(|(_, yes)| !**yes);
+            missed.map(|(&file, _)| (link.peer, file))
+        });
+        let asked = asked.filter(|(peer, file)| self.shares(*peer, file.chat));
+        asked.collect()
+    }
+
+    pub fn access(&self) -> &A {
+        &self.access
+    }
+
     /// Everything that this device can give now. True if it is news.
     pub fn set_here(&mut self, here: BTreeSet<FileId>) -> bool {
         let before = std::mem::take(&mut self.here);
@@ -288,20 +329,25 @@ impl<A: Access> Exchange<A> {
         self.links = links;
     }
 
-    /// Open and close questions, so that they are the wanted files.
+    /// Open and close questions, so that they are the wanted files and what this
+    /// peer is asked to have ready. Those few come first, or thousands of files
+    /// could hold them up.
     fn ask(&mut self) {
         let wanted: BTreeSet<_> = self.wanted.iter().map(|w| w.0).collect();
         let mut links = std::mem::take(&mut self.links);
         for (link, linked) in &mut links {
             let Linked { out, sources, .. } = linked;
             sources.retain(|&file, _| {
-                let open = wanted.contains(&file) && self.shares(link.peer, file.chat);
+                let wished = self.wished.contains(&(link.peer, file));
+                let open = (wished || wanted.contains(&file)) && self.shares(link.peer, file.chat);
                 if !open {
                     out.push(Note::Enough(file));
                 }
                 open
             });
-            for &(file, ..) in &self.wanted {
+            let wished = self.wished.iter().filter(|(peer, _)| *peer == link.peer);
+            let wished = wished.map(|(_, file)| *file);
+            for file in wished.chain(self.wanted.iter().map(|w| w.0)) {
                 if sources.len() < MAX_OPEN
                     && !sources.contains_key(&file)
                     && self.shares(link.peer, file.chat)
@@ -549,8 +595,8 @@ impl<A: Access> Exchange<A> {
 }
 
 /// What decides which file is fetched before which.
-fn before(&(_, size, turn): &(FileId, u64, Turn)) -> (Turn, bool) {
-    (turn, size > SMALL)
+fn before(&(_, size, turn): &(FileId, u64, Turn)) -> (Turn, u8) {
+    turn.priority(size)
 }
 
 /// Its connections may work again.

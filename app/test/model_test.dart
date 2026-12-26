@@ -2368,6 +2368,8 @@ void main() {
         can: folders.can,
         shared: const [],
         newFiles: folders.newFiles,
+        asked: const [],
+        waited: const [],
       ),
     );
     final events = tc.draw(booleans()) ? [told, opened()] : [opened(), told];

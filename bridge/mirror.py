@@ -14,6 +14,7 @@ from pathlib import Path
 import signal
 import stat
 import sys
+import threading
 import traceback
 
 if __package__:
@@ -340,6 +341,29 @@ def private(path):
     return path.read_text().strip()
 
 
+class _Terminal:
+    """The gateway can speak from another thread, even during a file read."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.width = 0
+
+    def progress(self, text):
+        with self.lock:
+            if sys.stdout.isatty():
+                print(("\r" if self.width else "") + text.ljust(self.width), end="", flush=True)
+                self.width = len(text)
+            else:
+                say(text)
+
+    def tell(self, text=None):
+        with self.lock:
+            if self.width:
+                print(flush=True)
+                self.width = 0
+            if text is not None:
+                say(text)
+
+
 async def run(binary, directory):
     """directory holds server, token and the profiles of the trial. With a saved
     copy it may have no token: then Discord is asked nothing."""
@@ -355,26 +379,33 @@ async def run(binary, directory):
     token = None
     if known is None or (directory / "token").exists():
         token = private(directory / "token")
-    places = Places(directory / "spool", guild, tell=say)
+    terminal = _Terminal()
+    places = Places(directory / "spool", guild, tell=terminal.tell, progress=terminal.progress)
+    history = places.reads_history()
     total = 0
 
     def wrote(count):
         nonlocal total
         total += count
-        print(f"Messages and changes written to Lalia: {total}", flush=True)
+        text = f"Messages and changes written to Lalia: {total}"
+        if not history or places.old_written.is_set():
+            terminal.tell(text)
+        elif known is None:
+            terminal.progress(text)
 
     async def collect(notify):
-        await gateway.collect(token, guild, {}, places, notify, tell=say, places=places,
+        await gateway.collect(token, guild, {}, places, notify, tell=terminal.tell, places=places,
                               saved=known)
 
     try:
-        driver = await Driver.start(binary, "run", directory, tell=say)
+        driver = await Driver.start(binary, "run", directory, tell=terminal.tell)
         try:
             await meet(places, driver)
             await mirror(places, driver, collect, wrote, files)
         finally:
             await driver.close()
     finally:
+        terminal.tell()
         places.close()
 
 

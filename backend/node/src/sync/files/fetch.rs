@@ -6,6 +6,7 @@ use iroh_blobs::get::request::get_verified_size;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ERR_PERMISSION, GetRequest};
 use lalia_proto::files::Outcome;
 use n0_future::StreamExt;
+use std::ops::Range;
 
 use super::*;
 
@@ -15,6 +16,58 @@ pub(super) const PIECE: u64 = 16 << 10;
 /// An app that ends without notice loads at most this much again, or one
 /// percent of the file.
 const NOTE_EACH: u64 = 16 << 20;
+
+/// A read so close behind what comes next only waits for it, and a player that
+/// has so much before it is in no hurry.
+const NEAR: u64 = 1 << 20;
+
+/// One question asks for the size, and each other one for a run of pieces.
+/// Those that were cut count too. An answer to one without an end tells the
+/// giver that now this device has all of it.
+const RUNS: usize = give::MAX_REQUESTS - 5;
+
+/// The pieces with these bytes.
+pub(super) fn pieces(bytes: &Range<u64>) -> ChunkRanges {
+    let first = bytes.start / PIECE * PIECE;
+    ChunkRanges::bytes(first..bytes.end.next_multiple_of(PIECE).max(first))
+}
+
+/// The runs in these ranges. The last one can end where the file does.
+fn runs(ranges: &ChunkRanges) -> impl Iterator<Item = Range<u64>> {
+    ranges.boundaries().chunks(2).map(|run| {
+        let end = run.get(1).map_or(u64::MAX, |end| end.to_bytes());
+        run[0].to_bytes()..end
+    })
+}
+
+/// So many bytes of a file of this size.
+pub(super) fn len(parts: &ChunkRanges, size: u64) -> u64 {
+    let runs = runs(parts).map(|run| run.end.min(size).saturating_sub(run.start));
+    runs.sum()
+}
+
+/// So many bytes from the start on.
+fn beginning(parts: &ChunkRanges, size: u64) -> u64 {
+    let first = runs(parts).next().filter(|run| run.start == 0);
+    first.map_or(0, |run| run.end.min(size))
+}
+
+/// What is asked for next: the first missing bytes from the place on where the
+/// player reads, and if there are none, the first of all.
+fn next_run(missing: &ChunkRanges, aim: u64) -> Option<Range<u64>> {
+    let aim = aim / PIECE * PIECE;
+    let after = runs(missing).find(|run| run.end > aim);
+    let after = after.map(|run| run.start.max(aim)..run.end);
+    after.or_else(|| runs(missing).next())
+}
+
+/// Whether the player soon needs something else than what comes next at `at`.
+fn is_elsewhere(missing: &ChunkRanges, aim: u64, at: u64) -> bool {
+    next_run(missing, aim).is_some_and(|run| {
+        (aim / PIECE * PIECE..aim + NEAR).contains(&run.start)
+            && !(at..=at + NEAR).contains(&run.start)
+    })
+}
 
 /// The attempt ended without the file.
 enum End {
@@ -29,6 +82,11 @@ impl<E: Into<Fault>> From<E> for End {
 }
 
 /// Whose fault it was.
+/// The app hears of each one once.
+pub(super) fn percent(done: u64, size: u64) -> u128 {
+    u128::from(done) * 100 / u128::from(size.max(1))
+}
+
 fn judge(error: GetError, progress: bool) -> End {
     if error.iroh_error_code() == Some(ERR_PERMISSION) {
         return End::Source(Outcome::Refused);
@@ -86,17 +144,18 @@ impl Files {
                     Outcome::OwnFault
                 }
             };
-            let reached = locked(&files.view).done.remove(&fetch.file);
-            if outcome != Outcome::Done
-                && let Some(reached) = reached.filter(|&n| n > 0)
-            {
-                files.remember(&weak, fetch, reached).await;
-            }
+            let reached = files.reached(fetch);
             if outcome == Outcome::Done {
-                locked(&files.view).faults.store = None;
+                {
+                    let mut view = locked(&files.view);
+                    view.parts.remove(&fetch.file);
+                    view.faults.store = None;
+                }
                 if let Some(node) = weak.upgrade() {
                     node.folder_worked(1).await;
                 }
+            } else if reached > 0 {
+                files.remember(&weak, fetch, reached).await;
             }
             // Whoever sees that it has ended also sees that the driver has to
             // look.
@@ -118,8 +177,8 @@ impl Files {
             self.exchange().goes_on(fetch, starts)
         };
         while goes_on() {
-            let done = locked(&self.view).done.get(&fetch.file).copied();
-            if let Some(done) = done.filter(|&n| n >= noted + NOTE_EACH) {
+            let done = self.reached(fetch);
+            if done >= noted + NOTE_EACH {
                 noted = done;
                 self.remember(node, fetch, done).await;
             }
@@ -206,22 +265,22 @@ impl Files {
         fetch: Fetch,
         reached: u64,
     ) -> Result<(), End> {
-        let conn = transport.files(fetch.link.peer).await.map_err(|error| {
-            tracing::debug!(?error, "dial for a file");
-            End::Source(Outcome::Lost { progress: false })
-        })?;
-        let conn = Dialled(conn);
-        self.load(self.store().await?, &conn.0, fetch, reached)
-            .await
+        let parts = self.parts(fetch.file, reached).await?;
+        self.come_through(fetch, parts);
+        loop {
+            let conn = transport.files(fetch.link.peer).await.map_err(|error| {
+                tracing::debug!(?error, "dial for a file");
+                End::Source(Outcome::Lost { progress: false })
+            })?;
+            let conn = Dialled(conn);
+            if self.load(self.store().await?, &conn.0, fetch).await? {
+                return Ok(());
+            }
+        }
     }
 
-    async fn load(
-        &self,
-        store: &FsStore,
-        conn: &Connection,
-        fetch: Fetch,
-        reached: u64,
-    ) -> Result<(), End> {
+    /// False if this connection has answered enough questions.
+    async fn load(&self, store: &FsStore, conn: &Connection, fetch: Fetch) -> Result<bool, End> {
         let hash = blob(fetch.file.hash);
         // The last piece proves the size before a byte is stored.
         let (size, _) = get_verified_size(conn, &hash)
@@ -230,50 +289,123 @@ impl Files {
         if size != fetch.size {
             return Err(End::Source(Outcome::Wrong));
         }
-        // What came through another chat is loaded again: this device may
-        // offer the file here only after somebody of this chat has shown that
-        // they have all of it. The store may also have lost what was noted.
-        // At least the last piece is always asked for.
-        let here = self.here(fetch.file.hash, reached).await?;
-        let before = here.min(size.saturating_sub(1)) / PIECE * PIECE;
-        let request = GetRequest::builder()
-            .root(ChunkRanges::bytes(before..))
-            .build(hash);
-        self.progress(fetch, before);
-        let mut stream = store.remote().execute_get(conn.clone(), request).stream();
-        let mut progress = false;
-        while let Some(item) = stream.next().await {
-            match item {
-                GetProgressItem::Progress(bytes) => {
-                    progress |= bytes > 0;
-                    self.progress(fetch, before.saturating_add(bytes));
+        let all = ChunkRanges::bytes(0..size);
+        let mut aims = self.aims.subscribe();
+        let (mut progress, mut told) = (false, false);
+        for _ in 0..RUNS {
+            // The store may have lost what has come.
+            let mut missing = &all - &self.parts(fetch.file, 0).await?;
+            if missing.is_empty() {
+                if told {
+                    return Ok(true);
                 }
-                GetProgressItem::Done(_) => return Ok(()),
-                GetProgressItem::Error(error) => return Err(judge(error, progress)),
+                missing = pieces(&(size.saturating_sub(1)..size));
+            }
+            let aim = |aims: &Aims| Some(aims.get(&fetch.file.hash)?.last()?.0);
+            let place = aim(&aims.borrow_and_update()).unwrap_or(0);
+            let run = next_run(&missing, place).unwrap_or(0..u64::MAX);
+            let rest = &missing - &ChunkRanges::bytes(run.clone());
+            // The giver is done with a request long before its bytes are here. So
+            // of a large file only the last piece is asked for without an end.
+            let is_last = rest.is_empty() && (size <= NEAR || run.start + PIECE >= size);
+            let request = GetRequest::builder().root(if is_last {
+                ChunkRanges::bytes(run.start..)
+            } else {
+                ChunkRanges::bytes(run.clone())
+            });
+            let request = request.build(hash);
+            let mut stream = store.remote().execute_get(conn.clone(), request).stream();
+            self.requested(fetch.link.peer, run.start);
+            let mut at = run.start;
+            let mut permitted = at;
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    // The sender lives in `self`.
+                    _ = aims.changed() => {
+                        let place = aim(&aims.borrow_and_update());
+                        missing = &missing - &pieces(&(run.start..at));
+                        if place.is_some_and(|place| is_elsewhere(&missing, place, at)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    item = async {
+                        // The proof of a piece can send several progress
+                        // reports with no new payload. They share one permit.
+                        if at >= permitted && at < run.end.min(size) {
+                            self.before_piece().await;
+                            permitted += PIECE;
+                        }
+                        stream.next().await
+                    } => item,
+                };
+                match item {
+                    Some(GetProgressItem::Progress(bytes)) => {
+                        progress |= bytes > 0;
+                        at = run.start.saturating_add(bytes);
+                        let whole = if at >= size { size } else { at / PIECE * PIECE };
+                        self.come_through(fetch, pieces(&(run.start..whole)));
+                    }
+                    Some(GetProgressItem::Done(_)) => {
+                        self.come_through(fetch, pieces(&(run.start..run.end.min(size))));
+                        told = is_last;
+                        break;
+                    }
+                    Some(GetProgressItem::Error(error)) => return Err(judge(error, progress)),
+                    None => return Err(End::Source(Outcome::Lost { progress })),
+                }
             }
         }
-        Err(End::Source(Outcome::Lost { progress }))
+        Ok(false)
     }
 
-    /// How many of the first `noted` bytes are here. A note says through which
-    /// chat bytes came, and it outlives them. What is here only the store knows.
-    pub(super) async fn here(&self, hash: BlobHash, noted: u64) -> Result<u64> {
-        if noted == 0 {
-            return Ok(0);
-        }
+    /// What the store has of a file, whichever way it came.
+    pub(super) async fn stored_parts(&self, hash: BlobHash) -> Result<ChunkRanges> {
         let has = self.store().await?.blobs().observe(blob(hash)).await?;
-        let has = match has.ranges.boundaries() {
-            [first, rest @ ..] if first.0 == 0 => rest.first().map_or(u64::MAX, |n| n.to_bytes()),
-            _ => 0,
-        };
-        Ok(noted.min(has))
+        Ok(has.ranges)
     }
 
-    /// The app hears of each percent once.
-    fn progress(&self, fetch: Fetch, done: u64) {
-        let percent = |done: u64| u128::from(done) * 100 / u128::from(fetch.size.max(1));
-        let old = locked(&self.view).done.insert(fetch.file, done);
-        if old.map(percent) != Some(percent(done)) {
+    pub(super) async fn has_part(&self, hash: BlobHash, bytes: &Range<u64>) -> Result<bool> {
+        let wanted = ChunkRanges::bytes(bytes.clone());
+        Ok(self.stored_parts(hash).await?.is_superset(&wanted))
+    }
+
+    /// What has come through this chat and is here. The table has noted that
+    /// the first `noted` bytes came. A note outlives the bytes, and what is here
+    /// only the store knows.
+    ///
+    /// What came through another chat is loaded again: this device may offer the
+    /// file here only after somebody of this chat has shown that they have all
+    /// of it.
+    pub(super) async fn parts(&self, file: FileId, noted: u64) -> Result<ChunkRanges> {
+        let known = locked(&self.view).parts.get(&file).cloned();
+        let known = known.unwrap_or_default() | pieces(&(0..noted / PIECE * PIECE));
+        if known.is_empty() {
+            return Ok(known);
+        }
+        Ok(known & self.stored_parts(file.hash).await?)
+    }
+
+    fn reached(&self, fetch: Fetch) -> u64 {
+        let view = locked(&self.view);
+        let parts = view.parts.get(&fetch.file);
+        parts.map_or(0, |parts| beginning(parts, fetch.size))
+    }
+
+    /// The app hears of each percent once, and of the first bytes.
+    fn come_through(&self, fetch: Fetch, come: ChunkRanges) {
+        let percent = |parts: &ChunkRanges| {
+            let done = u128::from(len(parts, fetch.size));
+            (done > 0, done * 100 / u128::from(fetch.size.max(1)))
+        };
+        let mut view = locked(&self.view);
+        let old = view.parts.get(&fetch.file).map(percent);
+        let parts = view.parts.entry(fetch.file).or_default();
+        *parts |= come;
+        let news = old != Some(percent(parts));
+        drop(view);
+        if news {
             self.view_changed();
         }
     }

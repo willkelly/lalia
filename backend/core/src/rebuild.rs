@@ -46,6 +46,7 @@ fn show_page(
     let new = New {
         arrived,
         written: None,
+        waiting: &[],
     };
     refold_items_tx(tx, registry, chat, items, local_author, new, changes)
 }

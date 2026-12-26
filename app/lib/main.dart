@@ -39,9 +39,7 @@ Future<void> main() async {
   registerFontLicenses();
   answerKeyFence();
   onTerminate(
-    () => unawaited(
-      ServicesBinding.instance.exitApplication(AppExitType.cancelable),
-    ),
+    () => ServicesBinding.instance.exitApplication(AppExitType.cancelable),
   );
   runApp(
     firstScreen(await openCore(onDraining: () => runApp(waitingScreen()))),

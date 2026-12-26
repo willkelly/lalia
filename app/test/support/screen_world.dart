@@ -492,6 +492,11 @@ class World {
   /// looks is seen by the last one.
   String? _working() {
     for (final d in [window, other]) {
+      expect(
+        d.core.missedWarnings,
+        isEmpty,
+        reason: '${d.name}: place warning',
+      );
       final missing =
           (d.service.waiting ? null : d.core.waits) ??
           (d.savesDrafts ? 'drafts' : null) ??

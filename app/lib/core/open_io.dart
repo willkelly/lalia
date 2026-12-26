@@ -11,6 +11,7 @@ import 'frb/api.dart'
     show StartStateDto, isNewerProfile, isProfileInUse, logLine, waitForProfile;
 import 'frb_core.dart';
 import 'locked.dart';
+import 'private_files.dart' show ensurePrivateProfiles;
 import 'protocol.dart';
 import 'service.dart';
 import 'sign_in.dart';
@@ -132,6 +133,7 @@ List<String> savedProfiles(Map<String, String> environment) {
 String startProfile(Map<String, String> environment) {
   if (chosenProfile(environment) case final chosen?) return chosen;
   final all = profiles(environment);
+  if (Platform.isLinux) ensurePrivateProfiles(Directory(all));
   final choices = _choices(all);
   if (choices.isEmpty) return '$all/default';
   final last = choices.last;
@@ -270,8 +272,10 @@ void _logRoutes(Core core, AppLog log) {
 }
 
 /// The app asks itself to close when the system asks it to end.
-void onTerminate(void Function() close) {
-  if (Platform.isLinux) ProcessSignal.sigterm.watch().listen((_) => close());
+void onTerminate(Future<void> Function() close) {
+  if (Platform.isLinux) {
+    ProcessSignal.sigterm.watch().listen((_) => unawaited(onSystemExit(close)));
+  }
 }
 
 Future<void> closeWindow(Core core, Future<void> Function() hide) async {

@@ -65,9 +65,9 @@ def service_says(why):
 
 
 class Places(Inbox):
-    def __init__(self, directory, guild, *, tell=lambda text: None):
+    def __init__(self, directory, guild, *, tell=lambda text: None, progress=lambda text: None):
         super().__init__(directory, guild)
-        self.tell = tell
+        self.tell, self.progress = tell, progress
         self._met = False  # Whether Lalia can be asked what it has, see meet().
         self._mark = 0  # The newest one in Lalia's store.
         self._found = asyncio.Event()  # It answered.
@@ -278,12 +278,14 @@ class Places(Inbox):
         return self._db.execute(
             "SELECT count(*) FROM places WHERE parent IS NULL").fetchone()[0]
 
+    def reads_history(self):
+        return self._db.execute("SELECT 1 FROM history").fetchone() is not None
+
     def walks(self, place):
         """Whether what is older than the line may come to Lalia. A place that is
         newer than the line has nothing older."""
         line = self.line(place)
-        return (line is not None and int(line) >= int(place)
-                and self._db.execute("SELECT 1 FROM history").fetchone() is not None)
+        return line is not None and int(line) >= int(place) and self.reads_history()
 
     def old(self, place, message):
         """Whether it is from before the line. That never changes: the line stays."""
@@ -371,19 +373,17 @@ class Places(Inbox):
 
     # The saved files of old messages: files.py.
 
-    def lacks_files(self, place, message, saved):
-        """The Lalia channel of the message, and those of its saved files that nobody has looked
-        at. None if there are none, or if Lalia does not have the message now."""
-        known = dict(self._db.execute(
-            "SELECT id, CASE WHEN why IS NULL THEN '~' ELSE stamp END FROM filed "
-            "WHERE id IN (SELECT value FROM json_each(?))", (json.dumps([*saved]),)).fetchall())
-        left = {file: copies for file, copies in saved.items()
-                if copies[0].stamp > known.get(file, "")}
-        if not left or not self._place(place) or not self._db.execute(
+    def file_notes(self):
+        return {file: (stamp, why) for file, stamp, why in self._db.execute(
+            "SELECT id, stamp, why FROM filed")}
+
+    def file_home(self, place, message):
+        """The Lalia channel, or None if Lalia does not have the message now."""
+        if not self._place(place) or not self._db.execute(
                 "SELECT 1 FROM messages WHERE channel = ? AND message = ? AND NOT pending AND NOT deleted",
                 (place, message)).fetchone():
             return None
-        return self.home(place)[0], left
+        return self.home(place)[0]
 
     def filed(self, stamps):
         """For each file the newest list that has it, and why it is not taken, or None."""

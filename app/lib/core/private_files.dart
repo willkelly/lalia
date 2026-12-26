@@ -13,6 +13,21 @@ void createPrivate(Directory dir) => using((arena) {
   _check(_mkdir(dir.path.toNativeUtf8(allocator: arena), 0x1c0)); // 0700
 });
 
+void ensurePrivateProfiles(Directory dir) {
+  try {
+    if (!dir.existsSync()) {
+      dir.parent.createSync(recursive: true);
+      createPrivate(dir);
+    } else if (dir.statSync().mode & 0x3f != 0) {
+      using((arena) {
+        _check(_chmod(dir.path.toNativeUtf8(allocator: arena), 0x1c0)); // 0700
+      });
+    }
+  } on FileSystemException {
+    // A failure to restrict the directory must not prevent startup.
+  }
+}
+
 // The caller holds the parent directory lock. createTempSync uses the
 // process umask, so restrict access before moving anything inside.
 String setAsidePrivate(

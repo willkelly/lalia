@@ -269,7 +269,8 @@ impl Group {
             {
                 break;
             }
-            progress.changed_or(|| self.missing(leaves)).await;
+            let missing = || self.missing(leaves);
+            worker::waits_or("the end of a departure", missing, progress.changed()).await;
         }
         self.look();
     }

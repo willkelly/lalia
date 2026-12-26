@@ -9,6 +9,7 @@
 //! What a look finds new or different is read once. From then on it is given
 //! from where it lies, by the same code as a sent file (`files/in_place.rs`).
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use lalia_contract::{CommandOutcome, CommandRequest};
@@ -28,9 +29,12 @@ mod lists;
 mod notice;
 pub mod observe;
 pub mod view;
+mod waits;
 pub mod walk;
 pub use get::{Pick, PickState, is_saved};
 pub use lists::{KnownShare, ListState, Seen};
+pub use waits::Waited;
+use waits::Whom;
 use walk::{LeftOut, NoWalk, Walked, Wide};
 
 /// The key of a share's item, and the chat in which it is shared.
@@ -39,10 +43,11 @@ pub type ShareKey = (AudienceId, Vec<u8>);
 /// The screen counts in steps.
 const SHOWN_EACH: usize = 50;
 /// So many read files wait for one commit at most, and so many bytes. An end
-/// of Lalia before it means that they are read again.
+/// of Lalia before it means that they are read again. Until then nobody can
+/// play them either.
 const COMMIT_FILES: usize = 100;
-const COMMIT_BYTES: u64 = 1_000_000_000;
-/// While files are read, no list goes out before the last one is so old.
+const COMMIT_BYTES: u64 = 100_000_000;
+/// The next list goes out at the latest when the last one is so old.
 const LIST_EACH_MS: i64 = 3_600_000;
 
 /// The folder that the person has chosen and not shared yet.
@@ -119,6 +124,8 @@ struct Own {
     left: usize,
     /// What the last look has found new, until it is read.
     noted: notice::AllNoted,
+    /// A read failed and the file was unchanged. A new look tries again.
+    unreadable: BTreeSet<String>,
     /// The system has told of a change, so a look is due then.
     notice: Option<u64>,
     watch: Option<notice::Watch>,
@@ -135,6 +142,17 @@ struct Own {
     looked: u64,
     /// A list waits until the last one is old enough.
     list_at: Option<u64>,
+    /// When the reading for a click, or for the start of Lalia, began.
+    began: Option<u64>,
+    /// The disk on whose turn this folder waits, and whether somebody waits for
+    /// the file.
+    queued: Option<(String, bool)>,
+    /// Somebody at a screen waits for the next list.
+    hurry: bool,
+    /// So many files were read because others asked for them, and the number
+    /// of the last one for each person.
+    turn: u64,
+    turns: BTreeMap<lalia_proto::ids::MemberId, u64>,
     /// The list has not gone out, because the chat may not be written now, or
     /// is still being prepared.
     unsent: bool,
@@ -157,6 +175,10 @@ struct View {
     downloads: Option<PathBuf>,
     /// What is on the screen.
     views: view::Views,
+    /// The person waits for these files, the last click at the end.
+    waits: Vec<Arc<(ShareKey, String)>>,
+    /// These are got as soon as their owner has read them.
+    gets: BTreeSet<(ShareKey, String)>,
 }
 
 pub(crate) struct Folders {
@@ -169,6 +191,8 @@ pub(crate) struct Folders {
     making: tokio::sync::Mutex<()>,
     /// Counts what the screen asks for. Only the newest question is answered.
     pub(super) asks: watch::Sender<u64>,
+    /// Counts how often `View::waits` has changed.
+    waits: watch::Sender<u64>,
     /// Something is due at another time.
     wake: tokio::sync::Notify,
     pub(super) probe: observe::Probe,
@@ -183,6 +207,7 @@ impl Folders {
             following: Lanes::default(),
             making: Default::default(),
             asks: watch::Sender::default(),
+            waits: watch::Sender::default(),
             wake: Default::default(),
             probe: Default::default(),
         }
@@ -433,7 +458,7 @@ impl Node {
                 // The commit shares the folder that waits now.
                 let waits = folders.view().first.as_ref().is_some_and(|f| f.nr == nr);
                 ensure!(waits, "Another folder was chosen meanwhile.");
-                s.restage(|s| s.command::<FoldersFeature>(&request))
+                s.restage(|s| s.command::<FoldersFeature>(&request, &[]))
             })
             .await?;
         if let CommandOutcome::Done {
@@ -513,6 +538,9 @@ impl Node {
                 return;
             };
             own.at_once |= at_once;
+            if at_once {
+                own.began = None;
+            }
             own.names |= at_once;
             own.nr = nr;
             own.look = Look::Looking { files: 0 };
@@ -673,6 +701,7 @@ impl Node {
                     };
                     let now = self.driver.clock.now();
                     notice::note(&mut own.noted, &before, &unread, now);
+                    own.unreadable.clear();
                     own.left = unread.len();
                     own.looks += 1;
                     own.looked = nr;
@@ -682,7 +711,7 @@ impl Node {
                 };
                 // Only a person waits for the names alone.
                 let sent = if names {
-                    self.send_list(key, None).await
+                    self.send_list(key, true).await
                 } else {
                     Ok(())
                 };
@@ -775,11 +804,13 @@ impl Node {
             let now = self.driver.clock.now();
             let is_due = own.list_at.take_if(|due| *due <= now).is_some();
             // Whoever has clicked since waits for what the next look finds.
-            let is_answer = own.looked == own.nr;
-            is_answer && std::mem::take(&mut own.at_once) || is_due
+            let is_answer = own.looked == own.nr && std::mem::take(&mut own.at_once);
+            if is_answer {
+                own.began = None;
+            }
+            is_answer || is_due
         };
-        let each = (!at_once).then_some(LIST_EACH_MS);
-        self.send_list(key, each).await
+        self.send_list(key, at_once).await
     }
 
     /// One after the other. A disk may hold this for ever, so the node may
@@ -796,29 +827,49 @@ impl Node {
         let mut bytes = 0;
         // All of them lie on the same one.
         let mut disk = String::new();
-        let mut finished = finished.into_iter().peekable();
-        while let Some(file) = finished.next() {
-            let at = share.place(&file.path);
-            if disk.is_empty() {
-                disk = files.disk(&at).await?;
-            }
-            let goes_on = {
-                let (folders, key) = (weak.clone(), key.clone());
-                move || {
-                    folders.upgrade().is_some_and(|node| {
-                        // Another look may have changed what is to be read.
-                        node.folders.view().own.contains_key(&key)
-                    })
-                }
+        let mut left = finished;
+        loop {
+            let Some(node) = weak.upgrade() else {
+                return Ok(());
             };
+            let paths = left.iter().map(|file| &file.path);
+            let Some((at, whom)) = node.who_waits(key).first(paths) else {
+                return Ok(());
+            };
+            let file = left.remove(at);
+            node.begins_reading(key, whom);
+            let place = share.place(&file.path);
+            if disk.is_empty() {
+                disk = files.disk(&place).await?;
+            }
+            node.set_queued(key, Some((disk.clone(), whom != Whom::Nobody)));
+            drop(node);
             let turn = files.read_turn(&disk).await;
-            let mark = (file.size, file.time);
-            let placed = files.read_shared((&share.root).into(), at, disk.clone(), mark, goes_on);
-            let placed = placed.await;
+            if let Some(node) = weak.upgrade() {
+                node.set_queued(key, None);
+            }
+            let placed = Self::read_or_drop(weak, &files, share, &file, &disk, &left).await?;
             drop(turn);
             let Some(node) = weak.upgrade() else {
                 return Ok(());
             };
+            // The next round reads what the newest look has found.
+            let is_over = || {
+                let now = node.driver.clock.now();
+                let is_other = |own: &Own| own.looks != looks || own.has_to_ask(now);
+                node.folders.view().own.get(key).is_none_or(is_other)
+            };
+            let Some(placed) = placed else {
+                left.insert(at, file);
+                if is_over() {
+                    return node.save_read(key, read).await;
+                }
+                continue;
+            };
+            // Whoever has begun to wait since counts too.
+            let waits = node.who_waits(key);
+            let whom = waits.whom(&file.path);
+            let hurry = whom != Whom::Nobody && waits.wants_to_play(&file.path);
             match placed {
                 Ok(placed) => {
                     bytes += file.size;
@@ -829,24 +880,111 @@ impl Node {
                     node.was_read(key, &file, false);
                 }
             }
-            let is_last = finished.peek().is_none();
-            if is_last || read.len() >= COMMIT_FILES || bytes >= COMMIT_BYTES {
+            let is_last = left.is_empty();
+            let is_full = read.len() >= COMMIT_FILES || bytes >= COMMIT_BYTES;
+            if is_last || is_full || whom != Whom::Nobody {
                 node.save_read(key, std::mem::take(&mut read)).await?;
                 bytes = 0;
-                node.files.view_changed();
-                if !is_last {
-                    node.send_list(key, Some(LIST_EACH_MS)).await?;
+                if hurry && let Some(own) = node.folders.view().own.get_mut(key) {
+                    own.hurry = true;
                 }
-                let view = node.folders.view();
-                // The next round reads what the newest look has found.
-                let now = node.driver.clock.now();
-                let is_other = |own: &Own| own.looks != looks || own.has_to_ask(now);
-                if view.own.get(key).is_none_or(is_other) {
+                node.files.view_changed();
+                let is_mine = matches!(whom, Whom::Me(_));
+                if !is_last || whom != Whom::Nobody {
+                    node.send_list(key, is_mine).await?;
+                }
+                if is_over() {
                     return Ok(());
                 }
             }
         }
-        Ok(())
+    }
+
+    fn begins_reading(&self, key: &ShareKey, whom: Whom) {
+        let mut view = self.folders.view();
+        let Some(own) = view.own.get_mut(key) else {
+            return;
+        };
+        if own.at_once {
+            own.began.get_or_insert(self.driver.clock.now());
+        }
+        if let Whom::Other { who, .. } = whom {
+            own.turn += 1;
+            own.turns.insert(who, own.turn);
+        }
+    }
+
+    /// None if somebody waits for another one of these files, and this one has
+    /// to begin again later.
+    async fn read_or_drop(
+        weak: &std::sync::Weak<Self>,
+        files: &Arc<super::files::Files>,
+        share: &OwnShare,
+        file: &SharedFile,
+        disk: &str,
+        left: &[SharedFile],
+    ) -> Result<Option<Result<Option<Placed>>>> {
+        let key = (share.chat, share.share.clone());
+        let is_dropped = Arc::new(AtomicBool::new(false));
+        let goes_on = {
+            let (node, key, is_dropped) = (weak.clone(), key.clone(), is_dropped.clone());
+            move || {
+                // Another look may have changed what is to be read.
+                let is_shared = |node: Arc<Self>| node.folders.view().own.contains_key(&key);
+                !is_dropped.load(Ordering::Relaxed) && node.upgrade().is_some_and(is_shared)
+            }
+        };
+        let mark = (file.size, file.time);
+        let (root, at) = ((&share.root).into(), share.place(&file.path));
+        let read = files.read_shared(root, at, disk.to_owned(), mark, goes_on);
+        let mut read = std::pin::pin!(read);
+        let Some(node) = weak.upgrade() else {
+            return Ok(None);
+        };
+        let clock = node.driver.clock.clone();
+        let (mut asked, mut waits) = (files.watch_exchange(), node.folders.waits.subscribe());
+        drop(node);
+        loop {
+            asked.borrow_and_update();
+            waits.borrow_and_update();
+            let next = {
+                let Some(node) = weak.upgrade() else {
+                    return Ok(None);
+                };
+                let (gives_way, next) = node.gives_way(&key, disk, file, left);
+                if gives_way {
+                    is_dropped.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
+                next
+            };
+            let next = async {
+                match next {
+                    Some(at) => clock.until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                placed = &mut read => return Ok(Some(placed)),
+                _ = asked.changed() => {}
+                _ = waits.changed() => {}
+                () = next => {
+                    let Some(node) = weak.upgrade() else {
+                        return Ok(None);
+                    };
+                    let now = node.driver.clock.now();
+                    let is_due = {
+                        let mut view = node.folders.view();
+                        let own = view.own.get_mut(&key);
+                        let own = own.filter(|own| own.list_due().is_some_and(|due| due <= now));
+                        own.is_some_and(|own| own.list_at.take().is_some())
+                    };
+                    if is_due {
+                        node.send_list(&key, true).await?;
+                    }
+                }
+            }
+        }
     }
 
     async fn save_read(
@@ -881,17 +1019,17 @@ impl Node {
     }
 
     /// Tell the others what is in the folder, if that differs from what they
-    /// were told last. With `each` not before the last list is so old.
-    async fn send_list(&self, key: &ShareKey, each: Option<i64>) -> Result<()> {
+    /// were told last. If not `at_once`, then when the last one is old enough.
+    async fn send_list(&self, key: &ShareKey, at_once: bool) -> Result<()> {
         // A look and a read may both end now. The newer list goes out last.
         let _turn = self.folders.sending.enter(key.clone()).await;
-        self.send_in_turn(key, each).await
+        self.send_in_turn(key, at_once).await
     }
 
-    async fn send_in_turn(&self, key: &ShareKey, each: Option<i64>) -> Result<()> {
+    async fn send_in_turn(&self, key: &ShareKey, at_once: bool) -> Result<()> {
         // Noted first, so that whoever hears that the chat is ready sees it.
         self.set_unsent(key, true);
-        let sent = self.try_send_list(key, each).await;
+        let sent = self.try_send_list(key, at_once).await;
         if !matches!(sent, Ok(false)) {
             self.set_unsent(key, false);
         }
@@ -899,7 +1037,7 @@ impl Node {
     }
 
     /// False if the chat takes no list now.
-    async fn try_send_list(&self, key: &ShareKey, each: Option<i64>) -> Result<bool> {
+    async fn try_send_list(&self, key: &ShareKey, at_once: bool) -> Result<bool> {
         let (chat, share) = key.clone();
         let read = self.input(move |s| {
             Ok((
@@ -927,19 +1065,23 @@ impl Node {
         let hash = BlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
         let is_new = state.list.is_none_or(|list| list.hash != hash);
         let age = state.list.map(|list| self.clock.now_ms() - list.stamp_ms);
-        // The time of a list can be ahead of the clock of this computer.
-        let rest = each
-            .zip(age)
-            .map_or(0, |(each, age)| (each - age).min(each));
-        if let Some(own) = self.folders.view().own.get_mut(key) {
-            if is_new && rest > 0 {
-                let at = self.driver.clock.now() + rest.unsigned_abs();
-                own.list_at.get_or_insert(at);
+        let waits = {
+            let mut view = self.folders.view();
+            let Some(own) = view.own.get_mut(key) else {
+                return Ok(true);
+            };
+            let now = self.driver.clock.now();
+            let rest = age.map_or(0, |age| own.list_waits(now, age));
+            let waits = is_new && !at_once && rest > 0;
+            if waits {
+                let at = now + rest.unsigned_abs();
+                own.list_at = Some(own.list_at.map_or(at, |before| before.min(at)));
             } else {
-                own.list_at = None;
+                (own.list_at, own.hurry) = (None, false);
             }
-        }
-        if is_new && rest > 0 {
+            waits
+        };
+        if waits {
             self.folders.wake.notify_one();
             return Ok(true);
         }
@@ -966,14 +1108,15 @@ impl Node {
             .save_input(move |s| {
                 s.store.offer_list(chat, &share, hash, size)?;
                 let outcome = s.restage(|s| {
-                    s.command::<FoldersFeature>(&CommandRequest {
+                    let request = CommandRequest {
                         chat,
                         action_id: action_id.clone(),
                         base_nr: None,
                         base_fingerprint: None,
                         explicit_event_id: None,
                         command: command.clone(),
-                    })
+                    };
+                    s.command::<FoldersFeature>(&request, &[])
                 })?;
                 if matches!(outcome, CommandOutcome::Refused(_)) {
                     s.store.withdraw_list(chat, &share, hash)?;
@@ -1030,7 +1173,7 @@ impl Node {
         {
             return;
         }
-        if let Err(error) = self.send_in_turn(key, None).await {
+        if let Err(error) = self.send_in_turn(key, true).await {
             self.set_look(key, Look::Quiet, Some(format!("{error:#}")));
         }
     }

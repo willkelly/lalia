@@ -202,7 +202,7 @@ fn command(
     now: i64,
 ) -> CommandOutcome<lalia_features::ChatRefuse> {
     store
-        .execute_command_tx::<ChatFeature, ()>(req, actor, now, |event, bytes, seq| {
+        .execute_command_tx::<ChatFeature, ()>(req, &[], actor, now, |event, bytes, seq| {
             Ok(lalia_core::StagedEnvelopeWrite {
                 key_book: None,
                 wraps: vec![],

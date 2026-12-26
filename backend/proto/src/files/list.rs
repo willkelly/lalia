@@ -1,5 +1,5 @@
 //! What is in a shared folder, as the file that its entry names
-//! (`doc/design/folders.md` 2.3). Both sides use these same rules.
+//! (`doc/design/folders.md` 2.3).
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -9,7 +9,9 @@ use super::names::invisible;
 use crate::ids::BlobHash;
 use crate::wire::{decode, encode, understood};
 
+/// Keep the walk and writer within the limit of older readers.
 pub const MAX_FOLDER_FILES: usize = 10_000;
+const MAX_FILES_TO_READ: usize = 20_000;
 pub const MAX_LIST_BYTES: usize = 4_000_000;
 const MAX_PIECE_BYTES: usize = 255;
 const MAX_PATH_BYTES: usize = 1_000;
@@ -91,7 +93,7 @@ pub fn read_list(bytes: &[u8]) -> Option<Vec<ListedFile>> {
         match d.i64().ok()? {
             0 if raw.is_none() => {
                 let count = usize::try_from(d.array().ok()??).ok()?;
-                if count > MAX_FOLDER_FILES {
+                if count > MAX_FILES_TO_READ {
                     return None;
                 }
                 let mut files = Vec::with_capacity(count);

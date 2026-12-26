@@ -97,7 +97,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         fs::write(sub(&name), picture(n)).unwrap();
         // As it is, because the end would be cut off.
         let added = choose_file(a, chat.clone(), sub(&name), true);
-        files.push(added.unwrap().unwrap().file);
+        files.push(added.unwrap().unwrap());
     }
     let sent = do_send_post(
         a,
@@ -115,7 +115,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         part,
     });
     let [x, y, z, w] = [&keys[0], &keys[1], &keys[2], &keys[3]];
-    let hash = |n: usize| files[n].hash_hex.as_str();
+    let hash = |n: usize| files[n].file.hash_hex.as_str();
 
     let mut b = Device {
         rt: &rt,
@@ -138,7 +138,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     // `y` was asked for first, but then the person looked at it. Two fit, so
     // the third drives out `x`.
     assert!(
-        wait(do_picture(b.session, files[1].clone(), 100))
+        wait(do_picture(b.session, files[1].file.clone(), 100))
             .unwrap()
             .is_some()
     );

@@ -101,11 +101,19 @@ class Waits {
   );
 }
 
-/// A message that is on its way with these files.
+/// A message that is on its way with these files, and with those that are
+/// still being read.
 class Sent {
-  Sent(this.chat, this.text, this.files);
+  Sent(this.chat, this.text, this.files, this.reading);
   final String chat, text;
   final List<Waits> files;
+  final List<Question> reading;
+
+  /// What the core was told of them at the click.
+  late final told = [
+    for (final w in files) w.content,
+    for (final q in reading) q.add!.name,
+  ];
 }
 
 /// A paste that the desktop has not answered yet: where it began, and what was
@@ -142,6 +150,9 @@ class Question {
   /// For a file that is left out: the core has done that, so it can only
   /// refuse the file.
   var left = false, settled = false;
+
+  /// The message that waits for this file.
+  Sent? goes;
 
   /// What came of [add] all the same.
   Waits? came;
@@ -193,13 +204,15 @@ class ChooseModel {
 
   bool get canSend =>
       mayWrite &&
-      (waiting.isNotEmpty || (draft[active] ?? '').trim().isNotEmpty) &&
+      (waiting.isNotEmpty ||
+          reading.isNotEmpty ||
+          (draft[active] ?? '').trim().isNotEmpty) &&
       hold == null;
 
   /// Why the files hold the message back.
   String? get hold => undecided.any((a) => a.chat == active)
       ? 'Choose first: send the original or leave it out.'
-      : preparingLines.isNotEmpty
+      : exchangeLines.isNotEmpty
       ? 'A file is being prepared.'
       : open.any(
           (q) => q.remove?.chat == active || q.leave?.add!.chat == active,
@@ -326,15 +339,31 @@ class ChooseModel {
         case Took.stays:
           undecided.add(add);
         default:
-          all.add(
-            q.came = Waits(
-              add.chat,
-              shownName(add.name),
-              add.name,
-              took,
-              known: took == Took.removed && !add.picture,
-            ),
+          final w = q.came = Waits(
+            add.chat,
+            shownName(add.name),
+            add.name,
+            took,
+            known: took == Took.removed && !add.picture,
           );
+          all.add(w);
+          if (q.goes case final sent?) {
+            // This history gives no early hint. Only a second Send sees
+            // the warning, also for a file pasted without a path.
+            if (took == Took.unknown) {
+              open.removeWhere((other) => other.send == sent);
+              _back(sent);
+              return;
+            }
+            w.leaves = true;
+            sent.files.add(w);
+            sent.reading.remove(q);
+          }
+          return;
+      }
+      if (q.goes case final sent?) {
+        open.removeWhere((other) => other.send == sent);
+        _back(sent);
       }
     } else if (q.remove case final w?) {
       if (!refuses) {
@@ -356,27 +385,33 @@ class ChooseModel {
           w.took = took;
       }
     } else if (q.send case final sent?) {
-      if (refuses) {
-        for (final w in sent.files) {
-          w.leaves = false;
-        }
-        draft[sent.chat] = sent.text;
-        return;
-      }
-      // By content, as the core does.
-      for (final content in [for (final w in sent.files) w.content]) {
-        all.remove(
-          all.firstWhere((w) => w.chat == sent.chat && w.content == content),
-        );
-      }
+      refuses ? _back(sent) : sent.files.forEach(all.remove);
     }
   }
 
+  /// Text that was typed meanwhile stays.
+  void _back(Sent sent) {
+    for (final w in sent.files) {
+      w.leaves = false;
+    }
+    for (final q in sent.reading) {
+      q.goes = null;
+    }
+    if ((draft[sent.chat] ?? '').isEmpty) draft[sent.chat] = sent.text;
+  }
+
+  /// Whether the core can answer [q] now. A message waits for its files.
+  bool canAnswer(Question q) => q.send?.reading.isEmpty ?? true;
+
   void send() {
-    final message = Sent(active, draft[active] ?? '', waiting);
+    final message = Sent(active, draft[active] ?? '', waiting, reading);
     for (final w in message.files) {
       w.leaves = true;
     }
+    for (final q in message.reading) {
+      q.goes = message;
+    }
+    message.told;
     open.add(Question(send: message));
     for (final p in pastings) {
       if (p.chat == active) p.sent = true;
@@ -390,10 +425,10 @@ class ChooseModel {
     open.add(Question(remove: w));
   }
 
-  /// What is still read for this chat and may be left out.
+  /// What is still read for the next message of this chat and may be left out.
   List<Question> get reading => [
     for (final q in open)
-      if (q.add?.chat == active && !q.left) q,
+      if (q.add?.chat == active && !q.left && q.goes == null) q,
   ];
 
   void leaveOut(Question q) {
@@ -413,8 +448,21 @@ class ChooseModel {
     }
   }
 
+  static String _reads(Question q) =>
+      'Reading \u2068${shownName(q.add!.name)}\u2069';
+
   List<String> get preparingLines => [
-    for (final q in reading) 'Preparing \u2068${shownName(q.add!.name)}\u2069…',
+    for (final q in open)
+      if (q.send case Sent(
+        :final text,
+        reading: [final first, ...],
+      ) when q.send!.chat == active)
+        '${_reads(first)}${text.isEmpty ? '' : ': $text'}',
+    for (final q in reading) _reads(q),
+    ...exchangeLines,
+  ];
+
+  List<String> get exchangeLines => [
     // One that was removed is no longer waited for.
     for (final q in open)
       if (q.exchange case final w? when w.chat == active && all.contains(w))

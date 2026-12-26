@@ -535,6 +535,18 @@ impl FeatureDef for ChatFeature {
         }
     }
 
+    fn writer(data: &[u8]) -> Option<(u64, Option<String>)> {
+        let row = decode::<ChatItemData>(data).ok()?;
+        if row.newer || !matches!(row.author, AuthorId::Device(_)) {
+            return None;
+        }
+        let fixed = row.origin?.shown();
+        if fixed.program.is_some_and(|program| program.webhook) {
+            return None;
+        }
+        Some((fixed.writer?, fixed.name.filter(|name| !name.is_empty())))
+    }
+
     fn files(state: &Self::State) -> Vec<FileRef> {
         let file = |a: &AttachmentRef| FileRef {
             hash: a.blob_hash,

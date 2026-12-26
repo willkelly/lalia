@@ -384,6 +384,7 @@ impl CoreStore {
             self.local_author,
             self.view_version,
             &mut self.sync,
+            &mut self.originals,
             plan,
         )
         .map_err(|e| match e.downcast::<crate::sync::Damaged>() {

@@ -9,7 +9,7 @@ use lalia_node::sync::folders::view::{
 };
 use lalia_node::sync::folders::walk::Wide;
 use lalia_node::sync::folders::{
-    FirstLook, ListState, Look, OwnFolder, Pick, PickState, ShareKey, is_saved,
+    FirstLook, ListState, Look, OwnFolder, Pick, PickState, ShareKey, Waited, is_saved,
 };
 use lalia_node::{
     FolderUse, FoldersRefuse, decode_chat_item_key, folder_film, is_below, unread_film,
@@ -30,6 +30,17 @@ pub struct FoldersDto {
     /// What "What's new" would show, over all folders.
     pub new_files: u32,
     pub chosen: Option<ChosenFolderDto>,
+    /// Got as soon as their owners have read them.
+    pub asked: Vec<FolderSpotDto>,
+    /// The person waits for these at the screen.
+    pub waited: Vec<FolderSpotDto>,
+}
+
+/// A file of a shared folder by its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSpotDto {
+    pub share: String,
+    pub path: String,
 }
 
 /// What this build can do on this computer. Without it there is no button.
@@ -342,6 +353,14 @@ pub struct LeftOutDto {
 }
 
 pub(super) fn view(node: &Node) -> FoldersDto {
+    let [asked, waited] = node.files_asked_for();
+    let spots = |files: BTreeSet<(ShareKey, String)>| {
+        let spot = |(key, path)| FolderSpotDto {
+            share: share_text(&key),
+            path,
+        };
+        files.into_iter().map(spot).collect()
+    };
     let shared = shared(node).unwrap_or_else(|error| {
         tracing::error!(error, "read the shared folders");
         None
@@ -359,6 +378,8 @@ pub(super) fn view(node: &Node) -> FoldersDto {
         new_files: (shared.iter().flatten()).fold(0, |sum, f| sum.saturating_add(f.new_files)),
         shared: shared.unwrap_or_default(),
         chosen: node.first_look().map(chosen),
+        asked: spots(asked),
+        waited: spots(waited),
     }
 }
 
@@ -859,6 +880,42 @@ pub fn do_look_again(session_id: u64, share: String) -> Result<(), ApiError> {
     let rt = get_session(session_id)?;
     rt.node.look_again(share_key(&share)?);
     Ok(())
+}
+
+/// Wait for a file that its owner has not read yet, since a click on Play or
+/// "Watch together". Ends with the hash, and with null if there is no such file
+/// any more or `do_cancel_wait` was called.
+pub async fn do_wait_for_file(
+    session_id: u64,
+    file: FolderSpotDto,
+) -> Result<Option<String>, ApiError> {
+    let rt = get_session(session_id)?;
+    let waited = rt.node.wait_for_file(share_key(&file.share)?, file.path);
+    Ok(match waited.await.map_err(|e| e.to_string())? {
+        Waited::Ready(hash) => Some(hex::encode(hash.as_bytes())),
+        Waited::Unreadable => return Err(ApiError::Other("This file could not be read.".into())),
+        Waited::Gone | Waited::Cancelled => None,
+    })
+}
+
+#[frb(sync)]
+pub fn do_cancel_wait(session_id: u64, file: FolderSpotDto) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    rt.node.cancel_wait(share_key(&file.share)?, file.path);
+    Ok(())
+}
+
+/// Get a file as soon as its owner has read it, or no more. A restart keeps it.
+pub async fn do_get_when_ready(
+    session_id: u64,
+    file: FolderSpotDto,
+    on: bool,
+) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let asked = rt
+        .node
+        .get_when_ready(share_key(&file.share)?, file.path, on);
+    Ok(asked.await.map_err(|e| e.to_string())?)
 }
 
 /// Whether everybody could see a file that is saved in this folder.

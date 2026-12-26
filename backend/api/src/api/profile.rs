@@ -1036,6 +1036,54 @@ impl SessionRuntime {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn writer_and_backup_inherit_local_access_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("Local");
+        let rights = |entries: &str| {
+            let done = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(include_str!("../../tests/support/profile-rights.ps1"))
+                .env("LALIA_TEST_LOCAL", &local)
+                .env("LALIA_TEST_ENTRIES", entries)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        rights("create");
+        let home = "lalia-profiles/default";
+        let dir = local.join(home);
+        let mut profile = Profile::inspect(dir.clone()).unwrap();
+        assert!(matches!(
+            Profile::inspect(dir.clone()),
+            Err(ApiError::ProfileInUse)
+        ));
+
+        // No identity or live database. Exercise the real move under the lock.
+        let files = ["", "-wal", "-shm", "-journal"].map(|suffix| format!("{DATABASE}{suffix}"));
+        for file in &files {
+            std::fs::write(dir.join(file), file).unwrap();
+        }
+        profile.set_aside().unwrap();
+        drop(profile);
+        let writer = Writer::acquire(&dir.join(DATABASE)).unwrap();
+        let backup = writer.lost().unwrap().unwrap();
+        let mut entries = vec![
+            home.to_owned(),
+            format!("{home}/{DATABASE}.writer"),
+            format!("{home}/lost-database"),
+            format!("{home}/{backup}"),
+        ];
+        for file in files {
+            let moved = format!("{home}/{backup}/{file}");
+            assert_eq!(std::fs::read_to_string(local.join(&moved)).unwrap(), file);
+            assert!(!dir.join(file).try_exists().unwrap());
+            entries.push(moved);
+        }
+        rights(&entries.join(";"));
+    }
+
     #[test]
     fn only_a_full_disk_is_called_one() {
         use rusqlite::ffi;

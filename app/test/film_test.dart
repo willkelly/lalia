@@ -20,6 +20,7 @@ import 'package:lalia/ui/film_view.dart';
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/watch.dart' show rateLabel, time;
 
+import '../tool/film_check.dart' show waitForDeletion;
 import 'scale_test.dart' show checkFit;
 import 'support/app.dart';
 import 'support/film_player.dart';
@@ -40,6 +41,10 @@ enum _Event {
   inPlace,
   wish,
   dataMissing,
+
+  /// Its player reads what is not loaded yet, and then there is enough of it.
+  starved,
+  fed,
   tooSlow,
   error,
   gone,
@@ -52,6 +57,8 @@ final _cells = <(FilmPhase, _Event)>{
   (FilmPhase.opening, _Event.inPlace),
   (FilmPhase.moving, _Event.inPlace),
   (FilmPhase.playing, _Event.dataMissing),
+  (FilmPhase.playing, _Event.starved),
+  (FilmPhase.standing, _Event.fed),
   (FilmPhase.playing, _Event.tooSlow),
   for (final phase in FilmPhase.values)
     if (phase != FilmPhase.closed) ...{
@@ -69,6 +76,7 @@ const _weights = {
   'in place': 30,
   'it runs on': 6,
   'data is missing': 5,
+  'a word about the loading': 10,
   'the computer is too slow': 15,
   'play another': 1,
   'close': 1,
@@ -114,6 +122,39 @@ class _History {
   Completer<Film>? source;
   FilmDeck? gone;
 
+  /// What the core said last of the loading of this film.
+  StreamController<FilmLoad>? loads;
+  FilmLoad? load;
+
+  /// The person wants it to play, and too little of it is here.
+  bool starved = false;
+
+  /// The player goes elsewhere now, and nobody has wished it.
+  bool noWish = false;
+
+  bool get _waits => load?.waits ?? false;
+
+  /// Five seconds of the film, at its speed, or all to the end.
+  bool get _fed =>
+      load == null ||
+      load!.to == 1000 ||
+      (load!.to - load!.at) * filmMs / speed >= 5000;
+
+  /// The app has heard something of the player or of the loading.
+  void _heardIt() {
+    if (!isOpen || !plays) return;
+    final before = starved;
+    starved = starved ? !_fed : _waits;
+    if (before == starved) return;
+    _mark(starved ? _Event.starved : _Event.fed);
+    noWish = true;
+  }
+
+  void _letGoOfLoads() {
+    load = loads = null;
+    starved = false;
+  }
+
   FilmDeck? get deck => runner.decks.values.firstOrNull;
   bool get isOpen => deck?.opening.isCompleted ?? false;
 
@@ -141,10 +182,12 @@ class _History {
     size: 1000,
     drop: () => taken++, // checked below: it can come within a pump
     gone: (inChat = Completer()).future,
+    loads: (loads = StreamController()).stream,
   );
 
   /// It is gone: closed by me, or by sleep.
   void _over() {
+    _letGoOfLoads();
     shown = false;
     problem = null;
     full = false;
@@ -157,6 +200,7 @@ class _History {
 
   void _failed(String kind, [String? named]) {
     if (kind == PlayerFailure.asleep) return _over();
+    _letGoOfLoads();
     problem = kind;
     format = named;
     source = null;
@@ -187,6 +231,13 @@ class _History {
   void _toggle(FilmPhase before) {
     if (before == FilmPhase.end) place = 0;
     plays = !plays;
+    starved = plays && _waits && isOpen;
+  }
+
+  /// To another place, where the film may be here.
+  void _jump(int to) {
+    place = to;
+    starved = false;
   }
 
   void _start() {
@@ -269,12 +320,12 @@ class _History {
 
   late final _keys = <(LogicalKeyboardKey, String?, void Function(FilmPhase))>[
     (LogicalKeyboardKey.space, null, _toggle),
-    (LogicalKeyboardKey.arrowLeft, null, (_) => place -= 5000),
-    (LogicalKeyboardKey.arrowRight, null, (_) => place += 5000),
-    (LogicalKeyboardKey.keyJ, null, (_) => place -= 10000),
-    (LogicalKeyboardKey.keyL, null, (_) => place += 10000),
-    (LogicalKeyboardKey.home, null, (_) => place = 0),
-    (LogicalKeyboardKey.end, null, (_) => place = isOpen ? filmMs : place),
+    (LogicalKeyboardKey.arrowLeft, null, (_) => _jump(place - 5000)),
+    (LogicalKeyboardKey.arrowRight, null, (_) => _jump(place + 5000)),
+    (LogicalKeyboardKey.keyJ, null, (_) => _jump(place - 10000)),
+    (LogicalKeyboardKey.keyL, null, (_) => _jump(place + 10000)),
+    (LogicalKeyboardKey.home, null, (_) => _jump(0)),
+    (LogicalKeyboardKey.end, null, (_) => isOpen ? _jump(filmMs) : null),
     (LogicalKeyboardKey.arrowUp, null, (_) => _louder(5)),
     (LogicalKeyboardKey.arrowDown, null, (_) => _louder(-5)),
     (LogicalKeyboardKey.keyM, null, (_) => muted ^= isOpen),
@@ -298,6 +349,8 @@ class _History {
     ['it runs on', 'the message is deleted'],
     ['it runs on', 'press the button'],
     ['the menu of speeds', 'in place', 'the computer is too slow'],
+    // Run out, finish pausing, then get the rest while standing still.
+    ['a word about the loading', 'in place', 'a word about the loading'],
   ];
 
   Future<void> begin(List<String> way) async {
@@ -373,9 +426,10 @@ class _History {
       if (late.isNotEmpty)
         // Its message is not the one that is shown.
         'a late answer': () {
-          final now = inChat;
+          final now = inChat, comes = loads;
           late.removeAt(0).complete(_film());
           inChat = now;
+          loads = comes;
         },
       if (source case final asked?) ...{
         'the core gives the film': () {
@@ -394,6 +448,24 @@ class _History {
           _failed(gone ? PlayerFailure.gone : 'unreadable');
         },
       },
+      if (loads case final comes? when problem == null)
+        'a word about the loading': () {
+          final at = only != null && starved
+              ? load!.at
+              : tc.draw(integers(min: 0, max: 999));
+          final len = switch (only) {
+            null => tc.draw(sampled([0, 50, 100, 300, 1000])),
+            _ => starved ? 1000 : 0,
+          };
+          comes.add(
+            load = (
+              waits: only == null ? tc.draw(booleans()) : !starved,
+              at: at,
+              to: min(1000, at + len),
+            ),
+          );
+          _heardIt();
+        },
       if (deck != null && !isOpen)
         'opened': () {
           _mark(_Event.inPlace);
@@ -449,9 +521,10 @@ class _History {
             deck.ended = true;
             runner.say(deck, PlayerAligned.new);
             runner.say(deck, PlayerEnded.new);
-            plays = false;
+            plays = starved = false;
           } else {
             runner.say(deck, PlayerAligned.new);
+            _heardIt();
           }
         },
       if (deck != null && deck.moves && !deck.stalled) ...{
@@ -470,9 +543,10 @@ class _History {
               ..positionMs = filmMs
               ..ended = true;
             runner.say(deck, PlayerEnded.new);
-            plays = false;
+            plays = starved = false;
           } else {
             runner.say(deck, PlayerPosition.new);
+            _heardIt();
           }
           place = deck.positionMs;
         },
@@ -488,12 +562,14 @@ class _History {
           _mark(_Event.dataMissing);
           deck.stalled = true;
           runner.say(deck, PlayerStalled.new);
+          _heardIt();
         },
       },
       if (deck != null && deck.moves && deck.stalled)
         'data comes': () {
           deck.stalled = false;
           runner.say(deck, PlayerResumed.new);
+          _heardIt();
         },
       if (target != null)
         'a word from before my wish': () => runner.say(
@@ -531,7 +607,7 @@ class _History {
                 // Where the hand was, to a hundredth of the film or so.
                 final asked = store.film!.positionMs;
                 expect(asked, closeTo(filmMs * at, filmMs / 20));
-                place = asked;
+                _jump(asked);
               },
             );
           },
@@ -714,9 +790,16 @@ class _History {
     tc.note(name);
     final wasFull = full;
     if (full) await _point();
+    noWish = false;
     await steps[name]!();
     if (!full || !wasFull) confirmed = false;
     await _settle();
+    if (tooMuch case (
+      final speed,
+      final last,
+    ) when noWish && identical(last, target)) {
+      tooMuch = (speed, this.deck!.target!);
+    }
     if (full) await _point();
     check(name);
   }
@@ -752,10 +835,14 @@ class _History {
       // The player is on its way to my newest wish, whatever came between.
       final target = deck!.target!;
       if (!deck!.there) {
-        expect((target.positionMs, target.playing), (place, plays));
+        expect(
+          (target.positionMs, target.playing),
+          (place, plays && !starved),
+          reason: after,
+        );
         expect(target.rateMilli, speed, reason: after);
       } else if (!deck!.ended) {
-        expect(target.playing, plays, reason: after);
+        expect(target.playing, plays && !starved, reason: after);
       }
       expect(
         find.byType(Texture),
@@ -816,9 +903,19 @@ class _History {
       expected ? findsOneWidget : findsNothing,
       reason: '$words, after $after',
     );
-    says('Waiting for the file', phase == FilmPhase.noFile);
-    says('Opening', phase == FilmPhase.opening);
-    says('Loading', deck?.stalled ?? false);
+    final opens = phase == FilmPhase.opening;
+    says('Waiting for the file', phase == FilmPhase.noFile || opens && _waits);
+    says('Opening', opens && !_waits);
+    says('Loading', !starved && (deck?.stalled ?? false));
+    expect(
+      find.textContaining('s ahead'),
+      starved ? findsOneWidget : findsNothing,
+      reason: 'starved: $starved, after $after',
+    );
+    if (load case final load? when starved) {
+      final ahead = (load.to - load.at) * filmMs ~/ speed ~/ 1000;
+      says('Loading, $ahead s ahead', true);
+    }
     // My next wish ends the sentence.
     if (tooMuch case (final speed, final target)?) {
       says(
@@ -826,7 +923,7 @@ class _History {
         !hidden && identical(deck?.target, target),
       );
     }
-    says('Paused', phase == FilmPhase.standing);
+    says('Paused', phase == FilmPhase.standing && !starved);
     expect(
       find.byWidgetPredicate((w) => w is FilmView && w.fullscreen),
       full ? findsOneWidget : findsNothing,
@@ -940,16 +1037,23 @@ void main() {
     await tester.pumpAndSettle();
     final gone = Completer<void>();
     var dropped = 0;
-    (await play()).complete((
+    final answer = await play();
+    var deleted = false;
+    unawaited(waitForDeletion(store.film!).then((_) => deleted = true));
+    answer.complete((
       session: 1,
       id: 1,
       size: 2048,
       drop: () => dropped++,
       gone: gone.future,
+      loads: const Stream<FilmLoad>.empty(),
     ));
     await tester.pump();
     expect(runner.decks, hasLength(1));
+    expect(deleted, isFalse);
     gone.complete();
+    await tester.idle();
+    expect(deleted, isTrue, reason: 'only the film reported the deletion');
     await tester.pumpAndSettle();
     expect(find.text('This video is no longer in the chat.'), findsOneWidget);
     expect(find.text('Try again'), findsNothing);

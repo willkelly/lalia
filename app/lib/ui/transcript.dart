@@ -104,13 +104,20 @@ class _ComposerPointerState extends State<_ComposerPointer> {
 
 // Share the display decisions with MessageLine. In particular, a reply
 // that cannot be verified must not leak a similarly named local post.
-(Row?, String?) _replyLine(UiState s, Row row) {
+(Row?, String?) _replyLine(
+  Store store,
+  UiState s,
+  Row row, {
+  bool copying = false,
+}) {
   final network = s.core.networkId != null;
   final parent = network ? row.replyEvent : row.reply;
   final quoted = network && row.replyUnavailable
       ? null
       : s.replyTarget(row.chat, parent);
-  if (quoted != null) return (quoted, '↳ ${_excerpt(s, quoted)}');
+  if (quoted != null) {
+    return (quoted, '↳ ${_excerpt(store, s, quoted, copying: copying)}');
+  }
   return (
     null,
     network && (parent != null || row.replyUnavailable)
@@ -136,28 +143,18 @@ class _ComposerPointerState extends State<_ComposerPointer> {
   return (id, name, code, name ?? s.memberName(row.author));
 }
 
-Iterable<MessageLink> _links(UiState s, Row row) =>
-    messageLinks(row.text, channels: row.channels);
-
-String _linkLabel(UiState s, MessageLink link) => switch (channelAt(link)) {
-  null => link.text,
-  final chat => s.channelLabel(chat),
-};
-
-/// The text of [row], or [part] of it, as people read it. Only an edit
-/// starts from the signs that stand in the message itself.
-String _readable(UiState s, Row row, [TextRange? part]) =>
-    _channelNames(s, row, part?.textInside(row.text) ?? row.text);
-
-String _channelNames(UiState s, Row row, String text) => withChannels(
-  text,
-  row.channels,
-  (chat) => s.channelLabel(chat).replaceAll(_isolates, ''),
-);
+String _readable(Store store, UiState s, Row row, TextRange? part) => store
+    .messageText(row, view: s)
+    .read(
+      start: part?.start ?? 0,
+      end: part?.end,
+      copying: true,
+      spoilerOpen: (start) => row.discord != null || s.spoilerOpen(row, start),
+    );
 
 /// All that [row] says: the text, and what stands below it.
-String _whole(UiState s, Row row) => [
-  _readable(s, row),
+String _whole(Store store, Row row) => [
+  store.messageText(row).read(copying: true),
   ...?row.outside?.lines,
 ].where((part) => part.trim().isNotEmpty).join('\n');
 
@@ -178,15 +175,10 @@ String _transcriptNick(UiState s, Row row) {
   return _nickText(row, display);
 }
 
-String _transcriptLine(
-  UiState s,
-  Row row,
-  CalendarOffset offset, [
-  TextRange? part,
-]) {
-  final time = clock(row.ts, offset);
+String _transcriptLine(Store store, UiState s, Row row, [TextRange? part]) {
+  final time = clock(row.ts, store.calendarOffset);
   final discord = row.discord;
-  final text = _readable(s, row, part);
+  final text = _readable(store, s, row, part);
   return [
     if (time.isNotEmpty) time,
     if (discord != null) ...[
@@ -197,9 +189,9 @@ String _transcriptLine(
       for (final file in discord.attachments)
         _bounded(outsideLabel(file.filename, 'unnamed'), 80),
     ] else ...[
-      _transcriptNick(s, row),
+      copiedLabel(_transcriptNick(s, row)),
       if (row.disputed) 'Disputed order:',
-      ?_replyLine(s, row).$2?.replaceAll(_isolates, ''),
+      ?_replyLine(store, s, row, copying: true).$2?.replaceAll(_isolates, ''),
       s.core.fileOf(row)?.filename ?? text,
       if (part == null) ...?row.outside?.lines,
     ],
@@ -228,35 +220,47 @@ RenderParagraph? _paragraph(GlobalKey? key) {
   return render is RenderParagraph && render.attached ? render : null;
 }
 
-/// A link, or a mark of a spoiler: it stands in the line as a widget of its
+/// A link, sign or mark of a spoiler: it stands in the line as a widget of its
 /// own, in the place of these characters. A spoiler begins with its button,
 /// and nothing is seen of the mark that ends an open one.
-typedef _Inset = ({int start, int end, MessageLink? link, bool closing});
+class _Inset {
+  const _Inset(
+    this.start,
+    this.end, {
+    this.link,
+    this.label,
+    this.closing = false,
+  });
+  final int start, end;
+  final MessageLink? link;
+  final String? label;
+  final bool closing;
+}
 
-List<_Inset> _insets(UiState s, Row row) {
+List<_Inset> _insets(Store store, Row row) {
+  if (row.discord != null) return const [];
   final marks = <_Inset>[
     for (final (:start, :end) in spoilers(row.text))
-      if (s.spoilerOpen(row, start)) ...[
-        (
-          start: start,
-          end: start + spoilerMark.length,
-          link: null,
-          closing: false,
-        ),
-        (start: end - spoilerMark.length, end: end, link: null, closing: true),
+      if (store.state.spoilerOpen(row, start)) ...[
+        _Inset(start, start + spoilerMark.length),
+        _Inset(end - spoilerMark.length, end, closing: true),
       ] else
-        (start: start, end: end, link: null, closing: false),
+        _Inset(start, end),
   ];
+  bool visible(int at) => !marks.any((m) => at >= m.start && at < m.end);
   return [
     ...marks,
-    for (final link in _links(s, row))
-      if (!marks.any((m) => link.start >= m.start && link.start < m.end))
-        (
-          start: link.start,
-          end: link.start + link.text.length,
+    for (final link in messageLinks(row.text))
+      if (visible(link.start))
+        _Inset(
+          link.start,
+          link.start + link.text.length,
           link: link,
-          closing: false,
+          label: link.text,
         ),
+    for (final sign in store.messageText(row).signs())
+      if (visible(sign.start))
+        _Inset(sign.start, sign.end, link: sign.link, label: sign.label),
   ]..sort((a, b) => a.start - b.start);
 }
 
@@ -367,8 +371,7 @@ mixin _TranscriptSelection on State<Log> {
     _rows = rows;
     if (_claim case final claim? when zoneChanged) {
       final source = _range.value ?? _retained;
-      if (source != null &&
-          (source.first != source.last || source.start == null)) {
+      if (source != null) {
         refreshPrimary(claim, _selectionText(source));
       }
     }
@@ -390,6 +393,8 @@ mixin _TranscriptSelection on State<Log> {
           (s.core.networkId != null ||
               (s.core.simulated && _view.core.simulated)) &&
           identical(_view.core.networkNames, s.core.networkNames) &&
+          (row.outside == null ||
+              identical(_view.core.writerNames, s.core.writerNames)) &&
           row.reply == null &&
           row.replyEvent == null &&
           row.file == null &&
@@ -401,8 +406,8 @@ mixin _TranscriptSelection on State<Log> {
           old.ts != row.ts ||
           old.text != row.text ||
           (row.gap == null &&
-              _transcriptLine(_view, old, widget.store.calendarOffset) !=
-                  _transcriptLine(s, row, widget.store.calendarOffset))) {
+              _transcriptLine(widget.store, _view, old) !=
+                  _transcriptLine(widget.store, s, row))) {
         return _clearSelection();
       }
     }
@@ -563,7 +568,7 @@ mixin _TranscriptSelection on State<Log> {
 
   int _expand(Row row, int offset) {
     if (row.discord == null) {
-      for (final inset in _insets(_view, row)) {
+      for (final inset in _insets(widget.store, row)) {
         if (offset <= inset.start) break;
         offset += inset.end - inset.start - 1;
       }
@@ -589,7 +594,7 @@ mixin _TranscriptSelection on State<Log> {
     final body = _paragraph(entry.body);
     if (body == null) return null;
     var length = row.text.length;
-    for (final (:start, :end, :link, closing: _) in _insets(_view, row)) {
+    for (final _Inset(:start, :end, :link) in _insets(widget.store, row)) {
       length -= end - start - 1;
       final paragraph = _paragraph(entry.insets[start]);
       if (paragraph == null) continue;
@@ -599,7 +604,7 @@ mixin _TranscriptSelection on State<Log> {
         paragraph.text.toPlainText().length,
       );
       if (word != null) {
-        // A channel's name is not in the text, so it is taken whole.
+        // A substituted label is taken whole.
         return (
           nick: false,
           range: link == null || channelAt(link) != null
@@ -634,7 +639,7 @@ mixin _TranscriptSelection on State<Log> {
     if (row != null &&
         row.text == click.text &&
         _view.core.fileOf(row) == null &&
-        _links(_view, row).contains(link)) {
+        _insets(widget.store, row).any((part) => part.link == link)) {
       widget.store.dispatch(_opened(link));
     }
   }
@@ -785,8 +790,8 @@ mixin _TranscriptSelection on State<Log> {
       final row = _rows[range.first];
       text.write(
         range.nick
-            ? range.start!.textInside(_nick(row))
-            : _readable(_view, row, range.start),
+            ? copiedLabel(range.start!.textInside(_nick(row)))
+            : _readable(widget.store, _view, row, range.start),
       );
     } else {
       for (var i = range.first; i <= range.last; i++) {
@@ -796,12 +801,7 @@ mixin _TranscriptSelection on State<Log> {
           if (_divider(i) case final day?) text.writeln('-- $day --');
         }
         text.write(
-          _transcriptLine(
-            _view,
-            _rows[i],
-            widget.store.calendarOffset,
-            range.part(i),
-          ),
+          _transcriptLine(widget.store, _view, _rows[i], range.part(i)),
         );
       }
     }
@@ -859,15 +859,10 @@ mixin _TranscriptSelection on State<Log> {
     ),
   );
 
-  Widget _highlight(_LogEntry entry, int index, {required Widget child}) =>
+  Widget _highlight(_LogEntry entry, int index, {required MessageLine child}) =>
       CustomPaint(
         key: entry.key,
-        foregroundPainter: _Highlight(
-          _range,
-          entry,
-          index,
-          _insets(_view, _rows[index]),
-        ),
+        foregroundPainter: _Highlight(_range, entry, index, child._parts),
         child: child,
       );
 }
@@ -918,7 +913,7 @@ class _Highlight extends CustomPainter {
     // Highlight the actual linked words, not the entire WidgetSpan.
     var at = 0;
     var removed = 0;
-    for (final (:start, :end, :link, closing: _) in insets) {
+    for (final _Inset(:start, :end, :link) in insets) {
       final words = _paragraph(entry.insets[start]);
       final length = end - start;
       highlight(
@@ -928,7 +923,7 @@ class _Highlight extends CustomPainter {
       );
       if (words == null) {
         // Nothing is painted there.
-      } else if (link != null) {
+      } else if (link != null && channelAt(link) == null) {
         highlight(
           words,
           max(0, selection.start - start),

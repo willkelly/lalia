@@ -216,13 +216,19 @@ class PlayerFailure implements Exception {
 /// [session] and [id], once, and learns no name or path. [drop] lets go of a
 /// film that no player took, and does nothing else, however often. [gone]
 /// ends when the film is no longer in the chat, and never if it stays.
+/// [loads] is for one listener and ends with the player.
 typedef Film = ({
   int session,
   int id,
   int size,
   void Function() drop,
   Future<void> gone,
+  Stream<FilmLoad> loads,
 });
+
+/// How a film comes, in bytes: its player reads at [at], which [waits] if that
+/// is not here, and up to [to] nothing is missing.
+typedef FilmLoad = ({bool waits, int at, int to});
 
 /// Plays a [Film].  Every failure is a [PlayerFailure].
 abstract interface class FilmDevice {

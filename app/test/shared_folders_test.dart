@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/frb/api.dart' show FileStateDto;
+import 'package:lalia/core/frb/api/folders.dart' show FoldersCanDto;
 import 'package:lalia/core/protocol.dart' show FileUse, FileUseState, NamedFile;
 import 'package:lalia/ui/model.dart';
 
@@ -15,6 +17,75 @@ void main() {
   late _Folders core;
 
   Finder says(Pattern text) => find.textContaining(text, findRichText: true);
+
+  for (final details in [false, true]) {
+    testWidgets('a failed shared download can change folder from '
+        '${details ? 'Details' : 'the row'}', (tester) async {
+      final file = StagedFile('In/a.txt', use: FileStateDto.saving);
+      core = _Folders()
+        ..shares.add(StagedFolder('s0', files: [file]))
+        ..sharedPaths.add('/mnt/films');
+      final store = await pumpApp(tester, core: core);
+      core.show();
+      await tester.pumpAndSettle();
+      store.dispatch(const OpenFiles('files:s0/In'));
+      await tester.pumpAndSettle();
+      if (details) {
+        await tester.tap(find.text('a.txt'));
+        await tester.pumpAndSettle();
+      }
+      final panel = byId('files-details');
+      Finder action(String label) => details
+          ? find.descendant(of: panel, matching: find.text(label))
+          : find.byTooltip('$label a.txt');
+      final choose = action('Choose another folder');
+      expect(action('Cancel'), findsOneWidget);
+      expect(choose, findsNothing);
+      core.change(() => file.use = FileStateDto.noAccess);
+      await tester.pumpAndSettle();
+      expect(choose, findsNothing);
+      final allowed = core.can;
+      core.change(() {
+        file.use = FileStateDto.cannotSave;
+        core.can = const FoldersCanDto(
+          share: true,
+          load: false,
+          follow: true,
+          watch: true,
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(choose, findsNothing);
+      core.change(() => core.can = allowed);
+      await tester.pumpAndSettle();
+      expect(action('Cancel'), findsOneWidget);
+      expect(action('Try again'), findsNothing);
+      expect(choose, findsOneWidget);
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      final path = byId('save-elsewhere-path');
+      final field = find.descendant(of: path, matching: find.byType(TextField));
+      await tester.enterText(field, '/mnt/films');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save here'));
+      await tester.pumpAndSettle();
+      expect(core.asked('save_file'), isEmpty);
+      expect(says('This folder is shared.'), findsOneWidget);
+      await tester.tap(find.text('Save here'));
+      await tester.pumpAndSettle();
+      expect(core.asked('save_file').single.$1.args, {
+        'chat': 'general',
+        'item': 'folder:s0:In/a.txt',
+        'part': 0,
+        'folder': '/mnt/films',
+      });
+      core.change(() => file.use = FileStateDto.notThere);
+      await tester.pumpAndSettle();
+      expect(action('Try again'), findsOneWidget);
+      expect(choose, findsOneWidget);
+      expect(action('Cancel'), findsOneWidget);
+    });
+  }
 
   testWidgets('saving into a shared folder says so first', (tester) async {
     core = _Folders()..sharedPaths.add('/mnt/films');

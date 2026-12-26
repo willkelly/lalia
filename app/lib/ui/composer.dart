@@ -39,8 +39,11 @@ class ComposerBar extends StatelessWidget {
   /// The disk with it may not answer for as long as it likes. [id]: it can be
   /// left out here.
   Widget _preparing(BuildContext context, UiState s, String name, int? id) {
+    final reading = s.core.chosenFiles[id];
     final text = Text(
-      'Preparing ${isolated(name)}…',
+      id == null
+          ? 'Preparing ${isolated(name)}…'
+          : _reading(name, reading?.percent),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       strutStyle: logStrut,
@@ -51,8 +54,9 @@ class ComposerBar extends StatelessWidget {
       child: id == null
           ? text
           : m.Row(
+              key: reading == null ? null : ValueKey(('reading', reading.number)),
               children: [
-                Flexible(child: text),
+                Flexible(child: _withWarning(text, reading?.mayHavePlace)),
                 IconButton(
                   tooltip: 'Leave out $name',
                   constraints: BoxConstraints.tight(
@@ -112,7 +116,7 @@ class ComposerBar extends StatelessWidget {
               row == null
                   ? 'An earlier text of this message was already sent.'
                   : 'An earlier text of this message was already sent: '
-                        '“${_readable(s, row)}”',
+                        '“${store.messageText(row).read()}”',
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               strutStyle: logStrut,
@@ -126,8 +130,13 @@ class ComposerBar extends StatelessWidget {
                     child: const Text('Change that message'),
                   ),
                 TextButton(
-                  onPressed: () =>
-                      store.dispatch(SendAsNew(chat, nowMs: store.wallClock())),
+                  onPressed: () => store.dispatch(
+                    SendAsNew(
+                      chat,
+                      nowMs: store.wallClock(),
+                      warned: s.placeWarnings(chat),
+                    ),
+                  ),
                   child: const Text('Send as a new message'),
                 ),
               ],
@@ -227,9 +236,10 @@ class ComposerBar extends StatelessWidget {
                         store: store,
                         held: held,
                       ),
-                    for (final MapEntry(:key, value: file) in s.adding.entries)
-                      if (file.chat == chat)
-                        _preparing(context, s, splitPath(file.path).$2, key),
+                    for (final MapEntry(:key, value: file) in s.readingFiles(
+                      chat,
+                    ))
+                      _preparing(context, s, splitPath(file.path).$2, key),
                     // The row of the file itself removes it.
                     for (final use in s.exchanges(chat))
                       _preparing(context, s, use.file.name, null),
@@ -446,7 +456,7 @@ class ComposerBar extends StatelessWidget {
     final pause = s.replyPause(id, copy);
     final network = s.core.networkId != null;
     final compact = network && lineScale(context) > 1.5;
-    final excerpt = row == null ? '' : _excerpt(s, row);
+    final excerpt = row == null ? '' : _excerpt(store, s, row);
     final label = editing != null
         ? 'Editing a message'
         : pause == null
@@ -572,8 +582,15 @@ class Composer extends StatelessWidget {
     );
   }
 
-  static void _submit(Store store, String chat) =>
-      store.dispatch(Submit(chat, nowMs: store.wallClock()));
+  // An answer can reach the store between the frame and Enter. Count only
+  // the lines of this frame, and none for a newly active chat.
+  void _submit(UiState shown, String active) => store.dispatch(
+    Submit(
+      active,
+      nowMs: store.wallClock(),
+      warned: active == chat ? shown.placeWarnings(chat) : const {},
+    ),
+  );
 
   void _insert(String text, {bool separate = false}) {
     if (store.state.activeChat != chat ||
@@ -799,12 +816,7 @@ class Composer extends StatelessWidget {
     return KeyEventResult.handled;
   }
 
-  static KeyEventResult onKey(
-    Store store,
-    TextEditingController controller,
-    KeyEvent event, {
-    required bool passOn,
-  }) {
+  KeyEventResult _onKey(UiState shown, KeyEvent event) {
     if (editsPreedit(controller, event)) {
       return KeyEventResult.skipRemainingHandlers;
     }
@@ -815,7 +827,7 @@ class Composer extends StatelessWidget {
     // a composer that still holds the focus of the frame before, after
     // Alt+Down say, Enter sends the active item's draft, where what was
     // typed since has gone, and nothing of this one's.
-    return enterSends(event, () => _submit(store, active));
+    return enterSends(event, () => _submit(shown, active));
   }
 
   @override
@@ -1026,7 +1038,7 @@ class Composer extends StatelessWidget {
                   });
                   return KeyEventResult.handled;
                 }
-                return onKey(store, controller, event, passOn: passOn);
+                return _onKey(s, event);
               },
               child: Semantics(
                 identifier: ident('compose', chat),
@@ -1133,7 +1145,7 @@ class Composer extends StatelessWidget {
                     ? () {
                         ComposerBar.activate(store, chat);
                         if (store.state.activeChat == chat) {
-                          _submit(store, chat);
+                          _submit(s, chat);
                         }
                       }
                     : null,
@@ -1154,7 +1166,23 @@ class Composer extends StatelessWidget {
   }
 }
 
-/// A message that has not gone, because a disk has not answered. Most do at
+String _reading(String name, int? percent) =>
+    'Reading ${isolated(name)}${percent == null ? '' : ', $percent %'}';
+
+// The name can fill its whole line. The warning must wrap, never disappear
+// into the ellipsis.
+Widget _withWarning(Text progress, bool? warn) => warn != true
+    ? progress
+    : Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          progress,
+          Text(placeWarning, strutStyle: logStrut, style: progress.style),
+        ],
+      );
+
+/// A message that has not gone, because its files are not ready. Most are at
 /// once, so this comes on the screen gently.
 class _Held extends StatelessWidget {
   const _Held({super.key, required this.store, required this.held});
@@ -1164,9 +1192,10 @@ class _Held extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final files = held.files.join(', ');
-    final waits = files.isEmpty
-        ? 'Waits for the message before it'
-        : 'Waiting for the disk with $files';
+    final waits = switch (held.reading) {
+      final file? => _reading(file.name, file.percent),
+      null => 'Waiting for the disk with $files',
+    };
     final words = held.words.trim().split('\n').first;
     final still = MediaQuery.disableAnimationsOf(context);
     return TweenAnimationBuilder<double>(
@@ -1188,24 +1217,26 @@ class _Held extends StatelessWidget {
         child: m.Row(
           children: [
             Flexible(
-              child: Text(
-                words.isEmpty ? waits : '$waits: $words',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                strutStyle: logStrut,
-                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              child: _withWarning(
+                Text(
+                  words.isEmpty ? waits : '$waits: $words',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  strutStyle: logStrut,
+                  style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                ),
+                held.reading?.mayHavePlace,
               ),
             ),
-            if (held.id case final id?)
-              TextButton(
-                onPressed: store.state.coreStopped == null
-                    ? () => store.dispatch(TakeBack(id))
-                    : null,
-                child: Text(
-                  'Take back',
-                  semanticsLabel: 'Take back ${words.isEmpty ? files : words}',
-                ),
+            TextButton(
+              onPressed: store.state.coreStopped == null
+                  ? () => store.dispatch(TakeBack(held.id))
+                  : null,
+              child: Text(
+                'Take back',
+                semanticsLabel: 'Take back ${words.isEmpty ? files : words}',
               ),
+            ),
           ],
         ),
       ),

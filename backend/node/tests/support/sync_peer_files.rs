@@ -14,12 +14,9 @@ use lalia_proto::ids::BlobHash;
 use lalia_proto::sync_gate::FeatureLabel;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::time::Duration;
 
 type Named = BTreeMap<Key, Vec<AttachmentRef>>;
 
-/// Only a broken build takes this long.
-const LIMIT: Duration = Duration::from_secs(60);
 /// Some of the small files (`features::FILES`), but not all.
 const SMALL_LIMIT: u64 = 70;
 /// More than all files.
@@ -116,6 +113,9 @@ struct Click {
 #[derive(Clone, Default)]
 pub struct Asked {
     wanted: RefCell<BTreeMap<FileKey, Click>>,
+    /// Played once. That alone keeps a file wanted only while the film is open,
+    /// and what had come by then stays.
+    played: BTreeSet<FileKey>,
     /// What is here stays when nobody wants it any more.
     cancelled: BTreeSet<FileKey>,
     sent: BTreeSet<Key>,
@@ -184,12 +184,27 @@ impl Asked {
         asked
     }
 
-    /// Play must not undo a save of the same file.
+    /// A further click must not undo a save of the same file.
     pub fn want(&mut self, key: FileKey, content: (BlobHash, u64), folder: Option<String>) {
         let wanted = self.wanted.get_mut();
         let old = wanted.remove(&key).filter(|old| old.content == content);
         let folder = folder.or_else(|| old.and_then(|old| old.folder));
         wanted.insert(key, Click { content, folder });
+    }
+
+    pub fn play(&mut self, key: &FileKey) {
+        self.played.insert(key.clone());
+    }
+
+    /// Whether nothing but a film explains that this device fetches it.
+    fn only_played(&self, key: &FileKey, disk: &OnDisk) -> bool {
+        let item = Key(key.chat, key.feature, key.item.clone());
+        self.played.contains(key)
+            && !self.wanted.borrow().contains_key(key)
+            && !matches!(
+                self.why(&item, key, disk.at_start),
+                Some(Why::Sent | Why::OnDisk)
+            )
     }
 
     /// Only the entry that creates an item brings files along.
@@ -247,8 +262,10 @@ impl Asked {
             Some(Why::Clicked)
         } else if sent.iter().any(|sent| sent.contains(item)) {
             Some(Why::Sent)
+        } else if on_disk {
+            Some(Why::OnDisk)
         } else {
-            on_disk.then_some(Why::OnDisk)
+            self.played.contains(key).then_some(Why::Clicked)
         }
     }
 
@@ -572,7 +589,7 @@ pub async fn choose(
             node.set_free_room(None).await.unwrap();
             added = peer.act("commit", add).await;
         }
-        let (number, added) = added.unwrap().unwrap();
+        let (number, (added, _)) = added.unwrap().unwrap();
         let expected = (file.blob_hash, file.size, &file.name);
         assert_eq!((added.hash, added.size, &added.name), expected);
         numbers.push(number);
@@ -588,8 +605,9 @@ const ASIDE: &str = "aside";
 async fn past(node: &Node, due: u64) {
     let mut changed = node.watch_files();
     while node.files_due() == Some(due) {
-        let wait = tokio::time::timeout(LIMIT, changed.changed()).await;
-        wait.expect("the timer is never heard").unwrap();
+        worker::waits("the timer to be heard", changed.changed())
+            .await
+            .unwrap();
     }
 }
 
@@ -1015,8 +1033,8 @@ impl History {
         route.silent.send_replace(true);
         self.want_missing(i, pick).await;
         let mut silent = route.silent.subscribe();
-        let dialled = tokio::time::timeout(LIMIT, silent.wait_for(|silent| !silent)).await;
-        dialled.expect("a dial for the file").unwrap();
+        let dialled = silent.wait_for(|silent| !silent);
+        worker::waits("a dial for the file", dialled).await.unwrap();
         self.disconnect(t).await;
         self.check_fetches().await;
         self.connect().await;
@@ -1049,8 +1067,9 @@ impl History {
         };
         // If the word was over before this looks, it shows in the bytes.
         while now().is_none_or(|(row, state)| row.bytes == Bytes::Wanted && state != fault) {
-            let wait = tokio::time::timeout(LIMIT, changed.changed()).await;
-            wait.unwrap_or_else(|_| panic!("never refused: {:?}", now()))
+            let missing = || format!("not refused: {:?}", now());
+            worker::waits_or("the refusal of a file", missing, changed.changed())
+                .await
                 .unwrap();
         }
         self.files_rest().await;
@@ -1451,14 +1470,18 @@ impl History {
                         waits += 1;
                         to.route.reach(due);
                     }
-                    let wait = tokio::time::timeout(LIMIT, changed.changed()).await;
-                    wait.expect("offered again").unwrap();
+                    worker::waits("a file to be offered again", changed.changed())
+                        .await
+                        .unwrap();
                     changed.borrow_and_update();
                     bytes = take(&conn, name).await;
                 }
                 if uses() != rows {
                     moved += 1;
-                    assert!(moved < 8, "{name}: the giver's table never rests");
+                    assert!(
+                        moved < 8,
+                        "STILL BUSY: {name}: the giver's table never rests"
+                    );
                     continue;
                 }
                 assert_eq!(
@@ -1580,13 +1603,14 @@ impl History {
     pub(super) async fn files_rest_at(&self, peers: &[&Peer]) {
         // Together, since each waits for runs of its own store.
         let rest = peers.iter().map(|p| async move {
-            let rests = tokio::time::timeout(LIMIT, p.node.files_rest()).await;
-            let files = || (p.node.files_move(), p.node.files(&ROOMS.map(Room::a)));
-            let rests = rests.unwrap_or_else(|_| {
-                let leave = p.node.files_leave();
-                panic!("peer {}: files never rest: {leave}; {:?}", p.seed, files())
-            });
-            rests.unwrap();
+            let missing = || {
+                let files = p.node.files(&ROOMS.map(Room::a));
+                format!("{}; {files:?}", p.node.files_leave())
+            };
+            let what = format!("the files of {} to rest", p.seed);
+            worker::waits_or(&what, missing, p.node.files_rest())
+                .await
+                .unwrap();
         });
         n0_future::join_all(rest).await;
     }
@@ -1731,8 +1755,8 @@ impl History {
     /// file is really here.
     pub(super) async fn check_fetches(&self) {
         for p in &self.peers {
-            let ended = tokio::time::timeout(LIMIT, p.node.fetches_ended()).await;
-            assert!(ended.is_ok(), "peer {}: a fetch outlives its Link", p.seed);
+            let what = format!("the end of the fetches of {} with their Link", p.seed);
+            worker::waits(&what, p.node.fetches_ended()).await.unwrap();
             for (file, counted, has) in p.node.files_counted().await.unwrap() {
                 assert!(
                     counted <= has,
@@ -1770,6 +1794,19 @@ impl History {
         let settled = |rows: &[(FileRow, FileState)]| {
             rows.iter().all(|(row, state)| {
                 let file = (row.key.chat, row.file.hash);
+                let disk = self
+                    .features
+                    .ways
+                    .borrow()
+                    .on_disk(p.node.device_id(), file.1);
+                let asked = self.features.files.get(&p.seed);
+                if row.bytes == Bytes::Wanted
+                    && asked.is_some_and(|asked| asked.only_played(&row.key, &disk))
+                    && !self.features.films.is_open(p.seed, &row.key)
+                {
+                    // Its wish ends in a moment.
+                    return false;
+                }
                 if row.bytes == Bytes::Wanted && !here.contains(&file) {
                     // The bytes can also come through another chat.
                     let asked = self.may_read(i, file.0)
@@ -1831,8 +1868,9 @@ impl History {
             // helps there.
             let makes_room = rows.iter().any(|(_, s)| *s == FileState::MakingRoom);
             if makes_room {
-                let run = tokio::time::timeout(LIMIT, p.node.stored_files()).await;
-                run.expect("the store never runs").unwrap();
+                worker::waits("a run of the store of files", p.node.stored_files())
+                    .await
+                    .unwrap();
                 tries += 1;
             }
             // Also of those that doubt a file which they should give.
@@ -1845,14 +1883,14 @@ impl History {
             // A person must not wait for a file that is tried without end.
             assert!(
                 tries < 100,
-                "peer {} never settles: {rows:?}, offered {offered:?}",
+                "STILL BUSY: peer {} never settles: {rows:?}, offered {offered:?}",
                 p.seed
             );
-            let wait = tokio::time::timeout(LIMIT, changed.changed()).await;
-            wait.unwrap_or_else(|_| {
-                panic!("peer {} stays with {rows:?}, offered {offered:?}", p.seed)
-            })
-            .unwrap();
+            let missing = || format!("it stays with {rows:?}, offered {offered:?}");
+            let what = format!("the files of {}", p.seed);
+            worker::waits_or(&what, missing, changed.changed())
+                .await
+                .unwrap();
         }
         let rows = p.node.file_table().unwrap();
         if let Some(stored) = p.node.stored_files().await.unwrap() {

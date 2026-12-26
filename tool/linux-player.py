@@ -700,7 +700,81 @@ def check_primary(executable, env):
         signal.signal(signal.SIGALRM, previous)
 
 
-def main(bundle, watch, *, media=()):
+def serve_prefix(reader, orders, prefix, size):
+    cancelled = 0
+    with reader.makefile("rb") as requests:
+        try:
+            while request := requests.read(12):
+                offset, length = struct.unpack("<QI", request)
+                if not 0 < length <= 1 << 20 or offset + length > size:
+                    raise RuntimeError(f"bad film read: {offset}, {length}")
+                if offset + length <= len(prefix):
+                    reader.sendall(prefix[offset:offset + length])
+                    continue
+                if cancelled == 2:
+                    # A paused player may read ahead to the hole again.
+                    if offset > size // 2 or requests.read(12):
+                        raise RuntimeError(f"unexpected further jump: {offset}")
+                    break
+                split = size * 3 // 4
+                low, high = (size // 2, split) if cancelled == 0 else (split, size)
+                if not low < offset < high:
+                    raise RuntimeError(f"wrong blocked read: {offset}")
+                print(f"waiting for cancellation at {offset}", flush=True)
+                orders.write("!")
+                orders.flush()
+                if requests.read(12) != bytes(12):
+                    raise RuntimeError(f"did not cancel read at {offset}")
+                reader.sendall(bytes(length))
+                cancelled += 1
+        except (BrokenPipeError, ConnectionResetError):
+            # Close can race a read ahead after the last jump.
+            if cancelled != 2:
+                raise
+    if cancelled != 2:
+        raise RuntimeError(f"expected two cancellations, got {cancelled}")
+
+
+def stream_check(executable, env):
+    root = Path(env["TMPDIR"])
+    path = root / "partial.mp4"
+    generate(path, [
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "smptebars=size=160x90:rate=25:duration=48", "-f", "lavfi", "-i",
+        "anullsrc=r=48000:cl=stereo:d=48", "-c:v", "libx264", "-g", "25",
+        "-bf", "0", "-threads", "2", "-c:a", "dca", "-strict", "experimental",
+        "-b:a", "768000", "-movflags", "+faststart", str(path),
+    ])
+    size = path.stat().st_size
+    with path.open("rb") as film:
+        prefix = film.read(384 << 10)
+    reader, player = socket.socketpair()
+    with reader, player:
+        # The only core entry point used by the player hands it the socket.
+        # Load the stand-in from scratch, leaving the bundle untouched.
+        take = f"""#include <stdint.h>
+int lalia_take_film(uint64_t session, uint32_t id) {{
+    return session == 1 && id == 1 ? {player.fileno()} : -1;
+}}
+"""
+        subprocess.run([
+            "clang", "-shared", "-fPIC", "-Wl,-soname,liblalia_api.so",
+            "-x", "c", "-", "-o", root / "liblalia_api.so",
+        ], input=take, text=True, check=True)
+        test = dict(env, LALIA_CHECK_STREAM="1", LALIA_PLAYER_FIXTURE=str(path),
+                    DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={root}/no-system-bus",
+                    G_DEBUG="fatal-criticals")
+        with child([executable], env=test, stdin=subprocess.PIPE,
+                   pass_fds=(player.fileno(),)) as app:
+            player.close()
+            serve_prefix(reader, app.stdin, prefix, size)
+            output = app.stdout.read()
+            print(output, end="")
+            if app.wait() or "player_check: PASS" not in output.splitlines():
+                raise RuntimeError("stream seek replacement failed")
+
+
+def main(bundle, watch, *, media=(), stream=False):
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as scratch:
         env = dict(os.environ, TMPDIR=scratch, HOME=scratch, XDG_RUNTIME_DIR=scratch,
                    GSETTINGS_BACKEND="memory", GDK_BACKEND="x11", GDK_SCALE="1",
@@ -716,7 +790,7 @@ def main(bundle, watch, *, media=()):
         for key in ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE",
                     "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                     "LALIA_PRIMARY_CHECK", "LALIA_CHECK_RECORDING", "LALIA_CHECK_FREEZE_HOST",
-                    "LALIA_CHECK_LAG_HOST",
+                    "LALIA_CHECK_LAG_HOST", "LALIA_CHECK_STREAM",
                     "WAYLAND_DISPLAY", "XAUTHORITY", "GST_PLUGIN_SYSTEM_PATH", "GST_REGISTRY_1_0",
                     "GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0"):
             env.pop(key, None)
@@ -739,6 +813,8 @@ def main(bundle, watch, *, media=()):
                     "dbus-send", "--session", "--print-reply=literal", "--dest=org.a11y.Bus",
                     "/org/a11y/bus", "org.a11y.Bus.GetAddress",
                 ], env=env, text=True).strip()
+                if stream:
+                    return stream_check(bundle / "lalia", env)
                 if watch:
                     path = Path(scratch) / "card.webm"
                     fixture(path, 0, 100, black_intro=True)
@@ -871,6 +947,7 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     entry = parser.add_mutually_exclusive_group()
     entry.add_argument("--watch", action="store_true", help="run tool/watch_check.dart")
+    entry.add_argument("--stream", action="store_true", help="check blocked seeks in player_check")
     entry.add_argument("--gate", metavar="FLUTTER", help="build and run all checks")
     parser.add_argument("--media", type=Path, nargs="*", default=(),
                         help="also check local recordings with --watch or --gate")
@@ -882,4 +959,4 @@ if __name__ == "__main__":
     else:
         if args.media and not args.watch:
             parser.error("--media requires --watch or --gate")
-        main(args.bundle, args.watch, media=args.media)
+        main(args.bundle, args.watch, media=args.media, stream=args.stream)

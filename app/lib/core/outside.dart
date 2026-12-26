@@ -114,8 +114,9 @@ String _line(String text) => text.replaceAll(labelControls, '\uFFFD');
 
 /// A person's name as it is, also "Bob :)". It stands in square brackets and is
 /// never a link, so only what could look like a `<member>` is replaced.
-String outsideName(String? name) => name == null || !_visible.hasMatch(name)
-    ? 'Unknown'
+String outsideName(String? name, {String fallback = 'Unknown'}) =>
+    name == null || !_visible.hasMatch(name)
+    ? fallback
     : _line(name).replaceAll('<', '‹').replaceAll('>', '›').trim();
 
 String outsideLabel(String? value, String fallback) {

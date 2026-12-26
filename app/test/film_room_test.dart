@@ -187,6 +187,10 @@ const _rows = {
   'stopped its download',
   'could not play',
   'went on out of sight',
+  'stood until enough was here',
+  'waited for the last part',
+  'loaded at the pause of the room',
+  'ran dry while playing with the room',
 };
 
 typedef _Pressed = ({bool playing, int positionMs, int speed});
@@ -224,6 +228,31 @@ class _History {
   int get lengthMs => runner.lengthMs;
   String? problem;
   bool knowsLength = false;
+
+  /// What the core says of the loading, for each film.
+  final _loads = <int, StreamController<FilmLoad>>{};
+
+  /// The film whose player waits, and how much is ahead of it, in thousandths
+  /// of the film. It is too little at every speed.
+  (int, int)? dry;
+
+  /// My picture stands for that. The others do not wait for me.
+  bool get starved =>
+      core.isIn &&
+      isOpen &&
+      dry?.$1 == deck!.film.id &&
+      pausedAt == null &&
+      runs;
+
+  void _enough() {
+    final deck = this.deck!;
+    if (dry == null) return;
+    dry = null;
+    _loads[deck.film.id]!.add((waits: false, at: 0, to: 1000));
+    // What I waited for counts as a long move.
+    moved = max(moved, runner.now - deck.askedAt);
+    waitsTill = runner.now + 2 * moved;
+  }
 
   FilmDeck? get deck => runner.decks.values.firstOrNull;
   bool get isOpen => deck?.opening.isCompleted ?? false;
@@ -336,18 +365,20 @@ class _History {
   String get _label => core.there.isEmpty ? 'Watch together' : 'Join';
 
   /// Somebody else presses something.
-  void _others() {
+  void _others({bool lastPart = false, bool pause = false}) {
     final s = core.step, ran = runs;
     // The way takes a while, or the step is old.
-    final int late = tc.draw(sampled([-20000, -400, 0, 200, 300]));
+    final late = lastPart ? 0 : tc.draw(sampled([-20000, -400, 0, 200, 300]));
     final at = runner.now + late;
+    final places = sampled(['here', 'anywhere', 'the end']);
     core
       ..waits = null
       ..step = (
         count: max(s.count, s.playing ? 1 : 0) + 1,
         by: tc.draw(sampled(core.there)),
-        playing: tc.draw(booleans()),
-        positionMs: switch (tc.draw(sampled(['here', 'anywhere', 'the end']))) {
+        playing: lastPart || !pause && tc.draw(booleans()),
+        positionMs: switch (lastPart ? 'last' : tc.draw(places)) {
+          'last' => lengthMs - tc.draw(integers(min: 50, max: 120)),
           'here' => lineAt(max(runner.now, at)),
           'anywhere' => tc.draw(integers(min: 0, max: lengthMs)),
           _ => lengthMs - 1000,
@@ -359,12 +390,18 @@ class _History {
   }
 
   /// Somebody else presses, and I read what became different by it.
-  Future<void> _pressed() async {
+  Future<void> _pressed({bool lastPart = false, bool pause = false}) async {
     final before = core.step, said = _said;
+    final loading = starved;
     final joining = core.waits != null && before.count == 0;
-    _others();
+    _others(lastPart: lastPart, pause: pause);
     core.tell();
     await tester.pump();
+    if (loading && !core.step.playing) {
+      final target = deck!.target!;
+      expect((target.playing, target.positionMs), (false, line));
+      reached.add('loaded at the pause of the room');
+    }
     // As I come, it can be an hour old.
     if (joining) return expect(_said, said);
     final after = core.step;
@@ -504,6 +541,7 @@ class _History {
     size: 1000,
     drop: () => taken++,
     gone: (inChat = Completer()).future,
+    loads: (_loads[films] = StreamController()).stream,
   );
 
   /// Leaves the room with a film of my own, not at its start.
@@ -521,6 +559,28 @@ class _History {
     await goAlone();
     await _steps(['nobody is there', 'watch it together']);
   }
+
+  Future<void> lastPart() => _steps([
+    'somebody comes',
+    'the core gives the film',
+    'opened',
+    'the film runs dry',
+    'in place',
+    'play the last part',
+    'in place',
+    'pause while loading',
+  ]);
+
+  Future<void> runDry() => _steps([
+    'the core gives the film',
+    'opened',
+    'the globe button',
+    'all goes well',
+    'the film runs dry',
+    'in place',
+    'enough is here',
+    'all goes well',
+  ]);
 
   Future<void> _steps(List<String> names) async {
     for (final name in names) {
@@ -562,6 +622,24 @@ class _History {
           expect(core.presses, isEmpty, reason: 'the speed belongs to all');
         },
       },
+      if (inRoom && deck != null) ...{
+        if (dry?.$1 != deck.film.id)
+          'the film runs dry': () {
+            core.presses.clear();
+            if (deck.moves && runs && core.waits == null) {
+              reached.add('ran dry while playing with the room');
+            }
+            final ahead = lengthMs == filmMs && tc.draw(booleans()) ? 20 : 0;
+            dry = (deck.film.id, ahead);
+            _loads[deck.film.id]!.add((waits: true, at: 500, to: 500 + ahead));
+          }
+        else
+          'enough is here': () {
+            core.presses.clear();
+            if (starved) reached.add('stood until enough was here');
+            _enough();
+          },
+      },
       if (deck != null && deck.moves && deck.stalled)
         'data comes': () {
           deck.stalled = false;
@@ -572,6 +650,10 @@ class _History {
           'somebody comes': _comes,
         if (core.there.isNotEmpty) ...{
           'another presses': _pressed,
+          if (only == 'play the last part')
+            'play the last part': () => _pressed(lastPart: true),
+          if (only == 'pause while loading')
+            'pause while loading': () => _pressed(pause: true),
           'a later step waits': () => core
             ..waits = tc.draw(sampled(FilmWaitsDto.values))
             ..tell(),
@@ -819,6 +901,7 @@ class _History {
       'another presses',
       'all goes well',
       'it breaks just before it starts',
+      if (starved) 'enough is here' else if (runs) 'the film runs dry',
       if (pausedAt != null)
         core.waits == null ? 'a later step waits' : 'the person button',
     };
@@ -836,6 +919,10 @@ class _History {
     await steps[name]!();
     await tester.pump();
     await pass(1);
+    // A press would change the room itself and could hide the starvation.
+    if (name == 'the film runs dry' || name == 'enough is here') {
+      expect(core.presses, isEmpty, reason: name);
+    }
     if (_panes != before) await _slides();
     await check(name);
   }
@@ -873,6 +960,8 @@ class _History {
   Future<void> _allGoesWell() async {
     final slow = store.film!.tooMuch != null;
     final before = deck!;
+    _enough();
+    await tester.pump();
     if (before.stalled) {
       before.stalled = false;
       runner.say(before, PlayerResumed.new);
@@ -965,7 +1054,25 @@ class _History {
     // It is said after a second. Just then nothing is asked.
     final catching = lag > 1100 ? true : (lag < 900 ? false : null);
     final saysIt =
-        !(deck?.stalled ?? false) && core.waits != FilmWaitsDto.clock;
+        !(deck?.stalled ?? false) &&
+        !starved &&
+        core.waits != FilmWaitsDto.clock;
+    if (starved) {
+      expect(deck!.moves, isFalse, reason: 'starved, after $after');
+      expect(
+        deck!.target!.positionMs,
+        lessThan(lengthMs),
+        reason: 'the room has film left to play',
+      );
+      final ahead = dry!.$2 * 60 * 1000 ~/ core.step.speed;
+      expect(core.sign, (
+        FilmSignDto.loads,
+        min(95, ahead * 100 ~/ 5000 ~/ 5 * 5),
+      ), reason: after);
+      if (after == 'in place' && lengthMs - line <= 200) {
+        reached.add('waited for the last part');
+      }
+    }
     expect(filmHidden(tester, after), hidden, reason: after);
     expect(film.join.toInt(), core.joins);
     expect(film.pausedForMe, pausedAt != null, reason: after);
@@ -1019,6 +1126,7 @@ class _History {
       core.waits == FilmWaitsDto.clock && core.step.count > 0,
     );
     await caught('Catching up…');
+    await seen(find.textContaining('s ahead'), starved);
     if (problem case final kind?) {
       await seen(find.text(filmProblem(kind)), true);
     }
@@ -1055,7 +1163,7 @@ class _History {
       core.sign?.$1,
       problem != null
           ? FilmSignDto.cannotPlay
-          : !isOpen || deck!.stalled || (catching ?? false)
+          : !isOpen || deck!.stalled || starved || (catching ?? false)
           ? FilmSignDto.loads
           : catching == null
           ? isIn([still, FilmSignDto.loads])
@@ -1154,7 +1262,10 @@ void main() {
           scale: scale,
         );
         try {
-          if (tc.draw(integers(min: 0, max: 9)) == 0) await history.rare();
+          final start = tc.draw(integers(min: 0, max: 9));
+          if (start == 0) await history.rare();
+          if (start == 1) await history.lastPart();
+          if (start == 2) await history.runDry();
           for (var n = tc.draw(integers(min: 1, max: 40)); n > 0; n--) {
             await history.step();
           }
@@ -1205,6 +1316,7 @@ void main() {
           size: 1000,
           gone: Completer<void>().future,
           drop: () {},
+          loads: const Stream<FilmLoad>.empty(),
         ),
         now: () => runner.now,
         join: BigInt.one,

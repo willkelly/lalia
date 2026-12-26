@@ -71,6 +71,7 @@ class _Node {
     _apply(
       SessionFrameReceived(
         SessionFrameDto(
+          reading: const [],
           alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           number: BigInt.from(_revision),
           folders: noFolders,

@@ -105,7 +105,9 @@ fn batch(
     let mut completed = 0;
     Hegel::new(|tc| {
         if let Some(seed) = seed.or_else(given_seed) {
-            eprintln!("{name}: history {completed} of HEGEL_SEED={seed}");
+            // Not kept back by the test, whose process may have to be ended.
+            let out = &mut std::io::stderr();
+            writeln!(out, "{name}: history {completed} of HEGEL_SEED={seed}").unwrap();
             OPENED.set(Some([seed, completed, 0]));
         }
         let mut trace = Trace::default();

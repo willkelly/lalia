@@ -7,7 +7,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
 use lalia_node::FileKey;
-use lalia_node::film::{FilmSource, serve};
+use lalia_node::film::{FilmSource, Loaded, serve};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 struct Film {
@@ -15,6 +16,8 @@ struct Film {
     socket: Option<UnixStream>,
     /// Ends once nobody reads the film any more.
     read: Option<(FileKey, JoinHandle<()>)>,
+    loaded: watch::Receiver<Loaded>,
+    size: u64,
 }
 
 #[derive(Default)]
@@ -29,12 +32,15 @@ impl Films {
 
     /// Call this inside the runtime.
     pub fn add(&self, key: FileKey, source: impl FilmSource) -> std::io::Result<u32> {
+        let (loaded, size) = (source.loaded(), source.size());
         let (socket, read) = serve(source)?;
         Ok(self.with(|last, open| {
             *last += 1;
             let film = Film {
                 socket: Some(socket),
                 read: Some((key, read)),
+                loaded,
+                size,
             };
             open.insert(*last, film);
             *last
@@ -48,6 +54,14 @@ impl Films {
     /// Once: whoever waits for the end of a film waits for all of it.
     pub fn read(&self, id: u32) -> Option<(FileKey, JoinHandle<()>)> {
         self.with(|_, open| open.get_mut(&id)?.read.take())
+    }
+
+    /// What of a film is here, and its size.
+    pub fn loaded(&self, id: u32) -> Option<(watch::Receiver<Loaded>, u64)> {
+        self.with(|_, open| {
+            let film = open.get(&id)?;
+            Some((film.loaded.clone(), film.size))
+        })
     }
 
     pub fn forget(&self, id: u32) {

@@ -15,6 +15,13 @@ const _post = 'lalia.post';
 // A legacy row ID can itself be 64 hex digits. Keep the distinction
 // through older readers, which preserve the tail but may clear the quote.
 const _replyEvent = 'lalia.reply_event';
+// The names of files that were chosen and not read to the end.
+const _unread = 'unread_files';
+List<String> _unreadIn(_Fields extra) => [
+  if (extra[_unread] case final List<Object?> names)
+    for (final name in names)
+      if (name is String) name,
+];
 String _binding(String chat, String id, Draft d) =>
     _digest(jsonEncode([chat, id, d.text, d.quote]));
 
@@ -284,6 +291,7 @@ class SessionDrafts {
       conv.composer = drafts.first;
       conv.copies.addAll(drafts.skip(1));
       next.reconcilePosts(id);
+      next.sayUnread(id, _unreadIn(_chats[id]!.extra));
     }
     next.numberChats();
     return next;
@@ -326,16 +334,25 @@ class SessionDrafts {
         ...sent,
       ];
       final draft = copies.first.draft;
-      final empty =
-          copies.length == 1 && draft.text.isEmpty && draft.quote == null;
-      if (empty && !_chats.containsKey(chat)) continue;
       final saved = _chats[chat];
-      if (listEquals(saved?.copies, copies)) continue;
+      final had = _unreadIn(saved?.extra ?? const {});
+      // A core that has stopped forgets what it was reading.
+      final unread = state.coreStopped == null ? state.unreadFiles(chat) : had;
+      final empty =
+          copies.length == 1 &&
+          draft.text.isEmpty &&
+          draft.quote == null &&
+          unread.isEmpty;
+      if (empty && saved == null) continue;
+      if (listEquals(saved?.copies, copies) && listEquals(had, unread)) {
+        continue;
+      }
       // Nothing is written after the core has stopped. A text that it left
       // without an answer now stands beside the box, but it is saved.
       final known = {Conv.empty, ...?saved?.copies};
       if (state.coreStopped != null && known.containsAll(copies)) continue;
-      final extra = saved?.extra ?? {};
+      final extra = {...?saved?.extra}..remove(_unread);
+      if (unread.isNotEmpty) extra[_unread] = unread;
       // An empty composer is also the on-disk anchor for extensions.
       if (empty && extra.isEmpty && copies.single.tail.isEmpty) {
         _chats.remove(chat);

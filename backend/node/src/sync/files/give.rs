@@ -24,8 +24,9 @@ const MASK: EventMask = EventMask {
     throttle: ThrottleMode::Intercept,
 };
 
-/// A fetch of ours asks twice: for the size, and for the bytes.
-const MAX_REQUESTS: usize = 64;
+/// For one connection, with those that have ended. Whoever fetches counts on
+/// it and dials again before (`fetch.rs`), so it may never be less.
+pub(super) const MAX_REQUESTS: usize = 64;
 
 pub(in crate::sync) struct Give(pub(in crate::sync) Arc<Files>);
 
@@ -99,7 +100,12 @@ impl Files {
                 | Request::Slot7 => return Ok(()),
             };
             let hash = BlobHash::from_bytes(*get.hash.as_bytes());
-            let only_size = get.ranges == ChunkRangesSeq::verified_size();
+            // Whoever fetches asks without an end only for the last that they lack.
+            let mut asked = get.ranges.iter_non_empty_infinite();
+            let to_the_end = asked
+                .next()
+                .is_some_and(|(_, r)| r.boundaries().len() % 2 == 1);
+            let is_last = to_the_end && get.ranges != ChunkRangesSeq::verified_size();
             if self.lies_there(hash) {
                 let tracker = match pair.get_request(|| get.clone()).await {
                     Ok(tracker) => tracker,
@@ -121,7 +127,7 @@ impl Files {
             } else {
                 provider::handle_get(pair, store, get).await?;
             }
-            if !only_size {
+            if is_last {
                 self.has_given(peer, hash).await;
             }
             Ok(())

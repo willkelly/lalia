@@ -103,7 +103,7 @@ class _Tap implements BinaryMessenger {
 /// Posts files as the friend, in one message, and answers which one it is.
 Future<String> _post(FrbCore core, String id, List<String> paths) async {
   final (session, chat) = (core.opened.sessionId, core.opened.defaultChatIdHex);
-  final files = <FileRefDto>[
+  final files = <DraftFileDto>[
     for (final path in paths)
       (await doAddDraftFile(
         sessionId: session,
@@ -111,7 +111,7 @@ Future<String> _post(FrbCore core, String id, List<String> paths) async {
         chatIdHex: chat,
         path: path,
         original: true,
-      ))!.file,
+      ))!,
   ];
   final sent = await doSendPost(
     sessionId: session,
@@ -145,6 +145,10 @@ Future<void> _wait(MyFilm film, bool Function() what, String why) {
   look();
   return done.future.whenComplete(() => film.removeListener(look));
 }
+
+// The film can report the deletion after the store's last notification.
+Future<void> waitForDeletion(MyFilm film) =>
+    _wait(film, () => film.problem == PlayerFailure.gone, 'the deletion');
 
 bool _together(VoiceView? voice) =>
     voice?.mine?.sound == VoiceSoundDto.running &&
@@ -312,7 +316,7 @@ Future<void> _watch(Store store, _Tap tap) async {
   await until(store, (s) => s.voice!.mine == null);
   await plays(film, mixed: false);
   final watched = film;
-  final gone = until(store, (_) => watched.problem == PlayerFailure.gone);
+  final gone = waitForDeletion(watched);
   await say('left');
   await gone;
   check(watched.phase == FilmPhase.cannotPlay, 'shown as ${watched.phase}');

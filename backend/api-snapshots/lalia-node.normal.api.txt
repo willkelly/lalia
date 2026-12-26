@@ -6,6 +6,7 @@
   lalia_node::LinkClock::fn woken(self: &Self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
   lalia_node::fido2::Fido2Provider::fn assert_resident_hmac_secrets(self: &Self, rp_id: &str, salt: &[u8; 32], pin: &str) -> std::result::Result<Vec<HmacSecretOutput>, ProviderError>
   lalia_node::fido2::Fido2Provider::fn enroll_resident_hmac_secret(self: &Self, rp_id: &str, user_id: &[u8; 32], salt: &[u8; 32], pin: &str) -> std::result::Result<HmacSecretOutput, ProviderError>
+  lalia_node::film::FilmSource::fn loaded(self: &Self) -> watch::Receiver<Loaded>
   lalia_node::film::FilmSource::fn read(self: &mut Self, offset: u64, len: u32) -> impl Future<Output = io::Result<impl AsRef<[u8]> + Send>> + Send
   lalia_node::film::FilmSource::fn size(self: &Self) -> u64
   lalia_node::link_io::OneWay::fn arrived(self: &mut Self) -> IoFuture<'_, ()>
@@ -32,6 +33,7 @@
   lalia_node::link_io::Transport::fn dial(self: &Self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>>
   lalia_node::link_io::Transport::fn files(self: &Self, _peer: DeviceId) -> IoFuture<'_, Connection>
   lalia_node::link_io::Transport::fn opener(self: &Self) -> Arc<dyn Opener>
+  pub field lalia_node::film::Loaded.waits: bool
   pub field lalia_node::link_io::AudienceStream.recv: Box<dyn RecvHalf>
   pub field lalia_node::link_io::AudienceStream.send: Box<dyn SendHalf>
   pub field lalia_node::service_client::Reply.refused: Option<String>
@@ -94,12 +96,17 @@
   pub field lalia_node::sync::files::LeftFiles.files: Vec<Option<lalia_contract::FileRef>>
   pub field lalia_node::sync::files::NoRoom.missing: u64
   pub field lalia_node::sync::files::NoRoom.no_limit: bool
+  pub field lalia_node::sync::files::ReadingFile.done: u64
+  pub field lalia_node::sync::files::ReadingFile.may_have_place: bool
+  pub field lalia_node::sync::files::ReadingFile.number: u32
+  pub field lalia_node::sync::files::ReadingFile.size: u64
   pub field lalia_node::sync::folders::KnownShare.files: std::sync::Arc<Vec<lalia_proto::files::ListedFile>>
   pub field lalia_node::sync::folders::KnownShare.list: ListState
   pub field lalia_node::sync::folders::KnownShare.member: lalia_proto::ids::MemberId
   pub field lalia_node::sync::folders::KnownShare.seen: Seen
   pub field lalia_node::sync::folders::KnownShare.shown: Option<lalia_proto::ids::BlobHash>
   pub field lalia_node::sync::folders::KnownShare.state: lalia_proto::folders::FolderState
+  pub field lalia_node::sync::folders::KnownShare.told: std::sync::Arc<Vec<lalia_proto::files::ListedFile>>
   pub field lalia_node::sync::folders::OwnFolder.look: Look
   pub field lalia_node::sync::folders::OwnFolder.problem: Option<String>
   pub field lalia_node::sync::folders::OwnFolder.share: lalia_core::OwnShare
@@ -303,6 +310,10 @@
   variant lalia_node::sync::folders::PickState::Taken
   variant lalia_node::sync::folders::Seen::Files(lalia_proto::ids::BlobHash, std::sync::Arc<Vec<lalia_proto::files::ListedFile>>)
   variant lalia_node::sync::folders::Seen::Nothing
+  variant lalia_node::sync::folders::Waited::Cancelled
+  variant lalia_node::sync::folders::Waited::Gone
+  variant lalia_node::sync::folders::Waited::Ready(lalia_proto::ids::BlobHash)
+  variant lalia_node::sync::folders::Waited::Unreadable
   variant lalia_node::sync::folders::view::Kind::Document
   variant lalia_node::sync::folders::view::Kind::Film
   variant lalia_node::sync::folders::view::Kind::Music
@@ -364,6 +375,7 @@
   variant lalia_node::voice::Sound::Running
   variant lalia_node::voice::Sound::Starting
 impl Clone for lalia_node::fido2::ProviderError
+impl Clone for lalia_node::film::Loaded
 impl Clone for lalia_node::link_io::Route
 impl Clone for lalia_node::service_client::News
 impl Clone for lalia_node::service_client::ServiceClient
@@ -377,6 +389,7 @@ impl Clone for lalia_node::sync::app::Directory
 impl Clone for lalia_node::sync::app::TimelineToken
 impl Clone for lalia_node::sync::files::FileState
 impl Clone for lalia_node::sync::files::NoRoom
+impl Clone for lalia_node::sync::files::ReadingFile
 impl Clone for lalia_node::sync::folders::FirstLook
 impl Clone for lalia_node::sync::folders::KnownShare
 impl Clone for lalia_node::sync::folders::ListState
@@ -386,6 +399,7 @@ impl Clone for lalia_node::sync::folders::Pick
 impl Clone for lalia_node::sync::folders::PickState
 impl Clone for lalia_node::sync::folders::Review
 impl Clone for lalia_node::sync::folders::Seen
+impl Clone for lalia_node::sync::folders::Waited
 impl Clone for lalia_node::sync::folders::view::Answer
 impl Clone for lalia_node::sync::folders::view::Asked
 impl Clone for lalia_node::sync::folders::view::Inside
@@ -421,6 +435,7 @@ impl Copy for lalia_node::sync::files::NoRoom
 impl Copy for lalia_node::sync::folders::ListState
 impl Copy for lalia_node::sync::folders::Look
 impl Copy for lalia_node::sync::folders::PickState
+impl Copy for lalia_node::sync::folders::Waited
 impl Copy for lalia_node::sync::folders::view::Kind
 impl Copy for lalia_node::sync::folders::view::Listed
 impl Copy for lalia_node::sync::folders::view::Order
@@ -431,6 +446,7 @@ impl Copy for lalia_node::sync::folders::walk::Wide
 impl Copy for lalia_node::voice::Film
 impl Copy for lalia_node::voice::Sound
 impl Debug for lalia_node::fido2::ProviderError
+impl Debug for lalia_node::film::Loaded
 impl Debug for lalia_node::link_io::Route
 impl Debug for lalia_node::service_client::AskError
 impl Debug for lalia_node::service_client::News
@@ -447,6 +463,7 @@ impl Debug for lalia_node::sync::alerts::Unread
 impl Debug for lalia_node::sync::app::TimelineToken
 impl Debug for lalia_node::sync::files::FileState
 impl Debug for lalia_node::sync::files::NoRoom
+impl Debug for lalia_node::sync::files::ReadingFile
 impl Debug for lalia_node::sync::folders::FirstLook
 impl Debug for lalia_node::sync::folders::KnownShare
 impl Debug for lalia_node::sync::folders::ListState
@@ -456,6 +473,7 @@ impl Debug for lalia_node::sync::folders::Pick
 impl Debug for lalia_node::sync::folders::PickState
 impl Debug for lalia_node::sync::folders::Review
 impl Debug for lalia_node::sync::folders::Seen
+impl Debug for lalia_node::sync::folders::Waited
 impl Debug for lalia_node::sync::folders::view::Answer
 impl Debug for lalia_node::sync::folders::view::Asked
 impl Debug for lalia_node::sync::folders::view::Inside
@@ -509,6 +527,7 @@ impl Eq for lalia_node::sync::alerts::NewItem
 impl Eq for lalia_node::sync::app::TimelineToken
 impl Eq for lalia_node::sync::files::FileState
 impl Eq for lalia_node::sync::files::NoRoom
+impl Eq for lalia_node::sync::files::ReadingFile
 impl Eq for lalia_node::sync::folders::FirstLook
 impl Eq for lalia_node::sync::folders::KnownShare
 impl Eq for lalia_node::sync::folders::ListState
@@ -518,6 +537,7 @@ impl Eq for lalia_node::sync::folders::Pick
 impl Eq for lalia_node::sync::folders::PickState
 impl Eq for lalia_node::sync::folders::Review
 impl Eq for lalia_node::sync::folders::Seen
+impl Eq for lalia_node::sync::folders::Waited
 impl Eq for lalia_node::sync::folders::view::Answer
 impl Eq for lalia_node::sync::folders::view::Asked
 impl Eq for lalia_node::sync::folders::view::Inside
@@ -572,6 +592,7 @@ impl PartialEq for lalia_node::sync::alerts::NewItem
 impl PartialEq for lalia_node::sync::app::TimelineToken
 impl PartialEq for lalia_node::sync::files::FileState
 impl PartialEq for lalia_node::sync::files::NoRoom
+impl PartialEq for lalia_node::sync::files::ReadingFile
 impl PartialEq for lalia_node::sync::folders::FirstLook
 impl PartialEq for lalia_node::sync::folders::KnownShare
 impl PartialEq for lalia_node::sync::folders::ListState
@@ -581,6 +602,7 @@ impl PartialEq for lalia_node::sync::folders::Pick
 impl PartialEq for lalia_node::sync::folders::PickState
 impl PartialEq for lalia_node::sync::folders::Review
 impl PartialEq for lalia_node::sync::folders::Seen
+impl PartialEq for lalia_node::sync::folders::Waited
 impl PartialEq for lalia_node::sync::folders::view::Answer
 impl PartialEq for lalia_node::sync::folders::view::Asked
 impl PartialEq for lalia_node::sync::folders::view::Inside
@@ -620,6 +642,7 @@ impl StructuralPartialEq for lalia_node::sync::alerts::NewItem
 impl StructuralPartialEq for lalia_node::sync::app::TimelineToken
 impl StructuralPartialEq for lalia_node::sync::files::FileState
 impl StructuralPartialEq for lalia_node::sync::files::NoRoom
+impl StructuralPartialEq for lalia_node::sync::files::ReadingFile
 impl StructuralPartialEq for lalia_node::sync::folders::FirstLook
 impl StructuralPartialEq for lalia_node::sync::folders::KnownShare
 impl StructuralPartialEq for lalia_node::sync::folders::ListState
@@ -629,6 +652,7 @@ impl StructuralPartialEq for lalia_node::sync::folders::Pick
 impl StructuralPartialEq for lalia_node::sync::folders::PickState
 impl StructuralPartialEq for lalia_node::sync::folders::Review
 impl StructuralPartialEq for lalia_node::sync::folders::Seen
+impl StructuralPartialEq for lalia_node::sync::folders::Waited
 impl StructuralPartialEq for lalia_node::sync::folders::view::Answer
 impl StructuralPartialEq for lalia_node::sync::folders::view::Asked
 impl StructuralPartialEq for lalia_node::sync::folders::view::Inside
@@ -671,6 +695,7 @@ pub enum lalia_node::sync::folders::ListState
 pub enum lalia_node::sync::folders::Look
 pub enum lalia_node::sync::folders::PickState
 pub enum lalia_node::sync::folders::Seen
+pub enum lalia_node::sync::folders::Waited
 pub enum lalia_node::sync::folders::view::Kind
 pub enum lalia_node::sync::folders::view::Order
 pub enum lalia_node::sync::folders::view::Place
@@ -698,11 +723,13 @@ pub fn lalia_node::sync::folders::walk::walk(root: &std::path::Path, own: &[std:
 pub fn lalia_node::sync::folders::walk::wide(root: &std::path::Path, home: Option<&std::path::Path>) -> std::io::Result<Option<Wide>>
 pub fn lalia_node::sync::profile::endpoint_builder(relays: Option<&Relays>) -> iroh::endpoint::Builder
 pub lalia_node::Entropy::fn system() -> Self
+pub lalia_node::film::Loaded::fn ahead(self: &Self, size: u64) -> std::ops::Range<u64>
+pub lalia_node::film::Loaded::fn all() -> Self
 pub lalia_node::service_client::ServiceClient::async fn post(self: &Self, what: &str, request: &[u8]) -> Result<Reply, Unanswered>
 pub lalia_node::service_client::ServiceClient::fn host(self: &Self) -> &str
 pub lalia_node::service_client::ServiceClient::fn new(address: &str, patience: Duration) -> anyhow::Result<Self>
-pub lalia_node::sync::Node::async fn add_draft_file(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, path: PathBuf, original: bool) -> Result<Option<FileRef>>
-pub lalia_node::sync::Node::async fn add_draft_picture(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, name: String, bytes: Vec<u8>) -> Result<FileRef>
+pub lalia_node::sync::Node::async fn add_draft_file(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, path: PathBuf, original: bool) -> Result<Option<(FileRef, Option<PlaceData>)>>
+pub lalia_node::sync::Node::async fn add_draft_picture(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, name: String, bytes: Vec<u8>) -> Result<(FileRef, Option<PlaceData>)>
 pub lalia_node::sync::Node::async fn administer(self: &Self, signer: Option<SigningKey>, request: Admin) -> Result<Vec<u8>, Refusal>
 pub lalia_node::sync::Node::async fn answer(self: &Self, signer: SigningKey, ask: Ask) -> Result<Result<(), ServiceRefusal>, Refusal>
 pub lalia_node::sync::Node::async fn apply_offer(self: &Self, envelope: SignedEnvelope, own_after: Option<u64>) -> Result<()>
@@ -713,6 +740,7 @@ pub lalia_node::sync::Node::async fn barrier(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn cancel_choice(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn cancel_file(self: &Self, key: FileKey) -> Result<()>
 pub lalia_node::sync::Node::async fn command<F: FeatureDef>(self: &Self, request: CommandRequest<<F>::Command>) -> Result<CommandOutcome<<F>::Refuse>>
+pub lalia_node::sync::Node::async fn command_with<F: FeatureDef>(self: &Self, request: CommandRequest<<F>::Command>, waiting: Vec<u32>) -> Result<CommandOutcome<<F>::Refuse>>
 pub lalia_node::sync::Node::async fn confirm_reader(self: &Self, audience: AudienceId, reader: DeviceId) -> Result<Confirmation>
 pub lalia_node::sync::Node::async fn create_dm(self: &Self, body: DmBody) -> Result<Change>
 pub lalia_node::sync::Node::async fn file_room(self: &Self) -> Result<(Option<u64>, u64)>
@@ -722,6 +750,7 @@ pub lalia_node::sync::Node::async fn film_when_here(self: &Arc<Self>, key: &File
 pub lalia_node::sync::Node::async fn folder_room(self: &Self) -> Option<u64>
 pub lalia_node::sync::Node::async fn follow_folder(self: &Arc<Self>, key: ShareKey, path: String, only_later: bool) -> Result<()>
 pub lalia_node::sync::Node::async fn get_folder_files(self: &Arc<Self>, picks: Vec<Pick>) -> Result<Vec<PickState>>
+pub lalia_node::sync::Node::async fn get_when_ready(self: &Self, key: ShareKey, path: String, on: bool) -> Result<()>
 pub lalia_node::sync::Node::async fn import<F: FeatureDef>(self: &Self, chat: AudienceId, items: Vec<(EventId, <F>::Command)>) -> Result<Result<usize, CommandRefusal<<F>::Refuse>>>
 pub lalia_node::sync::Node::async fn is_film_over(self: &Self, key: &FileKey) -> anyhow::Result<bool>
 pub lalia_node::sync::Node::async fn is_in_shared_folder(self: &Self, folder: PathBuf) -> Result<bool>
@@ -747,12 +776,15 @@ pub lalia_node::sync::Node::async fn start_folders(self: &Arc<Self>, downloads: 
 pub lalia_node::sync::Node::async fn stop(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn stop_folder(self: &Self, chat: AudienceId, share: Vec<u8>, action_id: String) -> Result<CommandOutcome<FoldersRefuse>>
 pub lalia_node::sync::Node::async fn stop_follow(self: &Self, __arg1: ShareKey, path: String) -> Result<()>
+pub lalia_node::sync::Node::async fn tell_film(self: &Self, film: &lalia_core::FileKey) -> Result<()>
 pub lalia_node::sync::Node::async fn use_original(self: &Self, number: u32, original: bool) -> Result<()>
+pub lalia_node::sync::Node::async fn wait_for_file(self: &Arc<Self>, key: ShareKey, path: String) -> Result<Waited>
 pub lalia_node::sync::Node::async fn want_file(self: &Self, key: FileKey, to: Option<SaveTo>) -> Result<Asked>
 pub lalia_node::sync::Node::async fn weigh_channel(self: &Self, change: ChannelChange) -> Result<bool, Refusal>
 pub lalia_node::sync::Node::async fn write_page(self: &Self, chat: AudienceId, draft: Vec<(EventId, Vec<u8>)>) -> Result<Vec<EventId>>
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
 pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
+pub lalia_node::sync::Node::fn cancel_wait(self: &Arc<Self>, key: ShareKey, path: String)
 pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId], ask: impl Fn(AudienceId) -> Ask) -> Result<Channels, Ended>
 pub lalia_node::sync::Node::fn check_folder_picks(self: &Self, picks: &[Pick]) -> Result<Vec<PickState>>
 pub lalia_node::sync::Node::fn choose_folder(self: &Arc<Self>, chat: AudienceId, chosen: PathBuf) -> bool
@@ -762,6 +794,7 @@ pub lalia_node::sync::Node::fn directory(self: &Self) -> Result<Directory, Ended
 pub lalia_node::sync::Node::fn ended(self: &Self) -> Option<Ended>
 pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Refusal>
 pub lalia_node::sync::Node::fn files(self: &Self, chats: &[AudienceId]) -> Vec<(FileRow, FileState)>
+pub lalia_node::sync::Node::fn files_asked_for(self: &Self) -> [BTreeSet<(ShareKey, String)>; 2]
 pub lalia_node::sync::Node::fn first_counted(self: &Self, chat: AudienceId, label: FeatureLabel) -> Result<Option<i64>>
 pub lalia_node::sync::Node::fn first_look(self: &Self) -> Option<FirstLook>
 pub lalia_node::sync::Node::fn folder_answers(self: &Self) -> BTreeMap<String, Arc<Answer>>
@@ -779,6 +812,7 @@ pub lalia_node::sync::Node::fn own_folders(self: &Self) -> Result<Vec<OwnFolder>
 pub lalia_node::sync::Node::fn pick_folder_files(self: &Self, question: &Question) -> Result<Vec<Pick>>
 pub lalia_node::sync::Node::fn read_marks(self: &Self, a: AudienceId, end: &WindowCursor, arrival: i64) -> Result<RisenMarks, Ended>
 pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
+pub lalia_node::sync::Node::fn reading_files(self: &Self) -> Vec<ReadingFile>
 pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>
 pub lalia_node::sync::Node::fn relay_refusals(self: &Self) -> anyhow::Result<u32>
 pub lalia_node::sync::Node::fn search<F: FeatureDef>(self: &Self, search: &mut Search, pace: Pace, go_on: impl FnMut() -> bool) -> Result<Found, Ended>
@@ -796,8 +830,10 @@ pub lalia_node::sync::Node::fn watch_files(self: &Self) -> watch::Receiver<u64>
 pub lalia_node::sync::Node::fn watch_progress(self: &Self) -> Result<watch::Receiver<()>, Ended>
 pub lalia_node::sync::Node::fn watch_service<T: FnMut(News) + Send + 'static>(self: Arc<Self>, service: Option<ServiceClient>, tell: T) -> anyhow::Result<impl Future<Output = ()> + Send + use<T>>
 pub lalia_node::sync::Node::fn watch_state(self: &Self) -> watch::Receiver<u64>
+pub lalia_node::sync::Node::fn watch_writer_names(self: &Self) -> watch::Receiver<u64>
 pub lalia_node::sync::Node::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> Result<WindowPage, WindowReadError>
 pub lalia_node::sync::Node::fn window_with_names<F: FeatureDef>(self: &Self, chat: AudienceId, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize) -> Result<app::Window, WindowReadError>
+pub lalia_node::sync::Node::fn writer_names(self: &Self, writers: &[u64]) -> Result<Vec<WriterName>, Ended>
 pub lalia_node::sync::Node::fn written_elsewhere(self: &Self) -> Result<bool, Ended>
 pub lalia_node::sync::RecoveryRun::async fn recover(self: Self, assertions: Vec<HmacSecretOutput>) -> Result<ReaderReport, DmRecoveryError>
 pub lalia_node::sync::app::Directory::fn default_channel(self: &Self, preferred: Option<AudienceId>) -> Option<AudienceId>
@@ -835,6 +871,7 @@ pub mod lalia_node::sync::search
 pub mod lalia_node::voice
 pub struct lalia_node::Entropy
 pub struct lalia_node::fido2::LibFido2Provider
+pub struct lalia_node::film::Loaded
 pub struct lalia_node::link_io::AudienceStream
 pub struct lalia_node::service_client::Reply
 pub struct lalia_node::service_client::ServiceClient
@@ -855,6 +892,7 @@ pub struct lalia_node::sync::app::TimelineToken
 pub struct lalia_node::sync::app::Window
 pub struct lalia_node::sync::files::LeftFiles
 pub struct lalia_node::sync::files::NoRoom
+pub struct lalia_node::sync::files::ReadingFile
 pub struct lalia_node::sync::folders::KnownShare
 pub struct lalia_node::sync::folders::OwnFolder
 pub struct lalia_node::sync::folders::Pick
@@ -1062,6 +1100,7 @@ pub use lalia_node::sync::RecoveredDm (= recovery::RecoveredDm)
 pub use lalia_node::sync::Recovery (= lalia_proto::sync::discovery::Recovery)
 pub use lalia_node::sync::RecoveryRun (= recovery::RecoveryRun)
 pub use lalia_node::sync::WorkItem (= work::WorkItem)
+pub use lalia_node::sync::WriterName (= lalia_core::WriterName)
 pub use lalia_node::sync::alerts::Place (= lalia_core::Place)
 pub use lalia_node::sync::files::LeftFiles (= in_place::LeftFiles)
 pub use lalia_node::sync::files::NoRoom (= collect::NoRoom)
@@ -1070,6 +1109,7 @@ pub use lalia_node::sync::folders::ListState (= lists::ListState)
 pub use lalia_node::sync::folders::Pick (= get::Pick)
 pub use lalia_node::sync::folders::PickState (= get::PickState)
 pub use lalia_node::sync::folders::Seen (= lists::Seen)
+pub use lalia_node::sync::folders::Waited (= waits::Waited)
 pub use lalia_node::sync::folders::is_saved (= get::is_saved)
 pub use lalia_node::sync::folders::view::Change (= lalia_proto::files::Change)
 pub use lalia_node::sync::profile::ChannelChange (= lalia_proto::signer::ChannelChange)

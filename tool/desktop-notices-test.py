@@ -15,6 +15,18 @@ class Licenses(unittest.TestCase):
         for system, found in packages.items():
             with self.subTest(system):
                 self.assertEqual(notices.unlicensed(found), [])
+                revision = "https://example.org/lalia/tree/abc"
+                places = dict(notices.crate_sources(found, revision))
+                for package in found:
+                    address = places[notices.crate(package)]
+                    self.assertTrue(address.startswith("https://"), address)
+                    if package["source"] is None:
+                        self.assertEqual(address, f"{revision}/backend/vendor/{package['name']}")
+        notify, = [p for p in packages["linux"] if notices.crate(p) == notices.NOTIFY]
+        terms = f"License: {notify['license']}\n" + "".join(map(notices.text_of, notices.texts_of(notify)))
+        notices.check_notify(terms)
+        with self.assertRaisesRegex(SystemExit, "notify .*missing or changed CC0"):
+            notices.check_notify(terms.replace("Creative Commons CC0", "CC0"))
         used = {f"{p['name']}-{p['version']}" for found in packages.values() for p in found}
         added = {p.stem for p in (notices.EXTRA / "cargo").glob("*.txt")}
         self.assertEqual(added - used, set(), "texts of crates that are gone")

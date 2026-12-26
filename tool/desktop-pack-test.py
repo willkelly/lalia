@@ -2,6 +2,7 @@
 """The archives have the same rights on every machine, and a license text and a source for every part.
 Nothing with the hooks for our tests is packed. The Linux download brings every library its build asks for."""
 import gzip
+import hashlib
 import importlib.util
 import io
 import os
@@ -45,6 +46,72 @@ LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.
 
 
 class Libraries(unittest.TestCase):
+    def test_linux_licenses_follow_the_player(self):
+        notices = packing.desktop_notices
+        packages = notices.linux_licenses()
+        plugins = (ROOT / "app/linux/runner/gst-plugins.txt").read_text().splitlines()
+        for plugin in plugins:
+            with self.subTest(plugin):
+                _, parts = notices.about(Path(plugin))
+                self.assertTrue(parts)
+                self.assertLessEqual(set(parts), packages.keys())
+        self.assertEqual(notices.about(Path("libgstlibav.so"))[1],
+                         ["Library gst-libav-1.28.9", "Library ffmpeg-8.1.2"])
+        with self.assertRaisesRegex(SystemExit, "libgstnew.so.*not in PARTS"):
+            notices.about(Path("libgstnew.so"))
+        decoders, = re.findall(r"--enable-decoder=(\S+)", (ROOT / PLAYER).read_text())
+        terms = packages["Library ffmpeg-8.1.2"][1]
+        self.assertEqual(terms.split("Decoders: ")[1].split(", "), decoders.split(","))
+        self.assertIn("GPL-2.0-or-later, used under GPL version 3", packages[notices.BAND][1])
+
+    def test_linux_archive_checks_every_library_even_if_the_build_forgot_it(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp, "lalia")
+            app.mkdir()
+            (app / "libgstlibav.so").write_bytes(b"\x7fELF")
+            header = "Programs:\n" + "".join(notices.parts(app))
+            gpl = Path(tmp, "GPL-3")
+            gpl.write_text("Terms of version three")
+            root = Path(tmp, "build")
+            licenses = root / "player/licenses"
+            reviewed = {}
+            sources = {}
+            for part, (_, terms) in notices.linux_licenses().items():
+                name = part.removeprefix("Library ")
+                folder = licenses / name
+                folder.mkdir(parents=True)
+                (folder / "AUTHORS").write_text("An author")
+                (folder / "COPYING").write_text(f"{name}'s terms")
+                sources[name] = f"{name}: https://example.org/{name}\n"
+                expected = f"\n--- AUTHORS\nAn author\n\n--- COPYING\n{name}'s terms\n"
+                reviewed[part] = hashlib.sha256(expected.encode()).hexdigest(), terms
+            manifest = licenses / "SOURCES.txt"
+            manifest.write_text("".join(sources.values()))
+            text = "".join(notices.library_notices(notices.libraries(root), gpl))
+            entries = dict(piece.split("\n", 1) for piece in text.split(f"\n{'=' * 70}\n")[1:])
+
+            def check(changed, listing=header):
+                notices.check_linux(app, listing, changed, reviewed, notices.text_of(gpl))
+            check(entries)
+            with self.assertRaisesRegex(SystemExit, "libgstlibav.so: missing entry"):
+                check(entries, "")
+            for part, entry in entries.items():
+                with self.subTest(part):
+                    with self.assertRaisesRegex(SystemExit, f"{part}: missing or wrong license"):
+                        check({name: value for name, value in entries.items() if name != part})
+                    with self.assertRaisesRegex(SystemExit, f"{part}: missing or changed upstream"):
+                        check(entries | {part: entry.replace("'s terms", "")})
+            band = notices.BAND
+            with self.assertRaisesRegex(SystemExit, "rubberband.*missing GPL version 3"):
+                check(entries | {band: entries[band].replace("Terms of version three", "")})
+            # No orphan in either direction: the builder lost both the source and its folder.
+            (licenses / "rubberband-4.0.0").rename(root / "left-out")
+            del sources["rubberband-4.0.0"]
+            manifest.write_text("".join(sources.values()))
+            with self.assertRaisesRegex(SystemExit, "linux.txt differ: Library rubberband-4.0.0"):
+                notices.libraries(root)
+
     def test_the_download_brings_what_the_build_asks_for(self):
         asked = set()
         for file in [*(ROOT / "app/linux").rglob("CMakeLists.txt"), *(ROOT / "app/linux").rglob("*.cmake")]:
@@ -194,6 +261,43 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")
+    def test_late_failure_keeps_the_archive_unchecked(self):
+        private = importlib.import_module("private-linux")
+        for release in (True, False):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as folder:
+                unchecked = Path(folder) / "not-checked.tar.gz"
+                unchecked.write_bytes(b"sample")
+                with self.assertRaises(SystemExit) as refused:
+                    private.finish_archive(packing, unchecked, release, build_ok=False)
+                message = str(refused.exception)
+                self.assertIn(str(unchecked), message)
+                self.assertEqual(list(Path(folder).iterdir()), [unchecked])
+                if release:
+                    self.assertIn("release build process failed after returning the archive", message)
+                    self.assertNotIn("a test beside", message)
+                else:
+                    self.assertIn("a test beside", message)
+                    self.assertNotIn("release build", message)
+                for test in private.BESIDE:
+                    self.assertEqual(test in message, not release, message)
+
+    def test_marks_after_falling_back_across_9_and_10(self):
+        starter = importlib.import_module("start.linux-app-test")
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder)
+            archive = here / "lalia-linux.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for name in ("10.chosen", "9.failed", "8.failed", "7.opened", "7.chosen"):
+                    tar.addfile(tarfile.TarInfo("lalia/versions/" + name))
+            trial = starter.Trial(archive, None, here / "check")
+            wanted = ["7.chosen", "7.opened", "8.failed", "9.failed", "10.chosen"]
+            self.assertEqual(trial.marks(), wanted)
+            trial.mark(10, "chosen").rename(trial.mark(10, "failed"))
+            self.assertEqual(trial.marks(), wanted[:-1] + ["10.failed"])
+            trial.mark(10, "chosen").touch()
+            self.assertEqual(trial.marks(), wanted + ["10.failed"])
+
     def test_rights(self):
         wanted = {"lalia": 0o755, "lalia/lalia": 0o755, "lalia/versions": 0o755, "lalia/versions/7": 0o755,
                   "lalia/versions/7/lalia-app": 0o755, "lalia/versions/7/start.sh": 0o644,
@@ -278,13 +382,18 @@ class Archive(unittest.TestCase):
                                             "url_launcher_linux\n\nlauncher's terms".encode()),
             "data/fonts/Mono-Bold.ttf": b"font",
             "data/fonts/Mono-LICENSE.txt": b"the font's terms",
-            "SOURCES.txt": b"Lalia: a\nRust standard library: b\nFlutter engine: c\nGNU C library: d\n"
-                           b"Dart package url_launcher_linux: e\nRust crate ring 1.0: f\n",
+            "SOURCES.txt": b"",
         }
         parts = {"Lalia": b"Lalia's terms", "Rust standard library": b"Rust's terms",
                  "Flutter engine": b"engine's terms", "GNU C library": b"glibc's terms",
                  "Dart package url_launcher_linux": b"launcher's terms",
                  "Rust crate ring 1.0": b"ring's terms"}
+        for part in ("Library rubberband-4.0.0", "Library abseil-cpp-20240722.0", "Library opus-1.6.1",
+                     "Library rnnoise-0.2", "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"):
+            parts[part] = f"terms of {part}".encode()
+            files["THIRD-PARTY.txt"] += f"\n{bar}\n{part}\n--- COPYING\n".encode() + parts[part] + b"\n"
+        files["SOURCES.txt"] = "".join(f"{part}: https://example.org/{i}\n"
+                                        for i, part in enumerate(parts)).encode()
 
         def unnamed(changed):
             with tempfile.TemporaryDirectory() as folder:
@@ -298,6 +407,8 @@ class Archive(unittest.TestCase):
             return {name: gzip.compress(gzip.decompress(content).replace(words, b"")) if name.endswith(".Z")
                     else content.replace(words, b"") for name, content in files.items()}
         self.assertEqual(unnamed(files), [])
+        with self.assertRaisesRegex(SystemExit, "Rust crate ring 1.0: invalid source"):
+            unnamed(files | {"SOURCES.txt": files["SOURCES.txt"].replace(b"https://example.org/5\n", b"None\n")})
         for part, text in parts.items():
             with self.subTest(part):
                 self.assertEqual(unnamed(without(text)), [f"{part}: no license text"])

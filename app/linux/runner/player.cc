@@ -422,14 +422,13 @@ struct Target {
   bool playing = false;
 };
 
-// There is at most one asynchronous GStreamer transition at a time.
-// A newer target replaces desired, never the identity of an in-flight
-// seek. Completing a superseded seek starts the next one without reporting
-// that the replacement has aligned.
+// For a stream, Sending lasts until gst_element_seek returns, Seeking
+// until the sinks preroll. Only the latter wait can be superseded.
 enum class Phase {
   Opening,
   Paused,
   Pausing,
+  Sending,
   Seeking,
   Starting,
   Resuming,
@@ -525,6 +524,8 @@ struct Player {
   const char* open_film(int64_t session, int64_t film, int64_t size);
   const char* preroll(const unsigned char* header, size_t size);
   bool advance();
+  bool seek();
+  bool settled();
   bool reroute();
   bool start(Phase transition);
   bool handle(GstMessage* message);
@@ -734,6 +735,21 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
       gst_bin_get_by_name(GST_BIN(pipeline), "frames");
   if (media->stream) {
     media->stream->attach(GST_APP_SRC(source));
+    // A superseded preroll can still deliver a frame until the flush.
+    // FLUSH_STOP is serialized with the samples, including when the new
+    // target has only sound left and no picture will replace the old one.
+    g_autoptr(GstPad) sink = gst_element_get_static_pad(frames, "sink");
+    gst_pad_add_probe(
+        sink, GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+        [](GstPad*, GstPadProbeInfo* info, gpointer data) {
+          auto* event = GST_PAD_PROBE_INFO_EVENT(info);
+          if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP) {
+            if (auto* old = static_cast<SampleSlot*>(data)->exchange(nullptr))
+              gst_sample_unref(old);
+          }
+          return GST_PAD_PROBE_OK;
+        },
+        &media->latest, nullptr);
   } else {
     auto location = "/proc/self/fd/" + std::to_string(fd);
     g_object_set(source, "location", location.c_str(), nullptr);
@@ -925,6 +941,9 @@ bool Player::reroute() {
 }
 
 bool Player::advance() {
+  // A replacement flushes the pending pull. Changing the audio route
+  // still requires a settled pause; start() checks it again before play.
+  if (media->stream && phase == Phase::Seeking) return seek();
   if (phase == Phase::Playing || phase == Phase::Ended) {
     phase = Phase::Pausing;
     const auto result = gst_element_set_state(media->pipeline, GST_STATE_PAUSED);
@@ -953,19 +972,48 @@ bool Player::advance() {
     desired.position = std::min<int64_t>(position / GST_MSECOND, duration);
   }
   if (!media->route()) return false;
+  return seek();
+}
+
+bool Player::seek() {
   applied = desired;
-  phase = Phase::Seeking;
-  // With the pipeline paused no old frames can follow this discard.
-  if (auto* sample = media->latest.exchange(nullptr)) gst_sample_unref(sample);
-  if (!media->stream) return media->seek(applied);
-  // A flushing seek can wait for the demuxer to finish a socket read.
-  // ASYNC_DONE on our bus still drives the same single-seek state machine.
+  if (!media->stream) {
+    phase = Phase::Seeking;
+    if (auto* sample = media->latest.exchange(nullptr)) gst_sample_unref(sample);
+    return media->seek(applied);
+  }
+  phase = Phase::Sending;
   owner->run([playback = media, target = applied] {
-    if (!playback->seek(target))
+    if (!playback->seek(target)) {
       GST_ELEMENT_ERROR(playback->pipeline, RESOURCE, SEEK,
                         ("Stream seek failed"), (nullptr));
+      return;
+    }
+    gst_element_post_message(
+        playback->pipeline,
+        gst_message_new_application(GST_OBJECT(playback->pipeline),
+                                    gst_structure_new_empty("lalia-seek-sent")));
   });
   return true;
+}
+
+bool Player::settled() {
+  if (media->stream) {
+    // ASYNC_DONE may be queued from before the last flush. Conversely,
+    // the new preroll may already be ready by the time the worker replies.
+    GstState current;
+    const auto state =
+        gst_element_get_state(media->pipeline, &current, nullptr, 0);
+    if (state == GST_STATE_CHANGE_ASYNC) return true;
+    if (state != GST_STATE_CHANGE_SUCCESS || current != GST_STATE_PAUSED)
+      return false;
+  }
+  const bool paused = phase == Phase::Pausing;
+  phase = Phase::Paused;
+  if (paused || desired.revision != applied.revision) return advance();
+  if (applied.playing && applied.position < duration)
+    return start(Phase::Starting);
+  return aligned();
 }
 
 bool Player::handle(GstMessage* message) {
@@ -995,6 +1043,11 @@ bool Player::handle(GstMessage* message) {
       }
       break;
     case GST_MESSAGE_APPLICATION:
+      if (phase == Phase::Sending &&
+          gst_message_has_name(message, "lalia-seek-sent")) {
+        phase = Phase::Seeking;
+        return desired.revision != applied.revision ? seek() : settled();
+      }
       if (gst_message_has_name(message, "lalia-route")) return reroute();
       if (gst_message_has_name(message, "lalia-slow")) return emit("slow");
 #ifdef LALIA_PLAYER_CHECK
@@ -1002,7 +1055,8 @@ bool Player::handle(GstMessage* message) {
 #endif
       // A prerolled sink cannot drain until the other one prerolls.
       // Recheck on the GTK thread in case a flush freed the queue.
-      if ((phase == Phase::Opening || phase == Phase::Seeking) &&
+      if ((phase == Phase::Opening || phase == Phase::Sending ||
+           phase == Phase::Seeking) &&
           gst_message_has_name(message, "lalia-full") &&
           at_capacity(GST_ELEMENT(GST_MESSAGE_SRC(message)))) {
         g_message("Video preroll exceeded the compressed track limit");
@@ -1063,12 +1117,7 @@ bool Player::handle(GstMessage* message) {
         fl_method_call_respond_success(opening, metadata, nullptr);
         g_clear_object(&opening);
       } else if (phase == Phase::Pausing || phase == Phase::Seeking) {
-        const bool paused = phase == Phase::Pausing;
-        phase = Phase::Paused;
-        if (paused || desired.revision != applied.revision) return advance();
-        if (applied.playing && applied.position < duration)
-          return start(Phase::Starting);
-        return aligned();
+        return settled();
       }
       break;
     case GST_MESSAGE_STATE_CHANGED:

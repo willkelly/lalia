@@ -17,8 +17,13 @@ class CourierDialog extends Dialog {
   final MemberScope scope;
   final FileOfferDialog? offer;
   final RetrySend? retry;
-  final ({String source, DraftCopy draft, String destination, int? nowMs})?
-  post;
+  final ({
+    String source,
+    DraftCopy draft,
+    String destination,
+    int? nowMs,
+    Set<int> warned,
+  })? post;
   String? get destination => post?.destination ?? retry?.chat ?? offer?.chat;
 
   @override
@@ -153,6 +158,6 @@ void _courierReply(
       return;
     }
     // Resolve the original name again, including /msg collision checks.
-    _submitChat(s, effects, post.source, post.nowMs);
+    _submitChat(s, effects, post.source, post.nowMs, post.warned);
   }
 }

@@ -349,13 +349,12 @@ void main() {
     final (add, seq) = core.sent.single;
     expect((add.op, add.args['path']), ('add_file', '/tmp/a.txt'));
     await tester.pumpAndSettle();
-    expect(find.text('Preparing \u2068a.txt\u2069…'), findsOneWidget);
-    // The message would leave without the file.
-    store.dispatch(DraftChanged(_chat, 'words', 5, 5));
-    expect(store.state.canSubmit(_chat), isFalse);
+    expect(find.text('Reading \u2068a.txt\u2069'), findsOneWidget);
+    // The message can be sent, and waits for the file.
+    expect(store.state.canSubmit(_chat), isTrue);
     show([_use(FileUseState.draft, item: '', part: 7)], seq: seq);
     await tester.pumpAndSettle();
-    expect(find.text('Preparing \u2068a.txt\u2069…'), findsNothing);
+    expect(find.text('Reading \u2068a.txt\u2069'), findsNothing);
     expect(find.text(_file.name), findsOneWidget);
     store.dispatch(DraftChanged(_chat, '', 0, 0));
     expect(store.state.canSubmit(_chat), isTrue);
@@ -377,7 +376,7 @@ void main() {
     store.dispatch(Submit(_chat, nowMs: 1));
     final (submit, _) = core.sent.single;
     expect(submit.args['text'], '');
-    expect(submit.args['files'], [_file]);
+    expect(submit.args['files'], {7: _file});
   });
 
   testWidgets('an edit keeps the files of its message and takes no others', (

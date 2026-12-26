@@ -31,6 +31,8 @@ pub mod timing;
 mod versions;
 #[path = "support/saved_window.rs"]
 mod window;
+#[path = "support/writer_names.rs"]
+mod writer_names;
 
 use evidence::Trace;
 use history::FixedShares;

@@ -4,6 +4,7 @@ use iroh::address_lookup::memory::MemoryLookup;
 use lalia_contract::UnreadCount;
 use lalia_proto::link::Keeper;
 use lalia_proto::sync::pair::{self, Binding, Pair};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Sink = Arc<dyn for<'a> Fn(Observation<'a>) + Send + Sync>;
 
@@ -18,7 +19,62 @@ impl Observer {
     }
 }
 
+/// Asks a node for a sign of life, along the way that every input takes. It
+/// saves nothing, wakes nobody and does not keep the node open.
+pub struct Pulse {
+    tasks: Arc<NodeTasks>,
+    inputs: mpsc::WeakSender<Input>,
+}
+
+/// Whoever works on it holds a copy, so it also ends when the node closes.
+pub struct SignOfLife(Arc<AtomicUsize>);
+
+impl Pulse {
+    pub fn ask(&self) -> SignOfLife {
+        let place = Arc::new(AtomicUsize::new(0));
+        let (at, inputs) = (place.clone(), self.inputs.clone());
+        self.tasks.spawn(async move {
+            at.store(1, Ordering::SeqCst);
+            let Some(inputs) = inputs.upgrade() else {
+                return;
+            };
+            let read: Input = Box::new(move |s| {
+                at.store(2, Ordering::SeqCst);
+                drop(s.store.is_readable(AudienceId::from_bytes([0; 32])));
+            });
+            drop(inputs.send(read).await);
+        });
+        SignOfLife(place)
+    }
+}
+
+impl SignOfLife {
+    /// Where it still waits. None once it has its answer.
+    pub fn open_at(&self) -> Option<&'static str> {
+        let at = self.0.load(Ordering::SeqCst);
+        let places = [
+            "its own loop does not run",
+            "the writer of its store does not take it",
+            "a read of its store does not come back",
+        ];
+        (Arc::strong_count(&self.0) > 1).then(|| places[at])
+    }
+}
+
 impl Node {
+    pub fn pulse(&self) -> Pulse {
+        Pulse {
+            tasks: self.tasks.clone(),
+            inputs: self.inputs.downgrade(),
+        }
+    }
+
+    /// Somebody has the state right now. All devices of a process share one
+    /// loop, so one that keeps its state for long can stop the others too.
+    pub fn is_held(&self) -> bool {
+        self.state.is_held()
+    }
+
     pub async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>> {
         let node = Self::launch_with_writer(setup, None, Some(Arc::new(relays))).await?;
         node.start_worker();
@@ -202,6 +258,17 @@ impl Node {
     /// How often a file was said to wait until others are gone, since the start.
     pub fn made_room(&self) -> usize {
         self.files.made_room()
+    }
+
+    /// So many more pieces of files come from other devices. None: as fast as
+    /// they can.
+    pub fn let_come(&self, pieces: Option<u64>) {
+        self.files.let_come(pieces);
+    }
+
+    /// The giver and first byte of the latest range requested from a peer.
+    pub fn file_requests(&self) -> watch::Receiver<Option<(DeviceId, u64)>> {
+        self.files.requests()
     }
 
     /// Files may take so much more on the disk. None: what the system says.

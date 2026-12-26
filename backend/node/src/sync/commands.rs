@@ -17,7 +17,21 @@ impl Node {
         F::Command: Send + 'static,
         F::Refuse: Send + 'static,
     {
-        self.input(move |s| s.restage(|s| s.command::<F>(&request)))
+        self.command_with::<F>(request, Vec::new()).await
+    }
+
+    /// The same, and the files that wait under these numbers go with it, one
+    /// for each that it names.
+    pub async fn command_with<F: FeatureDef>(
+        &self,
+        request: CommandRequest<F::Command>,
+        waiting: Vec<u32>,
+    ) -> Result<CommandOutcome<F::Refuse>>
+    where
+        F::Command: Send + 'static,
+        F::Refuse: Send + 'static,
+    {
+        self.input(move |s| s.restage(|s| s.command::<F>(&request, &waiting)))
             .await
     }
 }
@@ -56,6 +70,7 @@ impl State {
     pub(super) fn command<F: FeatureDef>(
         &mut self,
         request: &CommandRequest<F::Command>,
+        waiting: &[u32],
     ) -> Result<CommandOutcome<F::Refuse>> {
         let a = request.chat;
         let read = self.store.sync()?;
@@ -70,6 +85,7 @@ impl State {
         let now = self.clock.now_ms();
         let (outcome, committed, result) = self.store.execute_command_tx::<F, _>(
             request,
+            waiting,
             &actor,
             now,
             |event_id, plaintext, author_seq| {

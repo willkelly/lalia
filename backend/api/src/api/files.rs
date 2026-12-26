@@ -47,7 +47,7 @@ pub async fn do_add_draft_file(
         .node
         .add_draft_file(number, chat, FeatureLabel::Chat, path.into(), original);
     let added = until_closed(&rt, add).await?;
-    Ok(added.map(|file| DraftFileDto::from((number, file))))
+    Ok(added.map(|file| draft(number, file)))
 }
 
 /// The number for a file that a person has just chosen. Files wait in the
@@ -63,7 +63,7 @@ pub fn do_next_draft_file(session_id: u64) -> Result<u32, ApiError> {
 /// the message is saved with its files, and without that look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookedFileDto {
-    pub file: FileRefDto,
+    pub file: DraftFileDto,
 }
 
 /// Whether these `files` can go with a message: one that waited where the person has
@@ -71,10 +71,11 @@ pub struct LookedFileDto {
 /// ends with the session.
 pub async fn do_look_before_send(
     session_id: u64,
-    files: Vec<FileRefDto>,
+    files: Vec<DraftFileDto>,
 ) -> Result<Vec<LookedFileDto>, ApiError> {
     let rt = get_session(session_id)?;
-    let named = attachments(files.clone())?.unwrap_or_default().into_iter();
+    let named = files.iter().map(|waits| waits.file.clone()).collect();
+    let named = attachments(named)?.unwrap_or_default().into_iter();
     let named = named.map(|f| (f.blob_hash, f.name)).collect();
     until_closed(&rt, rt.node.look_before_send(named)).await?;
     Ok(files
@@ -109,7 +110,7 @@ pub fn do_add_draft_picture(
         .node
         .add_draft_picture(number, chat, FeatureLabel::Chat, name, bytes);
     let added = runtime().block_on(add).map_err(|e| format!("{e:#}"))?;
-    Ok((number, added).into())
+    Ok(draft(number, added))
 }
 
 /// The pixels of a file, at most `side` wide and high. None if it is no
@@ -181,7 +182,60 @@ pub struct FilmDto {
     pub size: u64,
 }
 
-/// Fetches a film if its bytes are not here, and waits for them. None if the
+/// How far the player of a film can read on. Its places count bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilmLoadDto {
+    /// It waits for bytes now.
+    pub waits: bool,
+    pub at: u64,
+    /// The end of the film, if nothing is missing any more on the way there.
+    pub to: u64,
+}
+
+/// Ends when this is no longer `known`. None once nobody reads the film.
+pub async fn do_film_load(
+    session_id: u64,
+    id: u32,
+    known: Option<FilmLoadDto>,
+) -> Result<Option<FilmLoadDto>, ApiError> {
+    let Ok(rt) = get_session(session_id) else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        let Some((mut loaded, size)) = rt.films.loaded(id) else {
+            return Ok(None);
+        };
+        // Some thousands for a film. Between two of them nobody sees a difference.
+        let step = (size / 8192).max(16 << 10);
+        let now = |loaded: &lalia_node::film::Loaded| {
+            let ahead = loaded.ahead(size);
+            let to = match ahead.end == size {
+                true => size,
+                false => ahead.start.max(ahead.end / step * step),
+            };
+            FilmLoadDto {
+                waits: loaded.waits,
+                at: ahead.start,
+                to,
+            }
+        };
+        let mut closed = rt.closed_tx.subscribe();
+        tokio::select! {
+            news = loaded.wait_for(|loaded| known != Some(now(loaded))) => {
+                Ok(news.ok().map(|loaded| now(&loaded)))
+            }
+            _ = closed.wait_for(|&closed| closed) => Ok(None),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (rt, id, known);
+        Ok(None)
+    }
+}
+
+/// Fetches a film if it is not here, and ends with its first bytes. None if the
 /// item is not in the chat, or goes meanwhile, or the session closes.
 pub async fn do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>, ApiError> {
     #[cfg(unix)]
@@ -312,9 +366,10 @@ impl FileRefDto {
     }
 }
 
-impl From<(u32, FileRef)> for DraftFileDto {
-    fn from((number, file): (u32, FileRef)) -> Self {
-        let file = FileRefDto::of(&file);
-        Self { number, file }
+fn draft(number: u32, (file, place): (FileRef, Option<lalia_node::PlaceData>)) -> DraftFileDto {
+    DraftFileDto {
+        number,
+        file: FileRefDto::of(&file),
+        may_have_place: place == Some(lalia_node::PlaceData::Unknown),
     }
 }

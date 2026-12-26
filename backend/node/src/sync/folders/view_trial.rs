@@ -101,6 +101,7 @@ fn share(nr: u8, words: &[&str]) -> Made {
             list,
             shown: matches!(list, ListState::Here | ListState::Older).then(|| hash(share)),
             files: Arc::default(),
+            told: Arc::default(),
             seen: Seen::Nothing,
             bad: None,
         },

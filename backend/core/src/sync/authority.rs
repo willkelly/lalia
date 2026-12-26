@@ -617,9 +617,14 @@ impl Batch<'_, '_> {
                             self.queue(JobKind::Recheck, Some(a), Some(target))?;
                             self.queue(JobKind::Seals, Some(a), Some(target))?;
                         }
-                        if row.kind == Kind::Entry && self.visible(a, id)? {
-                            changes.capture(self.tx, a)?;
-                            changes.removed_row(a);
+                        if row.kind == Kind::Entry {
+                            if self.visible(a, id)? {
+                                changes.capture(self.tx, a)?;
+                                changes.removed_row(a);
+                            }
+                            // Even an edit that is not the primary can give
+                            // a message its writer for the first time.
+                            changes.writers.damaged.insert(a);
                         }
                     }
                 }

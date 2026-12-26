@@ -6,7 +6,7 @@ use bao_tree::io::EncodeError;
 use bao_tree::io::fsm::encode_ranges_validated;
 use bao_tree::io::outboard::PreOrderOutboard;
 use bao_tree::io::sync::CreateOutboard;
-use bao_tree::{BaoTree, BlockSize, ChunkNum, ChunkRanges};
+use bao_tree::{BaoTree, BlockSize, ChunkRanges};
 use bytes::Bytes as Buffer;
 use iroh_io::{AsyncSliceReader, AsyncStreamWriter};
 use lalia_core::{OwnPath, PathState};
@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::sync::{OwnedRwLockReadGuard, Semaphore};
 use tokio::task::JoinHandle;
 
+use super::fetch::percent;
 use super::*;
 
 /// So much is read while the file is open.
@@ -277,10 +278,8 @@ impl Files {
         let disk = at.disk.clone();
         let read = move || {
             let mut file = open_same(&at)?;
-            let opened = file.metadata().map_err(|_| PathState::Away)?;
-            let place = folders::walk::Place::of(&opened);
-            let inside =
-                || folders::walk::is_inside(Path::new(&root), Path::new(&at.path), &opened);
+            let place = folders::walk::Place::opened(&file).map_err(|_| PathState::Away)?;
+            let inside = || folders::walk::is_inside(Path::new(&root), Path::new(&at.path), place);
             if original.is_some_and(|old| old != place) || !inside().unwrap_or(false) {
                 return Err(PathState::Changed);
             }
@@ -363,27 +362,29 @@ struct Judged<R, G> {
     file: R,
     start: blake3::Hasher,
     left: u64,
-    /// Asked before each piece.
+    done: u64,
+    /// Asked before each piece, with how much is read.
     goes_on: G,
 }
 
-impl<R: Read, G: Fn() -> bool> Read for Judged<R, G> {
+impl<R: Read, G: Fn(u64) -> bool> Read for Judged<R, G> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if !(self.goes_on)() {
+        if !(self.goes_on)(self.done) {
             return Err(io::Error::other("nobody needs this file any more"));
         }
         let n = self.file.read(buffer)?;
         let counted = usize::try_from(self.left).unwrap_or(usize::MAX).min(n);
         self.start.update(&buffer[..counted]);
         self.left -= counted as u64;
+        self.done += n as u64;
         Ok(n)
     }
 }
 
 /// A file that was read once, to be given from its place.
-struct Taken {
+pub(super) struct Taken {
     hash: BlobHash,
-    at: OwnPath,
+    pub(super) at: OwnPath,
     checks: Vec<u8>,
 }
 
@@ -391,12 +392,12 @@ struct Taken {
 type JudgedBy = (u64, BlobHash);
 
 /// None: an empty file needs no place.
-fn take_in(
+pub(super) fn take_in(
     file: std::fs::File,
     path: String,
     disk: String,
     judged: Option<JudgedBy>,
-    goes_on: impl Fn() -> bool,
+    goes_on: impl Fn(u64) -> bool,
 ) -> Result<Option<Taken>> {
     let (size, time) = mark(&file)?;
     if size == 0 {
@@ -406,6 +407,7 @@ fn take_in(
         file,
         start: blake3::Hasher::new(),
         left: judged.map_or(0, |(start, _)| start),
+        done: 0,
         goes_on,
     };
     let tree = PreOrderOutboard::<Vec<u8>>::create_sized(&mut read, size, GROUP);
@@ -504,7 +506,7 @@ impl Node {
             let name = path.file_name().context("this is no file")?;
             let name = name.to_string_lossy().into_owned();
             let disk = self.files.disk(&path).await?;
-            let left_there = self.files.leave(path, &disk, None).await?;
+            let left_there = self.files.leave(path, &disk, None, None).await?;
             let Some(Placed { hash, at, guard }) = left_there else {
                 left.files.push(None);
                 continue;
@@ -538,23 +540,58 @@ impl Files {
     /// The disk of a file that a person has just chosen, for its turn there.
     /// Nobody knows yet which one may hang, so this waits for no turn.
     pub(in crate::sync) async fn disk(&self, path: &Path) -> Result<String> {
+        Ok(self.disk_and_size(path).await?.0)
+    }
+
+    pub(super) async fn disk_and_size(&self, path: &Path) -> Result<(String, u64)> {
         let (path, before) = (path.to_owned(), self.before_read(path));
         let disk = apart(move || {
             before();
-            disk_of(&path.canonicalize().ok()?)
+            let size = std::fs::metadata(&path).ok()?.len();
+            Some((disk_of(&path.canonicalize().ok()?)?, size))
         });
         // The next one who opens the file says what is wrong with it.
-        let disk = disk.await?.unwrap_or_default();
-        Ok(disk.to_string_lossy().into_owned())
+        let (disk, size) = disk.await?.unwrap_or_default();
+        Ok((disk.to_string_lossy().into_owned(), size))
+    }
+
+    /// For the thread that reads the chosen file `number`: whether it is still
+    /// wanted. The thread may outlive this device.
+    pub(super) fn reads(
+        self: &Arc<Self>,
+        number: u32,
+        size: u64,
+    ) -> impl Fn(u64) -> bool + Send + 'static {
+        let files = Arc::downgrade(self);
+        move |done| {
+            let Some(files) = files.upgrade() else {
+                return false;
+            };
+            let mut view = locked(&files.view);
+            let Some(reading) = view.reading.get_mut(&number) else {
+                return false;
+            };
+            let is_news =
+                reading.size != size || percent(reading.done, size) != percent(done, size);
+            reading.done = done;
+            reading.size = size;
+            drop(view);
+            if is_news {
+                files.view_changed();
+            }
+            true
+        }
     }
 
     /// Reads a file in full once and leaves it where it is. None if it cannot
-    /// stay there: then it is copied.
+    /// stay there: then it is copied. One that the person has just chosen has a
+    /// number.
     pub(super) async fn leave(
-        &self,
+        self: &Arc<Self>,
         path: PathBuf,
         on: &str,
         judged: Option<JudgedBy>,
+        number: Option<u32>,
     ) -> Result<Option<Placed>> {
         let own = self.dir.as_ref().and_then(|dir| dir.parent());
         let own = own.map(Path::to_owned);
@@ -574,9 +611,15 @@ impl Files {
         let guard = self.placing.clone().read_owned().await;
         self.before_copy();
         let before = self.before_read(Path::new(&path));
+        let files = Arc::downgrade(self);
         let taken = self.disks.on(on, before, move || {
             let file = open_plain(Path::new(&path))?;
-            take_in(file, path, disk, judged, || true)
+            let Some(number) = number else {
+                return take_in(file, path, disk, judged, |_| true);
+            };
+            let size = file.metadata()?.len();
+            let goes_on = files.upgrade().context("closed")?.reads(number, size);
+            take_in(file, path, disk, judged, goes_on)
         });
         match taken.await?? {
             Some(taken) => Ok(Some(self.keep_checks(taken, guard).await?)),
@@ -605,12 +648,12 @@ impl Files {
         let on = disk.clone();
         let taken = self.disks.on(&on, before, move || {
             let file = open_plain(&path)?;
-            let opened = file.metadata()?;
+            let opened = folders::walk::Place::opened(&file)?;
             ensure!(mark(&file)? == (size, time), CHANGED);
             let name = path.to_str().context("not a shared file")?.to_owned();
-            let taken = take_in(file, name, disk, None, goes_on)?;
+            let taken = take_in(file, name, disk, None, |_| goes_on())?;
             // Asked last: whatever changes later, only this content goes out.
-            let inside = folders::walk::is_inside(&root, &path, &opened)?;
+            let inside = folders::walk::is_inside(&root, &path, opened)?;
             ensure!(inside, "a link leads out of the shared folder");
             Ok(taken)
         });
@@ -824,7 +867,8 @@ impl Files {
     }
 
     /// These proven bytes of a file, from the store or from where it lies.
-    /// None if this device does not have them any more.
+    /// None if this device does not have them, or not any more. Of a file that
+    /// is still being fetched it gives what has come.
     pub(super) async fn bytes(
         self: &Arc<Self>,
         hash: BlobHash,
@@ -834,7 +878,7 @@ impl Files {
         let range = range.start.min(size)..range.end.min(size);
         if self.store.get().is_some() || self.has_store() {
             let whole = self.whole(hash).await?;
-            if whole == Some(size) {
+            if whole == Some(size) || self.has_part(hash, &range).await? {
                 let blobs = self.store().await?.blobs();
                 let bytes = blobs.export_ranges(blob(hash), range.clone());
                 let bytes = bytes.concatenate().await?;
@@ -847,7 +891,7 @@ impl Files {
         }
         let first = range.start / PIECE;
         let groups = first * 16..range.end.div_ceil(PIECE) * 16;
-        let ranges = ChunkRanges::from(ChunkNum(groups.start)..ChunkNum(groups.end));
+        let ranges = pieces(&range);
         for at in self.own_paths(hash).await? {
             if at.0.size != size {
                 continue;
@@ -1194,7 +1238,7 @@ mod tests {
                 std::fs::write(&path, &data).unwrap();
                 let (at_disk, name_of) = (disk.to_str().unwrap(), path.to_str().unwrap());
                 let file = open_plain(&path).unwrap();
-                let taken = take_in(file, name_of.into(), at_disk.into(), None, || true);
+                let taken = take_in(file, name_of.into(), at_disk.into(), None, |_| true);
                 let Taken { hash, at, checks } = taken.unwrap().unwrap();
                 let checks_dir = files.checks_dir().unwrap();
                 std::fs::create_dir_all(&checks_dir).unwrap();

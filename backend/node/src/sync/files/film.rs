@@ -5,21 +5,32 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
-use lalia_core::{
-    Asked, Bytes, FileKey, FileRow, OwnPath, OwnShare, PathState, SharedFile, unread_of,
-};
+use lalia_core::{Asked, Bytes, FileKey, FileRow, OwnPath, OwnShare, PathState, SharedFile};
 use lalia_proto::ids::BlobHash;
 
-use super::{Files, locked};
-use crate::film::FilmSource;
-use crate::sync::{Node, State};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
+use n0_future::StreamExt;
+use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
+
+use super::collect::OpenFilm;
+use super::fetch::PIECE;
+use super::{Aims, Files, blob, locked};
+use crate::film::{FilmSource, Loaded};
+use crate::sync::Node;
 
 struct Posted {
     /// Weak: a player must not keep the node open.
     node: Weak<Node>,
     /// Keeps this file in `Files::films` while it plays, so collection keeps
     /// its bytes as long as the item stays and this device may read the chat.
-    key: Arc<FileKey>,
+    film: Arc<OpenFilm>,
+    loaded: Arc<watch::Sender<Loaded>>,
+    aims: watch::Sender<Aims>,
+    /// Tells it from another player of the same film.
+    player: Arc<()>,
+    /// It tells `loaded` what comes.
+    _comes: AbortOnDropHandle<()>,
     hash: BlobHash,
     size: u64,
     /// The last part that was read from where the file lies.
@@ -40,16 +51,6 @@ enum Playing {
     Own(Own),
 }
 
-pub(super) fn own_film(s: &State, key: &FileKey) -> anyhow::Result<Option<(OwnShare, SharedFile)>> {
-    let Some((share, path)) = unread_of(key) else {
-        return Ok(None);
-    };
-    if !s.store.sync()?.trust().rights(s.local, key.chat).reads {
-        return Ok(None);
-    }
-    s.store.own_file(key.chat, share, path)
-}
-
 impl Files {
     /// Why the store cannot be used, unless it is being tried again. A click
     /// and the timer both begin a new try, so an old reason answers no click.
@@ -57,12 +58,36 @@ impl Files {
         let view = locked(&self.view);
         view.faults.store.clone().filter(|_| view.faults.waits)
     }
+
+    /// Whether the store's word counts for this file now.
+    fn is_trusted(&self, hash: BlobHash) -> bool {
+        let view = locked(&self.view);
+        view.checked && !view.faults.is_doubted(hash) && !view.collection.holds_back(&hash)
+    }
+
+    /// Ends once the store has these bytes. A store that nobody has opened yet,
+    /// or that closes, never says so.
+    async fn has_come(&self, hash: BlobHash, bytes: Range<u64>) -> ChunkRanges {
+        let wanted = ChunkRanges::bytes(bytes);
+        let mut here = ChunkRanges::empty();
+        if let Some(store) = self.store.get()
+            && let Ok(mut parts) = store.blobs().observe(blob(hash)).stream().await
+        {
+            while let Some(part) = parts.next().await {
+                here |= part.ranges;
+                if here.is_superset(&wanted) {
+                    return here;
+                }
+            }
+        }
+        std::future::pending().await
+    }
 }
 
 impl Node {
-    /// Fetches a film and gives its bytes once they are here, however long
-    /// that takes. None if its item is not in the chat, or goes meanwhile, or
-    /// the person stops the download.
+    /// Fetches a film and gives it once its first bytes are here, however long
+    /// that takes. The others come while it plays. None if its item is not in
+    /// the chat, or goes meanwhile, or the person stops the download.
     pub async fn film_when_here(
         self: &Arc<Self>,
         key: &FileKey,
@@ -71,27 +96,31 @@ impl Node {
             return self.own_from_disk(key, own).await.map(Some);
         }
         let mut changed = self.watch_files();
-        let open = self.files.films.add(key);
+        let open = self.files.open_film(key);
         if let Some(listed) = self.listed_film(key) {
             let film = key.clone();
             self.save_input(move |s| s.store.name_folder_film(&film, &listed))
                 .await?;
         }
-        if self.want_file(key.clone(), None).await? == Asked::NotFound {
+        if self.watch_file(key).await? == Asked::NotFound {
             return Ok(None);
         }
+        // From now on the row keeps what had come before.
+        locked(&self.files.view).collection.closed = None;
         let mut was_here = false;
         loop {
             changed.borrow_and_update();
             let Some(row) = self.film_row(key).await? else {
                 return Ok(None);
             };
+            let (hash, size) = (row.file.hash, row.file.size);
+            let mut may_begin = false;
             match row.bytes {
                 // Only the first read has found out that the person's own file
                 // has changed or moved. Others may have it.
                 Bytes::Gone if was_here && row.lies.is_some() => {
                     was_here = false;
-                    if self.want_file(key.clone(), None).await? == Asked::NotFound {
+                    if self.watch_file(key).await? == Asked::NotFound {
                         return Ok(None);
                     }
                     continue;
@@ -100,18 +129,24 @@ impl Node {
                 // stopped.
                 Bytes::Barred | Bytes::Gone => return Ok(None),
                 // Its row says what it waits for.
-                Bytes::Wanted | Bytes::Draft => {}
+                Bytes::Wanted => may_begin = self.files.is_trusted(hash),
+                Bytes::Draft => {}
                 Bytes::Here | Bytes::Local => {
                     was_here = true;
-                    if let Some(film) = self.film(row, &open).await? {
-                        return Ok(Some(Playing::Posted(film)));
+                    if self.is_whole(&row).await? {
+                        return Ok(Some(self.film(open, hash, size, ChunkRanges::all())));
                     }
                     if let Some(fault) = self.files.store_fault() {
                         anyhow::bail!("{fault}");
                     }
                 }
             }
-            changed.changed().await?;
+            tokio::select! {
+                next = changed.changed() => next?,
+                here = self.files.has_come(hash, 0..size.min(PIECE)), if may_begin => {
+                    return Ok(Some(self.film(open, hash, size, here)));
+                }
+            }
         }
     }
 
@@ -119,7 +154,7 @@ impl Node {
     /// not read the chat.
     async fn own_film(&self, key: &FileKey) -> anyhow::Result<Option<(OwnShare, SharedFile)>> {
         let key = key.clone();
-        self.input(move |s| own_film(s, &key)).await
+        self.input(move |s| super::own_film(s, &key)).await
     }
 
     async fn own_from_disk(
@@ -144,6 +179,13 @@ impl Node {
             at,
             original,
         }))
+    }
+
+    async fn watch_file(&self, key: &FileKey) -> anyhow::Result<Asked> {
+        let key = key.clone();
+        let asked = self.save_input(move |s| s.store.watch_file(&key)).await?;
+        self.try_files_again().await?;
+        Ok(asked)
     }
 
     /// From the table: the driver's rows are a moment older, and a right that
@@ -172,46 +214,130 @@ impl Node {
         Ok(())
     }
 
-    /// The bytes of a row that has them. None if this device cannot read them
-    /// now. A film whose item goes ends at the next read.
-    async fn film(
-        self: &Arc<Self>,
-        row: FileRow,
-        open: &Arc<FileKey>,
-    ) -> anyhow::Result<Option<Posted>> {
-        let (hash, size) = (row.file.hash, row.file.size);
+    /// Whether this device can read a file now that its row says is here.
+    async fn is_whole(&self, row: &FileRow) -> anyhow::Result<bool> {
+        let hash = row.file.hash;
         {
             let view = locked(&self.files.view);
             if !view.checked || view.faults.is_doubted(hash) {
-                return Ok(None);
+                return Ok(false);
             }
         }
         // The row says it. What the driver knows can be a moment older, and the
         // store does not have a file that was just sent.
         if row.lies == Some(PathState::There) && !row.stored {
-            if !self.files.look_at(hash).await? {
-                return Ok(None);
-            }
-        } else {
-            self.files.store().await?;
-            if !self.files.has_bytes(hash).await {
-                return Ok(None);
-            }
+            return self.files.look_at(hash).await;
         }
-        Ok(Some(Posted {
+        self.files.store().await?;
+        Ok(self.files.has_bytes(hash).await)
+    }
+
+    /// A film whose item goes ends at the next read.
+    fn film(
+        self: &Arc<Self>,
+        film: Arc<OpenFilm>,
+        hash: BlobHash,
+        size: u64,
+        here: ChunkRanges,
+    ) -> Playing {
+        // The first read can beat the observer's first report. It never
+        // waits for bytes that let the film open in the first place.
+        let loaded = Loaded {
+            here,
+            ..Loaded::all()
+        };
+        let loaded = Arc::new(watch::Sender::new(loaded));
+        let parts = self.files.store.get();
+        let parts = parts.map(|store| store.blobs().observe(blob(hash)).stream());
+        let come = loaded.clone();
+        let comes = tokio::spawn(async move {
+            let Some(parts) = parts else { return };
+            let Ok(mut parts) = parts.await else { return };
+            while let Some(part) = parts.next().await {
+                come.send_modify(|loaded| loaded.here |= part.ranges);
+            }
+        });
+        Playing::Posted(Posted {
             node: Arc::downgrade(self),
-            key: open.clone(),
+            film,
+            loaded,
+            aims: self.files.aims.clone(),
+            player: Arc::default(),
+            _comes: AbortOnDropHandle::new(comes),
             hash,
             size,
             part: None,
-        }))
+        })
+    }
+}
+
+/// While it lives, the player waits for this place.
+struct Waits<'a>(&'a watch::Sender<Loaded>);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|loaded| loaded.waits = false);
+    }
+}
+
+impl Drop for Posted {
+    fn drop(&mut self) {
+        self.aim(None);
     }
 }
 
 impl Posted {
+    /// A second player may read briefly while the first waits for a seek.
+    fn aim(&self, offset: Option<u64>) {
+        self.aims.send_if_modified(|aims| {
+            let players = aims.entry(self.hash).or_default();
+            let before = players.last().map(|p| p.0);
+            players.retain(|(_, player)| !Arc::ptr_eq(player, &self.player));
+            if let Some(at) = offset {
+                players.push((at, self.player.clone()));
+            }
+            let after = players.last().map(|p| p.0);
+            if players.is_empty() {
+                aims.remove(&self.hash);
+            }
+            before != after
+        });
+    }
+
+    /// Of what is still being fetched the person may read what has come.
     async fn may_be_read(&self, node: &Node) -> Result<bool> {
-        let row = node.film_row(&self.key).await.map_err(Error::other)?;
-        Ok(row.is_some_and(|row| row.file.hash == self.hash && row.bytes.may_be_read()))
+        let row = node.film_row(&self.film.key).await.map_err(Error::other)?;
+        Ok(row.is_some_and(|row| {
+            let may = row.bytes.may_be_read() || row.bytes == Bytes::Wanted;
+            row.file.hash == self.hash && may
+        }))
+    }
+
+    /// Until these bytes are here, or the film goes. Nothing holds the node
+    /// meanwhile.
+    async fn wait_for(&self, range: &Range<u64>) -> Result<()> {
+        let wanted = ChunkRanges::bytes(range.clone());
+        let is_here = |loaded: &Loaded| loaded.here.is_superset(&wanted);
+        if is_here(&self.loaded.borrow()) {
+            return Ok(());
+        }
+        let gone = || Error::other("this device is closed");
+        let mut changed = self.node.upgrade().ok_or_else(gone)?.watch_files();
+        let mut loaded = self.loaded.subscribe();
+        self.loaded.send_modify(|loaded| loaded.waits = true);
+        let _waits = Waits(&self.loaded);
+        loop {
+            changed.borrow_and_update();
+            let node = self.node.upgrade().ok_or_else(gone)?;
+            if !self.may_be_read(&node).await? {
+                return Err(Error::new(ErrorKind::NotFound, "the file is gone"));
+            }
+            drop(node);
+            tokio::select! {
+                here = loaded.wait_for(is_here) => return here.map(drop).map_err(Error::other),
+                next = changed.changed() => next.map_err(Error::other)?,
+            }
+        }
     }
 
     /// A player asks for little at once, and each part is opened and proven
@@ -251,6 +377,13 @@ impl FilmSource for Playing {
         }
     }
 
+    fn loaded(&self) -> watch::Receiver<Loaded> {
+        match self {
+            Self::Posted(film) => film.loaded.subscribe(),
+            Self::Own(_) => watch::channel(Loaded::all()).1,
+        }
+    }
+
     async fn read(&mut self, offset: u64, len: u32) -> Result<impl AsRef<[u8]> + Send> {
         match self {
             Self::Posted(film) => film.piece(offset, len).await,
@@ -284,13 +417,18 @@ impl Own {
 
 impl Posted {
     async fn piece(&mut self, offset: u64, len: u32) -> Result<bytes::Bytes> {
+        let end = offset + u64::from(len);
+        self.loaded.send_modify(|loaded| loaded.at = offset);
+        // Also if this is here: what comes next is asked for from here on.
+        self.aim(Some(offset));
+        self.wait_for(&(offset..end)).await?;
         let Some(node) = self.node.upgrade() else {
             return Err(Error::other("this device is closed"));
         };
         if !self.may_be_read(&node).await? {
             return Err(Error::new(ErrorKind::NotFound, "the file is gone"));
         }
-        let end = offset + u64::from(len);
+        self.loaded.send_modify(|loaded| loaded.at = end);
         if node.files.lies_there(self.hash) {
             return self.read_own(&node, offset..end).await;
         }

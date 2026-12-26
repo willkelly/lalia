@@ -241,6 +241,7 @@ impl World {
         setup.clock = Arc::new(lalia_core::ManualClock::new(self.now));
         setup.deadlines = route.clone();
         let node = Node::manual(setup).await.unwrap();
+        worker::watch(&node);
         let facts = Arc::new(Mutex::new(Facts::default()));
         let (capture, seen) = (facts.clone(), self.seen.clone());
         let asks = Asks::default();

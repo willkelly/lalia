@@ -18,7 +18,7 @@ use lalia_node::{
 use lalia_screen::RawFeed;
 
 use super::files::file_key;
-use super::{FeatureDto, FileKeyDto, SessionRuntime, get_session, parse_hex32};
+use super::{FeatureDto, FileKeyDto, SessionRuntime, get_session, parse_hex32, runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceSoundDto {
@@ -543,7 +543,7 @@ pub fn do_join_film(session_id: u64, chat_id_hex: String, film: FilmIdDto) -> Re
         item: film.item,
         part: film.part,
     };
-    let (_, key) = file_key(session_id, key)?;
+    let (rt, key) = file_key(session_id, key)?;
     let (item, file) = match film_of(&key) {
         Some((share, hash)) => (share, Some(hash)),
         None if key.feature == FeatureLabel::Chat => (&key.item[..], None),
@@ -555,7 +555,13 @@ pub fn do_join_film(session_id: u64, chat_id_hex: String, film: FilmIdDto) -> Re
         file,
     };
     let (audience, film) = (key.chat, Some(film));
-    send(session_id, Command::Join(Place { audience, film }))
+    send(session_id, Command::Join(Place { audience, film }))?;
+    runtime().spawn(async move {
+        if let Err(error) = rt.node.tell_film(&key).await {
+            tracing::error!(?error, "tell the others of a film");
+        }
+    });
+    Ok(())
 }
 
 /// Move the film for everybody in the room of this join: from `at_us` on it

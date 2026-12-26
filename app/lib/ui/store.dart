@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert' show jsonEncode;
 import 'dart:developer' show Timeline, log;
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 
 import '../core/core.dart';
 import '../core/frb/api/folders.dart' show FileChangeDto, FolderFileDto;
 import '../core/line_core.dart';
+import '../core/links.dart' show mentionedWriters;
 import '../core/locked.dart';
 import '../core/note_desk.dart' show NotesCore;
 import '../core/player_device.dart';
@@ -638,6 +640,7 @@ class Store extends ChangeNotifier {
       final before = _film;
       _film = null;
       before?.close();
+      _endWait();
       if (player case final LocalSound sound) {
         sound.beginAt(_state.channelPrefs.filmVolume);
       }
@@ -657,6 +660,7 @@ class Store extends ChangeNotifier {
     if (film.phase == FilmPhase.closed) {
       // Sleep closes it too.
       _film = null;
+      _endWait();
       return dispatch(const FilmNamed(null));
     }
     if (film.name != _state.film) dispatch(FilmNamed(film.name));
@@ -721,6 +725,9 @@ class Store extends ChangeNotifier {
     final sign = film.sign, use = filmFile;
     final loaded = sign != FilmSignDto.loads
         ? 0
+        : film.surface != null
+        // Of what it needs to go on. 100: only the picture is not there yet.
+        ? (film.starved ? min(95, film.fedPercent ~/ 5 * 5) : 100)
         : use == null
         ? 0
         : use.state.isHere || use.file.size == 0
@@ -774,24 +781,73 @@ class Store extends ChangeNotifier {
   /// The name of a film of a shared folder, which nobody needs to keep. Null if
   /// the file is no film, or cannot be played from there now.
   PostedFilm? filmIn(FolderFileDto file) =>
+      _canPlayIn(file) ? _folders?.filmOf(file) : null;
+
+  bool _canPlayIn(FolderFileDto file) =>
       _state.files.can.watch &&
-          !file.newer &&
-          file.change != FileChangeDto.gone &&
-          _canPlay(file.path)
-      ? _folders?.filmOf(file)
-      : null;
+      !file.newer &&
+      file.change != FileChangeDto.gone &&
+      _canPlay(file.path);
 
   /// What this device does with a file of a shared folder now.
   FileUse? useIn(FolderFileDto file) => _folders?.useOf(file);
 
+  /// Whether [file] is a film that its owner has to read before others can play
+  /// it, and before anybody can watch it together.
+  bool isFilmToRead(FolderFileDto file) =>
+      file.hashHex == null && _canPlayIn(file);
+
   void playIn(FolderFileDto file) {
-    final film = filmIn(file), store = core;
-    if (film == null || store is! FilmStore) return;
-    playFilm(
-      file.path.split('/').last,
-      () => store.film(film.$1, film.$2, film.$3),
-      of: film,
-    );
+    final film = filmIn(file), store = core, folders = _folders;
+    if (store is! FilmStore || folders == null) return;
+    final name = file.path.split('/').last;
+    if (film != null) {
+      return playFilm(
+        name,
+        () => store.film(film.$1, film.$2, film.$3),
+        of: film,
+      );
+    }
+    if (!isFilmToRead(file)) return;
+    late final MyFilm? mine;
+    playFilm(name, () async {
+      final film = await folders.filmWhenRead(file);
+      if (film == null) throw const PlayerFailure(PlayerFailure.gone);
+      if (_film == mine) {
+        _filmOf = film;
+        _filmWaits = null;
+        notifyListeners();
+      }
+      return store.film(film.$1, film.$2, film.$3);
+    });
+    mine = _film;
+    _filmWaits = (share: file.share, path: file.path);
+    notifyListeners();
+  }
+
+  /// "Watch together" on a film that is not read yet. The room opens when it is.
+  Future<void> watchWhenRead(FolderFileDto file) async {
+    final PostedFilm? film;
+    try {
+      film = await _folders?.filmWhenRead(file);
+    } on Object catch (error) {
+      if (!_disposed) dispatch(FilesEvent.failed('$error'));
+      return;
+    }
+    if (!_disposed && film != null && _state.canJoinFilm(film)) {
+      watchPosted(film);
+    }
+  }
+
+  /// I do not want this file any more that is not read yet, neither to save nor
+  /// to see it.
+  void cancelRead(FolderFileDto file) {
+    if (_filmWaits == (share: file.share, path: file.path)) {
+      closeFilm();
+    } else {
+      _folders?.cancelRead(file.share, file.path);
+    }
+    dispatch(GetLater(file, on: false));
   }
 
   static final _filmName = RegExp(
@@ -813,7 +869,20 @@ class Store extends ChangeNotifier {
   }
 
   PostedFilm? _filmOf;
-  bool get filmIsInFolder => _filmOf != null && isFolderFilm(_filmOf!);
+  bool get filmIsInFolder =>
+      _filmWaits != null || _filmOf != null && isFolderFilm(_filmOf!);
+
+  /// My film is a file of a shared folder that its owner has to read first.
+  bool get filmIsAskedFor => _filmWaits != null;
+  FileSpot? _filmWaits;
+
+  /// Whoever closes the film does not wait for its file any more.
+  void _endWait() {
+    if (_filmWaits case final file?) {
+      _filmWaits = null;
+      _folders?.cancelRead(file.share, file.path);
+    }
+  }
 
   /// What this device does with the file of the film now.
   FileUse? get filmFile => _state.core.fileUses
@@ -1215,6 +1284,9 @@ class Store extends ChangeNotifier {
       _channelPreferences(previous, event);
       _rememberAdmin();
     }
+    if (_state.baseline && _state.coreStopped == null) {
+      _askWriters(previous, event);
+    }
     if (event is ChannelInput) {
       notifyListeners();
       return;
@@ -1259,6 +1331,56 @@ class Store extends ChangeNotifier {
     if (event is CoreSnapshot) _tellSign();
     // A jump that ended some other way no longer needs its timer.
     if (_state.jump == null) _jumpTimer?.cancel();
+  }
+
+  Set<String> _writers = const {};
+  Set<String> _hitWriters = const {};
+
+  /// A visited chat can still have a window in the core long after its pane
+  /// closed. Only ask for the panes here now, the hits and the notifications.
+  void _askWriters(UiState before, UiEvent event) {
+    final from = core;
+    if (from is! WriterNames) return;
+    Set<String> visible(UiState s) => {
+      for (final i in s.visibleItems)
+        if (s.listed(i.chat)) i.chat,
+    };
+    final chats = visible(_state);
+    final showText = _state.channelPrefs.messageText;
+    final hits = _state.search?.hits;
+    if (before.search?.hits != hits) {
+      // The search can have many pages by now. An unrelated frame, such
+      // as the answer to this question, need not read them again.
+      _hitWriters = {
+        for (final hit in hits ?? const <FoundMessage>[])
+          if (hit.row.outside != null)
+            ...mentionedWriters(hit.row.text, hideSpoilers: true),
+      };
+    } else if (before.core == _state.core &&
+        event is! ToggleSpoiler &&
+        before.channelPrefs.messageText == showText &&
+        setEquals(visible(before), chats)) {
+      return;
+    }
+    final asked = {
+      ..._hitWriters,
+      for (final row in _state.core.rows)
+        if (row.outside != null &&
+            chats.contains(row.chat) &&
+            row.text.contains('<@'))
+          ...mentionedWriters(
+            row.text,
+            spoilerOpen: (start) => _state.spoilerOpen(row, start),
+          ),
+      if (showText)
+        if (_state.core.alerts case final alerts?)
+          for (final alert in alerts.chats)
+            if (alert.outside != null)
+              ...mentionedWriters(alert.text, hideSpoilers: true),
+    };
+    if (setEquals(_writers, asked)) return;
+    _writers = asked;
+    from.askWriterNames(asked);
   }
 
   Future<void> _callFolders(CallFolders asked) async {

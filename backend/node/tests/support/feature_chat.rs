@@ -215,6 +215,11 @@ fn chat_view(tape: &Inputs) -> plain::View {
     plain::view(&facts)
 }
 
+/// A restored post may already have been withdrawn on this device.
+pub fn withdrawn(tape: &Inputs, id: Id) -> bool {
+    matches!(chat_view(tape).get(&id), Some(Some(message)) if message.withdrawn)
+}
+
 /// The message that this entry answers.
 pub fn parent(e: &sql::Entry) -> Option<MessageRef> {
     match (e.feature, decode(&e.payload)) {

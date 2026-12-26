@@ -10,7 +10,6 @@ use lalia_node::voice::{Command, FilmId, Mic, Notice, Press, Sign, Sound, Unhear
 use lalia_proto::ids::BlobHash;
 use lalia_voice::wire::{Microphone, Route};
 use std::task::Poll;
-use std::time::Duration;
 use tokio::sync::watch;
 
 /// The voice of a chat, or the room of one of its films.
@@ -392,8 +391,10 @@ impl App {
         let fence = (seed_member(NOBODY), self.volumes[&NOBODY]);
         let heard = |v: &Arc<View>| v.volumes.get(&fence.0) == Some(&fence.1);
         let view = self.view.wait_for(heard);
-        let view = tokio::time::timeout(Duration::from_secs(60), view).await;
-        view.expect("every click is heard").unwrap().clone()
+        worker::waits("every click to be heard", view)
+            .await
+            .unwrap()
+            .clone()
     }
 }
 
@@ -997,7 +998,6 @@ impl History {
                 Click::StopWatching => Command::StopWatching,
             });
         }
-        let limit = Duration::from_secs(60);
         if before {
             voice.heard_clicks(node).await;
         }
@@ -1018,8 +1018,9 @@ impl History {
         voice.mine = None;
         if told {
             let out = voice.view.wait_for(|v| v.mine.is_none());
-            let out = tokio::time::timeout(limit, out).await;
-            assert!(out.is_ok_and(|v| v.is_ok()), "waking ends no call");
+            worker::waits("the end of a call at waking", out)
+                .await
+                .unwrap();
         }
         let view = voice.heard_clicks(node).await;
         assert!(view.mine.is_none(), "{clicks:?} counted after a sleep");
@@ -1097,9 +1098,8 @@ impl History {
         self.told_on(early.3, later.3, cut);
         let voice = &mut self.peers[early.3].voice;
         let left = voice.view.wait_for(|v| v.mine.is_none());
-        let left = tokio::time::timeout(Duration::from_secs(60), left).await;
-        let left = left.is_ok_and(|view| view.is_ok());
-        assert!(left, "both devices of a person stay in voice");
+        let what = "one of two devices of a person to leave voice";
+        worker::waits(what, left).await.unwrap();
         // The newer roster and the other's join arrive in any order.
         let lost = (!allowed).then_some(Notice::NoAccess);
         let moved = Notice::MovedTo(later.1);
@@ -1243,10 +1243,11 @@ impl History {
                 {
                     worker.act(voice_worker::Act::Second).await;
                 }
-                let next = tokio::time::timeout(Duration::from_secs(60), voice.view.changed());
-                let next = next.await;
-                assert!(next.is_ok(), "peer {i} did not take {step:?}: {view:?}");
-                next.unwrap().unwrap();
+                let what = format!("peer {i} to take {step:?}");
+                let missing = || format!("{view:?}");
+                worker::waits_or(&what, missing, voice.view.changed())
+                    .await
+                    .unwrap();
             }
         }
     }
@@ -1263,8 +1264,8 @@ impl History {
             let Some(Wire { over, .. }) = lost else {
                 continue;
             };
-            let over = tokio::time::timeout(Duration::from_secs(60), over.cancelled()).await;
-            assert!(over.is_ok(), "peer {peer} still uses a lost Link");
+            let what = format!("peer {peer} to let go of a lost Link");
+            worker::waits(&what, over.cancelled()).await;
             voice.heard_clicks(node).await;
         }
         for i in 0..self.peers.len() {
@@ -1450,8 +1451,8 @@ impl History {
                     Poll::Pending
                 }
             });
-            let moved = tokio::time::timeout(Duration::from_secs(60), any).await;
-            assert!(moved.is_ok(), "voice stays wrong\n{}", wrong.join("\n"));
+            let missing = || wrong.join("\n");
+            worker::waits_or("voice to come right", missing, any).await;
         }
         self.contacts.retain(|contact| !contact.ended());
         self.count_screens(seen);

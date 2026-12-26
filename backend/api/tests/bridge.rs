@@ -426,6 +426,53 @@ fn nth(n: i64) -> u64 {
     id(NOW - 60_000 + n)
 }
 
+#[test]
+fn writer_names_can_change_without_a_new_window() {
+    let dir = tempfile::tempdir().unwrap();
+    mirrored_trial(dir.path(), &["hello <@4>"]);
+    // Nothing is open. A search result alone can ask for these names after
+    // a restart. Replacing the windows must not replace the question.
+    let path = dir.path().join("person").to_str().unwrap().to_owned();
+    let session = open_local_session(path, true).unwrap().session_id;
+    let mut app = App::open(session);
+    let first = app.next().unwrap();
+    assert_eq!(first.writer_names, Some(vec![]));
+    let writers = ["9", "4", "4"].map(String::from).to_vec();
+    show_writer_names(session, 2, writers).unwrap();
+    show_writer_names(session, 1, vec![]).unwrap();
+    show_windows(session, 1, vec![], vec![]).unwrap();
+    assert!(show_writer_names(session, 3, vec!["04".into()]).is_err());
+    let mut found = vec![];
+    while found.len() < 2 {
+        let frame = app.next().unwrap();
+        assert!(frame.windows.is_empty());
+        if let Some(names) = frame.writer_names {
+            found = names;
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            WriterNameDto {
+                writer: "4".into(),
+                name: Some("Ada".into())
+            },
+            WriterNameDto {
+                writer: "9".into(),
+                name: None
+            },
+        ]
+    );
+    // Replacing the question while no window changes, then losing that
+    // answer, still brings the complete and current list on the next call.
+    show_writer_names(session, 3, vec!["4".into()]).unwrap();
+    assert!(app.lose());
+    assert_eq!(app.next().unwrap().writer_names.unwrap(), found[..1]);
+    show_writer_names(session, 4, vec![]).unwrap();
+    assert_eq!(app.next().unwrap().writer_names, Some(vec![]));
+    close_session(session).unwrap();
+}
+
 fn give_to_person(dir: &std::path::Path, mirror: &Mirror, rows: usize, last: &str) -> AudienceId {
     let person = dir.join("person").to_str().unwrap().to_owned();
     let person = open_local_session(person, true).unwrap();

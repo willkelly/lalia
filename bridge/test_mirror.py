@@ -9,12 +9,13 @@ from contextlib import asynccontextmanager, closing, nullcontext, redirect_stdou
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1827,7 +1828,7 @@ class Mirror(unittest.TestCase):
             asyncio.run(check(places))
 
     def walk(self, discord, home, stop=lambda written: False, refuses=(), lalia=None, said=None,
-             saved=None, alone=False, last="All old messages", store=None):
+             saved=None, alone=False, last="All old messages", store=None, progress=None):
         """One start with a made-up Lalia, until everything is read or stop says so.
         Returns what was written, and where the pages that the walk saved began.
         self.offered has the pages for Lalia.
@@ -1886,8 +1887,9 @@ class Mirror(unittest.TestCase):
                 group.create_task(mirror.mirror(places, Lalia(), collect))
                 group.create_task(end())
 
-        places = self.places = Places(Path(home) / "spool", "1", tell=(
-            lambda what: None) if said is None else said.append)
+        places = self.places = Places(Path(home) / "spool", "1",
+                                      tell=(lambda what: None) if said is None else said.append,
+                                      progress=(lambda text: None) if progress is None else progress.append)
         save = places.older
 
         def older(channel, before, *page):
@@ -2021,8 +2023,10 @@ class Mirror(unittest.TestCase):
             before = copy.read_bytes(), copy.stat().st_mtime_ns
             asked, answer = [], discord.answer
             discord.answer = lambda path: asked.append(path) or answer(path)
-            said = []
-            self.walk(discord, home, saved=copy, lalia=self.noted, said=said, last=places_module.COMPARED)
+            said, progress = [], []
+            self.walk(discord, home, saved=copy, lalia=self.noted, said=said, last=places_module.COMPARED,
+                      progress=progress)
+            self.assertEqual(progress[-1], "Saved history: 100 % read, 303 of 303")
             self.assertEqual(len([line for line in said if line.startswith("All old messages")]), 1)
             # Nothing is missing, not even what is gone on Discord: until the comparison.
             self.assertEqual({*self.given}, {*discord.messages, old[6]})
@@ -2049,6 +2053,24 @@ class Mirror(unittest.TestCase):
             self.assertEqual((copy.read_bytes(), copy.stat().st_mtime_ns), before)
             self.assertEqual(sorted(path.name for path in Path(home).iterdir()),
                              ["copy.sqlite3", "spool"])
+
+    def test_saved_history_progress_follows_the_committed_walk(self):
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+            discord = Discord()
+            discord.history = True
+            for _ in range(300):
+                discord.post("plain", "private", None)
+            copy = self.copy(discord, home)
+            progress = []
+            # The first 256 are in the spool, but Lalia hasn't answered.
+            self.walk(discord, home, lambda written: True, saved=copy, alone=True, progress=progress)
+            self.assertEqual(progress, [
+                "Saved history: 0 % read, 0 of 300", "Saved history: 33 % read, 100 of 300",
+                "Saved history: 66 % read, 200 of 300", "Saved history: 85 % read, 256 of 300"])
+            progress.clear()
+            self.walk(discord, home, saved=copy, alone=True, progress=progress, said=[])
+            self.assertEqual(progress, ["Saved history: 85 % read, 256 of 300",
+                                        "Saved history: 100 % read, 300 of 300"])
 
     def test_a_saved_copy_needs_no_discord(self):
         with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
@@ -2100,6 +2122,32 @@ class Mirror(unittest.TestCase):
                     self.assertTrue(now[mid].startswith("gone "), now[mid])
                 self.assertEqual({mid: text for mid, text in now.items() if not text.startswith("gone ")},
                                  {mid: text for mid, text in there.items() if mid not in gone})
+
+    def test_progress_renews_one_line_and_leaves_notices_and_a_stop_on_their_own(self):
+        async def run(places, driver, collect, wrote, files):
+            wrote(1)
+            wrote(2)
+            places.tell("A notice.")
+            places.progress("Files: 10 % read")
+            places.progress("Files: 20 %")
+            raise Broken
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+            home = Path(home)
+            mirror.setup(home, "1")
+            mirror.keep(home / "token", "made up")
+            with redirect_stdout(io.StringIO()):
+                mirror.history(home)
+            for tty in (True, False):
+                with (patch.object(mirror.Driver, "start", AsyncMock()), patch.object(mirror, "mirror", run),
+                      patch.object(mirror, "meet", AsyncMock()), redirect_stdout(io.StringIO()) as out):
+                    out.isatty = lambda: tty
+                    with self.assertRaises(Broken):
+                        asyncio.run(mirror.run("", home))
+                between = "\r" if tty else "\n"
+                self.assertEqual(out.getvalue(), "Messages and changes written to Lalia: 1" + between +
+                                 "Messages and changes written to Lalia: 3\nA notice.\n" +
+                                 "Files: 10 % read" + between + "Files: 20 %" + ("     " if tty else "") + "\n")
 
     def test_only_a_trial_with_a_copy_may_lack_the_token(self):
         async def only(places, driver, collect, wrote, files):
@@ -2545,7 +2593,7 @@ class Mirror(unittest.TestCase):
         (folder / f"manifest-{stamp}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         return lines
 
-    def given(self, home, folder, answer=None, store=None):
+    def given(self, home, folder, answer=None, store=None, progress=lambda text: None):
         """One start in which all old messages are there already. What Lalia was asked, and the end."""
         asked, said = [], []
 
@@ -2560,7 +2608,7 @@ class Mirror(unittest.TestCase):
                 asked.append((channel, message, pairs))
                 return answer(pairs) if answer else [f"here {file}" for file, _ in {*pairs}]
 
-        places = Places(Path(home) / "spool", "1", tell=said.append)
+        places = Places(Path(home) / "spool", "1", tell=said.append, progress=progress)
         try:
             if store:
                 places.meet(*store)
@@ -2571,6 +2619,66 @@ class Mirror(unittest.TestCase):
         finally:
             places.close()
         return asked, said
+
+    def test_file_progress_counts_bytes_once_and_only_after_the_notes_are_saved(self):
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+            discord, old, copy = self.saved_before(home, {
+                "50": 4, "51": 4, "52": 3, "53": 2, "54": 1, "55": 0})
+            self.walk(discord, home, saved=copy, alone=True, said=[])
+            folder = Path(home) / "grabs"
+            self.grab(folder, "2026-01-01", [
+                ("50", old[4], CHANNEL, b"x" * 580), ("51", old[4], CHANNEL, b"x"),
+                ("52", old[3], CHANNEL, b""), ("53", old[2], CHANNEL, b"x" * 119),
+                ("54", old[1], CHANNEL, b"x" * 300), ("55", old[0], CHANNEL, None)])
+            progress = []
+
+            def show(text):
+                # A second reader sees only committed results, including both files of old[4].
+                with closing(Places(Path(home) / "spool", "1")) as reader:
+                    count, = reader._db.execute("SELECT count(*) FROM filed").fetchone()
+                progress.append((text, count))
+
+            def answer(pairs):
+                if pairs[0][0] == "53":
+                    return ["no 53 refused"]
+                if pairs[0][0] == "54":
+                    return ["wait"]
+                return [f"here {file}" for file, _ in pairs]
+
+            self.given(home, folder, answer, progress=show)
+            self.assertEqual(progress, [
+                ("Files: 0 % read, 0 of 6, 0 not saved", 0),
+                ("Files: 58 % read, 2 of 6, 0 not saved", 2),
+                ("Files: 70 % read, 4 of 6, 1 not saved", 4)])
+            progress.clear()
+            self.given(home, folder, lambda pairs: [], progress=show)
+            self.assertEqual(progress, [("Files: 70 % read, 5 of 6, 2 not saved", 5)])
+            # A later list changes the weights. Only the refusal and the wait need a look.
+            self.grab(folder, "2026-01-02", [
+                ("50", old[4], CHANNEL, b"x" * 380), ("53", old[2], CHANNEL, b"x" * 319)])
+            progress.clear()
+            self.given(home, folder, progress=show)
+            self.assertEqual(progress, [
+                ("Files: 38 % read, 4 of 6, 1 not saved", 5),
+                ("Files: 70 % read, 5 of 6, 1 not saved", 5),
+                ("Files: 100 % read, 6 of 6, 1 not saved", 6)])
+
+    def test_empty_files_and_an_absent_message_do_not_give_a_false_end(self):
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+            discord, old, copy = self.saved_before(home, {"50": 1, "51": 0})
+            self.walk(discord, home, saved=copy, alone=True, said=[])
+            folder, progress = Path(home) / "grabs", []
+            self.grab(folder, "2026-01-01", [
+                ("50", old[1], CHANNEL, b""), ("51", old[0], CHANNEL, None),
+                ("52", str(AFTER), CHANNEL, b"")])
+            self.given(home, folder, progress=progress.append)
+            self.assertEqual(progress, ["Files: 0 % read, 0 of 3, 0 not saved",
+                                        "Files: 33 % read, 1 of 3, 0 not saved",
+                                        "Files: 66 % read, 2 of 3, 1 not saved"])
+            self.grab(folder, "2026-01-02", [("50", old[1], CHANNEL, b"new")])
+            progress.clear()
+            self.given(home, folder, progress=progress.append)
+            self.assertEqual(progress, ["Files: 99 % read, 2 of 3, 1 not saved"])
 
     def test_saved_files_come_once_and_a_later_list_gives_what_was_missing(self):
         with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
@@ -2789,6 +2897,137 @@ class Mirror(unittest.TestCase):
             watch.join()
             self.assertEqual(late, [])
             os.close(held.pop())
+
+    def test_a_new_bridge_continues_a_folder_stopped_among_the_files(self):
+        """Both programs run as shipped. For two versions see README.md."""
+        here = Path(__file__).resolve().parent
+        old = new = here / "mirror.py"
+        first = current = BINARIES[0]
+        if "LALIA_OLD_BRIDGE" in os.environ or "LALIA_OLD_TREE" in os.environ:
+            first = os.environ["LALIA_OLD_BRIDGE"]
+            old = Path(os.environ["LALIA_OLD_TREE"]) / "bridge" / "mirror.py"
+            self.assertFalse(old.samefile(new))
+            self.assertFalse(Path(first).samefile(current))
+            for script, binary in ((old, first), (new, current)):
+                with open(binary, "rb") as program:
+                    print("mirror.py", sha256(script.read_bytes()).hexdigest(),
+                          "lalia-bridge", file_digest(program, "sha256").hexdigest(), flush=True)
+
+        async def stop_during_read(child):
+            # The reader cannot finish while the writer holds the pipe open.
+            writer = asyncio.create_task(asyncio.to_thread(os.open, pipe, os.O_WRONLY))
+            ended = asyncio.create_task(child.wait())
+            try:
+                await asyncio.wait([writer, ended], return_when=asyncio.FIRST_COMPLETED)
+                if not ended.done():
+                    writer.result()
+                    child.send_signal(signal.SIGINT)
+                    await ended
+            finally:
+                # Also free the writer if the bridge failed before the read.
+                with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb"):
+                    os.close(await writer)
+
+        async def start(script, binary, *, interrupt=False):
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-E", "-s", "-B", script, "run", binary, home,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            said = []
+            try:
+                async with patiently(self, lambda: said):
+                    if interrupt:
+                        await stop_during_read(child)
+                    async for line in child.stdout:
+                        said.append(line.decode().rstrip())
+                        if not interrupt and ("files on Discord" in said[-1] or
+                                              said[-1] == files_module.AWAY.format(folder)):
+                            child.send_signal(signal.SIGINT)
+                    self.assertEqual(await child.wait(), 0, said)
+            finally:
+                if child.returncode is None:
+                    child.terminate()
+                    await child.wait()
+            self.assertIn("Stopped. Nothing is lost", said[-1])
+            return said
+
+        async def check(binary, expected, notes):
+            # Reopen both stores after exit. A repeated file or message must not
+            # disappear into a dict, or into the right final number of files.
+            with closing(sqlite3.connect((home / "spool/spool.sqlite3").as_uri() + "?mode=ro",
+                                         uri=True)) as db:
+                self.assertEqual(dict(db.execute("SELECT id, why FROM filed")), notes)
+                name, mark = db.execute("SELECT name, mark FROM store").fetchone()
+            driver = await mirror.Driver.start(binary, "run", home)
+            try:
+                self.assertEqual(await driver.ask("store"), [f"store {name} {mark}"])
+                rows = await driver.ask(f"show {CHANNEL}")
+            finally:
+                await driver.close()
+            seen = []
+            for row in rows:
+                _, _, edited, gone, _, text, raw = row.split(" ")
+                origin = uncbor(bytes.fromhex(raw))
+                seen.append((str(origin[0]), bytes.fromhex(text).decode(), edited, gone,
+                             [(file[0], file[2]) for file in origin.get(36, [])]))
+            self.assertCountEqual(seen, [(mid, message["content"], "0", "0", expected.get(mid, []))
+                                         for mid, message in discord.messages.items()])
+            return name, mark
+
+        async def upgrade():
+            stopped = await start(old, first, interrupt=True)
+            self.assertFalse(any("files on Discord" in line for line in stopped))
+            notes = {"50": None, "51": files_module.NOT_SAVED, "52": files_module.CHANGED}
+            expected = {done: [(50, 58)]}
+            name, mark = await check(first, expected, notes)
+            # First start of the new program: the disk with the files is away.
+            away = folder.rename(folder.with_name("away"))
+            self.assertIn(files_module.AWAY.format(folder), await start(new, current))
+            self.assertEqual(await check(current, expected, notes), (name, mark))
+            away.rename(folder)
+            # A repeat would now lose 50 or take 52. Neither gets a new list.
+            (folder / lines[0]["path"]).unlink()
+            missing.write_bytes(b"b" * 12)
+            pipe.unlink()
+            pipe.write_bytes(b"d" * 20)
+            said = await start(new, current)
+            self.assertEqual([line for line in said if line.startswith("Files:")], [
+                "Files: 70 % read, 3 of 5, 2 not saved", "Files: 100 % read, 5 of 5, 2 not saved"])
+            self.assertIn("Of 5 files on Discord, 3 are in Lalia and 2 are not", said[-2])
+            if first != current:
+                print("\n".join(line for line in said if line.startswith(("Files:", "Of 5 files"))),
+                      flush=True)
+            notes.update({"53": None, "54": None})
+            expected[pending] = [(53, 10), (54, 20)]
+            again, end = await check(current, expected, notes)
+            self.assertEqual(again, name)
+            self.assertGreater(end, mark)
+            # Once more with nothing to do: even a repeated write advances the mark.
+            said = await start(new, current)
+            self.assertEqual([line for line in said if line.startswith("Files:")],
+                             ["Files: 100 % read, 5 of 5, 2 not saved"])
+            self.assertEqual(await check(current, expected, notes), (name, end))
+
+        # As below, files that Lalia gives must lie outside the system temp folder.
+        with TemporaryDirectory() as home, TemporaryDirectory(dir=here) as folder:
+            home, folder = Path(home), Path(folder) / "grabs"
+            discord = Discord()
+            pending, absent, done = [discord.post("plain", text, None)
+                                     for text in ("last", "missing", "first")]
+            batch = [("50", done, CHANNEL, b"a" * 58), ("51", done, CHANNEL, None),
+                     ("52", absent, CHANNEL, b"b" * 12), ("53", pending, CHANNEL, b"c" * 10),
+                     ("54", pending, CHANNEL, b"d" * 20)]
+            for file, mid, _, data in batch:
+                discord.messages[mid]["attachments"].append(dict(FILE, id=file, size=len(data or b"x")))
+            lines = self.grab(folder, "2026-01-01", batch)
+            missing, pipe = (folder / lines[i]["path"] for i in (2, 4))
+            missing.unlink()
+            pipe.unlink()
+            os.mkfifo(pipe)
+            subprocess.run([first, "found", home, "Person"], check=True, capture_output=True)
+            for word, source in (("saved", self.copy(discord, home)), ("files", folder)):
+                subprocess.run([sys.executable, "-E", "-s", "-B", old, word, home, source],
+                               check=True, capture_output=True)
+            asyncio.run(upgrade())
 
     def test_saved_files_reach_the_real_lalia(self):
         # Lalia gives no file from a folder for temporary ones.

@@ -50,6 +50,7 @@ impl Request {
         let mut staged = None;
         let (answer, post, result) = store.execute_command_tx::<ChatFeature, _>(
             &req,
+            &[],
             &actor,
             self.stamp + i64::from(prior.is_some()),
             |event, payload, seq| {

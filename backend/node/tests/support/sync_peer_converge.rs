@@ -201,6 +201,7 @@ impl World {
             setup.deadlines = route.clone();
         }
         let node = Node::manual(setup).await.unwrap();
+        worker::watch(&node);
         let (log, local) = (self.log.clone(), id(seed));
         node.set_sync_observer(Some(Arc::new(move |fact| {
             log.send_modify(|log| {

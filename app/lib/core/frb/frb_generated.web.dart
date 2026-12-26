@@ -97,6 +97,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmIdDto dco_decode_box_autoadd_film_id_dto(dynamic raw);
 
   @protected
+  FilmLoadDto dco_decode_box_autoadd_film_load_dto(dynamic raw);
+
+  @protected
   FilmSignDto dco_decode_box_autoadd_film_sign_dto(dynamic raw);
 
   @protected
@@ -107,6 +110,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FolderQuestionDto dco_decode_box_autoadd_folder_question_dto(dynamic raw);
+
+  @protected
+  FolderSpotDto dco_decode_box_autoadd_folder_spot_dto(dynamic raw);
 
   @protected
   FoldersDto dco_decode_box_autoadd_folders_dto(dynamic raw);
@@ -286,6 +292,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmIdDto dco_decode_film_id_dto(dynamic raw);
 
   @protected
+  FilmLoadDto dco_decode_film_load_dto(dynamic raw);
+
+  @protected
   FilmSignDto dco_decode_film_sign_dto(dynamic raw);
 
   @protected
@@ -320,6 +329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FolderQuestionDto dco_decode_folder_question_dto(dynamic raw);
+
+  @protected
+  FolderSpotDto dco_decode_folder_spot_dto(dynamic raw);
 
   @protected
   FolderViewAskDto dco_decode_folder_view_ask_dto(dynamic raw);
@@ -379,6 +391,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DraftDto> dco_decode_list_draft_dto(dynamic raw);
 
   @protected
+  List<DraftFileDto> dco_decode_list_draft_file_dto(dynamic raw);
+
+  @protected
   List<FileDto> dco_decode_list_file_dto(dynamic raw);
 
   @protected
@@ -395,6 +410,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FolderPickStateDto> dco_decode_list_folder_pick_state_dto(dynamic raw);
+
+  @protected
+  List<FolderSpotDto> dco_decode_list_folder_spot_dto(dynamic raw);
 
   @protected
   List<FolderViewAskDto> dco_decode_list_folder_view_ask_dto(dynamic raw);
@@ -451,6 +469,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ReactionViewDto> dco_decode_list_reaction_view_dto(dynamic raw);
 
   @protected
+  List<ReadingFileDto> dco_decode_list_reading_file_dto(dynamic raw);
+
+  @protected
   List<RecoveredDmDto> dco_decode_list_recovered_dm_dto(dynamic raw);
 
   @protected
@@ -476,6 +497,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WindowRequestDto> dco_decode_list_window_request_dto(dynamic raw);
+
+  @protected
+  List<WriterNameDto> dco_decode_list_writer_name_dto(dynamic raw);
 
   @protected
   LookDto dco_decode_look_dto(dynamic raw);
@@ -551,6 +575,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmIdDto? dco_decode_opt_box_autoadd_film_id_dto(dynamic raw);
+
+  @protected
+  FilmLoadDto? dco_decode_opt_box_autoadd_film_load_dto(dynamic raw);
 
   @protected
   FilmSignDto? dco_decode_opt_box_autoadd_film_sign_dto(dynamic raw);
@@ -673,6 +700,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<WriterNameDto>? dco_decode_opt_list_writer_name_dto(dynamic raw);
+
+  @protected
   OutsideDto dco_decode_outside_dto(dynamic raw);
 
   @protected
@@ -695,6 +725,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReactionViewDto dco_decode_reaction_view_dto(dynamic raw);
+
+  @protected
+  ReadingFileDto dco_decode_reading_file_dto(dynamic raw);
 
   @protected
   RecoveredDmDto dco_decode_recovered_dm_dto(dynamic raw);
@@ -820,6 +853,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WindowRequestDto dco_decode_window_request_dto(dynamic raw);
 
   @protected
+  WriterNameDto dco_decode_writer_name_dto(dynamic raw);
+
+  @protected
   String
   sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError(
     SseDeserializer deserializer,
@@ -908,6 +944,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmIdDto sse_decode_box_autoadd_film_id_dto(SseDeserializer deserializer);
 
   @protected
+  FilmLoadDto sse_decode_box_autoadd_film_load_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FilmSignDto sse_decode_box_autoadd_film_sign_dto(
     SseDeserializer deserializer,
   );
@@ -924,6 +965,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FolderQuestionDto sse_decode_box_autoadd_folder_question_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderSpotDto sse_decode_box_autoadd_folder_spot_dto(
     SseDeserializer deserializer,
   );
 
@@ -1139,6 +1185,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmIdDto sse_decode_film_id_dto(SseDeserializer deserializer);
 
   @protected
+  FilmLoadDto sse_decode_film_load_dto(SseDeserializer deserializer);
+
+  @protected
   FilmSignDto sse_decode_film_sign_dto(SseDeserializer deserializer);
 
   @protected
@@ -1177,6 +1226,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FolderQuestionDto sse_decode_folder_question_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  FolderSpotDto sse_decode_folder_spot_dto(SseDeserializer deserializer);
 
   @protected
   FolderViewAskDto sse_decode_folder_view_ask_dto(SseDeserializer deserializer);
@@ -1242,6 +1294,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DraftDto> sse_decode_list_draft_dto(SseDeserializer deserializer);
 
   @protected
+  List<DraftFileDto> sse_decode_list_draft_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
 
   @protected
@@ -1264,6 +1321,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FolderPickStateDto> sse_decode_list_folder_pick_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderSpotDto> sse_decode_list_folder_spot_dto(
     SseDeserializer deserializer,
   );
 
@@ -1340,6 +1402,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ReadingFileDto> sse_decode_list_reading_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<RecoveredDmDto> sse_decode_list_recovered_dm_dto(
     SseDeserializer deserializer,
   );
@@ -1375,6 +1442,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WindowRequestDto> sse_decode_list_window_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<WriterNameDto> sse_decode_list_writer_name_dto(
     SseDeserializer deserializer,
   );
 
@@ -1466,6 +1538,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmIdDto? sse_decode_opt_box_autoadd_film_id_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmLoadDto? sse_decode_opt_box_autoadd_film_load_dto(
     SseDeserializer deserializer,
   );
 
@@ -1652,6 +1729,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<WriterNameDto>? sse_decode_opt_list_writer_name_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OutsideDto sse_decode_outside_dto(SseDeserializer deserializer);
 
   @protected
@@ -1674,6 +1756,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReactionViewDto sse_decode_reaction_view_dto(SseDeserializer deserializer);
+
+  @protected
+  ReadingFileDto sse_decode_reading_file_dto(SseDeserializer deserializer);
 
   @protected
   RecoveredDmDto sse_decode_recovered_dm_dto(SseDeserializer deserializer);
@@ -1803,6 +1888,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WindowRequestDto sse_decode_window_request_dto(SseDeserializer deserializer);
 
   @protected
+  WriterNameDto sse_decode_writer_name_dto(SseDeserializer deserializer);
+
+  @protected
   void
   sse_encode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError(
     String self,
@@ -1909,6 +1997,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_film_load_dto(
+    FilmLoadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_film_sign_dto(
     FilmSignDto self,
     SseSerializer serializer,
@@ -1929,6 +2023,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_folder_question_dto(
     FolderQuestionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_folder_spot_dto(
+    FolderSpotDto self,
     SseSerializer serializer,
   );
 
@@ -2218,6 +2318,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_film_id_dto(FilmIdDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_film_load_dto(FilmLoadDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_film_sign_dto(FilmSignDto self, SseSerializer serializer);
 
   @protected
@@ -2270,6 +2373,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     FolderQuestionDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_folder_spot_dto(FolderSpotDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_folder_view_ask_dto(
@@ -2341,6 +2447,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_draft_dto(List<DraftDto> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_draft_file_dto(
+    List<DraftFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_file_dto(List<FileDto> self, SseSerializer serializer);
 
   @protected
@@ -2370,6 +2482,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_folder_pick_state_dto(
     List<FolderPickStateDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_spot_dto(
+    List<FolderSpotDto> self,
     SseSerializer serializer,
   );
 
@@ -2476,6 +2594,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_reading_file_dto(
+    List<ReadingFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_recovered_dm_dto(
     List<RecoveredDmDto> self,
     SseSerializer serializer,
@@ -2523,6 +2647,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_window_request_dto(
     List<WindowRequestDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_writer_name_dto(
+    List<WriterNameDto> self,
     SseSerializer serializer,
   );
 
@@ -2634,6 +2764,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_film_id_dto(
     FilmIdDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_load_dto(
+    FilmLoadDto? self,
     SseSerializer serializer,
   );
 
@@ -2863,6 +2999,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_writer_name_dto(
+    List<WriterNameDto>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_outside_dto(OutsideDto self, SseSerializer serializer);
 
   @protected
@@ -2886,6 +3028,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_reaction_view_dto(
     ReactionViewDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reading_file_dto(
+    ReadingFileDto self,
     SseSerializer serializer,
   );
 
@@ -3062,6 +3210,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     WindowRequestDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_writer_name_dto(WriterNameDto self, SseSerializer serializer);
 }
 
 // Section: wire_class

@@ -65,6 +65,12 @@ abstract interface class Core {
   Future<void> close();
 }
 
+/// The names needed for mentions in mirrored text. The answers come in
+/// snapshots, also when only a name changed.
+abstract interface class WriterNames implements Core {
+  void askWriterNames(Set<String> writers);
+}
+
 /// A native driver with an optional local history and draft checkpoint.
 abstract interface class LocalCore implements Core {
   String? get stateFile;

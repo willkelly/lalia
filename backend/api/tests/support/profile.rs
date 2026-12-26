@@ -80,7 +80,7 @@ impl Person {
         std::fs::write(&path, file_of(name)).unwrap();
         let path = path.to_str().unwrap().to_owned();
         let file = choose_file(self.id, chat.to_owned(), path, false);
-        let files = vec![file.unwrap().unwrap().file];
+        let files = vec![file.unwrap().unwrap()];
         let files = looked(self.id, files).unwrap();
         let text = text_with_file(name);
         saved(do_send_post(

@@ -46,6 +46,11 @@ class PictureCore implements PictureStore {
       localEndpoint: '1' * 64,
       networkId: '2' * 64,
       fileUses: [...uses],
+      chosenFiles: {
+        for (final MapEntry(key: seq, value: command) in _sent.entries)
+          if (_made[command] case final number?)
+            seq: (number: number, percent: null, mayHavePlace: false),
+      },
       networkReadOnly: readOnly,
       extensions: {
         'changes_posts': true,
@@ -77,6 +82,9 @@ class PictureCore implements PictureStore {
 
   final Map<int, Command> _sent = {};
   final Map<Command, int> _made = {};
+
+  /// What the request [seq] asked for.
+  Object? name(int seq) => _sent[seq]!.args['path'] ?? _sent[seq]!.args['name'];
 
   /// The file that waits as [number].
   FileUse? waiting(int number) =>
@@ -136,18 +144,13 @@ class PictureCore implements PictureStore {
         case 'remove_file':
           uses.remove(waiting(command.args['number']! as int));
         case 'submit':
-          // Like the real one: the first that waits with this content.
-          for (final file in command.args['files'] as List<NamedFile>? ?? []) {
-            uses.remove(
-              uses
-                  .where(
-                    (use) =>
-                        use.item.isEmpty &&
-                        use.chat == command.args['chat'] &&
-                        use.file.hash == file.hash,
-                  )
-                  .firstOrNull,
-            );
+          // Like the real one: those with these numbers.
+          for (final number in [
+            ...?(command.args['files'] as Map<int, NamedFile>?)?.keys,
+            for (final seq in command.args['reading'] as List<int>? ?? const [])
+              _made[_sent[seq]]!,
+          ]) {
+            uses.remove(waiting(number));
           }
       }
     }

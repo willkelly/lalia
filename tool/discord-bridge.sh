@@ -12,6 +12,8 @@
 # a copy of the bridge's key that can be read. "files", "compare", "lines" and
 # "token" are as in discord-trial.sh.
 set -eu
+# Resolve both the script and its programs from where the caller stands.
+unset CDPATH
 programs=${1:?PROGRAMS is the folder with lalia-bridge} what=${2:-} saved=${3:-}
 dir=${XDG_DATA_HOME:-$HOME/.local/share}/discord-bridge-lalia
 mark="This folder was made by discord-bridge.sh. It has the key of the bridge: keep it."
@@ -30,6 +32,8 @@ run() { "$python" -E -s -B "$bridge/mirror.py" "$@"; }
 [[ $what != saved || -f $saved ]] || stop "After \"saved\" comes the file with the messages. There is none: $saved"
 [[ $what != files || -d $saved ]] || stop "After \"files\" comes the folder with the saved files. There is none: $saved"
 [ -x "$programs/lalia-bridge" ] || stop "There is no program lalia-bridge in $programs"
+# It is also started from the folder cloudflare.
+[[ $programs = /* ]] || programs=$PWD/$programs
 umask 077
 if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
     [ "$what" = "" ] || stop "Start the bridge once without a word. Then come back with \"$what\"."

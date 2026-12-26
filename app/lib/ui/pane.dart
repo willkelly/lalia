@@ -41,8 +41,9 @@ import 'key_fence.dart';
 import 'klipy.dart';
 import 'link_card.dart';
 import 'message_file.dart';
-import 'message_picture.dart';
 import 'message_menu.dart';
+import 'message_picture.dart';
+import 'message_text.dart';
 import 'model.dart';
 import 'path.dart' show splitPath;
 import 'room.dart';
@@ -92,9 +93,12 @@ String _bounded(String text, int limit) {
   return text;
 }
 
-String _excerpt(UiState s, Row row) {
-  final author = s.writerName(row);
-  final said = _channelNames(s, row, withoutSpoilers(row.text));
+String _excerpt(Store store, UiState s, Row row, {bool copying = false}) {
+  final name = s.writerName(row);
+  final author = copying ? copiedLabel(name) : name;
+  final said = store
+      .messageText(row, view: s)
+      .read(hideSpoilers: true, copying: copying);
   final text = _bounded(
     said.trim().isNotEmpty
         ? said
@@ -239,7 +243,7 @@ class DragLabel extends StatelessWidget {
 String clock(int? ts, [CalendarOffset offset = deviceOffset]) {
   final t = transcriptTime(ts, offset);
   if (t == null) return '';
-  return '${two(t.hour)}:${two(t.minute)}';
+  return shortClock(t);
 }
 
 Widget _dateDivider(String label) => Padding(

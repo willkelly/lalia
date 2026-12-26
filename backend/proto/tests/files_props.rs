@@ -161,7 +161,7 @@ fn file(chat_n: usize, hash: usize) -> FileId {
 }
 
 fn turn(tc: &TestCase) -> Turn {
-    [Turn::First, Turn::Chosen, Turn::Followed][below(tc, 3)]
+    [Turn::First, Turn::Chosen, Turn::Followed, Turn::Watched][below(tc, 4)]
 }
 
 /// The first file of each chat is a film, the others are pictures.
@@ -376,6 +376,7 @@ struct Device {
     state: Exchange<Rights>,
     here: BTreeSet<FileId>,
     wanted: Vec<(FileId, u64, Turn)>,
+    wished: BTreeSet<(DeviceId, FileId)>,
     known: Rights,
     running: Option<Fetch>,
     /// All bytes of it are here, and only the row is missing. From then on
@@ -402,6 +403,7 @@ impl World {
                 state: Exchange::new(device(n), Rights::default()),
                 here: BTreeSet::new(),
                 wanted: Vec::new(),
+                wished: BTreeSet::new(),
                 known: Rights::default(),
                 running: None,
                 saves: false,
@@ -519,6 +521,8 @@ impl World {
         let fetch = self.devices[at].state.next_fetch();
         self.devices[at].running = fetch;
         if let Some(fetch) = fetch {
+            let mut wanted = self.devices[at].wanted.iter();
+            assert!(wanted.any(|w| w.0 == fetch.file), "a wish is no download");
             let sent = (at, self.number(fetch.link.peer), fetch.file);
             assert!(self.failed.get(&sent) < Some(&2), "dials without news");
             assert!(
@@ -568,7 +572,13 @@ impl World {
             *end.or_default() += 1;
         }
         // It stops while it has a reason only for one that goes before it.
-        let place = |w: &(FileId, u64, Turn)| (w.2, w.1 > SMALL);
+        let place = |w: &(FileId, u64, Turn)| match (w.2, w.1 > SMALL) {
+            (Turn::First, false) => 0,
+            (Turn::Watched, _) => 1,
+            (Turn::First, true) => 2,
+            (Turn::Chosen, large) => 3 + u8::from(large),
+            (Turn::Followed, large) => 5 + u8::from(large),
+        };
         let wanted = &self.devices[at].wanted;
         let mine = wanted.iter().find(|w| w.0 == fetch.file).map(place);
         let earlier = wanted.iter().any(|w| Some(place(w)) < mine);
@@ -603,6 +613,7 @@ impl World {
     fn publish(&mut self, at: usize) {
         let d = &mut self.devices[at];
         d.state.set_wanted(d.wanted.clone());
+        d.state.set_wished(d.wished.clone());
         d.state.set_here(d.here.clone());
     }
 
@@ -616,7 +627,7 @@ impl World {
             let other = (at + 1 + below(tc, DEVICES - 1)) % DEVICES;
             (other, file(below(tc, CHATS), below(tc, HASHES)))
         };
-        match below(tc, 12) {
+        match below(tc, 13) {
             0 => self.connect(at, other),
             1 => self.disconnect(at, other),
             2 => {
@@ -667,7 +678,57 @@ impl World {
                     self.disconnect(at, other);
                 }
             }
+            // Also what is wanted, and what the other one has.
+            12 => {
+                let wish = (device(other), f);
+                let wished = &mut self.devices[at].wished;
+                if !wished.remove(&wish) {
+                    wished.insert(wish);
+                }
+                self.publish(at);
+            }
             _ => unreachable!(),
+        }
+    }
+
+    /// Whom this device sees waiting for a file that it has not got.
+    fn check_missed(&self, at: usize) {
+        let mut missed = Vec::new();
+        for n in (0..DEVICES).filter(|&n| self.links.contains_key(&(n, at))) {
+            let Device { wished, wanted, .. } = &self.devices[n];
+            for f in (0..CHATS * HASHES).map(|m| file(m / HASHES, m % HASHES)) {
+                let wants = wanted.iter().any(|w| w.0 == f);
+                if (wants || wished.contains(&(device(at), f)))
+                    && !self.devices[at].here.contains(&f)
+                    && [n, at]
+                        .iter()
+                        .all(|&n| self.rights.reads(device(n), f.chat))
+                {
+                    missed.push((device(n), f));
+                }
+            }
+        }
+        let mut seen = self.devices[at].state.missed();
+        seen.sort();
+        missed.sort();
+        assert_eq!(seen, missed);
+    }
+
+    /// This device learns of a loss of access before the asker does.
+    /// The open question has not been withdrawn yet.
+    fn lose_a_right(&mut self, at: usize) {
+        let open = self.devices[at].state.missed();
+        let Some((peer, file)) = open.first().copied() else {
+            return;
+        };
+        for who in [peer, device(at)] {
+            let right = (who, file.chat);
+            assert!(self.rights.0.remove(&right));
+            self.learn(at);
+            self.check_missed(at);
+            self.rights.0.insert(right);
+            self.learn(at);
+            self.check_missed(at);
         }
     }
 
@@ -716,6 +777,7 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
         }
         world.settle();
         for at in 0..DEVICES {
+            world.check_missed(at);
             for &(f, ..) in &world.devices[at].wanted {
                 if world.holder(at, f) {
                     // Only connections that carry nothing can keep it away.
@@ -759,6 +821,9 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
                 };
                 assert_eq!(world.devices[at].state.moment(f), expected);
             }
+        }
+        for at in 0..DEVICES {
+            world.lose_a_right(at);
         }
     })
     .settings(Settings::new().test_cases(2000))
@@ -891,13 +956,17 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
 fn what_nobody_clicked_on_waits_for_everything_else() {
     let (mut world, by_itself) = pair();
     let film = file(0, 0);
-    let files = [file(0, 1), film, file(0, 2)];
+    let watched = file(0, 3);
+    let picture = file(0, 4);
+    let files = [file(0, 1), film, file(0, 2), watched, picture];
     assert!(size(film) > SMALL && by_itself == film);
     let (chosen, followed) = (files[0], files[2]);
     world.devices[0].wanted = vec![
         (followed, size(followed), Turn::Followed),
         (chosen, size(chosen), Turn::Chosen),
         (film, size(film), Turn::First),
+        (watched, SMALL + 1, Turn::Watched),
+        (picture, SMALL, Turn::First),
     ];
     world.devices[1].here.extend(files);
     world.publish(0);
@@ -905,7 +974,7 @@ fn what_nobody_clicked_on_waits_for_everything_else() {
     while world.carry(0, 1) | world.carry(1, 0) {}
     let device = &mut world.devices[0];
     let state = &mut device.state;
-    for expected in [film, chosen, followed] {
+    for expected in [picture, watched, film, chosen, followed] {
         let fetch = state.next_fetch().unwrap();
         assert_eq!(fetch.file, expected);
         assert!(state.goes_on(fetch, true), "nothing goes before it");

@@ -110,8 +110,44 @@ String shortDay(int ms, CalendarOffset offset, {required int now}) => _dayLabel(
 
 /// As in "March 2021".
 String monthOf(int ms, CalendarOffset offset) {
+  return _month(calendarWall(ms, offset));
+}
+
+String _month(DateTime day) => '${_months[day.month - 1]} ${day.year}';
+
+String shortClock(DateTime time) => '${_two(time.hour)}:${_two(time.minute)}';
+
+/// The label and the first instant at which the label will be different.
+({String label, int until}) relativeTime(int ms, int now) {
+  final seconds = ms ~/ 1000 - (now / 1000).floor();
+  if (seconds == 0) return (label: 'now', until: ms + 1000);
+  final (unit, size) = switch (seconds.abs()) {
+    >= 86400 => ('day', 86400),
+    >= 3600 => ('hour', 3600),
+    >= 60 => ('minute', 60),
+    _ => ('second', 1),
+  };
+  final count = seconds.abs() ~/ size;
+  final span = '$count $unit${count == 1 ? '' : 's'}';
+  return seconds < 0
+      ? (label: '$span ago', until: ms + (count + 1) * size * 1000)
+      : (label: 'in $span', until: ms - (count * size - 1) * 1000);
+}
+
+/// Discord's time signs, in the same civil time and language as the log.
+String messageTime(int ms, String style, CalendarOffset offset, int now) {
+  if (style == 'R') return relativeTime(ms, now).label;
   final day = calendarWall(ms, offset);
-  return '${_months[day.month - 1]} ${day.year}';
+  final time = shortClock(day);
+  final date = '${day.day} ${_month(day)}';
+  return switch (style) {
+    't' => time,
+    'T' => '$time:${_two(day.second)}',
+    'd' => eventDate(day),
+    'D' => date,
+    'F' => '${_dayLabel(day, null)} $time',
+    _ => '$date $time',
+  };
 }
 
 /// How long the local day still lasts. Where midnight is skipped or comes

@@ -238,6 +238,7 @@ impl<'a> FoldStmts<'a> {
         (shown_opt, alone): (Option<Projection>, Option<&OwnedEntryRow>),
         changes: &mut Changes,
     ) -> Result<()> {
+        changes.writer(chat, feature, item_key, shown_opt.as_ref().map(|p| &p.view));
         // An item that cannot be shown here is not deleted.
         if let Some(shown) = &shown_opt
             && shown.view.status != lalia_contract::ItemStatus::Failed
@@ -443,6 +444,8 @@ pub(crate) struct New<'a> {
     /// The item that a command of this device writes, and the files that it
     /// named before if it was there.
     pub(crate) written: Option<&'a (Vec<u8>, Option<Vec<FileRef>>)>,
+    /// As in `TxPlan`.
+    pub(crate) waiting: &'a [u32],
 }
 
 /// Fold the final memberships of all live writes in a transaction.
@@ -469,8 +472,21 @@ pub(crate) fn refold_items_tx<'a>(
         if let Some(shown) = &shown
             && let Some((_, before)) = new.written.filter(|(item, _)| item.as_slice() == key)
         {
-            changes.files |=
-                crate::files::sent(tx, chat, feat, key, before.as_deref(), &shown.files)?;
+            // A lost post can be written again after its deletion arrived.
+            // Then it names no files and the drafts stay in the field.
+            let waiting = if shown.view.status == ItemStatus::Deleted && shown.files.is_empty() {
+                &[][..]
+            } else {
+                new.waiting
+            };
+            changes.files |= crate::files::sent(
+                tx,
+                (chat, feat, key),
+                before.as_deref(),
+                &shown.files,
+                waiting,
+            )?;
+            changes.took_drafts |= !waiting.is_empty();
             // A folder names no files here, so `sent` refuses none of its lists.
             // A folder that is only changed is not the one that was looked at.
             if feat == FeatureLabel::Folders && before.is_none() {

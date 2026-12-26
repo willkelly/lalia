@@ -3,6 +3,9 @@ part of 'film.dart';
 /// How far my player may be from the others, on the clock.
 const _nearMs = 500;
 
+/// Nobody goes further ahead of the others to wait for them.
+const _mostLeadMs = 30000;
+
 /// So long after a press the film starts, for the way to the others.
 const _soonMs = 300;
 
@@ -243,8 +246,12 @@ class RoomFilm extends MyFilm {
     _start = null;
     _plays = !pausedForMe && runs;
     if (!_isOpen) return notifyListeners();
-    if (!_plays) return _stand(_pausedAt ?? roomMs);
+    if (!_plays) {
+      _starved = false;
+      return _stand(_pausedAt ?? roomMs);
+    }
     final now = _now();
+    if (_starved = _starved || reads) return _prepare();
     if (_phase == FilmPhase.playing && _isNear(now)) {
       if (_speed == speed) return notifyListeners();
       return _playFrom(max(now, _sinceMs), () => roomMs);
@@ -278,9 +285,35 @@ class RoomFilm extends MyFilm {
   void _prepare() {
     _movedMs = _now();
     _startMs = max(_sinceMs, _movedMs + _leadMs);
+    // Seeking to the end would finish my film while the room still plays.
+    if (_placeAt(_startMs) == _lengthMs) {
+      _startMs = max(_sinceMs, _movedMs);
+    }
     _positionMs = _placeAt(_startMs);
     _speed = speed;
     _send(playing: false);
+  }
+
+  /// At the end the others need nothing of me any more.
+  @override
+  bool get starved => super.starved && runs;
+
+  /// The others go on meanwhile, so what I wait for is ahead of them. Before it
+  /// plays, my player is there already.
+  @override
+  void _hold() {
+    if (_sentPlaying) return _prepare();
+    if (_start == null && _phase != FilmPhase.standing) return;
+    _start?.cancel();
+    _start = null;
+    // It can have stood there for an hour before the others went on.
+    _movedMs = _now();
+    _enter(FilmPhase.standing);
+  }
+
+  @override
+  void _fed() {
+    if (_phase == FilmPhase.standing) _came(_phase);
   }
 
   void _playFrom(int atMs, int Function() place) {
@@ -308,9 +341,12 @@ class RoomFilm extends MyFilm {
   void _came(FilmPhase next) {
     if (next == FilmPhase.standing && _plays) {
       if (_start != null) return;
+      // Its place is far enough ahead only if it is fed when they come there.
+      if (_starved && !_isFed) return _enter(next);
+      _starved = false;
       final now = _now();
       final took = now - _movedMs;
-      _leadMs = max(_nearMs, 2 * took);
+      _leadMs = min(max(_nearMs, 2 * took), _mostLeadMs);
       debugPrint(
         'film: moved in $took ms, ${_startMs - now} ms before its time',
       );
@@ -318,7 +354,7 @@ class RoomFilm extends MyFilm {
           ? _prepare()
           : _playFrom(_startMs, () => _sentMs);
     }
-    if (next == FilmPhase.end) _plays = false;
+    if (next == FilmPhase.end) _plays = _starved = false;
     // It never played for the person if it has to move on at once.
     if (next == FilmPhase.playing &&
         _start == null &&
@@ -343,13 +379,18 @@ class RoomFilm extends MyFilm {
     super._release();
   }
 
-  /// The person stopped the download. They stay with the others.
-  void stopped() => _fail(PlayerFailure.stopped);
+  /// The person stopped the download. They stay with the others. That the
+  /// player hears so too says nothing new.
+  void stopped() {
+    _newest = null;
+    _fail(PlayerFailure.stopped);
+  }
 
   /// What the others see beside my name.
   FilmSignDto? get sign => switch (_phase) {
     FilmPhase.cannotPlay => FilmSignDto.cannotPlay,
     FilmPhase.noFile || FilmPhase.opening => FilmSignDto.loads,
+    _ when starved => FilmSignDto.loads,
     FilmPhase.moving when _waits => FilmSignDto.loads,
     _ when catchingUp => FilmSignDto.loads,
     _ when pausedForMe => FilmSignDto.paused,

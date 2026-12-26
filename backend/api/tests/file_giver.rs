@@ -227,10 +227,10 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
     let file = choose_file(a, chat.clone(), sub("file.bin"), false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     let hash = BlobHash::from_bytes(
         *file
+            .file
             .hash_hex
             .parse::<iroh_blobs::Hash>()
             .unwrap()
@@ -318,8 +318,7 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     std::fs::write(sub("waiting.txt"), "two").unwrap();
     let sent = choose_file(session, chat.clone(), sub("sent.txt"), false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     let send = |session, action: &str, file| {
         do_send_post(
             session,
@@ -333,8 +332,7 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     let item = send(session, "x", sent).unwrap().item.unwrap();
     let waiting = choose_file(session, chat.clone(), sub("waiting.txt"), false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     close_session(session).unwrap();
 
     // The files are gone, and something else is in their place.
@@ -405,8 +403,7 @@ fn sent_and_closed(dir: &Path) -> (u64, FileKeyDto) {
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
     let file = choose_file(a, chat.clone(), sub("file.bin"), false)
         .unwrap()
-        .unwrap()
-        .file;
+        .unwrap();
     let sent = do_send_post(
         a,
         chat.clone(),
@@ -543,7 +540,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     show_windows(b, 1, windows, vec![]).unwrap();
     let keys = chats.map(|chat| {
         let file = choose_file(a, chat.clone(), sub("file.bin"), false);
-        let file = file.unwrap().unwrap().file;
+        let file = file.unwrap().unwrap();
         let id = format!("to {chat}");
         let sent = do_send_post(
             a,
@@ -673,7 +670,7 @@ fn no_file_is_saved_where_the_mark_cannot_be_written() {
     let (session, chat) = (founder.session_id, founder.default_chat_id_hex);
     std::fs::write(sub("sent.txt"), "one").unwrap();
     let draft = choose_file(session, chat.clone(), sub("sent.txt"), false);
-    let file = draft.unwrap().unwrap().file;
+    let file = draft.unwrap().unwrap();
     let post = ("x".to_owned(), String::new());
     let sent = do_send_post(
         session,

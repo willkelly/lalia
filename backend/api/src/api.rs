@@ -20,6 +20,7 @@ pub use profile::{
     convert::convert_profile,
 };
 mod refusal;
+mod window;
 pub(crate) use bridge::mirrored;
 pub use bridge::{
     Answered, Left, LookedAt, Mirror, Mirrored, MirroredReply, MirroredRow, MirroredState, News,
@@ -50,7 +51,7 @@ use lalia_node::link_io::Route;
 use lalia_node::roster::{DeviceProvenance, device_code};
 use lalia_node::sync::app::{Channels, Directory, TimelineToken};
 use lalia_node::sync::profile::{Admin, Ask, ChannelChange, NetworkChange, Newcomer, Wish};
-use lalia_node::sync::{Confirmation, Ended, Node, Recovery};
+use lalia_node::sync::{Confirmation, Ended, Node, Recovery, WriterName};
 use lalia_node::{
     AlertLevel, Asked, AttachmentRef, BlobHash, FileKey, FileRef, SaveTo, clean_name, film_of,
 };
@@ -216,6 +217,10 @@ struct ShowSpec {
     windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, NotParsed>)>,
     /// The chats that somebody can see now.
     looking_at: BTreeSet<AudienceId>,
+    /// The signs in search results and notifications can change independently
+    /// of the open windows.
+    writer_number: u64,
+    writers: Vec<u64>,
 }
 
 struct SessionRuntime {
@@ -241,102 +246,6 @@ struct SessionRuntime {
     asked: Mutex<Option<search::Asked>>,
     #[cfg(unix)]
     films: crate::film::Films,
-}
-
-impl SessionRuntime {
-    /// The one place that names every feature.
-    fn read_window(
-        &self,
-        request: &WindowRequestDto,
-        address: &Parsed,
-    ) -> Result<WindowDto, WindowReadError> {
-        match request.feature {
-            FeatureDto::Chat => self.read::<ChatFeature>(request, address),
-            FeatureDto::Notes => self.read::<NotesFeature>(request, address),
-            FeatureDto::Personal => self.read::<PersonalFeature>(request, address),
-            // They come with the frame, whole.
-            FeatureDto::Folders => Err(WindowReadError::Store("no window".into())),
-        }
-    }
-
-    /// The newest rows, or half of them before the position and half from it
-    /// on. The writer is released between pages.
-    fn read<F: View>(
-        &self,
-        request: &WindowRequestDto,
-        address: &Parsed,
-    ) -> Result<WindowDto, WindowReadError> {
-        let mut wanted = request.limit as usize;
-        if F::LABEL == FeatureLabel::Chat {
-            wanted = wanted.min(MOST_MESSAGES);
-        }
-        let limit = wanted.max(2);
-        let (mut before, mut after) = (VecDeque::new(), Vec::new());
-        let (start, half) = match &address.at {
-            None => (WindowPart::Newest, wanted.max(1)),
-            Some(at) => (WindowPart::Before(at), limit / 2),
-        };
-        // A row that moved between two pages stands where it was seen last.
-        let page =
-            |part: WindowPart<'_>, count: usize, before: &mut VecDeque<_>, after: &mut Vec<_>| {
-                let count = count.min(MAX_WINDOW_PAGE_SIZE);
-                let item = address.item.as_deref();
-                let mut read =
-                    (self.node).window_with_names::<F>(address.chat, item, part, count)?;
-                let rows = std::mem::take(&mut read.page.rows).into_iter();
-                let rows: Vec<_> = rows
-                    .zip(&read.page.places)
-                    .map(|(row, at)| {
-                        let (network, me) = (self.network_id, self.member_id);
-                        item_row::<F>(row, at, &read, network, me, item.is_some())
-                    })
-                    .collect();
-                let new: HashSet<_> = rows.iter().map(|row| &row.id).collect();
-                before.retain(|row: &ItemRowDto| !new.contains(&row.id));
-                after.retain(|row: &ItemRowDto| !new.contains(&row.id));
-                Ok::<_, WindowReadError>((read.page, rows))
-            };
-        let mut part = start;
-        // Later pages can only know more, so the first one speaks for all.
-        let mut arrival = i64::MAX;
-        let mut cursor;
-        let mut status;
-        let has_older = loop {
-            let (read, rows) = page(part, half - before.len(), &mut before, &mut after)?;
-            arrival = arrival.min(read.arrival);
-            rows.into_iter()
-                .rev()
-                .for_each(|row| before.push_front(row));
-            (status, cursor) = (read.status, read.older_cursor);
-            match &cursor {
-                Some(older) if before.len() < half => part = WindowPart::Before(older),
-                _ => break read.has_more,
-            }
-        };
-        let mut has_newer = false;
-        let mut next = address.at.clone();
-        while let Some(at) = next.take() {
-            let count = limit - half - after.len();
-            let (read, rows) = page(WindowPart::From(&at), count, &mut before, &mut after)?;
-            after.extend(rows);
-            (status, has_newer) = (read.status, read.has_more);
-            next = read.newer_cursor.filter(|_| after.len() < limit - half);
-        }
-        if matches!(status, ChatStatus::Denied) {
-            before.clear();
-            after.clear();
-        }
-        let older = before.len() as u32;
-        before.extend(after);
-        Ok(WindowDto {
-            rows: Some(before.into()),
-            older,
-            has_older,
-            has_newer,
-            arrival,
-            ..WindowDto::new(request, status.into())
-        })
-    }
 }
 
 impl WindowRequestDto {
@@ -519,6 +428,19 @@ pub struct FileRefDto {
 pub struct DraftFileDto {
     pub number: u32,
     pub file: FileRefDto,
+    /// The bytes that will be sent have unknown place data.
+    pub may_have_place: bool,
+}
+
+/// A chosen file that is being read, by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingFileDto {
+    pub number: u32,
+    pub done: u64,
+    /// 0 until its reading has begun.
+    pub size: u64,
+    /// The start already calls for a warning. The finished draft decides.
+    pub may_have_place: bool,
 }
 
 /// What is known of the place and camera data of a waiting picture.
@@ -774,11 +696,24 @@ pub struct SessionFrameDto {
     pub windows: Vec<WindowDto>,
     /// The files of the shown chats. Absent if they are as in the last frame.
     pub files: Option<Vec<FileDto>>,
+    /// The chosen files of all chats that are being read. They get a line in
+    /// `files` once they wait.
+    pub reading: Vec<ReadingFileDto>,
     pub alerts: AlertsDto,
+    /// Answers for visible mentions. Absent if unchanged. A writer who is
+    /// still being looked for has no answer in the list yet.
+    pub writer_names: Option<Vec<WriterNameDto>>,
     /// The folders of this device. Absent if they are as in the last frame.
     pub folders: Option<FoldersDto>,
     /// The open views of folders that have an answer.
     pub folder_views: Vec<FolderViewDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriterNameDto {
+    pub writer: String,
+    /// Absent once the reader knows there is no name.
+    pub name: Option<String>,
 }
 
 /// All that is announced now. It is not a list of events: a frame that comes
@@ -1209,7 +1144,13 @@ struct Reader {
     number: u64,
     /// The show, state and file numbers that frame covers.
     covers: (u64, u64, u64),
+    /// The last request for writers and the node's answers to it.
+    writer_revisions: (u64, u64),
+    writer_names: Vec<WriterNameDto>,
     files: Vec<FileDto>,
+    #[cfg(windows)]
+    kept_copy: Option<PathBuf>,
+    reading: Vec<ReadingFileDto>,
     folders: FoldersDto,
     answers: folders::Answers,
     windows: BTreeMap<Address, WatchedWindow>,
@@ -1248,7 +1189,11 @@ impl SessionRuntime {
         let taken = last_number != 0 && last_number == reader.number;
         let files_number = *self.node.watch_files().borrow();
         let state_number = *self.node.watch_state().borrow();
-        if taken && reader.covers == (show.number, state_number, files_number) {
+        let names = self.node.watch_writer_names();
+        if taken
+            && reader.covers == (show.number, state_number, files_number)
+            && reader.writer_revisions == (show.writer_number, *names.borrow())
+        {
             return Ok(None);
         }
         let chats = show.windows.values();
@@ -1267,16 +1212,69 @@ impl SessionRuntime {
             .map(|(row, state)| file(row, state, &channels.directory))
             .collect();
         let same_files = taken && reader.files == files;
+        let reading = self.node.reading_files().into_iter();
+        let reading: Vec<_> = reading
+            .map(|file| ReadingFileDto {
+                number: file.number,
+                done: file.done,
+                size: file.size,
+                may_have_place: file.may_have_place,
+            })
+            .collect();
+        let same_reading = taken && reader.reading == reading;
         let folders = folders::view(&self.node);
         let answers = self.node.folder_answers();
         let same_folders = taken && reader.folders == folders;
         let same_answers = taken && folders::same(&reader.answers, &answers);
-        let same = same_files && same_folders && same_answers;
+        let same = same_files && same_reading && same_folders && same_answers;
+        // A late Cancel can have removed the row before the disk answers.
+        // Show the location even if there is no further change to any row.
+        #[cfg(windows)]
+        let same = {
+            let kept = self.node.kept_copy();
+            let unchanged = reader.kept_copy == kept;
+            if let Some(path) = &kept {
+                channels.problem.get_or_insert_with(|| {
+                    format!("Cancel could not remove the file at {}.", path.display())
+                });
+            }
+            reader.kept_copy = kept;
+            same && unchanged
+        };
         let covers = (show.number, channels.revision, files_number);
-        if same && (reader.covers.0, reader.covers.1) == (covers.0, covers.1) {
+        let read_names = |revisions| -> Result<_, Ended> {
+            if taken && reader.writer_revisions == revisions {
+                return Ok(None);
+            }
+            let names = self.node.writer_names(&show.writers)?;
+            let answers: Vec<_> = show
+                .writers
+                .iter()
+                .zip(names)
+                .filter_map(|(id, answer)| {
+                    let name = match answer {
+                        WriterName::Pending => return None,
+                        WriterName::Absent => None,
+                        WriterName::Named(name) => Some(name),
+                    };
+                    Some(WriterNameDto {
+                        writer: id.to_string(),
+                        name,
+                    })
+                })
+                .collect();
+            Ok((!taken || answers != reader.writer_names).then_some(answers))
+        };
+        let mut writer_revisions = (show.writer_number, *names.borrow());
+        let mut writer_names = read_names(writer_revisions)?;
+        if same
+            && writer_names.is_none()
+            && (reader.covers.0, reader.covers.1) == (covers.0, covers.1)
+        {
             // Something moved that the app does not see, in another chat or
             // on the way to a device.
             reader.covers = covers;
+            reader.writer_revisions = writer_revisions;
             return Ok(None);
         }
         let mut store_error = None;
@@ -1305,13 +1303,24 @@ impl SessionRuntime {
             });
             reader.windows.insert(address, now);
         }
+        // The windows themselves can uncover damage and withdraw a name.
+        let after = *names.borrow();
+        if after != writer_revisions.1 {
+            writer_revisions.1 = after;
+            writer_names = read_names(writer_revisions)?;
+        }
         reader.files.clone_from(&files);
+        reader.reading.clone_from(&reading);
         reader.folders.clone_from(&folders);
         let before = taken.then_some(&reader.answers);
         let folder_views = folders::answers(&answers, before, &channels.directory);
         reader.answers = answers;
         reader.number += 1;
         reader.covers = covers;
+        reader.writer_revisions = writer_revisions;
+        if let Some(names) = &writer_names {
+            reader.writer_names.clone_from(names);
+        }
         Ok(Some(SessionFrameDto {
             number: reader.number,
             show_number: show.number,
@@ -1319,6 +1328,8 @@ impl SessionRuntime {
             channels: self.build_channels_view(channels, store_error),
             windows,
             files: (!same_files).then_some(files),
+            reading,
+            writer_names,
             alerts,
             folders: (!same_folders).then_some(folders),
             folder_views,
@@ -1388,43 +1399,6 @@ impl SessionRuntime {
             chats: chats.into_iter().map(read).collect(),
         }
     }
-
-    fn watched(
-        &self,
-        request: &WindowRequestDto,
-        parsed: Result<Parsed, NotParsed>,
-        token: Option<TimelineToken>,
-        store_error: &mut Option<String>,
-    ) -> WatchedWindow {
-        let read = parsed.and_then(|address| {
-            self.read_window(request, &address).map_err(|e| {
-                let error = e.to_string();
-                store_error.get_or_insert_with(|| error.clone());
-                NotParsed::Other(error)
-            })
-        });
-        let (token, mut window) = match read {
-            Ok(read) => (token, read),
-            Err(error) => {
-                let (state, text) = match error {
-                    NotParsed::Position => (StateDto::BadPosition, None),
-                    NotParsed::Other(error) => (StateDto::Failed, Some(error)),
-                };
-                let status = StatusDto {
-                    state,
-                    done: 0,
-                    total: 0,
-                    text,
-                };
-                (None, WindowDto::new(request, status))
-            }
-        };
-        WatchedWindow {
-            token,
-            rows: window.rows.take().unwrap_or_default(),
-            window,
-        }
-    }
 }
 
 /// Why a session gives no more frames, although it was not closed.
@@ -1459,6 +1433,7 @@ pub async fn next_frame(
     let mut show = rt.show_tx.subscribe();
     let mut state = rt.node.watch_state();
     let mut files = rt.node.watch_files();
+    let mut names = rt.node.watch_writer_names();
     let mut ended = rt.node.watch_ended();
     loop {
         {
@@ -1488,6 +1463,7 @@ pub async fn next_frame(
             woken = show.changed() => woken,
             woken = state.changed() => woken,
             woken = files.changed() => woken,
+            woken = names.changed() => woken,
             woken = ended.changed() => woken,
         };
         if woken.is_err() {
@@ -1525,20 +1501,43 @@ pub fn show_windows(
         .collect();
     let mut chats = looking_at.clone();
     chats.extend(opened.into_iter().rev());
-    let next = ShowSpec {
-        number: show_number,
-        windows: parsed,
-        looking_at: looking_at.into_iter().collect(),
-    };
     rt.show_tx.send_if_modified(|cur| {
-        if next.number > cur.number {
+        if show_number > cur.number {
             // Serialize the priority with the same winning show declaration.
             rt.node.show(chats);
-            *cur = next;
+            cur.number = show_number;
+            cur.windows = parsed;
+            cur.looking_at = looking_at.into_iter().collect();
             true
         } else {
             false
         }
+    });
+    Ok(())
+}
+
+/// Replace the set of writers whose names are needed on screen. Like
+/// `show_windows`, the highest numbered call wins, also when the set is empty.
+pub fn show_writer_names(session_id: u64, number: u64, writers: Vec<String>) -> Result<(), String> {
+    let rt = get_session(session_id)?;
+    let mut writers = writers
+        .into_iter()
+        .map(|id| {
+            id.parse::<u64>()
+                .ok()
+                .filter(|&n| n != 0 && n.to_string() == id)
+                .ok_or("invalid writer ID")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    writers.sort_unstable();
+    writers.dedup();
+    rt.show_tx.send_if_modified(|show| {
+        if number <= show.writer_number {
+            return false;
+        }
+        show.writer_number = number;
+        show.writers = writers;
+        true
     });
     Ok(())
 }
@@ -1564,16 +1563,25 @@ where
     F::Command: Send + 'static,
     F::Refuse: crate::error::Reason + Send + 'static,
 {
-    run_on::<F>(session_id, chat_id_hex, action_id, None, command)
+    run_on::<F>(
+        session_id,
+        chat_id_hex,
+        action_id,
+        None,
+        command,
+        Vec::new(),
+    )
 }
 
-/// `base` is the `changed` of the row that the person saw.
+/// `base` is the `changed` of the row that the person saw. The files that wait
+/// under the numbers `waiting` go with it.
 fn run_on<F: FeatureDef>(
     session_id: u64,
     chat_id_hex: &str,
     action_id: String,
     base: Option<i64>,
     command: F::Command,
+    waiting: Vec<u32>,
 ) -> Result<AnswerDto, ApiError>
 where
     F::Command: Send + 'static,
@@ -1586,7 +1594,7 @@ where
         ..request_of(chat, action_id, command)
     };
     let outcome = runtime()
-        .block_on(rt.node.command::<F>(request))
+        .block_on(rt.node.command_with::<F>(request, waiting))
         .map_err(|e| e.to_string())?;
     let (item, entry, nr) = match outcome {
         CommandOutcome::Done {
@@ -1639,15 +1647,27 @@ pub fn do_send_post(
         .as_deref()
         .map(parse_message)
         .transpose()?;
-    let attachments = attachments(files.into_iter().map(|f| f.file).collect())?;
+    let (waiting, files) = files
+        .into_iter()
+        .map(|looked| (looked.file.number, looked.file.file))
+        .unzip();
+    let attachments = attachments(files)?;
     if attachments.is_some() {
         let ready = runtime().block_on(get_session(session_id)?.node.files_ready());
         ready.map_err(|e| e.to_string())?;
     }
-    run::<ChatFeature>(session_id, &chat_id_hex, client_msg_id, {
+    let command = {
         let names = get_session(session_id)?.node.directory()?;
         post_command(text, reply_to, attachments, Some(&names), None)
-    })
+    };
+    run_on::<ChatFeature>(
+        session_id,
+        &chat_id_hex,
+        client_msg_id,
+        None,
+        command,
+        waiting,
+    )
 }
 
 /// Ask a question. With `several`, a person may take every choice.
@@ -1847,7 +1867,14 @@ pub fn do_edit_note(
         out,
         text,
     };
-    run_on::<NotesFeature>(session_id, &chat_id_hex, op_id, Some(base), command)
+    run_on::<NotesFeature>(
+        session_id,
+        &chat_id_hex,
+        op_id,
+        Some(base),
+        command,
+        Vec::new(),
+    )
 }
 
 /// Delete a note, or restore it.

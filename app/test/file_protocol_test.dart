@@ -58,6 +58,11 @@ void main() {
         'browser_url': 'https://registry.invalid/r/1',
       }
       ..['file_error'] = 'file_post_failed'
+      ..['chosen_files'] = [
+        [5, 17, null],
+        [7, 18, 42],
+        [8, 19, null, true],
+      ]
       ..['file_pending'] = {
         'seq': 4,
         'op': 'export',
@@ -75,6 +80,11 @@ void main() {
     expect(s.unprompted.fileError, 'file_post_failed');
     expect(s.unprompted.files, hasLength(1));
     expect(s.unprompted.filePath, isNull);
+    expect(s.unprompted.chosenFiles, {
+      5: (number: 17, percent: null, mayHavePlace: false),
+      7: (number: 18, percent: 42, mayHavePlace: false),
+      8: (number: 19, percent: null, mayHavePlace: true),
+    });
   });
 
   test(

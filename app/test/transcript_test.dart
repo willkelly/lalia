@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
-    show CustomPaint, Focus, Paint, Scrollable, ScrollableState;
+    show CustomPaint, Focus, InkWell, Paint, Scrollable, ScrollableState;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
@@ -369,6 +369,141 @@ void main() {
       await t.pumpAndSettle();
       await t.pump(kDoubleTapTimeout);
       expect(launched, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('a relative sign changes while its reader is idle', (t) async {
+    final start = t.binding.clock.now();
+    final store = await pumpApp(
+      t,
+      wallClock: () => t.binding.clock.now().difference(start).inMilliseconds,
+    );
+    say(store, chat, 'soon', '<t:2:R>');
+    final core = store.state.core;
+    store.dispatch(
+      CoreSnapshot(
+        Snapshot.fromJson({
+          ...core.toJson(),
+          'rev': core.rev + 1,
+          'rows': [
+            for (final row in core.rows)
+              {
+                ...row.toJson(),
+                'outside': {
+                  'name': 'Ada',
+                  'program': false,
+                  'files': 0,
+                  'stickers': <String>[],
+                },
+              },
+          ],
+        }),
+      ),
+    );
+    await t.pump();
+    expect(find.text('in 2 seconds'), findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    expect(find.text('now'), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('1 second ago'), findsOneWidget);
+  });
+
+  testWidgets(
+    'mirrored signs use current names without opening links or spoilers',
+    (t) async {
+      final store = await pumpApp(
+        t,
+        calendarOffset: utcOffset,
+        wallClock: () => 0,
+      );
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      const body = 'hi <@!1> ||<@2>|| `<@1>` <@&2> <a:fox:9> <t:60:R>';
+      say(store, chat, 'one', body);
+      say(store, chat, 'answer', '<@1>', reply: 'one');
+      await t.pumpAndSettle();
+      Future<void> show(Map<String, Object?> names) async {
+        final core = store.state.core;
+        store.dispatch(
+          CoreSnapshot(
+            Snapshot.fromJson({
+              ...core.toJson(),
+              'rev': core.rev + 1,
+              'writer_names': names,
+              'rows': [
+                for (final r in core.rows)
+                  {
+                    ...r.toJson(),
+                    if (r.id == 'one')
+                      'outside': {
+                        'name': 'Bea',
+                        'program': false,
+                        'files': 0,
+                        'stickers': <String>[],
+                      },
+                  },
+              ],
+            }),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      const name = '@A||https://example.org/‹#7›';
+      const safe = '@A∣∣https://example.org/‹#7›';
+      const shown = 'hi $safe ||@secret|| `<@1>` @role :fox: in 1 minute';
+      await show({});
+      expect(textIn('msg:$chat:one', '@…'), findsOneWidget);
+      await show({'1': null});
+      expect(textIn('msg:$chat:one', '@someone'), findsOneWidget);
+      await show({'1': 'A||https://example.org/\u2069<#7>', '2': 'secret'});
+      expect(textIn('msg:$chat:answer', '<@1>'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'hi $name (spoiler) `<@1>` @role :fox: in 1 minute',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('secret'), findsNothing);
+      for (final label in [name, '@role', ':fox:', 'in 1 minute']) {
+        final word = textIn('msg:$chat:one', label);
+        expect(word, findsOneWidget);
+        expect(
+          find.ancestor(of: word, matching: find.byType(InkWell)),
+          findsNothing,
+        );
+        final point = glyph(t, word, 2);
+        await clickAt(t, point);
+        await t.pump(kDoubleTapTimeout);
+        expect(store.state.activeChat, chat);
+      }
+      final point = glyph(t, textIn('msg:$chat:one', name), 2);
+      await clickAt(t, point);
+      await clickAt(t, point);
+      await copy(t);
+      expect(copied, safe);
+      await clickAt(t, point);
+      await copy(t);
+      expect(copied, shown);
+      await t.pump(kDoubleTapTimeout);
+      await t.tap(byId('spoiler:$chat:one:${'hi <@!1> '.length}'));
+      await t.pumpAndSettle();
+      expect(find.text('@secret'), findsOneWidget);
+      await t.tap(byId('actions:$chat:one'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy text'));
+      await t.pumpAndSettle();
+      expect(copied, shown);
+      expect(store.state.core.rows.first.text, body);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );

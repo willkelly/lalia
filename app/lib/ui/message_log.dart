@@ -1019,6 +1019,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                     entry: entry,
                     store: widget.store,
                     row: row,
+                    parts: _insets(widget.store, row),
                     previous:
                         i > 0 && day == null && _continues(rows[i - 1], row)
                         ? rows[i - 1]

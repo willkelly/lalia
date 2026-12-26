@@ -1,0 +1,46 @@
+import '../core/links.dart';
+import '../core/protocol.dart' show Row;
+import 'calendar_time.dart';
+import 'model.dart';
+import 'store.dart';
+
+extension Reading on Store {
+  Iterable<int> get changingTimes sync* {
+    for (final row in state.core.rows) {
+      if (row.outside != null &&
+          row.text.contains(':R>') &&
+          state.visible(row.chat)) {
+        yield* relativeTimes(
+          row.text,
+          spoilerOpen: (at) => state.spoilerOpen(row, at),
+        );
+      }
+    }
+    if (state.search case final search?) {
+      for (final hit in search.hits) {
+        if (hit.row.outside != null) yield* relativeTimes(hit.row.text);
+      }
+    }
+    if (state.core.alerts case final alerts?
+        when state.channelPrefs.messageText) {
+      for (final alert in alerts.chats) {
+        if (alert.outside != null) yield* relativeTimes(alert.text);
+      }
+    }
+  }
+
+  String signTime(int ms, String style) =>
+      messageTime(ms, style, calendarOffset, wallClock());
+
+  /// A selection can be comparing an old view with the current one.
+  MessageText messageText(Row row, {UiState? view}) {
+    final s = view ?? state;
+    return MessageText(
+      row.text,
+      channels: row.channels,
+      channel: s.channelLabel,
+      writers: row.outside == null ? null : s.core.writerNames,
+      time: signTime,
+    );
+  }
+}

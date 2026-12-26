@@ -16,8 +16,8 @@ trap 'rm -rf "$work"' EXIT
 # Debian's copy of the release, because that file stays the same.
 source=https://deb.debian.org/debian/pool/main/p/pipewire/pipewire_0.3.65.orig.tar.bz2
 sum=c78c95cdff2774418f0a9468e94a1b2800761d322f13104df6501e1a0dc92558
-curl -fsSLo "$work/source.tar.bz2" "$source"
-echo "$sum  $work/source.tar.bz2" | sha256sum --check
+python3 "$(dirname "$0")/fetch.py" "$work/source.tar.bz2" "$sum" "$source" \
+    https://mirrors.kernel.org/debian/pool/main/p/pipewire/pipewire_0.3.65.orig.tar.bz2
 tar xjf "$work/source.tar.bz2" -C "$work" --strip-components=1
 cp -r "$work/spa/include/spa" "$prefix/include/"
 (cd "$work/src" && find pipewire -name '*.h' -exec cp --parents {} "$prefix/include" \;)

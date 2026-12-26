@@ -22,7 +22,7 @@ import '../core/protocol.dart'
         safeChannel,
         SavedPane,
         Snapshot;
-import 'calendar_time.dart' show restOfDay;
+import 'calendar_time.dart' show relativeTime, restOfDay;
 import 'desktop_alerts.dart';
 import 'desktop_files.dart';
 import 'dialogs.dart';
@@ -33,6 +33,7 @@ import 'ident.dart';
 import 'key_fence.dart';
 import 'keys.dart';
 import 'members.dart';
+import 'message_text.dart';
 import 'model.dart';
 import 'pane.dart';
 import 'replacement.dart';
@@ -351,6 +352,8 @@ class ShellState extends State<Shell> {
       showText: state.channelPrefs.messageText,
       title: state.alertTitle,
       channel: state.channelLabel,
+      writers: state.core.writerNames,
+      time: store.signTime,
     );
     for (final call in calls) {
       unawaited(switch (call) {
@@ -449,7 +452,7 @@ class ShellState extends State<Shell> {
 
   @override
   void dispose() {
-    _midnight?.cancel();
+    _dateChange?.cancel();
     _lifecycle.dispose();
     _friendsFocus.dispose();
     _headerFocus.dispose();
@@ -698,21 +701,22 @@ class ShellState extends State<Shell> {
     }
   }
 
-  /// Brings the controllers and keyboard focus in line with the state.
-  /// The lines between the days say "Today". Set again at everything that
-  /// happens, so a sleep or a change of the clock does not spoil it.
-  Timer? _midnight;
-  void _awaitMidnight() {
-    _midnight?.cancel();
-    _midnight = Timer(
-      restOfDay(store.wallClock(), store.calendarOffset),
-      store.dayChanged,
-    );
+  /// Wake when a relative time changes or the day line stops saying "Today".
+  /// Recompute after sleep, a change of the clock or a new set of messages.
+  Timer? _dateChange;
+  void _awaitDateChange() {
+    _dateChange?.cancel();
+    final now = store.wallClock();
+    var delay = restOfDay(now, store.calendarOffset).inMilliseconds;
+    for (final ms in store.changingTimes) {
+      delay = min(delay, relativeTime(ms, now).until - now);
+    }
+    _dateChange = Timer(Duration(milliseconds: delay), store.dayChanged);
   }
 
   void _onState() {
     _announce();
-    _awaitMidnight();
+    _awaitDateChange();
     // No button has the keyboard when a dialog or the drawer comes to
     // cover it.  One that loses it while covered goes on telling the
     // semantics tree that it cannot take focus after it is uncovered,

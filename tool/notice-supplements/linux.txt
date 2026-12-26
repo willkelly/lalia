@@ -1,0 +1,18 @@
+364f2e7b3ed56208141b40753a2e3ab4716b1b19f140077c8b7726fba5a62a09 DeepFilterNet3-model MIT
+b338f22875235c958194d659710f11a222aab461ccb2f249c05245bb1f876658 pipewire-0.3.65 MIT (headers)
+40a89cebf997c30eb406efe183966b19799b7c774d4e4cd5be72ccf3cc67db3a ffmpeg-8.1.2 LGPL-2.1-or-later. Decoders: h264, hevc, mpeg4, mpeg2video, aac, ac3, eac3, flac, mp2float, mp3, dca, truehd
+62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-libav-1.28.9 LGPL, used under version 2.1
+62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-plugins-base-1.28.9 LGPL, used under version 2.1
+62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-plugins-good-1.28.9 LGPL, used under version 2.1
+62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gstreamer-1.28.9 LGPL, used under version 2.1
+2743767642bddda7e9fdaaa13b0a33f5f4b8d82ad77b161dea13e0159bef926a libogg-1.3.6 BSD-3-Clause
+582ed8e54681216f1e2dfca7c8fbd9b8a6ca4e3c62c7a1851057ec9f85580269 libtheora-1.2.0 BSD-3-Clause and the On2 statement below
+8e83b382e5684b5db2eb36bfa721b1506989da39a1db2430cbbed4395b21532c libvorbis-1.3.7 BSD-3-Clause
+1096fc598742412fc5352638859e295229b5dccad0737ec695268a2ee67b2047 libvpx-1.17.0 BSD-3-Clause and the patent grant below
+1eb7e234d6d8b464b6234fb03494501125d0703d9f3ac82b9b15d6c3e45d26d9 opus-1.5.2 BSD-3-Clause (player)
+552644357bd9e443c0df841e823055ba5b2448466ab3e47b679417d669ff0c33 orc-0.4.42 BSD-2-Clause and BSD-3-Clause
+f67136c95e12a94a6fbc56c435090a7b774d4cf11b551e93fd96c51b896c68de rubberband-4.0.0 GPL-2.0-or-later, used under GPL version 3. Copyright 2007-2024 Particular Programs Ltd.
+7d451b078c3c7692597b8d4cc88fae02d08e955534685609feee561a1b90e2c7 abseil-cpp-20240722.0 Apache-2.0
+1eb7e234d6d8b464b6234fb03494501125d0703d9f3ac82b9b15d6c3e45d26d9 opus-1.6.1 BSD-3-Clause (voice)
+c8cf0567a5877d24931166d19a832750f9ef5e11fbbbdad25dd61ae4cc43201d rnnoise-0.2 BSD-3-Clause
+791c5b27d4b2132f6fcf596d8f9ad4ae262c9428b865a40f98d7f307e59b8cb0 webrtc-audio-processing-2.1 BSD-3-Clause and the additional terms below

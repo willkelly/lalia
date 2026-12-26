@@ -15,20 +15,48 @@ command for your system:
   Arch                  sudo pacman -S --needed gtk3 mesa
   openSUSE              sudo zypper install libgtk-3-0 Mesa-libGL1 Mesa-libEGL1 Mesa-libGLESv2-2 Mesa-dri
 
+JOIN
+Enter a display name or leave it blank to use your Discord name.
+Choose "Sign in with Discord". Your browser opens auth.wilk.dev, then Discord.
+Before you press "Join", the service checks your Discord ID, name, server
+membership and role. It uses your IP address to limit sign-in attempts.
+Check the account in Lalia. "Join" registers your device and display name.
+
+WHAT YOU SHARE
+- "Load GIFs" starts on. Reading a message can fetch a GIF from KLIPY.
+- Notifications show message text by default. Your desktop may keep a history.
+- "Share a folder" shares files with everyone on the network, including
+  future members. New files can go out automatically.
+- By default you join voice unmuted with "When I speak". Check your mic first.
+- Sharing a window can include its app's sound automatically.
+
 A NEWER VERSION
+Before opening the new archive, ask the friend who invited you for its
+SHA-256 checksum. Use a separate channel you trust. In a terminal in the
+archive's folder, run this with your file's name:
+  sha256sum lalia-linux.tar.gz
+Compare the first 64 characters with the checksum. Ignore letter case.
+If you can't confirm an exact match, stop and ask your friend.
+
 Close Lalia and unpack the new archive in the same place, over the folder "lalia".
-The version before stays in it, and opens by itself if the new one cannot start.
-Your messages and keys are not in that folder.
-If a new version hangs and cannot be closed: restart the computer, delete the
-file with its number that ends in ".chosen" in the folder "versions", for example
-"versions/8.chosen", and start Lalia. The version before opens.
+If the new version fails early, the previous one can open automatically.
+If the first start hangs, restart the computer. Check the "versions" folder.
+If the previous version is there and the new one has no ".opened" file,
+delete only the new version's ".chosen" file (for example, "versions/8.chosen").
+Start Lalia again.
 
 YOUR DATA
-Your messages and keys are in ~/.local/share/lalia-profiles. Never send the folders
-in it to anyone, and never delete them: nobody can make your keys again.
-If something does not work, send only the newest file there whose name ends in
--log.txt. It holds times, numbers and places in the program, but no messages,
-names, keys or addresses.
+Profiles, messages, keys, drafts, settings, file data and any backups stay in
+~/.local/share/lalia-profiles (or $XDG_DATA_HOME/lalia-profiles) even if you
+remove the app. Keep the profile folders safe and
+never delete them: nobody can make your keys again.
+Downloads normally go to ~/Downloads/Lalia. Linux audio preferences are
+stored separately.
+
+Never send a profile folder. For help, open default-log.txt or the matching
+<profile>-log.txt beside it. It can show times, system and build details,
+connection counts, errors and paths. Review it, remove personal details and
+send only the relevant lines privately.
 
 Lalia is free software under the GNU AGPL, version 3 or later, without any
 warranty. See LICENSE.txt in the newest folder of "versions". The source code and

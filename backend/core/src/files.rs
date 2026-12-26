@@ -39,6 +39,7 @@ pub(crate) const TABLE: &str = "CREATE TABLE IF NOT EXISTS files (row INTEGER PR
          CREATE TABLE IF NOT EXISTS download_folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS copy_parts (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS only_watched (chat BLOB, feature INTEGER, item BLOB, part INTEGER, PRIMARY KEY(chat, feature, item, part)) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS this_device (id BLOB NOT NULL);";
 
@@ -273,6 +274,13 @@ const ONE: &str = rows!("WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4");
 const BELOW: &str =
     rows!("WHERE chat=?1 AND feature=?2 AND substr(item,1,length(?3))=?3 ORDER BY row");
 const OF: &str = rows!("WHERE hash=?1 ORDER BY row");
+// `only_watched` names uses that are wanted only because somebody plays the film.
+// It is no new form of the store: a version that does not know it loads such a
+// file to its end. Such a row has never been asked for (`asked` is 0). Every
+// other wish changes that, so a mark that such a version leaves behind counts no
+// more. It has the name of the use, because the number of a row comes again.
+const ONLY_WATCHED: &str =
+    rows!("WHERE (chat,feature,item,part) IN (SELECT * FROM only_watched) AND asked=0");
 
 /// The start of the setting, 10 GB.
 pub const FILE_LIMIT: u64 = 10_000_000_000;
@@ -349,8 +357,23 @@ pub(crate) fn uses_of_item(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Somebody wants this for more than watching it, or it goes.
+fn unmark(db: &Connection, key: &FileKey) -> Result<()> {
+    db.execute(
+        "DELETE FROM only_watched WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4",
+        params![
+            key.chat.as_bytes(),
+            key.feature.to_tag(),
+            key.item,
+            key.part
+        ],
+    )?;
+    Ok(())
+}
+
 /// Replaces a row of the same use.
 pub(crate) fn put(db: &Connection, key: &FileKey, file: &FileRef) -> Result<()> {
+    unmark(db, key)?;
     db.execute(
         "INSERT INTO files(chat,feature,item,part,hash,size,name,width,height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
          ON CONFLICT(chat,feature,item,part) DO UPDATE SET
@@ -373,6 +396,7 @@ pub(crate) fn put(db: &Connection, key: &FileKey, file: &FileRef) -> Result<()> 
 }
 
 pub(crate) fn remove(db: &Connection, key: &FileKey) -> Result<bool> {
+    unmark(db, key)?;
     let removed = db.execute(
         "DELETE FROM files WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4",
         params![
@@ -383,6 +407,12 @@ pub(crate) fn remove(db: &Connection, key: &FileKey) -> Result<bool> {
         ],
     )?;
     Ok(removed > 0)
+}
+
+fn only_watched(db: &Connection) -> Result<Vec<FileRow>> {
+    let mut stmt = db.prepare(ONLY_WATCHED)?;
+    let rows = stmt.query_map([], file_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Contents that may go, in the order in which they do.
@@ -484,7 +514,8 @@ fn touch(db: &Connection, hash: BlobHash) -> Result<()> {
     db.execute(
         "WITH others(last) AS (SELECT coalesce(max(asked),0) FROM files WHERE hash<>?1)
          UPDATE files SET asked=(SELECT last+1 FROM others)
-         WHERE hash=?1 AND asked<=(SELECT last FROM others)",
+         WHERE hash=?1 AND asked<=(SELECT last FROM others)
+           AND NOT (asked=0 AND (chat,feature,item,part) IN (SELECT * FROM only_watched))",
         [hash.as_bytes()],
     )?;
     Ok(())
@@ -740,17 +771,20 @@ pub(crate) fn find_strays(
 }
 
 /// This device writes an item that named the files `before` until now, or none
-/// if it is new. It must have what it names for the first time. Files that
-/// waited in the message field for a new one stop waiting.
+/// if it is new. It must have what it names for the first time. The files that
+/// waited under these numbers go with it, one for each that it names, or none.
 pub(crate) fn sent(
     db: &Connection,
-    chat: AudienceId,
-    feature: FeatureLabel,
-    item: &[u8],
+    (chat, feature, item): (AudienceId, FeatureLabel, &[u8]),
     before: Option<&[FileRef]>,
     named: &[FileRef],
+    waiting: &[u32],
 ) -> Result<bool> {
-    let (new, before) = (before.is_none(), before.unwrap_or_default());
+    ensure!(
+        waiting.is_empty() || before.is_none() && waiting.len() == named.len(),
+        "each file of this message needs its number"
+    );
+    let before = before.unwrap_or_default();
     let same = |a: &FileRef, b: &FileRef| (a.hash, a.size) == (b.hash, b.size);
     let mut found = false;
     for (part, file) in (0..).zip(named) {
@@ -786,19 +820,22 @@ pub(crate) fn sent(
             // Whoever moves a film must not find it copied into Lalia.
             set_saved(db, &key, SAVED)?;
         }
-        if !new {
+        let Some(number) = waiting.get(part as usize) else {
             continue;
-        }
-        db.execute(
-            "DELETE FROM files WHERE row=(SELECT min(row) FROM files
-             WHERE chat=?1 AND feature=?2 AND item=x'' AND hash=?3 AND size=?4)",
+        };
+        let gone = db.execute(
+            "DELETE FROM files WHERE chat=?1 AND feature=?2 AND item=x'' AND part=?3
+             AND hash=?4 AND size=?5",
             params![
                 chat.as_bytes(),
                 feature.to_tag(),
+                number,
                 file.hash.as_bytes(),
                 i64::try_from(file.size)?
             ],
         )?;
+        // Numbers begin again after a restart. A wrong one must take nothing.
+        ensure!(gone == 1, "a file of this message does not wait any more");
     }
     Ok(found)
 }
@@ -835,7 +872,8 @@ impl CoreStore {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Grows with every change of a row.
+    /// Grows with changes to files and shared folders, including choices
+    /// such as which list the person has seen.
     pub fn watch_files(&self) -> tokio::sync::watch::Receiver<u64> {
         self.wakes.files.subscribe()
     }
@@ -850,9 +888,9 @@ impl CoreStore {
         let (result, changed) = run(&tx)?;
         if tx.wrote() {
             self.wakes.commit(tx)?;
-        }
-        if changed {
-            self.wakes.files_changed();
+            if changed {
+                self.wakes.files_changed();
+            }
         }
         Ok(result)
     }
@@ -1019,6 +1057,58 @@ impl CoreStore {
             return Ok(Asked::NotFound);
         };
         self.files_tx(|db| Ok((Asked::Done, want(db, key, &file, to, disk)?)))
+    }
+
+    /// The person plays this. Until `stop_watching` it is wanted like any other
+    /// file. If they want it for more, that stays so.
+    pub fn watch_file(&mut self, key: &FileKey) -> Result<Asked> {
+        let Some(file) = self.named_file(key)? else {
+            return Ok(Asked::NotFound);
+        };
+        self.files_tx(|db| Ok((Asked::Done, watch(db, key, &file)?)))
+    }
+
+    /// Only these films are open now. What was wanted for watching another one
+    /// is wanted no more, unless all of it is here. The answer names those files.
+    pub fn stop_watching(&mut self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>> {
+        let left = |row: &FileRow| match row.bytes {
+            Bytes::Wanted => true,
+            Bytes::Barred => !row.stored,
+            Bytes::Draft | Bytes::Here | Bytes::Local | Bytes::Gone => false,
+        };
+        let mut rows = only_watched(&self.conn)?;
+        // A folder film keeps its name long after it was last watched.
+        // Only unfinished ones need that name to tell us to stop loading.
+        for film in self.folder_films()? {
+            rows.extend(get(&self.conn, &film)?.filter(left));
+        }
+        rows.retain(|row| !open.contains(&row.key));
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.files_tx(|db| {
+            let mut changed = false;
+            for row in &rows {
+                unmark(db, &row.key)?;
+                if left(row) {
+                    changed |= match row.save {
+                        // The copy outside is not touched, so its place stays known.
+                        Save::Done { .. } => set_saved(db, &row.key, SAVED)?,
+                        _ if has_path(db, row.file.hash)? => set_save(db, &row.key, None, true)?,
+                        Save::No | Save::Asked { .. } => remove(db, &row.key)?,
+                    };
+                } else if row.stored {
+                    // So a small limit does not take it before older ones.
+                    touch(db, row.file.hash)?;
+                }
+            }
+            Ok(((), changed))
+        })?;
+        rows.retain(left);
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.key, row.file.hash))
+            .collect())
     }
 
     /// Where Lalia saves files by itself, now or earlier. Nothing in there is
@@ -1528,6 +1618,7 @@ fn want(
     to: Option<&SaveTo>,
     disk: Option<&str>,
 ) -> Result<bool> {
+    unmark(db, key)?;
     let new = get(db, key)?.is_none();
     if new {
         put(db, key, file)?;
@@ -1563,6 +1654,31 @@ fn want(
     };
     touch(db, file.hash)?;
     Ok(new || changed)
+}
+
+/// The same as `want`, but only as long as somebody plays it, unless it was
+/// wanted before.
+fn watch(db: &Connection, key: &FileKey, file: &FileRef) -> Result<bool> {
+    let marked = only_watched(db)?.iter().any(|row| row.key == *key);
+    let before = get(db, key)?;
+    let changed = want(db, key, file, None, None)?;
+    if marked || before.is_none_or(|row| row.bytes == Bytes::Gone) {
+        for sql in [
+            "UPDATE files SET asked=0 WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4",
+            "INSERT OR IGNORE INTO only_watched VALUES(?1,?2,?3,?4)",
+        ] {
+            db.execute(
+                sql,
+                params![
+                    key.chat.as_bytes(),
+                    key.feature.to_tag(),
+                    key.item,
+                    key.part
+                ],
+            )?;
+        }
+    }
+    Ok(changed)
 }
 
 /// The person wants a copy in this folder.

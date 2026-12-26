@@ -75,8 +75,13 @@ class QuietBridge extends Fake implements RustLibApi {
   /// All that this device knows of files.
   final files = <FileDto>[];
 
+  /// The chosen files that are being read.
+  final reading = <ReadingFileDto>[];
+
   /// Channels beside General, by their IDs.
   final channels = <String, String>{};
+  final direct = <String>{};
+  final archived = <String>{};
   final _windows = StreamController<(BigInt, List<WindowRequestDto>)>();
   late final _shown = StreamIterator(_windows.stream);
   var _number = BigInt.zero;
@@ -136,6 +141,7 @@ class QuietBridge extends Fake implements RustLibApi {
       stateRev: _number,
       alerts: AlertsDto(rings: BigInt.zero, chats: const []),
       files: [...files],
+      reading: [...reading],
       channels: ChannelsViewDto(
         online: true,
         relayRefusals: 0,
@@ -153,8 +159,8 @@ class QuietBridge extends Fake implements RustLibApi {
             ChannelViewDto(
               idHex: id,
               name: name,
-              kind: 'channel',
-              archived: false,
+              kind: direct.contains(id) ? 'dm' : 'channel',
+              archived: archived.contains(id),
               unreadCount: 0,
               status: _ready,
               alert: AlertLevelDto.mentions,
@@ -261,7 +267,7 @@ class QuietBridge extends Fake implements RustLibApi {
   @override
   Future<List<DraftDto>> crateApiDoLoadDrafts({
     required BigInt sessionId,
-  }) async => const [];
+  }) async => drafts;
 
   @override
   Future<Uint8List?> crateApiDoLoadAppSettings({

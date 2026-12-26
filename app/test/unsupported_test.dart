@@ -84,6 +84,7 @@ void main() {
     Future<void> show(List<ItemRowDto> rows, {required bool needsNewer}) async {
       number += BigInt.one;
       final frame = SessionFrameDto(
+        reading: const [],
         number: number,
         showNumber: BigInt.zero,
         alerts: AlertsDto(rings: BigInt.zero, chats: const []),

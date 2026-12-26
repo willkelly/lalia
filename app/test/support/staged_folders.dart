@@ -129,6 +129,11 @@ mixin StagedFolders implements FolderStore {
   /// Every call of the app, in words.
   final List<String> calls = [];
 
+  /// What the person has asked for before its owner has read it, by its share
+  /// and its path: to save it, or to play it, once for each click.
+  final Set<(String, String)> getsLater = {};
+  final List<((String, String), Completer<PostedFilm?>)> waited = [];
+
   /// The next calls fail with these words.
   String? refusal;
 
@@ -153,9 +158,32 @@ mixin StagedFolders implements FolderStore {
   /// Something happens in the core. The app hears of it at once.
   void change(void Function() happens) {
     happens();
+    for (final at in [...getsLater]) {
+      final folder = _folder(at.$1);
+      if (folder != null && folder.list != FolderListDto.here) continue;
+      final file = _file(at.$1, at.$2);
+      if (file != null && file.change != FileChangeDto.gone) {
+        if (!file.ready) continue;
+        if (file.canGet) file.use = FileStateDto.waiting;
+      }
+      getsLater.remove(at);
+    }
+    for (final (at, wait) in [...waited]) {
+      final row = _at(at);
+      if (row != null && row.hashHex == null) continue;
+      waited.removeWhere((other) => other.$2 == wait);
+      wait.complete(row == null ? null : filmOf(row));
+    }
     _folders.value = _now();
     if (!holds) answer();
   }
+
+  /// The file at a place of the newest list.
+  FolderFileDto? _at((String, String) at) => shares
+      .where((folder) => folder.share == at.$1)
+      .expand((folder) => folder.shown.map((file) => _row(folder, file)))
+      .where((row) => row.path == at.$2 && row.change != FileChangeDto.gone)
+      .firstOrNull;
 
   /// A newer list of [folder] arrives, with what [happens] to its files.
   void newList(StagedFolder folder, void Function() happens) => change(() {
@@ -179,6 +207,14 @@ mixin StagedFolders implements FolderStore {
         ? shares.fold(0, (sum, folder) => sum + folder.newFiles)
         : 0,
     chosen: chosen,
+    asked: [
+      for (final (share, path) in getsLater)
+        FolderSpotDto(share: share, path: path),
+    ],
+    waited: [
+      for (final (share, path) in {for (final wait in waited) wait.$1})
+        FolderSpotDto(share: share, path: path),
+    ],
   );
 
   SharedFolderDto _shared(StagedFolder folder) => SharedFolderDto(
@@ -455,6 +491,36 @@ mixin StagedFolders implements FolderStore {
     null => null,
     final hash => (generalChannel.id, '$inFolder${row.share}/$hash', 0),
   };
+
+  @override
+  Future<PostedFilm?> filmWhenRead(FolderFileDto row) {
+    calls.add('wait ${row.share}/${row.path}');
+    final wait = Completer<PostedFilm?>();
+    change(() => waited.add(((row.share, row.path), wait)));
+    return wait.future;
+  }
+
+  @override
+  void cancelRead(String share, String path) {
+    calls.add('cancel $share/$path');
+    final over = waited.where((wait) => wait.$1 == (share, path)).toList();
+    change(() => over.forEach(waited.remove));
+    for (final (_, wait) in over) {
+      wait.complete(null);
+    }
+  }
+
+  @override
+  Future<void> getWhenRead(
+    String share,
+    String path, {
+    required bool on,
+  }) async {
+    await _call('${on ? '' : 'no '}get later $share/$path');
+    change(
+      () => on ? getsLater.add((share, path)) : getsLater.remove((share, path)),
+    );
+  }
 
   @override
   Future<List<FolderPickDto>> pickFiles(FolderQuestionDto question) async {

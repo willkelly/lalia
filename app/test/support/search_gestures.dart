@@ -5,6 +5,7 @@ import 'package:hegeltest/hegeltest.dart' show booleans, sampled;
 import 'package:lalia/core/protocol.dart' show Row;
 import 'package:lalia/core/search.dart';
 import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/message_text.dart';
 import 'package:lalia/ui/model.dart';
 
 import 'app.dart';
@@ -145,7 +146,7 @@ List<Deed> _compare(World w, Device d, String question) {
     reason: 'what "$question" finds on ${d.name}',
   );
   for (final (n, line) in found.indexed) {
-    final pieces = snippet(hits[n].row.text, hits[n].marks);
+    final pieces = snippet(d.store.messageText(hits[n].row), hits[n].marks);
     final excerpt = d.held.excerpt(line);
     expect(
       excerpt,

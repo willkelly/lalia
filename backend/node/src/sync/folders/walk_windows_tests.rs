@@ -1,17 +1,51 @@
 //! What only Windows has: the mark of hidden files, and folders that lead to
 //! another place without being symlinks.
 #![cfg(windows)]
-use std::fs;
+use std::fs::{self, File, FileTimes};
+use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
-use super::{LeftOut, NoWalk, root, walk};
+use super::{LeftOut, NoWalk, located, root, walk, walk_entering};
 use crate::own_folder::{MARK, mark};
 
 fn cmd(args: &[&str], path: &[&Path]) {
     let done = Command::new("cmd").arg("/c").args(args).args(path).output();
     let done = done.unwrap();
     assert!(done.status.success(), "{args:?} {path:?}: {done:?}");
+}
+
+#[test]
+fn a_folder_replaced_with_the_same_creation_time_is_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("top");
+    let child = top.join("child");
+    fs::create_dir_all(&child).unwrap();
+    let (before, place) = located(&child).unwrap();
+    assert_ne!(place.disk, 0);
+    assert_eq!(place.disk, located(&top).unwrap().1.disk);
+    let replace = |path: &Path| {
+        if path == child {
+            fs::rename(path, dir.path().join("old")).unwrap();
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("other"), "private").unwrap();
+            const WRITE_ATTRIBUTES: u32 = 0x100;
+            const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            let folder = File::options()
+                .access_mode(WRITE_ATTRIBUTES)
+                .custom_flags(BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap();
+            let created = before.created().unwrap();
+            let times = FileTimes::new().set_created(created);
+            folder.set_times(times).unwrap();
+            drop(folder);
+            assert_eq!(fs::metadata(path).unwrap().created().unwrap(), created);
+        }
+    };
+    let walked = walk_entering(&top, &[], replace, |_| true).unwrap();
+    assert!(walked.files.is_empty(), "{walked:?}");
+    assert_eq!(walked.unread, ["child"]);
 }
 
 #[test]

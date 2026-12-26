@@ -466,7 +466,7 @@ impl Peer {
                 })?);
                 Ok(())
             });
-        let files = waiting.iter().map(|draft| draft.file.clone()).collect();
+        let files = waiting.clone();
         let sent = added
             .and_then(|()| looked(self.session, files).map_err(err))
             .and_then(|files| self.post(chat, client, body, reply, files));

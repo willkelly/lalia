@@ -8,8 +8,9 @@
 # PREFIX/bundle/lib is for the app: the libraries of GStreamer, and these
 # plug-ins in gstreamer-1.0. FFmpeg and the codecs are inside the plug-ins.
 # For kept.sh, everything it reads:
-# Made of: app/linux/runner/gst-plugins.txt
+# Made of: tool/fetch.py app/linux/runner/gst-plugins.txt
 set -euo pipefail
+tool=$(dirname "$0")
 plugins=$(realpath "$2")
 prefix=$(realpath -m "$1")
 # Always the same place, because its name ends up in the libraries.
@@ -17,31 +18,45 @@ work=$prefix/build
 [ ! -e "$work" ] || { echo "FAILED: $work is there already"; exit 1; }
 mkdir -p "$work" "$prefix/licenses"
 trap 'rm -rf "$work"' EXIT
-get() { # SHA-256 URL
-    curl -fsSLo "$work/${2##*/}" "$2"
-    echo "$1  $work/${2##*/}" | sha256sum --check
+get() { # SHA-256 URL MIRROR
+    python3 "$tool/fetch.py" "$work/${2##*/}" "$1" "$2" "$3"
     echo "$2 SHA-256 $1" >> "$work/sources"
 }
 gst=https://gstreamer.freedesktop.org/src
-get 6dbf744f583131a34845cc641e803843766a9ba80ce00378a9043fd6d8d5fb38 $gst/gstreamer/gstreamer-1.28.9.tar.xz
-get c1fda668b520e6aef763c0eb962c032c9fe52bce322e8b00c69b4e9e847bddc1 $gst/gst-plugins-base/gst-plugins-base-1.28.9.tar.xz
-get e518cd97483706a252e95e60312a22d23dec6f5e7673af6f5bde719c3a9ca7f4 $gst/gst-plugins-good/gst-plugins-good-1.28.9.tar.xz
-get 4b3df21fa70972a80891d2298cf32c14a62c3db4483d545c7ac018230399186b $gst/gst-libav/gst-libav-1.28.9.tar.xz
-get 7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c $gst/orc/orc-0.4.42.tar.xz
-get 464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz
+buildroot=https://sources.buildroot.net
+gentoo=https://distfiles.gentoo.org/distfiles
+get 6dbf744f583131a34845cc641e803843766a9ba80ce00378a9043fd6d8d5fb38 \
+    $gst/gstreamer/gstreamer-1.28.9.tar.xz $buildroot/gstreamer1/gstreamer-1.28.9.tar.xz
+get c1fda668b520e6aef763c0eb962c032c9fe52bce322e8b00c69b4e9e847bddc1 \
+    $gst/gst-plugins-base/gst-plugins-base-1.28.9.tar.xz $buildroot/gst1-plugins-base/gst-plugins-base-1.28.9.tar.xz
+get e518cd97483706a252e95e60312a22d23dec6f5e7673af6f5bde719c3a9ca7f4 \
+    $gst/gst-plugins-good/gst-plugins-good-1.28.9.tar.xz $buildroot/gst1-plugins-good/gst-plugins-good-1.28.9.tar.xz
+get 4b3df21fa70972a80891d2298cf32c14a62c3db4483d545c7ac018230399186b \
+    $gst/gst-libav/gst-libav-1.28.9.tar.xz $buildroot/gst1-libav/gst-libav-1.28.9.tar.xz
+get 7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c \
+    $gst/orc/orc-0.4.42.tar.xz $gentoo/a6/orc-0.4.42.tar.xz
+get 464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c \
+    https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz $gentoo/5f/ffmpeg-8.1.2.tar.xz
 get 1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a \
-    https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz
+    https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz \
+    https://deb.debian.org/debian/pool/main/libv/libvpx/libvpx_1.17.0.orig.tar.gz
 xiph=https://downloads.xiph.org/releases
-get 5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061 $xiph/ogg/libogg-1.3.6.tar.xz
-get b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b $xiph/vorbis/libvorbis-1.3.7.tar.xz
-get ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec $xiph/theora/libtheora-1.2.0.tar.xz
+get 5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061 \
+    $xiph/ogg/libogg-1.3.6.tar.xz $gentoo/f6/libogg-1.3.6.tar.xz
+get b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b \
+    $xiph/vorbis/libvorbis-1.3.7.tar.xz $gentoo/7d/libvorbis-1.3.7.tar.xz
+get ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec \
+    $xiph/theora/libtheora-1.2.0.tar.xz $gentoo/5f/libtheora-1.2.0.tar.xz
 # Only inside a player plug-in, for films. The one for voice is that of voice-libs.sh.
-get 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 $xiph/opus/opus-1.5.2.tar.gz
+get 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 \
+    $xiph/opus/opus-1.5.2.tar.gz $gentoo/57/opus-1.5.2.tar.gz
 # Films keep their pitch at another speed. Version and options of tool/linux-runtime.scm.
-get af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9 https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2
+get af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9 \
+    https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 $gentoo/a6/rubberband-4.0.0.tar.bz2
 # The Meson of Ubuntu 22.04 is too old for GStreamer.
 get 82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38 \
-    https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl
+    https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl \
+    https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl
 cd "$work"
 for archive in *.tar.*; do tar xf "$archive"; done
 export PKG_CONFIG_PATH=$prefix/lib/pkgconfig PYTHONPATH=$work/meson-1.7.2-py3-none-any.whl

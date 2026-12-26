@@ -188,6 +188,34 @@ class _Run extends Staged implements DraftStore {
 }
 
 void main() {
+  // The separator of the previous release was empty. A reader that knows
+  // only its ID must still put exactly the right texts on either side.
+  property('a draft separator never becomes words to send', (tc) async {
+    final node = _Node();
+    final box = tc.draw(booleans());
+    final marker = tc.draw(sampled(['', '["1.bin","2.bin"]']));
+    SavedDraft saved(String action, String text) =>
+        (chat: _chat, item: null, action: action, text: text, base: null);
+    node.drafts[_chat] = [
+      if (box) saved('unsent-0', 'in the field'),
+      saved('unsent-aside', marker),
+      saved('unsent-2', 'held one'),
+      saved('unsent-3', 'held two'),
+    ];
+    node.core = _Run(node);
+    final store = Store(node.core, clientId: 'new-start');
+    try {
+      node.show();
+      await store.flushDrafts();
+      final conv = store.state.conv(_chat);
+      expect(conv.draft, box ? 'in the field' : '');
+      expect(conv.otherDrafts.map((d) => d.text), ['held one', 'held two']);
+      expect(node.core.sent.where((c) => c.$1.op == 'submit'), isEmpty);
+    } finally {
+      store.dispose();
+    }
+  });
+
   property('a text that is changed after a lost answer or a restart is never '
       'lost, and never posted beside the old one unless the person says so', (
     TestCase tc,

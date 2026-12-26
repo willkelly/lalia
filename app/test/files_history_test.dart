@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +28,7 @@ import 'package:lalia/ui/store.dart';
 import 'support/app.dart';
 import 'support/files_model.dart';
 import 'support/hegel.dart';
+import 'support/seen.dart';
 import 'support/staged_folders.dart';
 
 class _Core extends ReferenceCore with StagedFolders {
@@ -92,7 +94,7 @@ class _World {
   final WidgetTester tester;
 
   /// How often each deed was done, over all histories.
-  final Map<String, int> seen;
+  final Seen seen;
   final core = _Core();
   late final Store store;
   late final FilesModel m = FilesModel(
@@ -240,6 +242,25 @@ class _World {
   /// Most begin in a view with files. In some a list comes while the core is
   /// slow, which hardly ever happens freely.
   Future<List<String>> begin() async {
+    if (!isWide) {
+      history.add('review a folder');
+      store.dispatch(const OpenShareFolder());
+      store.dispatch(const ShareFolderPath('/mnt/films'));
+      store.dispatch(const ConfirmShareFolder());
+      await settle();
+      expect(core.calls, contains('choose /mnt/films'));
+      await showChoice(ChosenStateDto.looking);
+      await showChoice(ChosenStateDto.reviewed);
+      final share = find.widgetWithText(FilledButton, 'Share');
+      await tester.ensureVisible(share);
+      await tester.pump();
+      await press(share);
+      expect(core.calls, contains('share'));
+      expect(find.text('Share a folder'), findsNothing);
+      core.calls.clear();
+      await happens(() => core.chosen = null);
+      count(isTiny ? 'review at 3x' : 'narrow review');
+    }
     const rare = {
       'files:new': [
         [
@@ -402,7 +423,7 @@ class _World {
             reason: 'own folder, $after',
           );
         } else {
-          seen.update('own words', (n) => n + 1, ifAbsent: () => 1);
+          count('own words');
           expect(
             said.skip(at).take(words.length),
             words,
@@ -625,6 +646,56 @@ class _World {
 
   // What people do, and what comes from others.
 
+  Future<void> showChoice(ChosenStateDto state) async {
+    await happens(
+      () => core.chosen = ChosenFolderDto(
+        state: state,
+        name: 'films',
+        files: BigInt.two,
+        bytes: BigInt.from(3000),
+        leftOut: LeftOutDto(
+          own: 0,
+          hidden: 2,
+          links: 0,
+          disks: 0,
+          names: 0,
+          special: 0,
+          unfinished: 0,
+          unread: BigInt.zero,
+        ),
+        reason: state == ChosenStateDto.refused ? 'Not this one' : null,
+        warnings: const [],
+      ),
+    );
+    final notice = find.text(
+      'Files are given as they are. Photos may contain the place where '
+      'they were taken.',
+    );
+    if (state != ChosenStateDto.reviewed) {
+      expect(notice, findsNothing);
+      return;
+    }
+    expect(notice, findsOneWidget);
+    final text = tester.renderObject<RenderParagraph>(notice);
+    expect(text.didExceedMaxLines, isFalse);
+    expect(
+      tester.getBottomLeft(notice).dy,
+      lessThan(tester.getTopLeft(find.text('Share')).dy),
+    );
+    if (isTiny) {
+      // The paragraph can be taller than the window. Both ends must scroll
+      // into view before the person reaches Share.
+      for (final edge in [0.0, 1.0]) {
+        await Scrollable.ensureVisible(tester.element(notice), alignment: edge);
+        await tester.pump();
+        expect(
+          notice.hitTestable(at: Alignment(0, edge == 0 ? -.99 : .99)),
+          findsOneWidget,
+        );
+      }
+    }
+  }
+
   /// A click anywhere but in the search, which so loses the keyboard.
   Future<void> press(Finder target) async {
     if (m.at != FilesModel.chat) m.view.isTyping = false;
@@ -680,7 +751,7 @@ class _World {
           .position;
       if (now > top + 1 && list.pixels >= list.maxScrollExtent - 1) continue;
       expect(now, closeTo(top, 1), reason: '$spot, ${history.join('; ')}');
-      seen['the place stays'] = (seen['the place stays'] ?? 0) + 1;
+      count('the place stays');
     }
   }
 
@@ -692,7 +763,7 @@ class _World {
               if (are(file)) (folder, file),
       ].take(40).toList();
 
-  Future<void> step([String? given]) async {
+  Future<void> step({String? given, Set<String>? wanted}) async {
     final at = m.at, isFiles = at != FilesModel.chat;
     final view = isFiles ? m.view : null;
     final gone = view?.shown?.gone ?? false;
@@ -708,7 +779,8 @@ class _World {
     final gettable = [
       for (final line in list)
         if (line.tick == (false,) &&
-            line.buttons.any((label) => label.startsWith('Get ')))
+            line.buttons.any((label) => label.startsWith('Get ')) &&
+            m.fileAt(line.spot).ready)
           line,
     ];
     final free = filesThat(
@@ -1058,6 +1130,8 @@ class _World {
                 if (line.buttons.isNotEmpty) line,
             ]);
             final label = line.buttons.single;
+            final path = (line.spot.$1, line.spot.$2);
+            final later = core.getsLater.contains(path);
             final isCancel = label.startsWith('Cancel');
             final refused = !isCancel && chance(0.2);
             if (refused) core.refusal = 'The disk is busy';
@@ -1076,12 +1150,17 @@ class _World {
               return;
             }
             final file = m.fileAt(line.spot);
-            if (isCancel) {
+            if (isCancel && later) {
+              expect(core.getsLater, isNot(contains(path)));
+            } else if (isCancel) {
               expect(
                 core.cancelled.removeLast(),
                 '${line.spot.$1}:${line.spot.$2}',
                 reason: history.join('; '),
               );
+            } else if (!file.ready) {
+              expect(core.getsLater, contains(path));
+              expect(file.use, isNull);
             } else {
               expect(
                 file.use,
@@ -1195,26 +1274,7 @@ class _World {
           await press(find.text('Look through it'));
           expect(core.calls, contains('choose /mnt/films'));
           final state = pick(ChosenStateDto.values);
-          await happens(
-            () => core.chosen = ChosenFolderDto(
-              state: state,
-              name: 'films',
-              files: BigInt.two,
-              bytes: BigInt.from(3000),
-              leftOut: LeftOutDto(
-                own: 0,
-                hidden: 2,
-                links: 0,
-                disks: 0,
-                names: 0,
-                special: 0,
-                unfinished: 0,
-                unread: BigInt.zero,
-              ),
-              reason: state == ChosenStateDto.refused ? 'Not this one' : null,
-              warnings: const [],
-            ),
-          );
+          await showChoice(state);
           final shares = find.widgetWithText(FilledButton, 'Share');
           final another = find.text('Choose another folder');
           expect(
@@ -1382,30 +1442,34 @@ class _World {
           await happens(() => core.shares.remove(share));
         },
     };
-    // What others do is a third of it, and what was rare so far comes first.
-    final others = deeds.keys.where(_byOthers.hasMatch).toList();
-    final own = [
-      for (final name in deeds.keys)
-        if (!others.contains(name)) name,
-    ];
-    final from = chance(0.33) ? others : own;
-    final rare = [
-      for (final name in from)
-        if ((seen[name] ?? 0) < 25) name,
-    ];
-    final name =
-        // What was meant to begin with may not be possible here.
-        given != null && deeds.containsKey(given)
-        ? given
-        : pick<String>(rare.isNotEmpty && chance(0.6) ? rare : from);
+    // Use the first missing act offered after the opening, in table order.
+    final String name;
+    if (wanted != null) {
+      final first = wanted.where(deeds.containsKey).firstOrNull;
+      if (first == null) return;
+      name = first;
+    } else {
+      // What others do is a third of it, and what was rare so far comes first.
+      final others = deeds.keys.where(_byOthers.hasMatch).toList();
+      final own = [
+        for (final name in deeds.keys)
+          if (!others.contains(name)) name,
+      ];
+      final from = chance(0.33) ? others : own;
+      final rare = seen.missing({for (final name in from) name: 25}).toList();
+      name = given != null && deeds.containsKey(given)
+          ? given
+          : pick<String>(rare.isNotEmpty && chance(0.6) ? rare : from);
+    }
     history.add('$name in $at');
-    count(name);
     await deeds[name]!();
+    compare();
+    count(name);
   }
 
   static final _byOthers = RegExp('^a (file|folder) (is|goes|changes)');
 
-  void count(String name) => seen[name] = (seen[name] ?? 0) + 1;
+  void count(String name) => seen.count(name);
 
   Future<void> openView({required bool beside, String? given}) async {
     final key =
@@ -1443,7 +1507,8 @@ void main() {
   testWidgets(
     'the shared folders show what people did',
     (tester) async {
-      final seen = <String, int>{};
+      final seen = Seen();
+      final required = {for (final deed in _required) deed: 1};
       final took = Stopwatch()..start();
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       var runs = 0, shortest = 1 << 30;
@@ -1457,12 +1522,11 @@ void main() {
             await world.start();
             world.compare();
             for (final deed in await world.begin()) {
-              await world.step(deed);
-              world.compare();
+              await world.step(given: deed);
             }
+            await world.step(wanted: seen.missing(required));
             for (var n = tc.draw(integers(min: 1, max: 16)); n > 0; n--) {
               await world.step();
-              world.compare();
             }
           } on HegelStopTest {
             rethrow;
@@ -1492,62 +1556,61 @@ void main() {
         testCases: 100,
         seed: 77,
       );
-      debugPrint('$seen');
-      const deeds = [
-        'open',
-        'open beside',
-        'close',
-        'the other pane',
-        'type in the message box',
-        'the next 500',
-        'a line while the ticked are out',
-        'a line beside a tick that waits',
-        'a late answer of a dialog',
-        'type',
-        'a kind or not here',
-        'order',
-        'press a line',
-        'scroll',
-        'tick',
-        'tick with Shift',
-        'Ctrl+A',
-        'arrow',
-        'Enter or Space',
-        'Escape',
-        'get the ticked',
-        'clear',
-        'get the ticked, refused',
-        'a button of a line',
-        'mark as seen',
-        'a late list stays new',
-        'follow',
-        'an old answer comes',
-        'the core answers',
-        'share a folder',
-        'stop sharing',
-        'look again',
-        'the own folder tells more',
-        'own words',
-        'Not read yet',
-        'Still being written',
-        'Could not be read',
-        'a file is added',
-        'a file changes',
-        'a file goes',
-        'the framed file leaves the list',
-        'a file is ready',
-        'a file is not ready',
-        'a file is got elsewhere',
-        'a file goes on',
-        'a folder is no longer shared',
-        'the place stays',
-      ];
-      expect([
-        for (final deed in deeds)
-          if (!seen.containsKey(deed)) deed,
-      ], isEmpty);
+      seen.check(required, all: true);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
     timeout: const Timeout(Duration(minutes: 10)),
   );
 }
+
+const _required = [
+  'open',
+  'open beside',
+  'close',
+  'the other pane',
+  'type in the message box',
+  'the next 500',
+  'a line while the ticked are out',
+  'a line beside a tick that waits',
+  'a late answer of a dialog',
+  'type',
+  'a kind or not here',
+  'order',
+  'press a line',
+  'scroll',
+  'tick',
+  'tick with Shift',
+  'Ctrl+A',
+  'arrow',
+  'Enter or Space',
+  'Escape',
+  'get the ticked',
+  'clear',
+  'get the ticked, refused',
+  'a button of a line',
+  'mark as seen',
+  'a late list stays new',
+  'follow',
+  'an old answer comes',
+  'the core answers',
+  'share a folder',
+  'narrow review',
+  'review at 3x',
+  'stop sharing',
+  'look again',
+  'the own folder tells more',
+  'own words',
+  'Not read yet',
+  'Still being written',
+  'Could not be read',
+  'a file is added',
+  'a file changes',
+  'a file goes',
+  'the framed file leaves the list',
+  'a file is ready',
+  'a file is not ready',
+  'a file is got elsewhere',
+  'a file goes on',
+  'a folder is no longer shared',
+  'the place stays',
+];

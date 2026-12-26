@@ -370,7 +370,7 @@ impl History {
                 return false;
             }
             let missing = || format!("nothing can run: {found:?}{}", self.state());
-            moves.changed_or(missing).await;
+            worker::waits_or("a step of any device", missing, moves.changed()).await;
         }
     }
 

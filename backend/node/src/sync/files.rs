@@ -11,14 +11,16 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use iroh::endpoint::Connection;
 use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::protocol::ChunkRanges;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::{CrashConsistency, Options};
 use lalia_contract::FileRef;
 use lalia_core::{
-    Asked, Bytes, FileKey, FileRow, FolderUse, PathState, Save, SaveTo, SharedContent,
+    Asked, Bytes, FileKey, FileRow, FolderUse, OwnShare, PathState, Save, SaveTo, SharedContent,
+    SharedFile, unread_of,
 };
 use lalia_proto::files::{Exchange, Fetch, FileId, LinkId, Moment, Turn, clean_name};
-use lalia_proto::ids::BlobHash;
+use lalia_proto::ids::{BlobHash, MemberId};
 use lalia_proto::sync_gate::FeatureLabel;
 
 use tokio::sync::mpsc;
@@ -41,7 +43,7 @@ mod save;
 
 pub use collect::NoRoom;
 use collect::{AskKeep, Collection, KeepAsked};
-use fetch::PIECE;
+use fetch::{PIECE, len, pieces};
 pub(super) use give::Give;
 pub use in_place::LeftFiles;
 
@@ -172,17 +174,50 @@ struct Lying {
     stored: bool,
 }
 
+/// A chosen file that is being read for the first time. It has no hash yet, so
+/// it is no row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadingFile {
+    /// As it was given out when the file was chosen.
+    pub number: u32,
+    pub done: u64,
+    pub size: u64,
+    pub may_have_place: bool,
+}
+
+impl ReadingFile {
+    fn new(number: u32) -> Self {
+        Self {
+            number,
+            done: 0,
+            size: 0,
+            may_have_place: false,
+        }
+    }
+}
+
 /// What the person sees beside the rows. Nothing here is saved.
 #[derive(Default)]
 struct View {
+    /// Last notice from the core shown to readers. Folder choices can
+    /// change without a change to any FileRow.
+    revision: u64,
     rows: Arc<Vec<FileRow>>,
     /// All that lies outside the store, sent or in an own shared folder.
     lying: BTreeMap<BlobHash, Lying>,
     /// The store has what the rows say. Before that nothing is offered,
     /// fetched, saved or sent.
     checked: bool,
-    done: BTreeMap<FileId, u64>,
+    /// What has come of a file through its chat, for as long as it is wanted. A
+    /// fetch can end and begin again, and the table notes only the beginning.
+    parts: BTreeMap<FileId, ChunkRanges>,
+    /// How much of each chosen file is read, by its number, and its size. A
+    /// file that the person left out is taken from here, and its read ends.
+    reading: BTreeMap<u32, ReadingFile>,
     saving: BTreeSet<FileKey>,
+    /// A late Cancel left a file here. Its row need no longer exist.
+    #[cfg(windows)]
+    kept_copy: Option<PathBuf>,
     /// The start still looks for copies that the last run left unfinished.
     clearing: bool,
     faults: Faults,
@@ -202,6 +237,9 @@ struct View {
     due: u64,
 }
 
+/// One place per player, most recent last.
+type Aims = BTreeMap<BlobHash, Vec<(u64, Arc<()>)>>;
+
 pub(crate) struct Files {
     dir: Option<PathBuf>,
     /// Opened with the first file.
@@ -218,10 +256,14 @@ pub(crate) struct Files {
     /// The store asks here what to keep. The driver takes the other end.
     asks: (AskKeep, Mutex<Option<KeepAsked>>),
     films: collect::Films,
+    /// Where the player that read last reads each film.
+    aims: watch::Sender<Aims>,
     /// Each may hold a large picture in memory, so one at a time for all that
     /// lies on the same disks. One that hangs holds up only its disk.
     decoding: in_place::Lanes<BTreeSet<String>>,
-    choosing: in_place::Lanes<String>,
+    /// By the disk, and whether the file is large: a picture does not wait for a
+    /// film.
+    choosing: in_place::Lanes<(String, bool)>,
     exchanging: in_place::Lanes<u32>,
     reading: in_place::Lanes<String>,
     /// A disk thread removing a copy may outlive the node. The next node
@@ -279,6 +321,7 @@ impl Files {
             stopped: watch::Sender::default(),
             asks: (asks, Mutex::new(Some(asked))),
             films: Default::default(),
+            aims: Default::default(),
             decoding: Default::default(),
             choosing: Default::default(),
             exchanging: Default::default(),
@@ -352,6 +395,7 @@ impl Files {
     /// The timer is due for what the folders refused.
     pub(super) fn try_folders(&self) {
         self.stopped.send_modify(|s| s.due += 1);
+        self.view_changed();
     }
 
     fn exchange(&self) -> MutexGuard<'_, Exchange<Arc<Trust>>> {
@@ -370,6 +414,31 @@ impl Files {
     pub(super) fn set_access(&self, trust: Arc<Trust>) {
         self.exchange().set_access(trust);
         self.exchange_changed();
+    }
+
+    /// What each of these devices is asked to have ready.
+    pub(super) fn set_wished(&self, wished: BTreeSet<(DeviceId, FileId)>) {
+        if self.exchange().set_wished(wished) {
+            // Only the notes: this comes from the reading of the lists, which
+            // every change of the view begins again.
+            self.wake.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    /// What people ask for in this chat and this device has not got.
+    pub(super) fn missed(&self, chat: AudienceId) -> Vec<(MemberId, BlobHash)> {
+        let exchange = self.exchange();
+        let roster = exchange.access().roster();
+        let missed = exchange.missed().into_iter();
+        let missed = missed.filter(|(_, file)| file.chat == chat);
+        missed
+            .filter_map(|(device, file)| Some((roster.device_owner(device)?, file.hash)))
+            .collect()
+    }
+
+    /// Changes also when somebody asks for something, or no more.
+    pub(super) fn watch_exchange(&self) -> watch::Receiver<u64> {
+        self.wake.subscribe()
     }
 
     /// The size of a file that the store has in full. An error if it has the
@@ -469,7 +538,7 @@ impl Files {
                 match exchange.moment(id) {
                     Moment::Fetching(from) => FileState::Fetching {
                         from,
-                        done: view.done.get(&id).copied().unwrap_or_default(),
+                        done: view.parts.get(&id).map_or(0, |p| len(p, row.file.size)),
                         waits: exchange.disk_waits(from),
                     },
                     Moment::Waiting => FileState::Waiting,
@@ -521,10 +590,26 @@ fn id(row: &FileRow) -> FileId {
     }
 }
 
+/// Both the file name and the player need the own file before it has a hash.
+fn own_film(s: &State, key: &FileKey) -> Result<Option<(OwnShare, SharedFile)>> {
+    let Some((share, path)) = unread_of(key) else {
+        return Ok(None);
+    };
+    if !s.store.sync()?.trust().rights(s.local, key.chat).reads {
+        return Ok(None);
+    }
+    s.store.own_file(key.chat, share, path)
+}
+
 impl Node {
     /// Grows when `files` could answer something else.
     pub fn watch_files(&self) -> watch::Receiver<u64> {
         self.files.changed.subscribe()
+    }
+
+    #[cfg(windows)]
+    pub fn kept_copy(&self) -> Option<PathBuf> {
+        locked(&self.files.view).kept_copy.clone()
     }
 
     /// The name of a file, clean as in its row and on the disk. None as long as
@@ -534,7 +619,7 @@ impl Node {
         let listed = self.listed_film(key);
         let key = key.clone();
         let file = self.input(move |s| {
-            let own = film::own_film(s, &key)?.map(|(_, file)| file.path);
+            let own = own_film(s, &key)?.map(|(_, file)| file.path);
             Ok((s.store.named_file(&key)?, own))
         });
         let (file, own) = file.await?;
@@ -559,6 +644,11 @@ impl Node {
         let rows = view.rows.iter().filter(|r| chats.contains(&r.key.chat));
         rows.map(|r| (r.clone(), self.files.state(r, &view, &exchange)))
             .collect()
+    }
+
+    /// The chosen files that are being read, in the order of their numbers.
+    pub fn reading_files(&self) -> Vec<ReadingFile> {
+        locked(&self.files.view).reading.values().cloned().collect()
     }
 
     /// Wait until the store is known to have what the rows say. A message
@@ -595,7 +685,12 @@ impl Node {
         Ok(())
     }
 
+    /// Also one that is still being read: that ends with its next piece.
     pub async fn remove_draft_file(&self, number: u32) -> Result<()> {
+        let was_read = locked(&self.files.view).reading.remove(&number);
+        if was_read.is_some() {
+            self.files.view_changed();
+        }
         self.save_input(move |s| s.store.remove_draft_file(number))
             .await
     }
@@ -688,6 +783,10 @@ impl Node {
             let mut view = locked(&self.files.view);
             view.clicks += 1;
             view.not_there.clear();
+            #[cfg(windows)]
+            {
+                view.kept_copy = None;
+            }
         }
         self.input(|s| {
             s.files.set_waits(false);
@@ -729,7 +828,13 @@ impl Node {
 
     async fn folders(&self, run: impl FnOnce(&mut State) + Send + 'static) {
         let told = self.input(|s| {
+            let before = s.retry.folders.due();
             run(s);
+            // A try can fail in the same way again. Only the next deadline
+            // tells whoever advances the clock that there is more to do.
+            if s.retry.folders.due() != before {
+                s.files.view_changed();
+            }
             Ok(())
         });
         // Only a node that closes has no writer.
@@ -745,32 +850,48 @@ impl Node {
         let mut rows = self.state.lock()?.store.watch_files();
         let mut wake = files.wake.subscribe();
         let mut stopped = files.stopped.subscribe();
-        rows.mark_changed();
+        let mut closed = files.films.closed.subscribe();
+        // The last end of Lalia closed every film.
+        let mut stops_watching = true;
+        let mut starting = true;
         files.start_clearing(self);
         let mut asked = locked(&files.asks.1).take().expect("started once");
         self.tasks.spawn(async move {
+            let mut check = true;
             loop {
                 let seen = *wake.borrow_and_update();
                 stopped.borrow_and_update();
-                let changed = rows.has_changed().unwrap_or(false);
-                rows.borrow_and_update();
+                let revision = *rows.borrow_and_update();
                 let Some(node) = weak.upgrade() else { return };
                 files.has_begun().await;
-                files.step(&node, changed).await;
+                if stops_watching && files.stopped.borrow().database.is_none() {
+                    match files.stop_watching(&node, starting).await {
+                        Ok(()) => {
+                            starting = false;
+                            stops_watching = false;
+                        }
+                        // It goes on with all other stopped work.
+                        Err(fault) => tracing::error!(error = ?fault.error(), "close a film"),
+                    }
+                }
+                files.step(&node, revision, check).await;
                 files.has_dealt(&node, seen);
                 drop(node);
+                check = false;
                 tokio::select! {
                     result = rows.changed() => {
                         if result.is_err() { return }
-                        rows.mark_changed();
                     }
                     _ = wake.changed() => {}
                     _ = stopped.changed() => {}
+                    // The sender lives in `files`.
+                    _ = closed.changed() => stops_watching = true,
                     Some(answer) = asked.recv() => {
                         let Some(node) = weak.upgrade() else { return };
                         let keep = files.collect(&node).await;
                         // What the last run gave up may be fetched now.
-                        rows.mark_changed();
+                        // This look alone is no news from the core.
+                        check = true;
                         // Nobody waits for it: the store is closing.
                         answer.send(keep).ok();
                     }
@@ -782,14 +903,14 @@ impl Node {
 }
 
 impl Files {
-    async fn step(self: &Arc<Self>, node: &Arc<Node>, changed: bool) {
+    async fn step(self: &Arc<Self>, node: &Arc<Node>, revision: u64, check: bool) {
         self.look_for_asked();
         let (stops, times, tries) = {
             let stopped = self.stopped.borrow();
             (stopped.database.is_some(), stopped.times, stopped.due)
         };
         let mut failed = false;
-        let (waits, due) = {
+        let (waits, due, changed) = {
             let mut view = locked(&self.view);
             let View {
                 checked,
@@ -821,7 +942,7 @@ impl Files {
                 || faults.store.is_some()
                 || !faults.unread.is_empty()
                 || !faults.no_room.is_empty();
-            (waits, !waits && doubt)
+            (waits, !waits && doubt, view.revision != revision)
         };
         if failed {
             node.folder_failed().await;
@@ -831,8 +952,8 @@ impl Files {
             // here again at once, so they all wait for `go_on`.
             return;
         }
-        if changed || due || self.lags(times) {
-            match self.reload(node, waits, self.lags(times)).await {
+        if check || changed || due || self.lags(times) {
+            match self.reload(node, waits, self.lags(times), revision).await {
                 Ok(()) => locked(&self.view).times = times,
                 Err(fault) => {
                     let error = fault.error();
@@ -853,11 +974,17 @@ impl Files {
                 return;
             }
         }
+        let mut started = false;
         while let Some(fetch) = {
             let mut exchange = self.exchange();
             exchange.next_fetch()
         } {
             self.start_fetch(node, fetch);
+            started = true;
+        }
+        // Waiting became Fetching, even if no byte ever comes.
+        if started {
+            self.view_changed();
         }
         self.start_saves(node);
         // What waited was cancelled, or its message is gone.
@@ -882,22 +1009,31 @@ impl Files {
         self.is_refused(false);
     }
 
-    async fn reload(&self, node: &Arc<Node>, waits: bool, again: bool) -> Result<(), Fault> {
+    async fn reload(
+        &self,
+        node: &Arc<Node>,
+        waits: bool,
+        again: bool,
+        revision: u64,
+    ) -> Result<(), Fault> {
         let mut rows = self.read_table(node).await?;
         let shared = node.file_input(|s| s.store.shared_contents()).await?;
-        let (checked, failed, unread) = {
+        let (checked, failed, unread, mut news) = {
             let mut view = locked(&self.view);
-            view.lying = lying(&rows, &shared);
+            let places = lying(&rows, &shared);
+            let moved = view.lying != places;
+            view.lying = places;
             let faults = &view.faults;
             (
                 view.checked,
                 again || faults.store.is_some(),
                 faults.unread.clone(),
+                moved,
             )
         };
         if !checked && waits {
             // Only the rows are shown.
-            self.show(rows, true);
+            self.show(rows, news, revision);
             return Ok(());
         }
         // At the start every file is in doubt: the store and the rows were not
@@ -921,7 +1057,7 @@ impl Files {
                 tracing::error!(?error, "open the file store");
                 let reason = format!("Files cannot be opened on this device: {error:#}");
                 self.store_failed(node, reason).await;
-                self.show(rows, true);
+                self.show(rows, true, revision);
                 return Ok(());
             }
             let (lost, unread) = self.look(&doubted).await;
@@ -955,17 +1091,19 @@ impl Files {
                 Err(Fault::Folder(error)) => {
                     tracing::error!(?error, "look for files that the table does not know");
                     self.store_failed(node, format!("{error:#}")).await;
-                    self.show(rows, true);
+                    self.show(rows, true, revision);
                     return Ok(());
                 }
                 Err(Fault::Database(error)) => {
-                    self.show(rows, true);
+                    self.show(rows, true, revision);
                     return Err(Fault::Database(error));
                 }
             }
             let mut view = locked(&self.view);
             view.checked = true;
             view.faults.store = None;
+            // Even an empty table can have somebody waiting in files_ready.
+            news = true;
         }
         // Only then can the store have a file that a row waits for.
         if !waits && (!checked || failed) {
@@ -982,8 +1120,19 @@ impl Files {
                 Err(error) => {
                     tracing::error!(?error, "look into the file store");
                     self.store_failed(node, format!("{error:#}")).await;
+                    news = true;
                 }
             }
+        }
+        {
+            let view = &mut *locked(&self.view);
+            let wanted = rows.iter().filter(|row| row.bytes == Bytes::Wanted);
+            let mut needed: BTreeSet<_> = wanted.map(id).collect();
+            needed.extend(view.collection.closed.iter().map(|(key, hash)| FileId {
+                chat: key.chat,
+                hash: *hash,
+            }));
+            view.parts.retain(|file, _| needed.contains(file));
         }
         let wanted = self.that_fit(node, &rows).await?;
         let lying = lying(&rows, &shared);
@@ -1001,13 +1150,14 @@ impl Files {
         let mut exchange = self.exchange();
         let mut view = locked(&self.view);
         let here = here.filter(|f| !view.faults.is_doubted(f.hash)).collect();
+        news |= view.lying != lying || view.faults.unread != unread;
         view.lying = lying;
         drop(view);
-        let mut news = exchange.set_here(here);
+        news |= exchange.set_here(here);
         news |= exchange.set_wanted(wanted);
         drop(exchange);
         // Each run of the collection leads here, mostly for nothing.
-        self.show(rows, news);
+        self.show(rows, news, revision);
         Ok(())
     }
 
@@ -1036,22 +1186,24 @@ impl Files {
     }
 
     /// `news` says whether anything else has changed.
-    fn show(&self, rows: Vec<FileRow>, mut news: bool) {
+    fn show(&self, rows: Vec<FileRow>, news: bool, revision: u64) {
         let mut view = locked(&self.view);
+        let previous = std::mem::replace(&mut view.revision, revision);
+        if !news && *view.rows == rows {
+            if previous != revision {
+                self.view_changed();
+            }
+            return;
+        }
         let keys: BTreeSet<_> = rows.iter().map(|r| &r.key).collect();
         view.faults.saves.retain(|key, _| keys.contains(key));
         let held = rows.iter().filter(|r| r.bytes.should_be_here());
         let held: BTreeSet<_> = held.map(|r| r.file.hash).collect();
         view.faults.unread.retain(|hash| held.contains(hash));
         drop(keys);
-        news |= *view.rows != rows;
         view.rows = Arc::new(rows);
         drop(view);
-        if news {
-            self.exchange_changed();
-        } else {
-            self.view_changed();
-        }
+        self.exchange_changed();
     }
 
     /// The wanted files that the store has in full. Those with a noted way are

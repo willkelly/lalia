@@ -56,9 +56,25 @@ class Snapshot(unittest.TestCase):
 
     def test_unknown_files(self):
         profiles = "backend/api/tests/profiles/"
-        for file in ("ada.txt", "bo/identity.cbor", "ada/lalia.sqlite3-files/blobs.db"):
+        # The public pair has the same eleven names, including the text and
+        # file data, which would pass the binary check on their own.
+        def names(version):
+            root = snapshot.ROOT / profiles / version
+            return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+        files = names("f0adb14e3")
+        self.assertEqual(len(files), 11)
+        marker = snapshot.ROOT / "backend/api/tests/omitted-profiles.txt"
+        if marker.exists():
+            self.assertEqual(marker.read_text("utf-8"), "dedcae88c\n")
+            self.assertFalse((snapshot.ROOT / profiles / "dedcae88c").exists())
+        else:
+            self.assertEqual(names("dedcae88c"), files)
+        for file in files:
             self.assertIn("NOT CHECKED", snapshot.left_out(profiles + "dedcae88c/" + file))
+            self.assertIsNone(snapshot.left_out(profiles + "f0adb14e3/" + file))
             self.assertIsNone(snapshot.left_out(profiles + "10ced4ccb/" + file))
+
         self.assertEqual(found(b"\xff\x00", "a.sqlite3"), ["an unknown binary file"])
         self.assertIn("a font that is not known as free", found(b"x", "app/fonts/typefaces.pack"))
 

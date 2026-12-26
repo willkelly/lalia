@@ -6,6 +6,12 @@ use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::time::Instant;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod sleep;
+#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(test)]
+mod sleep;
+
 pub trait LinkClock: Send + Sync {
     fn now(&self) -> u64;
     fn until(&self, due_ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
@@ -33,6 +39,8 @@ pub(crate) struct System {
     epoch: Instant,
     seed: [u8; 32],
     sequence: std::sync::atomic::AtomicU64,
+    #[cfg(any(windows, target_os = "macos"))]
+    sleep: sleep::Sleep,
 }
 
 impl System {
@@ -41,6 +49,8 @@ impl System {
             epoch: Instant::now(),
             seed: crate::os_bytes()?,
             sequence: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            sleep: sleep::Sleep::new(),
         })
     }
 }
@@ -71,7 +81,16 @@ impl LinkClock for System {
         now.tv_sec * 1_000_000 + now.tv_nsec / 1000
     }
 
-    // Only Linux has a sound worker so far.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn slept(&self) -> Duration {
+        self.sleep.slept()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn woken(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.sleep.woken())
+    }
+
     #[cfg(target_os = "linux")]
     fn slept(&self) -> Duration {
         use rustix::time::{ClockId, clock_gettime};

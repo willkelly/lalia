@@ -75,6 +75,9 @@ pub(super) struct Collection {
     /// Given up by the last run. The table says so until the store has deleted
     /// them.
     pub leaving: BTreeSet<BlobHash>,
+    /// The film that was closed last, if not all of it had come. Whoever opens
+    /// it again soon goes on with that part.
+    pub closed: Option<(FileKey, BlobHash)>,
     /// What could still bring an item that names a stray. None: there are no
     /// strays.
     pub strays: Option<CaughtUp>,
@@ -157,30 +160,67 @@ impl Collection {
 
 /// The films that a person watches or waits for. Nothing gives up their files
 /// to make room.
-#[derive(Clone, Default)]
-pub(super) struct Films(Arc<Mutex<Vec<Weak<FileKey>>>>);
+#[derive(Default)]
+pub(super) struct Films {
+    open: Mutex<BTreeMap<FileKey, Weak<OpenFilm>>>,
+    pub closed: watch::Sender<()>,
+}
 
-impl Films {
-    /// Until the answer is dropped. The player that asks is unix only so far.
-    #[cfg(unix)]
-    pub fn add(&self, key: &FileKey) -> Arc<FileKey> {
-        let key = Arc::new(key.clone());
-        let mut films = locked(&self.0);
-        films.retain(|film| film.strong_count() > 0);
-        films.push(Arc::downgrade(&key));
-        key
-    }
+/// Shared by all players of this film, including those still waiting for it.
+pub(super) struct OpenFilm {
+    pub(super) key: FileKey,
+    files: Weak<Files>,
+}
 
-    pub fn open(&self) -> Vec<FileKey> {
-        let films = locked(&self.0);
-        let open = films.iter().filter_map(Weak::upgrade);
-        open.map(|key| (*key).clone()).collect()
+impl Drop for OpenFilm {
+    fn drop(&mut self) {
+        if let Some(files) = self.files.upgrade() {
+            // Only the last player closes the film. The weak entry is
+            // already dead when the file driver and list reader wake.
+            files.films.closed.send_replace(());
+            if lalia_core::film_of(&self.key).is_some() {
+                files.view_changed();
+            }
+        }
     }
 }
 
 impl Files {
+    #[cfg(unix)]
+    pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
+        let mut films = locked(&self.films.open);
+        films.retain(|_, film| film.strong_count() > 0);
+        if let Some(open) = films.get(key).and_then(Weak::upgrade) {
+            return open;
+        }
+        let open = Arc::new(OpenFilm {
+            key: key.clone(),
+            files: Arc::downgrade(self),
+        });
+        films.insert(key.clone(), Arc::downgrade(&open));
+        open
+    }
+
+    /// What was wanted only for a film that is closed is wanted no more.
+    pub(super) async fn stop_watching(
+        &self,
+        node: &Arc<Node>,
+        starting: bool,
+    ) -> Result<(), Fault> {
+        let stopped = node.file_input(|s| s.store.stop_watching(&s.files.open_films()));
+        // A start drops all the unfinished watches of the last session.
+        if let Some(closed) = stopped.await?.pop()
+            && !starting
+        {
+            locked(&self.view).collection.closed = Some(closed);
+        }
+        Ok(())
+    }
+
     pub(in crate::sync) fn open_films(&self) -> Vec<FileKey> {
-        self.films.open()
+        let mut films = locked(&self.films.open);
+        films.retain(|_, film| film.strong_count() > 0);
+        films.keys().cloned().collect()
     }
 
     pub(super) fn collection(&self) -> GcConfig {
@@ -231,10 +271,18 @@ impl Files {
                 return None;
             }
         };
-        let (gone, mut strays) = {
+        let (gone, mut strays, closed) = {
             let collection = &locked(&self.view).collection;
-            (collection.leaving.clone(), collection.strays.clone())
+            let closed = collection.closed.clone();
+            (
+                collection.leaving.clone(),
+                collection.strays.clone(),
+                closed,
+            )
         };
+        let listed = closed
+            .as_ref()
+            .is_some_and(|c| node.listed_film(&c.0).is_some());
         let gone = match self.not_stored(gone).await {
             Ok(gone) => gone,
             Err(error) => {
@@ -256,7 +304,15 @@ impl Files {
                 Some(ticked) => s.has_caught_up(ticked)?,
                 None => false,
             };
-            let in_use = s.files_in_use(caught_up)?;
+            let mut in_use = s.files_in_use(caught_up)?;
+            if let Some((key, hash)) = closed {
+                // Its message can go, or the right to read it.
+                let file = s.store.named_file(&key)?;
+                let reads = s.store.sync()?.trust().rights(s.local, key.chat).reads;
+                if reads && (listed || file.is_some_and(|file| file.hash == hash)) {
+                    in_use.insert(hash);
+                }
+            }
             let collected = s.store.collect_files(limit, missing, &in_use)?;
             let left = !s.store.strays()?.is_empty();
             Ok((collected, strays.filter(|_| left)))
@@ -371,7 +427,12 @@ impl Files {
         let lacks = !no_room.is_empty();
         {
             let mut view = locked(&self.view);
-            view.faults.no_room = no_room;
+            // Even if the same file still does not fit, the amount missing
+            // can have changed without a change of any row or fetch.
+            if view.faults.no_room != no_room {
+                view.faults.no_room = no_room;
+                self.view_changed();
+            }
         }
         self.count_making_room(rows);
         if lacks {
@@ -389,10 +450,9 @@ impl Files {
         });
         let mut come = Vec::new();
         for (file, noted) in files.iter().zip(noted.await?) {
-            let done = locked(&self.view).done.get(file).copied();
             // A store that cannot be read has nothing. The fetch says why.
-            let here = self.here(file.hash, noted.max(done.unwrap_or_default()));
-            come.push(here.await.unwrap_or_default());
+            let parts = self.parts(*file, noted).await;
+            come.push(parts.map_or(0, |parts| len(&parts, u64::MAX)));
         }
         Ok(come)
     }
@@ -400,8 +460,12 @@ impl Files {
     async fn room(&self, node: &Arc<Node>, rows: &[FileRow]) -> Result<Room, Fault> {
         let mut wanted: Vec<(FileId, u64, Turn)> = Vec::new();
         let mut known = BTreeMap::new();
+        let open = self.open_films();
         for row in rows.iter().filter(|r| r.bytes == Bytes::Wanted) {
-            let turn = turn(&row.key);
+            let turn = match open.contains(&row.key) {
+                true => Turn::Watched,
+                false => turn(&row.key),
+            };
             let at = *known.entry(id(row)).or_insert(wanted.len());
             match wanted.get_mut(at) {
                 Some(same) => same.2 = same.2.min(turn),
@@ -409,7 +473,7 @@ impl Files {
             }
         }
         // The first ones get the room.
-        wanted.sort_by_key(|w| w.2);
+        wanted.sort_by_key(|&(_, size, turn)| turn.priority(size));
         let mut no_room = BTreeMap::new();
         let mut missing = 0;
         if !wanted.is_empty() {
@@ -432,6 +496,8 @@ impl Files {
                     free = free.saturating_sub(needed);
                     return true;
                 }
+                // The next run gives it up too.
+                locked(&self.view).collection.closed = None;
                 if lacks <= may_go {
                     may_go -= lacks;
                     missing += lacks;
@@ -462,6 +528,7 @@ impl Files {
         if lacks == 0 {
             return Ok(());
         }
+        locked(&self.view).collection.closed = None;
         let asked = node.input(|s| {
             let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
             Ok((may_go, s.store.file_limit()?))

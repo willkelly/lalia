@@ -5,8 +5,9 @@ import 'package:flutter/services.dart';
 
 import '../core/frb/api.dart' show FileStateDto;
 import '../core/frb/api/folders.dart';
+import '../core/protocol.dart' show FileUse, FileUseState, generalChannel;
+import '../core/shared_folders.dart' show fileAskedFor;
 import '../core/voice.dart' show PostedFilm;
-import '../core/protocol.dart' show FileUse, FileUseState;
 import 'calendar_time.dart' show shortDay;
 import 'file_card.dart' show byteSize;
 import 'ident.dart';
@@ -1218,7 +1219,11 @@ class _FilesPaneState extends State<FilesPane> {
     final gone = file?.change == FileChangeDto.gone;
     final size = byteSize((folder?.bytes ?? file!.size).toInt());
     final day = _day(folder == null ? file!.dateMs : folder.dateMs);
-    final words = file == null ? null : _rowWords(file, use, owner, share?.own);
+    final words = file == null
+        ? null
+        : s.files.isWaitedFor(file)
+        ? fileAskedFor
+        : _rowWords(file, use, owner, share?.own);
     final inside = entry.path.split('/')..removeLast();
     final question = view.answer!.question;
     // Where a file lies, unless everything here lies at one place.
@@ -1376,12 +1381,16 @@ class _FilesPaneState extends State<FilesPane> {
       ? null
       : store.filmIn(file);
 
+  bool _waitsForHash(FolderFileDto file, PostedFilm? film) =>
+      store.isFilmToRead(file) && (!file.own || film != null);
+
   /// The ways to a film from its line, by the rules of the details. Where there
   /// is no room for both they are in a menu. Null for any other file.
   Widget? _filmEnd(FolderFileDto file, String name, _Room room) {
     final film = _film(file);
-    if (film == null) return null;
-    final join = s.joinFilmLabel(film);
+    final unread = _waitsForHash(file, film);
+    if (film == null && !unread) return null;
+    final join = film == null ? 'Watch together' : s.joinFilmLabel(film);
     final ways = [
       (
         label: 'Play',
@@ -1389,7 +1398,14 @@ class _FilesPaneState extends State<FilesPane> {
         icon: Icons.play_arrow,
         press: () => store.playIn(file),
       ),
-      if (s.canJoinFilm(film))
+      if (unread && s.canStartFilmIn(generalChannel.id))
+        (
+          label: join,
+          said: '$join, $name',
+          icon: Icons.groups_outlined,
+          press: () => store.watchWhenRead(file),
+        )
+      else if (film != null && s.canJoinFilm(film))
         (
           label: join,
           said: '$join, $name',
@@ -1442,6 +1458,15 @@ class _FilesPaneState extends State<FilesPane> {
     if (file.change == FileChangeDto.gone) {
       return said(isHere(use) ? 'your copy stays' : 'no longer there');
     }
+    if (s.files.isWaitedFor(file)) {
+      return said(null, [
+        IconButton(
+          tooltip: 'Cancel $name',
+          onPressed: _on ? () => store.cancelRead(file) : null,
+          icon: const Icon(Icons.close, size: 18),
+        ),
+      ]);
+    }
     if (file.own) return said('yours');
     if (isHere(use)) return (_here, 'here');
     if (use != null) {
@@ -1482,7 +1507,7 @@ class _FilesPaneState extends State<FilesPane> {
         steps,
       );
     }
-    if (!canTickFile(s.files.can, file) || file.hashHex == null) {
+    if (!canTickFile(s.files.can, file)) {
       return (null, null);
     }
     final label = file.olderHere ? 'Update' : 'Get';
@@ -1500,7 +1525,7 @@ class _FilesPaneState extends State<FilesPane> {
             ),
             foregroundColor: file.olderHere ? Lalia.warning : null,
           ),
-          onPressed: _on ? () => store.dispatch(GetFile(file)) : null,
+          onPressed: _on ? () => _getFile(file) : null,
           child: Text(label, semanticsLabel: '$label $name'),
         ),
       ),
@@ -1508,11 +1533,14 @@ class _FilesPaneState extends State<FilesPane> {
     );
   }
 
+  void _getFile(FolderFileDto file) =>
+      store.dispatch(file.hashHex == null ? GetLater(file) : GetFile(file));
+
   Iterable<FileStep> _steps(FileUse use) => fileSteps(
     store,
     use,
     null,
-    elsewhere: false,
+    elsewhere: s.files.can.load,
   ).where((step) => step.press != null);
 
   // The bar.
@@ -1603,6 +1631,9 @@ class _FilesPaneState extends State<FilesPane> {
   // The details.
 
   Widget _details(FolderFileDto file) {
+    final waiting = s.files.isWaitedFor(file);
+    final film = _film(file);
+    final unread = _waitsForHash(file, film);
     final folder = _folder(file.share), owner = _owner(file.share);
     final use = store.useIn(file);
     final day = _day(file.dateMs);
@@ -1612,7 +1643,7 @@ class _FilesPaneState extends State<FilesPane> {
         '$owner took it away.${isHere(use) ? ' Your copy stays.' : ''}'
       else if (file.olderHere)
         '$owner changed this file. You have the older one. Both can stay.',
-      ?_rowWords(file, use, owner, folder?.own),
+      if (waiting) fileAskedFor else ?_rowWords(file, use, owner, folder?.own),
     ];
     Widget fact(String name, String value) => Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -1678,14 +1709,20 @@ class _FilesPaneState extends State<FilesPane> {
                 ),
               if (use != null) FileProgress(use),
               const SizedBox(height: 14),
-              if (canTickFile(s.files.can, file) && file.hashHex != null)
+              if (waiting)
+                _button(
+                  'Cancel',
+                  () => store.cancelRead(file),
+                  icon: Icons.close,
+                )
+              else if (canTickFile(s.files.can, file))
                 _button(
                   file.olderHere ? 'Get the new one' : 'Get it',
-                  () => store.dispatch(GetFile(file)),
+                  () => _getFile(file),
                   icon: Icons.download_outlined,
                   main: true,
                 ),
-              if (_film(file) case final film?) ...[
+              if (film != null || unread) ...[
                 const SizedBox(height: 8),
                 _button(
                   'Play',
@@ -1694,22 +1731,29 @@ class _FilesPaneState extends State<FilesPane> {
                   said: playLabel(s, file.path.split('/').last),
                 ),
                 const SizedBox(height: 6),
-                WatchLines(
-                  store: store,
-                  film: film,
-                  name: file.path.split('/').last,
-                  size: file.size.toInt(),
-                  isHere: file.own || isHere(use),
-                  button: (label, said, press) => SizedBox(
-                    width: double.infinity,
-                    child: _button(
-                      label,
-                      press,
-                      icon: Icons.groups_outlined,
-                      said: said,
+                if (unread && s.canStartFilmIn(generalChannel.id))
+                  _button(
+                    'Watch together',
+                    () => store.watchWhenRead(file),
+                    icon: Icons.groups_outlined,
+                  )
+                else if (film != null)
+                  WatchLines(
+                    store: store,
+                    film: film,
+                    name: file.path.split('/').last,
+                    size: file.size.toInt(),
+                    isHere: file.own || isHere(use),
+                    button: (label, said, press) => SizedBox(
+                      width: double.infinity,
+                      child: _button(
+                        label,
+                        press,
+                        icon: Icons.groups_outlined,
+                        said: said,
+                      ),
                     ),
                   ),
-                ),
                 const SizedBox(height: 8),
               ],
               if (use != null)

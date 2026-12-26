@@ -345,6 +345,11 @@ class ShareFolderAsk extends StatelessWidget {
             'also people who join later. What you add to this folder is '
             'shared too.',
           ),
+          const Text(
+            'Files are given as they are. Photos may contain the place where '
+            'they were taken.',
+            style: _soft,
+          ),
           if (leftOutText(chosen.leftOut) case final out?)
             Text(out, style: _soft),
         ],

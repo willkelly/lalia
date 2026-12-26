@@ -133,6 +133,41 @@ async def apart(run, *args):
     return await answer
 
 
+def _current(note, stamp):
+    """Only a later list can help a file that was not taken."""
+    return note is not None and (note[1] is None or note[0] >= stamp)
+
+
+class _Progress:
+    def __init__(self, listed, show):
+        # One weight per ID, from its newest saved copy, even if an older one wins.
+        self.show, self.left = show, {}
+        for _, (_, saved) in listed:
+            for file, copies in saved.items():
+                if file not in self.left or copies[0].stamp > self.left[file][0]:
+                    size = next((max(0, c.size) for c in copies if c.size is not None), 0)
+                    self.left[file] = copies[0].stamp, size
+        self.count = len(self.left)
+        self.total = sum(size for _, size in self.left.values())
+        self.read = self.missing = 0
+        self.percent = None
+
+    def saved(self, notes):
+        if not self.count:
+            return
+        for file, note in notes.items():
+            if file in self.left and _current(note, self.left[file][0]):
+                self.read += self.left.pop(file)[1]
+                self.missing += note[1] is not None
+        done = self.count - len(self.left)
+        percent = self.read * 100 // self.total if self.total else done * 100 // self.count
+        if self.left:  # Zero-byte files can still be waiting.
+            percent = min(percent, 99)
+        if percent != self.percent:
+            self.percent = percent
+            self.show(f"Files: {percent} % read, {done:,} of {self.count:,}, {self.missing:,} not saved")
+
+
 async def give(places, driver, files, noted):
     """Until every message has its files that can be taken. One with a file that cannot be
     read now waits for the next start, and holds nobody up. noted: before the notes say that
@@ -140,12 +175,19 @@ async def give(places, driver, files, noted):
     await places.old_written.wait()
     try:
         listed = await apart(files.read)
+        notes = places.file_notes()
+        progress = _Progress(listed, places.progress)
+        progress.saved(notes)
         for message, (channel, saved) in listed:
-            if lacks := places.lacks_files(channel, message, saved):
+            left = {file: copies for file, copies in saved.items()
+                    if not _current(notes.get(file), copies[0].stamp)}
+            if left and (home := places.file_home(channel, message)):
                 try:
-                    judged = await _give_to(message, *lacks, driver, files)
+                    judged = await _give_to(message, home, left, driver, files)
                     await noted()
                     places.filed(judged)
+                    notes.update(judged)
+                    progress.saved(judged)
                 except Away:
                     if not await apart(files.lists):
                         raise

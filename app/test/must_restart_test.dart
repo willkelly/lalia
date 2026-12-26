@@ -197,6 +197,8 @@ void main() {
       can: FoldersCanDto(share: true, load: true, follow: true, watch: true),
       shared: [],
       newFiles: 0,
+      asked: [],
+      waited: [],
     );
     // Once when Lalia starts, and once more.
     final bridge = QuietBridge()

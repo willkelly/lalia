@@ -49,6 +49,59 @@ VoicePersonDto _person(String name) => VoicePersonDto(
 );
 
 void main() {
+  testWidgets('the owner hears why Watch together ended', (tester) async {
+    final core = _Core()
+      ..can = const FoldersCanDto(
+        share: true,
+        load: true,
+        follow: true,
+        watch: true,
+      )
+      ..shares.add(
+        StagedFolder(
+          's0',
+          name: 'Films',
+          device: 'Me',
+          mine: true,
+          own: OwnFolderDto(
+            place: '/home/me/Films',
+            lookedMs: 0,
+            look: LookDto.quiet,
+            found: BigInt.one,
+            unread: BigInt.one,
+            written: const [],
+            silent: false,
+          ),
+          files: [StagedFile('In/a.mkv', size: 40000, ready: false)],
+        ),
+      );
+    final store = await pumpApp(
+      tester,
+      core: core,
+      player: FilmRunner(),
+      size: const Size(1600, 860),
+    );
+    core.out.add(network({generalChannel.id: 'General'}));
+    core.change(() {});
+    await tester.pump();
+    store.dispatch(OpenFiles('files:s0/In'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FileName));
+    core.told.add(inVoice(generalChannel.id));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Watch together'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not ready yet, asked for'), findsWidgets);
+    const reason = 'This file could not be read.';
+    final wait = core.waited.single;
+    core.change(() => core.waited.remove(wait));
+    wait.$2.completeError(reason);
+    await tester.pumpAndSettle();
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('Not ready yet, asked for'), findsNothing);
+    expect(core.done.whereType<JoinFilm>(), isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets(
     'a film of a folder is played and watched together from its details and its line',
     (tester) async {
@@ -174,7 +227,6 @@ void main() {
             watch &&
             hasPlayer &&
             isFilm &&
-            (file.ready || isOwn) &&
             !file.newer &&
             file.change != FileChangeDto.gone;
         final details = byId('files-details');
@@ -196,9 +248,9 @@ void main() {
         final names = there.join(' and ');
         final one = there.length == 1;
         shows('Play', plays);
-        final together = plays && !alone;
+        final together = plays && file.ready;
         if (plays && alone) seen.add('played before it is read');
-        shows('Watch together', together && !inRoom && there.isEmpty);
+        shows('Watch together', plays && !inRoom && (!file.ready || there.isEmpty));
         shows('Join', together && !inRoom && there.isNotEmpty);
         shows('You watch this', plays && inRoom && there.isEmpty);
         if (there.isNotEmpty) {
@@ -216,9 +268,9 @@ void main() {
         shows('You join muted.', together && !inRoom && isHere);
 
         // Its line has the same ways in, as two buttons or in a menu.
-        final join = inRoom || alone
+        final join = inRoom
             ? null
-            : (there.isEmpty ? 'Watch together' : 'Join');
+            : (!file.ready || there.isEmpty ? 'Watch together' : 'Join');
         final onLine = tc.draw(booleans());
         Finder line(Finder what) => find.descendant(
           of: byId(ident('files-row', 's0', 'In/$name')),
@@ -276,6 +328,17 @@ void main() {
         // What a press asks for. Nothing of it is kept.
         core.calls.clear();
         core.done.clear();
+        if (!onLine && !file.ready && !isOwn && file.canGet) {
+          await tester.ensureVisible(says('Get it'));
+          await tester.tap(says('Get it'));
+          await tester.pumpAndSettle();
+          expect(core.getsLater, contains(('s0', file.path)));
+          expect(says('Not ready yet, asked for'), findsOneWidget);
+          await tester.tap(says('Cancel'));
+          await tester.pumpAndSettle();
+          expect(core.getsLater, isEmpty);
+          core.calls.clear();
+        }
         if (inRoom && tc.draw(booleans())) {
           // The folder ends, or the film leaves it, while I am in its room.
           core.told.add((
@@ -301,17 +364,30 @@ void main() {
           );
           seen.add('ended');
         } else if (plays) {
+          Future<void> finishReading() async {
+            expect(core.waited, hasLength(1), reason: why);
+            expect(core.done.whereType<JoinFilm>(), isEmpty);
+            expect(core.films, isEmpty);
+            core.newList(core.shares.single, () => file.ready = true);
+            await tester.pump();
+          }
           if (join != null && tc.draw(booleans())) {
             await press(join);
+            if (!file.ready) await finishReading();
             expect(
               core.done.whereType<JoinFilm>().single.film,
-              film,
+              core.filmOf(store.state.files.views[key]!.answer!.rows.single),
               reason: why,
             );
             seen.add('joined');
           } else {
             await press('Play');
-            expect(core.films.single.$1, film, reason: why);
+            if (film == null) await finishReading();
+            expect(
+              core.films.single.$1,
+              film ?? core.filmOf(store.state.files.views[key]!.answer!.rows.single),
+              reason: why,
+            );
             expect(store.film!.name, name);
             expect(store.state.isOpen(filmPane), isTrue, reason: why);
             core.films.single.$2.completeError(

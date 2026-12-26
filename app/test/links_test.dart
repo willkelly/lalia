@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' hide text;
 import 'package:lalia/core/links.dart';
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/spoilers.dart';
+import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/model.dart';
 
 import 'support/app.dart';
@@ -12,6 +14,179 @@ import 'support/commands.dart';
 import 'support/hegel.dart';
 
 void main() {
+  test('look up only canonical writer IDs outside inline and fenced code', () {
+    const last = '18446744073709551615';
+    const bad =
+        '<@0> <@012> <@+1> <@-7> <@18446744073709551616> <@!> <@&02> '
+        '<:x:18446744073709551616> <:bad-name:2> <::4> <t:0:G> <t:> '
+        '<t:8640000000001> <t:-8640000000001:T> <t:9223372036854775808>';
+    const code = '`<@1> <#7>` `` `<@!2>` `` ```dart\n<@3> <t:0:t> `\n```';
+    const text = '$bad $code <@4> <@!$last> <@&4> ||<@5>|| <@4> ||<@6>';
+    expect(mentionedWriters(text), ['4', last, '5', '4', '6']);
+    expect(mentionedWriters(text, hideSpoilers: true), ['4', last, '4']);
+    final message = MessageText(
+      text,
+      channels: const {'<#7>': 'here'},
+      writers: const {'4': 'Ada', last: null, '5': '', '6': '\u2068\u202e'},
+      time: (_, _) => 'unexpected time',
+    );
+    expect(
+      message.read(),
+      '$bad $code @Ada @someone @role ||@someone|| @Ada ||@someone',
+    );
+    expect(
+      message.read(hideSpoilers: true),
+      '$bad $code @Ada @someone @role (spoiler) @Ada (spoiler)',
+    );
+    // Copying just the sign must retain the context of both delimiters.
+    final at = text.indexOf('<@1>');
+    expect(message.read(start: at, end: at + 4), '<@1>');
+    expect(mentionedWriters('||`|| <@4>` <@5>', hideSpoilers: true), ['5']);
+  });
+
+  test('only open spoilers ask for names in a row', () {
+    const text = '😺 ||<@1>|| <@2> ||<@3> `<@4>`|| ||<@5>';
+    final at = text.indexOf('||<@3>');
+    expect(mentionedWriters(text, spoilerOpen: (_) => false), ['2', '5']);
+    expect(mentionedWriters(text, spoilerOpen: (i) => i == at), [
+      '2',
+      '3',
+      '5',
+    ]);
+    expect(mentionedWriters(text, hideSpoilers: true), ['2']);
+  });
+
+  test('no range cuts through a closed spoiler or a sign', () {
+    const text = 'a||secret <@1>||b<@2>c';
+    const message = MessageText(text, writers: {'1': 'Ada', '2': 'Bea'});
+    final middle = text.indexOf('b');
+    for (var i = 0; i <= text.length; i++) {
+      for (var j = i; j <= text.length; j++) {
+        String expected(String spoiler) => i == j
+            ? ''
+            : [
+                if (i == 0) 'a',
+                if (i < middle && j > 1) spoiler,
+                if (i <= middle && j > middle) 'b',
+                if (i < text.length - 1 && j > middle + 1) '@Bea',
+                if (j == text.length) 'c',
+              ].join();
+        expect(
+          message.read(start: i, end: j),
+          expected('||secret @Ada||'),
+          reason: 'copy $i..$j',
+        );
+        expect(
+          message.read(start: i, end: j, hideSpoilers: true),
+          expected('(spoiler)'),
+          reason: 'hidden $i..$j',
+        );
+      }
+    }
+    expect(
+      message.read(start: 3, end: 9, spoilerOpen: (at) => at == 1),
+      'secret',
+    );
+    expect(
+      const MessageText(
+        'x ||secret',
+      ).read(start: 5, end: 6, hideSpoilers: true),
+      '(spoiler)',
+    );
+  });
+
+  test('a copied label cannot add or move a spoiler mark at either edge', () {
+    const text = '<@1>||secret|| <@1>| <@1> <#2>| <@3>';
+    final message = MessageText(
+      text,
+      channels: const {'<#2>': 'room'},
+      channel: (_) => '#one||two|',
+      writers: const {'1': 'A|B|', '3': 'A|||B|'},
+    );
+    final copy = message.read(copying: true);
+    expect(copy, '@A|B∣||secret|| @A|B∣| @A|B∣ #one∣∣two∣| @A∣∣∣B∣');
+    expect(
+      withoutSpoilers(copy),
+      '@A|B∣(spoiler) @A|B∣| @A|B∣ #one∣∣two∣| @A∣∣∣B∣',
+    );
+    expect(message.read(end: 4, copying: true), '@A|B∣');
+  });
+
+  test('adjacent copied labels protect both edges and keep internal bars', () {
+    expect(copiedLabel('A|') + copiedLabel('|B'), 'A∣∣B');
+    expect(copiedLabel('|A|B|'), '∣A|B∣');
+    const message = MessageText('<@1><@2>', writers: {'1': 'A|', '2': '|B'});
+    expect(message.read(), '@A|@|B');
+    // The second @ puts the following bar inside its label.
+    expect(message.read(copying: true), '@A∣@|B');
+  });
+
+  test('all time styles use the log clock at the target instant', () {
+    String read(String text, {int now = 0}) => MessageText(
+      text,
+      writers: const {},
+      time: (ms, style) =>
+          messageTime(ms, style, (at) => (at < 0 ? -1 : 2) * 3600000, now),
+    ).read();
+    expect(
+      read('<t:-1:t> <t:-1:T> <t:-1:d> <t:-1:D>'),
+      '22:59 22:59:59 1969-12-31 31 December 1969',
+    );
+    expect(
+      read('<t:0> / <t:0:f> / <t:0:F>'),
+      '1 January 1970 02:00 / 1 January 1970 02:00 / Thursday, 1 January 1970 02:00',
+    );
+    expect(read('<t:0:R> <t:60:R> <t:7200:R>'), 'now in 1 minute in 2 hours');
+    expect(read('<t:0:R>', now: 3 * 86400000), '3 days ago');
+  });
+
+  property('a writer name is one inert label, even beside links and spoilers', (
+    tc,
+  ) {
+    final name = tc
+        .draw(
+          lists(
+            sampled([
+              '||',
+              '<@8>',
+              '<#7>',
+              '`',
+              'https://example.org/',
+              '😺',
+              'שלום',
+              '\u202e',
+            ]),
+            maxSize: 6,
+          ),
+        )
+        .join();
+    final safe = 'A$name'
+        .replaceAll('\u202e', '')
+        .replaceAll('<', '‹')
+        .replaceAll('>', '›');
+    const text = '<@1>||hide <@8>||<#7> <:cat:3><a:dog_2:5> <@!2>';
+    const channels = {'<#7>': 'chat'};
+    final message = MessageText(
+      text,
+      writers: {'1': 'A$name', '8': 'secret'},
+      channels: channels,
+      channel: (_) => '#room',
+    );
+    expect(
+      message.read(hideSpoilers: true),
+      '@$safe(spoiler)#room :cat::dog_2: @…',
+    );
+    expect(message.read(), '@$safe||hide @secret||#room :cat::dog_2: @…');
+    expect(message.signs().map((s) => s.link).nonNulls.map(channelAt), [
+      'chat',
+    ]);
+    expect(previewLinks(text), isEmpty);
+    expect(
+      const MessageText(text, channels: channels).read(),
+      '<@1>||hide <@8>||chat <:cat:3><a:dog_2:5> <@!2>',
+    );
+  });
+
   const url = 'http://example.org/read?one=2&two=3#part';
   test('visible links match the shared whole-token examples', () {
     final file = File('../doc/vectors/links.json');

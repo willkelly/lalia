@@ -8,6 +8,55 @@ import 'package:lalia/ui/desktop_alerts.dart';
 import 'support/hegel.dart';
 
 void main() {
+  test(
+    'a mirrored alert hides spoilers before naming writers and updates silently',
+    () {
+      final alerts = DesktopAlerts();
+      ShowAlert show(
+        Map<String, String?> names, {
+        bool mirrored = true,
+        bool visible = true,
+      }) => alerts
+          .follow(
+            (
+              rings: 1,
+              chats: [
+                (
+                  chat: 'room',
+                  number: 1,
+                  count: 1,
+                  item: 'a',
+                  author: 'bot',
+                  outside: mirrored ? '' : null,
+                  text: '<@!1> ||secret <@2>|| `<@1>` <t:0:t> <#7>',
+                  channels: const {'<#7>': 'here'},
+                ),
+              ],
+            ),
+            open: true,
+            sound: true,
+            showText: visible,
+            title: (_) => 'title',
+            channel: (_) => '#room',
+            writers: names,
+            time: (_, _) => '08:00',
+          )
+          .whereType<ShowAlert>()
+          .single;
+      expect(show({}).body, '@… (spoiler) `<@1>` 08:00 #room');
+      const names = {'1': 'A||B\u202e', '2': 'private'};
+      final update = show(names);
+      expect(update.body, '@A||B (spoiler) `<@1>` 08:00 #room');
+      expect((update.fresh, update.ring), (false, false));
+      expect(show({'1': null}).body, '@someone (spoiler) `<@1>` 08:00 #room');
+      expect(
+        show(names, mirrored: false).body,
+        '<@!1> (spoiler) `<@1>` <t:0:t> #room',
+      );
+      expect(show(names, visible: false).body, 'New message');
+    },
+  );
+
   property('the desktop follows every announcement once', (tc) {
     var alerts = DesktopAlerts();
     // What the desktop shows, and the last number that it was told.

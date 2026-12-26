@@ -315,9 +315,10 @@ class ChangeSent extends ComposerEvent {
 }
 
 class SendAsNew extends ComposerEvent {
-  const SendAsNew(this.chat, {this.nowMs});
+  const SendAsNew(this.chat, {this.nowMs, this.warned});
   final String chat;
   final int? nowMs;
+  final Set<int>? warned;
 }
 
 /// The input method has begun a replacement, but has not committed any
@@ -353,8 +354,11 @@ class RecallCommand extends ComposerEvent {
 }
 
 class Submit extends ComposerEvent {
-  const Submit(this.chat, {this.nowMs});
+  const Submit(this.chat, {this.nowMs, this.warned});
   final String chat;
+
+  /// The composer frame at the click. A headless sender sees the current state.
+  final Set<int>? warned;
 
   /// The wall-clock time to stamp the message with.
   final int? nowMs;
@@ -472,11 +476,11 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       }
       c.composer = c.copies.removeAt(0);
       _focus(s, chat);
-    case Submit(:final chat, :final nowMs):
+    case Submit(:final chat, :final nowMs, :final warned):
       if (s.convs[chat]?.editing != null) {
         return _saveEdit(s, effects, chat);
       }
-      _submitChat(s, effects, chat, nowMs);
+      _submitChat(s, effects, chat, nowMs, warned ?? s.placeWarnings(chat));
     case ChangeSent(:final chat):
       final c = s.convs[chat];
       final sent = c?.sentAs;
@@ -493,7 +497,7 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       );
       c.composer = Conv.empty;
       _focus(s, chat);
-    case SendAsNew(:final chat, :final nowMs):
+    case SendAsNew(:final chat, :final nowMs, :final warned):
       final c = s.convs[chat];
       if (c == null || c.sentAs == null) return;
       final (:draft, :legacyQuote, postId: _, :tail, :rename) = c.composer;
@@ -504,7 +508,7 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
         tail: tail,
         rename: rename,
       );
-      _submitChat(s, effects, chat, nowMs);
+      _submitChat(s, effects, chat, nowMs, warned ?? s.placeWarnings(chat));
     case RetrySend():
       _retrySend(s, effects, event);
     case ToggleReaction(:final chat, :final msg, :final emoji):

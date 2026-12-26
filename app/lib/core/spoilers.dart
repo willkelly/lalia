@@ -6,6 +6,12 @@ typedef Spoiler = ({int start, int end});
 
 const spoilerMark = '||';
 
+final _bars = RegExp(r'\|{2,}|^\||\|$');
+
+/// A pasted label cannot make a spoiler mark, even beside another label.
+String copiedLabel(String label) =>
+    label.replaceAllMapped(_bars, (run) => '∣' * (run.end - run.start));
+
 /// The spoilers of [text] from left to right. A mark that is not closed hides
 /// the rest of the text if [open] is set, and is plain text otherwise: a
 /// reader who cannot open anything must rather see too little.

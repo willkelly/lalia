@@ -2,6 +2,7 @@
 // this on all three, because Windows keeps a file that is open somewhere.
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show FlutterError, PlatformDispatcher;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/open_io.dart';
@@ -31,6 +32,84 @@ void main() {
       );
     }
   });
+
+  test('Windows inherits the local folder rules on first start', () async {
+    final tmp = Directory.systemTemp.createTempSync('lalia_profiles_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final local = '${tmp.path}\\Local';
+    final script = File(
+      '../backend/api/tests/support/profile-rights.ps1',
+    ).readAsStringSync();
+    void rights(String entries) {
+      final result = Process.runSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        environment: {'LALIA_TEST_LOCAL': local, 'LALIA_TEST_ENTRIES': entries},
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    rights('create');
+    final env = {'LOCALAPPDATA': local, 'LALIA_V2_LOCAL_ONLY': '1'};
+    final other = Directory('$local/other')..createSync();
+    final explicit = {'LALIA_V2_PROFILE': other.path};
+    expect(startProfile({...env, ...explicit}), other.path);
+    expect(startProfile(explicit), other.path);
+    expect(other.listSync(), isEmpty);
+    final all = '$local/lalia-profiles';
+    expect(Directory(all).existsSync(), isFalse);
+    rights('other');
+
+    final before = (FlutterError.onError, PlatformDispatcher.instance.onError);
+    addTearDown(() {
+      FlutterError.onError = before.$1;
+      PlatformDispatcher.instance.onError = before.$2;
+    });
+    expect(startProfile(env), '$all/default');
+    expect(await openCore(environment: env), isNull);
+    Directory('$all/second').createSync();
+    await chooseProfile(env, '$all/second');
+    rights(
+      'lalia-profiles;lalia-profiles/default;lalia-profiles/default-log.txt;'
+      'lalia-profiles/default/lalia.sqlite3.writer;lalia-profiles/current-1-second',
+    );
+  }, skip: !Platform.isWindows);
+
+  test('only the default profiles directory becomes private', () {
+    final home = Directory.systemTemp.createTempSync('lalia_profiles_');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final env = {'HOME': home.path};
+    final all = Directory(profiles(env));
+    final outside = Directory('${home.path}/other')..createSync();
+    void chmod(String mode, String path) {
+      expect(Process.runSync('chmod', [mode, path]).exitCode, 0);
+    }
+
+    chmod('0755', outside.path);
+    final chosen = '${outside.path}/mine';
+    expect(startProfile({...env, 'LALIA_V2_PROFILE': chosen}), chosen);
+    expect(outside.statSync().mode & 0x1ff, 0x1ed); // 0755
+    expect(all.existsSync(), isFalse);
+
+    expect(startProfile(env), '${all.path}/default');
+    expect(all.statSync().mode & 0x1ff, 0x1c0); // 0700
+    final log = File('${all.path}/default-log.txt')..writeAsStringSync('old');
+    chmod('0644', log.path);
+    chmod('0755', all.path);
+    expect(startProfile(env), '${all.path}/default');
+    expect(all.statSync().mode & 0x1ff, 0x1c0);
+    expect(log.readAsStringSync(), 'old');
+    expect(log.statSync().mode & 0x1ff, 0x1a4); // 0644
+  }, skip: !Platform.isLinux);
+
+  test('a failed mkdir does not stop profile selection', () {
+    final home = Directory.systemTemp.createTempSync('lalia_profiles_');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final data = File('${home.path}/data')..writeAsStringSync('old');
+    final env = {'XDG_DATA_HOME': data.path};
+    expect(startProfile(env), '${profiles(env)}/default');
+    expect(data.readAsStringSync(), 'old');
+  }, skip: !Platform.isLinux);
 
   group('a choice', () {
     late Map<String, String> env;

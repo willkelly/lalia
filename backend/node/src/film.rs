@@ -4,18 +4,48 @@ use std::future::Future;
 use std::io;
 use std::os::unix::net::UnixStream as Socket;
 
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// The most that the player asks for at once.
 pub const MAX_READ: u32 = 1024 * 1024;
 
+/// What of a film is here, and where its player reads.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub(crate) here: ChunkRanges,
+    /// The last read ended here, or waits for what comes next.
+    pub(crate) at: u64,
+    pub waits: bool,
+}
+
+impl Loaded {
+    pub fn all() -> Self {
+        Self {
+            here: ChunkRanges::all(),
+            at: 0,
+            waits: false,
+        }
+    }
+
+    /// From where to where the player can read on without waiting.
+    pub fn ahead(&self, size: u64) -> std::ops::Range<u64> {
+        let missing = ChunkRanges::bytes(self.at..size) - &self.here;
+        let to = missing.boundaries().first();
+        self.at..to.map_or(size, |to| to.to_bytes().clamp(self.at, size))
+    }
+}
+
 /// A film whose size is known.
 pub trait FilmSource: Send + 'static {
     fn size(&self) -> u64;
 
-    /// Exactly these bytes. They lie inside the film, and `len` is 1 to
+    fn loaded(&self) -> watch::Receiver<Loaded>;
+
+    /// Exactly these bytes, once they are here. It can be dropped while it waits. They lie inside the film, and `len` is 1 to
     /// [`MAX_READ`]. After an error the player can read nothing more.
     fn read(
         &mut self,
@@ -37,27 +67,88 @@ pub fn serve(source: impl FilmSource) -> io::Result<(Socket, JoinHandle<()>)> {
     Ok((far.into_std()?, answers))
 }
 
+/// What the player has asked and nobody has looked at yet.
+#[derive(Default)]
+struct Questions(Vec<u8>);
+
+/// It wants the answer that it waits for no more, because it goes elsewhere.
+const GIVE_UP: (u64, u32) = (0, 0);
+
+impl Questions {
+    /// The next one, which stays. None if the player has closed. Nothing is
+    /// lost if this is dropped.
+    async fn next(&mut self, player: &mut UnixStream) -> io::Result<Option<(u64, u32)>> {
+        loop {
+            if let Some((offset, rest)) = self.0.split_first_chunk()
+                && let Some(len) = rest.first_chunk()
+            {
+                return Ok(Some((
+                    u64::from_le_bytes(*offset),
+                    u32::from_le_bytes(*len),
+                )));
+            }
+            if !self.more(player).await? {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// False if the player has closed.
+    async fn more(&mut self, player: &mut UnixStream) -> io::Result<bool> {
+        match player.read_buf(&mut self.0).await {
+            Err(e) if is_closed(&e) => Ok(false),
+            read => Ok(read? > 0),
+        }
+    }
+
+    fn taken(&mut self) {
+        self.0.drain(..12);
+    }
+
+    /// Ends when nobody waits for the answer any more. True: the player has
+    /// closed. Whatever else it asks has to wait for that answer.
+    async fn given_up(&mut self, player: &mut UnixStream) -> io::Result<bool> {
+        match self.next(player).await? {
+            None => Ok(true),
+            Some(GIVE_UP) => {
+                self.taken();
+                Ok(false)
+            }
+            Some(_) => {
+                while self.more(player).await? {}
+                Ok(true)
+            }
+        }
+    }
+}
+
 async fn answer(mut player: UnixStream, mut source: impl FilmSource) -> io::Result<()> {
-    loop {
-        let mut question = [0; 12];
-        match player.read_exact(&mut question).await {
-            // Closed, also if it asked for something that it no longer wants.
-            Err(e) if is_closed(&e) => return Ok(()),
-            read => read?,
-        };
-        let (offset, len) = question.split_at(8);
-        let offset = u64::from_le_bytes(offset.try_into().map_err(io::Error::other)?);
-        let len = u32::from_le_bytes(len.try_into().map_err(io::Error::other)?);
+    let mut asked = Questions::default();
+    while let Some(question) = asked.next(&mut player).await? {
+        asked.taken();
+        // The answer was on its way already.
+        if question == GIVE_UP {
+            continue;
+        }
+        let (offset, len) = question;
         let end = offset.checked_add(len.into());
         if len == 0 || len > MAX_READ || end.is_none_or(|end| end > source.size()) {
             return Err(io::Error::other("the player asked for what is not there"));
         }
-        let piece = source.read(offset, len).await?;
-        match player.write_all(piece.as_ref()).await {
+        let written = tokio::select! {
+            biased;
+            piece = source.read(offset, len) => player.write_all(piece?.as_ref()).await,
+            closed = asked.given_up(&mut player) => match closed? {
+                true => return Ok(()),
+                false => player.write_all(&vec![0; len as usize]).await,
+            },
+        };
+        match written {
             Err(e) if is_closed(&e) => return Ok(()),
             written => written?,
         }
     }
+    Ok(())
 }
 
 fn is_closed(e: &io::Error) -> bool {
@@ -91,6 +182,10 @@ mod tests {
             self.size
         }
 
+        fn loaded(&self) -> watch::Receiver<Loaded> {
+            watch::channel(Loaded::all()).1
+        }
+
         async fn read(&mut self, offset: u64, len: u32) -> io::Result<impl AsRef<[u8]> + Send> {
             let mut piece = vec![0; len as usize];
             std::os::unix::fs::FileExt::read_exact_at(&self.file, &mut piece, offset)?;
@@ -98,30 +193,40 @@ mod tests {
         }
     }
 
-    /// A film that fails from its `left`th read on, and says when it goes.
-    struct Failing(DiskFilm, u32, Option<oneshot::Sender<()>>);
+    /// Some reads of this film wait for ever, it fails from its `left`th other
+    /// one on, and it says when it goes.
+    struct Failing(DiskFilm, Vec<bool>, u32, Option<oneshot::Sender<()>>);
 
     impl FilmSource for Failing {
         fn size(&self) -> u64 {
             self.0.size()
         }
 
+        fn loaded(&self) -> watch::Receiver<Loaded> {
+            self.0.loaded()
+        }
+
         async fn read(&mut self, offset: u64, len: u32) -> io::Result<impl AsRef<[u8]> + Send> {
-            self.1 = self.1.checked_sub(1).ok_or(io::ErrorKind::NotFound)?;
+            if self.1.pop() == Some(true) {
+                std::future::pending().await
+            }
+            self.2 = self.2.checked_sub(1).ok_or(io::ErrorKind::NotFound)?;
             self.0.read(offset, len).await
         }
     }
 
     impl Drop for Failing {
         fn drop(&mut self) {
-            if let Some(gone) = self.2.take() {
+            if let Some(gone) = self.3.take() {
                 gone.send(()).ok();
             }
         }
     }
 
     /// Any reads, in any order and also several before the first answer, get
-    /// exactly their bytes. The first impossible or failed one ends all.
+    /// exactly their bytes. The first impossible or failed one ends all. One
+    /// that waits gets as many zeros once it is given up, and the next ones are
+    /// answered. Nobody gives it up: it ends with the player.
     #[test]
     fn a_player_reads_what_it_asks_for_or_nothing() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -138,6 +243,9 @@ mod tests {
             let asked = tc.draw(gs::integers::<usize>().max_value(8));
             let questions: Vec<(u64, u32)> = (0..asked)
                 .map(|_| {
+                    if tc.draw(gs::integers::<u8>().max_value(3)) == 0 {
+                        return GIVE_UP;
+                    }
                     if tc.draw(gs::integers::<u8>().max_value(9)) == 0 {
                         let far = tc.draw(gs::integers::<u64>());
                         return (far, tc.draw(gs::integers::<u32>()));
@@ -154,12 +262,41 @@ mod tests {
                         .checked_add(len.into())
                         .is_some_and(|end| end <= size)
             };
-            let answered = questions.iter().take_while(|q| possible(q)).count();
-            let answered = answered.min(good as usize);
+            let waits: Vec<bool> = (0..asked).map(|_| tc.draw(gs::booleans())).collect();
+            let mut expected: Vec<u8> = Vec::new();
+            let (mut left, mut wait) = (good, waits.iter());
+            for (i, &(offset, len)) in questions.iter().enumerate() {
+                if (offset, len) == GIVE_UP {
+                    continue;
+                }
+                if !possible(&(offset, len)) {
+                    break;
+                }
+                let end = expected.len() + len as usize;
+                if *wait.next().unwrap() {
+                    // Only the very next word of the player can end the wait.
+                    if questions.get(i + 1) != Some(&GIVE_UP) {
+                        break;
+                    }
+                    expected.resize(end, 0);
+                    continue;
+                }
+                let Some(others) = left.checked_sub(1) else {
+                    break;
+                };
+                left = others;
+                expected.extend_from_slice(&bytes[offset as usize..][..len as usize]);
+            }
             let (gone_tx, gone) = oneshot::channel();
             runtime.block_on(async {
                 let source = DiskFilm::open(file.path()).unwrap();
-                let (far, _) = serve(Failing(source, good, Some(gone_tx))).unwrap();
+                let (far, _) = serve(Failing(
+                    source,
+                    waits.iter().rev().copied().collect(),
+                    good,
+                    Some(gone_tx),
+                ))
+                .unwrap();
                 let (mut read, mut write) = UnixStream::from_std(far).unwrap().into_split();
                 let (all, ()) = tokio::join!(
                     async {
@@ -179,11 +316,6 @@ mod tests {
                         write.shutdown().await.ok();
                     }
                 );
-                let expected: Vec<u8> = questions[..answered]
-                    .iter()
-                    .flat_map(|&(offset, len)| &bytes[offset as usize..][..len as usize])
-                    .copied()
-                    .collect();
                 assert_eq!(all.len(), expected.len());
                 assert!(all == expected, "other bytes than those asked for");
                 gone.await.expect("the source is let go");

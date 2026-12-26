@@ -92,6 +92,28 @@ forwarded messages, and what the server itself reports. A message that cannot
 be read gets one line in its place, and the next one follows. If it could be
 read before, Lalia keeps the older text.
 
+### Trying a new bridge on an older one's folder
+
+The restart test makes a private trial with three made-up messages, no token
+and five files in a dated list. It stops the first program with Ctrl+C in the
+middle of a read. The next one starts with the files away, then with them
+back. The test checks the notes, the messages and files in Lalia, progress
+from 70 % and a last start that must write nothing.
+
+The ordinary suite uses the current program throughout. For an upgrade, run
+from the newer tree with both trees and both built programs available:
+
+```
+LALIA_OLD_TREE=/path/to/older/tree \
+LALIA_OLD_BRIDGE=/path/to/older/lalia-bridge \
+LALIA_BRIDGE=/path/to/newer/lalia-bridge \
+python3 -B -m unittest -v bridge.test_mirror.Mirror.test_a_new_bridge_continues_a_folder_stopped_among_the_files
+```
+
+The test prints the SHA-256 of each `mirror.py` and program in order. It
+accepts no existing import folder. As for the other file tests, keep the
+tree outside system temporary folders: Lalia refuses to give files from them.
+
 Everything below belongs to the old network layer, except `gateway.py`,
 `channels.py` and `spool.py`, which the new one uses too.
 

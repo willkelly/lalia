@@ -15,6 +15,10 @@ const filmSpeeds = [
   250, 500, 750, 1000, 1250, 1500, 1750, 2000, 3000, 4000, //
 ];
 
+/// So much of a film is ahead before it goes on after it had to wait. As long
+/// as it takes to play that.
+const _fedMs = 5000;
+
 /// Where my player is. The table is 2.2 of `doc/design/watch-together.md`.
 enum FilmPhase {
   noFile,
@@ -64,8 +68,8 @@ class MyFilm extends ChangeNotifier {
   /// A clock in milliseconds that never goes back.
   final int Function() _now;
 
-  /// Asked again at each opening. It answers once the file is complete, and
-  /// fails if the film cannot be read.
+  /// Asked again at each opening. It answers once the film begins to be here,
+  /// and fails if it cannot be read.
   final Future<Film> Function() _source;
   late final StreamSubscription<PlayerEvent> _said;
 
@@ -100,8 +104,34 @@ class MyFilm extends ChangeNotifier {
   int? _tooMuch;
 
   /// The player waits for data.
-  bool get waits => _waits;
+  bool get waits => _waits || starved;
   bool _waits = false;
+
+  /// It would play, but the picture stands until more of the film is here.
+  bool get starved => _starved && _plays;
+  bool _starved = false;
+
+  /// While the player opens too.
+  bool get reads => _load?.waits ?? false;
+  FilmLoad? _load;
+  StreamSubscription<FilmLoad>? _loads;
+  int _size = 0;
+
+  int _msOf(int bytes) =>
+      _size == 0 ? 0 : bytes * (_surface?.durationMs ?? 0) ~/ _size;
+
+  /// So much of it is here from where the player reads.
+  int get aheadMs =>
+      _load == null ? 0 : _msOf(_load!.to - _load!.at) * 1000 ~/ speed;
+
+  /// Up to there the film is here. Null if nothing of it is on its way.
+  int? get loadedMs =>
+      _load == null || _load!.to >= _size ? null : _msOf(_load!.to);
+
+  /// Of what it needs to go on, in percent.
+  int get fedPercent => _isFed ? 100 : aheadMs * 100 ~/ _fedMs;
+
+  bool get _isFed => _load == null || _load!.to >= _size || aheadMs >= _fedMs;
 
   /// The device's word for why it cannot play.
   String? get problem => _problem;
@@ -119,8 +149,9 @@ class MyFilm extends ChangeNotifier {
   int? _newest;
   int _revision = 0;
 
-  /// The place in the last target.
+  /// The place in the last target, and whether it plays from there.
   int _sentMs = 0;
+  bool _sentPlaying = false;
 
   bool get _isOpen => _surface != null;
 
@@ -135,6 +166,7 @@ class MyFilm extends ChangeNotifier {
     if (_plays) return;
     if (_phase == FilmPhase.end) _positionMs = 0;
     _plays = true;
+    _starved = reads;
     _go();
   }
 
@@ -163,6 +195,8 @@ class MyFilm extends ChangeNotifier {
     _positionMs = last == null
         ? (positionMs < 0 ? 0 : positionMs)
         : positionMs.clamp(0, last);
+    // What is there may be here.
+    _starved = false;
     _go();
   }
 
@@ -195,6 +229,8 @@ class MyFilm extends ChangeNotifier {
           if (_newest == player) _fail(PlayerFailure.gone);
         }),
       );
+      _size = film.size;
+      _loads = film.loads.listen(_hearLoad);
       _enter(FilmPhase.opening);
       final surface = await _device.openFilm(player, film, 0);
       // Whoever ended it has also closed the player.
@@ -218,11 +254,34 @@ class MyFilm extends ChangeNotifier {
   /// The player is there, and goes to where I want it.
   void _opened() => jump(_positionMs);
 
+  void _hearLoad(FilmLoad load) {
+    _load = load;
+    if (_isOpen) _feed();
+    notifyListeners();
+  }
+
+  /// A film whose bytes come too slowly stands until there are enough of them.
+  void _feed() {
+    if (!_plays) return;
+    if (_starved) {
+      if (!_isFed) return;
+      _starved = false;
+      _fed();
+    } else if (reads) {
+      _positionMs = positionMs;
+      _starved = true;
+      _hold();
+    }
+  }
+
+  void _hold() => _send(playing: false);
+  void _fed() => _send(playing: true);
+
   /// Sends the player to where I want it.
   void _go() {
     _tooMuch = null;
     if (!_isOpen) return notifyListeners();
-    _send(playing: _plays);
+    _send(playing: _plays && !_starved);
   }
 
   void _send({required bool playing}) {
@@ -232,7 +291,7 @@ class MyFilm extends ChangeNotifier {
       revision: ++_revision,
       positionMs: _sentMs = _positionMs,
       rateMilli: _speed,
-      playing: playing,
+      playing: _sentPlaying = playing,
     );
     final player = _player!;
     unawaited(
@@ -265,6 +324,8 @@ class MyFilm extends ChangeNotifier {
       next = event.playing ? FilmPhase.playing : FilmPhase.standing;
     }
     _came(next);
+    // The player can have asked before I sent it here.
+    _feed();
   }
 
   /// When it was so, on [_now].
@@ -272,7 +333,7 @@ class MyFilm extends ChangeNotifier {
 
   /// The player is there now.
   void _came(FilmPhase next) {
-    if (next == FilmPhase.end) _plays = false;
+    if (next == FilmPhase.end) _plays = _starved = false;
     _enter(next);
   }
 
@@ -297,7 +358,9 @@ class MyFilm extends ChangeNotifier {
     final player = _player;
     _player = null;
     _surface = null;
-    _waits = false;
+    unawaited(_loads?.cancel());
+    _load = null;
+    _waits = _starved = false;
     if (player != null) {
       // One that failed or never opened is closed already.
       unawaited(_device.close(player).catchError((Object _) {}));

@@ -80,6 +80,15 @@ impl<T> NodeLock<T> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod observe {
+    impl<T> super::NodeLock<T> {
+        pub(crate) fn is_held(&self) -> bool {
+            matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct NodeTasks {
     handle: Handle,

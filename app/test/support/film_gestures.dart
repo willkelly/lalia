@@ -5,7 +5,7 @@ import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart' show booleans;
-import 'package:lalia/core/protocol.dart' show FileUse, FileUseState, Row;
+import 'package:lalia/core/protocol.dart' show FileUseState, PlaceData, Row;
 import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/ident.dart';
@@ -105,15 +105,26 @@ class FilmGestures extends ScreenFeature {
         return 'the name of a film';
       }
     }
+    // While the answers are held back only the core can see a file that
+    // just came. After release, quiet waits for the screen to see it too.
     for (final MapEntry(key: place, value: poster) in _poster.entries) {
       if (poster != d && !_asked.contains((d, place))) continue;
       // Of a chat that is not open the core tells no files.
-      if (_id(place).$1 == d.store.state.activeChat &&
-          voice.calls(d.world).knows(me, place) &&
-          !(d.world.linked || _has(d, place)
-              ? _holds(d, place)
-              : _use(d, place)?.state == FileUseState.nobodyOnline)) {
-        final here = d.store.state.core.fileUses?.map(
+      if (_id(place).$1 != d.store.state.activeChat ||
+          !voice.calls(d.world).knows(me, place)) {
+        continue;
+      }
+      final snapshot = d.core.holds
+          ? d.core.inner.adapterState.lastSnapshot
+          : d.store.state.core;
+      final state = snapshot.fileUses
+          ?.where((use) => (use.chat, use.item, use.part) == _id(place))
+          .firstOrNull
+          ?.state;
+      if (!(d.world.linked || _has(d, place)
+          ? state?.isHere ?? false
+          : state == FileUseState.nobodyOnline)) {
+        final here = snapshot.fileUses?.map(
           (use) => '${use.chat} ${use.item} ${use.state.name}',
         );
         return 'the file of the film $place, not ${here?.toList()}';
@@ -161,12 +172,6 @@ class FilmGestures extends ScreenFeature {
   /// The files that a device wants since it watched. The download goes on
   /// after the person has left.
   final _asked = <(Device, String)>{};
-
-  static FileUse? _use(Device d, String place) => d.store.state.core.fileUses
-      ?.where((use) => (use.chat, use.item, use.part) == _id(place))
-      .firstOrNull;
-  static bool _holds(Device d, String place) =>
-      _use(d, place)?.state.isHere ?? false;
 
   /// One person can have two devices.
   final _poster = <String, Device>{};
@@ -360,7 +365,7 @@ class FilmGestures extends ScreenFeature {
     };
   }
 
-  static const _size = '4 B';
+  static const _size = '20 B';
 
   static const _nobody = 'Nobody else is online. It continues by itself.';
   bool _waits(Device d, String place) =>
@@ -422,26 +427,63 @@ class FilmGestures extends ScreenFeature {
         d.store.dispatch(AttachFile(d.chat, paths: [path])),
     headless: (d, path) => d.store.dispatch(AttachFile(d.chat, paths: [path])),
     deed: (w, d, press) async {
-      final number = _films(w).length + 1, name = 'film $number.webm';
+      final number = _films(w).length + 1;
+      final carrier = number.isOdd;
+      final name = 'film $number.${carrier ? 'mp4' : 'webm'}';
       final file = File('${w.root.path}/$name');
       // The runner alone reads it, and here nobody does. A device that has the
       // same bytes from elsewhere needs no other.
-      await w.tester.runAsync(() => file.writeAsString('fil$number'));
+      await w.tester.runAsync(
+        () => carrier
+            ? file.writeAsBytes([
+                0, 0, 0, 20, ...'ftypisom'.codeUnits,
+                0, 0, 0, number, ...'isom'.codeUnits,
+              ])
+            : file.writeAsString('fil$number'.padRight(20)),
+      );
       final text = w.newText();
       w.note('${d.name}: post $name with "$text" in ${d.chat}');
+      // Delay the answers to the screen, even if the real disk is fast.
+      final early = !d.core.holds && w.pick([true, false]);
+      if (early) d.core.hold();
       await press(file.path);
-      await w.until(
-        () => d.store.state.waitingFiles(d.chat).isEmpty ? 'the file' : null,
-      );
+      if (!early) {
+        await w.until(
+          () => d.store.state.waitingFiles(d.chat).isEmpty ? 'the file' : null,
+        );
+        expect(
+          d.store.state.waitingFiles(d.chat).single.placeData,
+          carrier ? PlaceData.unknown : null,
+        );
+      }
       await d.type(text);
-      // Enter does nothing while the file is still on its way in.
-      await w.until(
-        () => d.store.state.canPostDraft(d.chat) ? null : 'the box to send',
-      );
+      expect(d.store.state.canPostDraft(d.chat), isTrue);
       await d.send();
+      if (early) {
+        w.note('${d.name}: type again before the film is answered');
+        expect(d.store.state.held(d.chat).single.reading?.name, name);
+        expect(d.store.state.conv(d.chat).draft, isEmpty);
+        await d.type('another message');
+        expect(d.store.state.canPostDraft(d.chat), isTrue);
+        expect(d.store.state.readingFiles(d.chat), isEmpty);
+        expect(d.store.state.waitingFiles(d.chat), isEmpty);
+        await d.type('');
+        d.core.release();
+        if (carrier) {
+          await w.quiet();
+          expect(d.box(), text);
+          final draft = d.store.state.waitingFiles(d.chat).single;
+          expect(draft.file.name, name);
+          expect(draft.placeData, PlaceData.unknown);
+          expect(d.store.state.undecided, isEmpty);
+          w.note('${d.name}: Send again with the warning on $name');
+          await d.send();
+        }
+      }
       d.held.sent(d.chat);
       final line = w.did(d, (text: text, to: null));
       await w.quiet();
+      expect(d.row(line).files.single.name, name);
       final place = filmPlace(d.chat, d.row(line).eventId!);
       _films(w)[place] = Posted(line, name, filmMs);
       _poster[place] = d;

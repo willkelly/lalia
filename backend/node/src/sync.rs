@@ -13,7 +13,7 @@ mod one_way;
 pub(crate) mod online;
 mod own;
 #[cfg(any(test, feature = "test-support"))]
-pub use observe::Observation;
+pub use observe::{Observation, Pulse, SignOfLife};
 #[cfg(not(any(test, feature = "test-support")))]
 mod observe {
     #[derive(Default)]
@@ -32,6 +32,7 @@ pub mod search;
 mod shared;
 mod stream;
 mod work;
+mod writer_names;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -61,6 +62,7 @@ use crate::device_links::{Driver, Links};
 use crate::tasks::{self, NodeTasks};
 use crate::voice::{self, Voice};
 use crate::{Entropy, LinkClock, RouterShutdown, SigningKey, builtin_features, link_io};
+pub use lalia_core::WriterName;
 pub use recovery::{ReaderReport, RecoveredDm, RecoveryRun};
 pub(crate) use shared::AfterStop;
 pub use shared::Ended;
@@ -91,6 +93,7 @@ pub struct Node {
     pub(crate) state: Shared,
     local: DeviceId,
     watch_state: watch::Receiver<u64>,
+    watch_writer_names: watch::Receiver<u64>,
     pub(crate) tasks: Arc<NodeTasks>,
     pub(crate) driver: Driver,
     /// None until another one stands, after it closed by itself. The lock is
@@ -241,6 +244,7 @@ impl Node {
             let node = Arc::new_cyclic(|weak| Self {
                 local,
                 watch_state: state.store.watch_state(),
+                watch_writer_names: state.store.watch_writer_names(),
                 state: Shared::new(state, tasks.clone()),
                 tasks,
                 driver,
@@ -258,6 +262,7 @@ impl Node {
             let weak = Arc::downgrade(&node);
             node.state.lock()?.pairs.owner = weak.clone();
             node.start_timer();
+            node.start_writer_names();
             Driver::start(&node);
             node.start_files()?;
             node.start_folder_lists();

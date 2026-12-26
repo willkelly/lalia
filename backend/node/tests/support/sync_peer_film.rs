@@ -1,20 +1,22 @@
 //! Films that a person opens while the history goes on. A film can be read
-//! exactly as long as its row can, and whoever waits for one hears the end.
+//! exactly as long as its row can, or as its bytes come, and whoever waits for
+//! one hears the end.
 use super::features::Pick;
 use super::files::{NO_ROOM, content_of, key};
+use super::worker::{waits, waits_or};
 use super::*;
 use lalia_core::{Bytes, FileKey, FileRow};
-use lalia_node::film::serve;
+use lalia_node::film::{FilmSource, Loaded, serve};
 use lalia_proto::ids::BlobHash;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-/// Only a broken build takes this long.
-const LIMIT: Duration = Duration::from_secs(60);
+/// The socket, and what the core says of the loading.
+struct Player(UnixStream, watch::Receiver<Loaded>);
 
-type Answer = Result<Option<UnixStream>, String>;
+type Answer = Result<Option<Player>, String>;
 /// It holds the node, so it must end with the film.
 type Task<T> = AbortOnDropHandle<T>;
 
@@ -25,7 +27,7 @@ struct Film {
     file: BlobHash,
     /// Until the core has answered.
     waits: Option<Task<Answer>>,
-    player: Option<UnixStream>,
+    player: Option<Player>,
     /// Ends when the player hears that the film is gone, with an error if its
     /// device closed before.
     gone: Option<Task<anyhow::Result<()>>>,
@@ -56,8 +58,10 @@ const DELETED: &str = "film deleted";
 const WAITS: &str = "film waits";
 /// A read failed while it played.
 const UNREAD: &str = "film unread";
-/// The bytes are wanted again.
+/// The bytes are not here any more.
 const LOST: &str = "film lost";
+/// It opened before all of it was here, and the player waits.
+const LOADS: &str = "film loads";
 /// The disk took no row, and the person clicked again.
 const REFUSED: &str = "film refused";
 /// It played when its device closed.
@@ -102,15 +106,15 @@ impl Films {
     /// The device has closed, and nobody stops the tasks: each of them has to
     /// hear it and to let go of the node. The person is told so of a film that
     /// played until then, unless its rights went first. One that does not hear
-    /// it runs into the limit.
+    /// it is found by the watch.
     pub async fn end(&mut self, p: &Peer, playing: &[FileKey], seen: &Seen) {
         for film in self.open.extract_if(.., |film| film.seed == p.seed) {
             if let Some(task) = film.waits {
-                let answer = limited("a click on Play at a closed device", task).await;
+                let answer = waits("a click on Play at a closed device", task).await;
                 drop(answer.unwrap());
             }
             if let Some(task) = film.gone {
-                let end = limited("a film of a closed device", task).await.unwrap();
+                let end = waits("a film of a closed device", task).await.unwrap();
                 if playing.contains(&film.key) {
                     match end {
                         Err(_) => seen.count(CLOSED),
@@ -124,6 +128,11 @@ impl Films {
         }
     }
 
+    pub fn is_open(&self, seed: u8, key: &FileKey) -> bool {
+        let mut open = self.open.iter();
+        open.any(|film| film.seed == seed && film.key == *key)
+    }
+
     /// The person stopped this download before it was here.
     pub fn cancelled(&mut self, seed: u8, key: &FileKey) {
         for film in &mut self.open {
@@ -132,14 +141,11 @@ impl Films {
     }
 }
 
-async fn limited<T>(what: &str, future: impl Future<Output = T>) -> T {
-    let done = tokio::time::timeout(LIMIT, future).await;
-    done.unwrap_or_else(|_| panic!("{what} does not end"))
-}
-
-/// All of it in two pieces, as a player asks. None if it is refused.
-async fn read(player: &mut UnixStream, len: usize) -> Option<Vec<u8>> {
-    let mut all = Vec::new();
+/// All of it in two pieces, as a player asks. None if it is refused. False: it
+/// had to wait, and gave that up.
+async fn read(player: &mut Player, len: usize) -> Option<(Vec<u8>, bool)> {
+    let Player(player, loaded) = player;
+    let (mut all, mut whole) = (Vec::new(), true);
     for piece in [0..len / 2, len / 2..len] {
         if piece.is_empty() {
             continue;
@@ -148,18 +154,32 @@ async fn read(player: &mut UnixStream, len: usize) -> Option<Vec<u8>> {
         let mut question = u64::try_from(piece.start).unwrap().to_le_bytes().to_vec();
         question.extend(count.to_le_bytes());
         player.write_all(&question).await.ok()?;
+        // Readiness alone can be left over from the previous reply. Start
+        // reading so a blocked second read can still be given up.
         let mut bytes = vec![0; piece.len()];
-        player.read_exact(&mut bytes).await.ok()?;
+        let answer = async {
+            tokio::select! {
+                waits = loaded.wait_for(|loaded| loaded.waits) => waits.ok().map(|_| 0),
+                read = player.read(&mut bytes) => read.ok().filter(|n| *n > 0),
+            }
+        };
+        let got = waits("a read", answer).await?;
+        if got == 0 {
+            whole = false;
+            player.write_all(&[0; 12]).await.ok()?;
+        }
+        player.read_exact(&mut bytes[got..]).await.ok()?;
         all.extend(bytes);
     }
-    Some(all)
+    Some((all, whole))
 }
 
 async fn open(node: &Arc<Node>, key: &FileKey) -> Answer {
     let film = node.film_when_here(key).await.map_err(|e| e.to_string())?;
     Ok(film.map(|film| {
+        let loaded = film.loaded();
         let (socket, _) = serve(film).unwrap();
-        UnixStream::from_std(socket).unwrap()
+        Player(UnixStream::from_std(socket).unwrap(), loaded)
     }))
 }
 
@@ -207,9 +227,7 @@ async fn ended(p: &Peer, key: &FileKey, film: &mut Task<Answer>) -> Option<Answe
                 next = changed.changed() => { next.unwrap(); None }
             }
         };
-        let Ok(step) = tokio::time::timeout(LIMIT, step).await else {
-            panic!("a click on Play waits for nothing: {}", state(p, key));
-        };
+        let step = waits_or("a click on Play", || state(p, key), step).await;
         if step.is_some() {
             return step;
         }
@@ -297,15 +315,14 @@ impl History {
                 break;
             }
             tokio::select! {
-                next = limited("a click on Play", changed.changed()) => next.unwrap(),
+                next = waits("a click on Play", changed.changed()) => next.unwrap(),
                 answer = &mut film => film = spawn(async move { answer.unwrap() }),
             }
         }
         if row(&node, &key).is_some() {
             let hash = file.blob_hash;
             self.features.ways.get_mut().had(node.device_id(), hash);
-            let asked = self.features.files.entry(p.seed).or_default();
-            asked.want(key.clone(), (hash, file.size), None);
+            self.features.files.entry(p.seed).or_default().play(&key);
         }
         self.features.films.open.push(Film {
             seed: p.seed,
@@ -375,7 +392,11 @@ impl History {
                 }
             }
             // The devices go on meanwhile, so the row can change during a read.
-            let plays = |row: &Option<FileRow>| row.as_ref().is_some_and(|r| r.bytes.may_be_read());
+            let loads =
+                |row: &Option<FileRow>| row.as_ref().is_some_and(|r| r.bytes == Bytes::Wanted);
+            let plays = |row: &Option<FileRow>| {
+                loads(row) || row.as_ref().is_some_and(|r| r.bytes.may_be_read())
+            };
             let before = row(&p.node, &film.key);
             let mut rooms = ROOMS.into_iter();
             let reads = rooms.any(|r| r.a() == film.key.chat && p.model.reads(r, p.seed));
@@ -383,11 +404,16 @@ impl History {
             let all = content_of(film.file);
             let bytes = read(film.player.as_mut().unwrap(), all.len()).await;
             let row = row(&p.node, &film.key);
-            if bytes.is_some() {
+            if let Some((bytes, whole)) = &bytes {
                 // An empty film has no piece that could be refused.
                 let refused = !all.is_empty() && !plays(&before) && !plays(&row);
                 assert!(!refused, "still plays: {before:?} {row:?}");
-                assert_eq!(bytes.as_ref(), Some(&all), "{row:?}");
+                if *whole {
+                    assert_eq!(*bytes, all, "{row:?}");
+                } else {
+                    assert!(loads(&before), "waits for what is here: {before:?}");
+                    seen.count(LOADS);
+                }
             }
             let here =
                 |row: &Option<FileRow>| row.as_ref().is_some_and(|r| r.bytes != Bytes::Barred);
@@ -422,7 +448,7 @@ impl History {
                 continue;
             }
             let gone = film.gone.take().unwrap();
-            limited("a film that is gone", gone).await.unwrap().unwrap();
+            waits("a film that is gone", gone).await.unwrap().unwrap();
             match row {
                 Some(_) => seen.count(BARRED),
                 None => {

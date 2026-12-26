@@ -5,6 +5,7 @@ mod gated_node;
 #[path = "../../test_common.rs"]
 mod test_common;
 #[path = "support/worker.rs"]
+#[allow(dead_code, reason = "used by other tests")]
 mod worker;
 
 use gated_node::{Device, hold_disks, network};
@@ -61,7 +62,7 @@ async fn copy_begins(node: &Node, dir: &Path) -> Sender<()> {
     node.set_files_stay(true);
     let number = node.next_draft_file().await.unwrap();
     let draft = node.add_draft_file(number, chat, FeatureLabel::Chat, path.clone(), false);
-    let file = draft.await.unwrap().unwrap();
+    let (file, _) = draft.await.unwrap().unwrap();
     let request = CommandRequest {
         chat,
         action_id: "post".to_owned(),
@@ -99,7 +100,7 @@ async fn copy_begins(node: &Node, dir: &Path) -> Sender<()> {
     let asked = node.want_file(key, Some(to)).await.unwrap();
     assert_eq!(asked, Asked::Done);
     let began = tokio::task::spawn_blocking(move || hangs.recv());
-    let began = worker::ends("the beginning of the copy", began).await;
+    let began = worker::waits("the beginning of the copy", began).await;
     began.unwrap().unwrap();
     held
 }
@@ -142,7 +143,7 @@ fn an_ordinary_end_says_nothing() {
                     files.changed().await.unwrap();
                 }
             };
-            worker::ends("the last steps", ended).await;
+            worker::waits("the last steps", ended).await;
             worker::shutdown(node, "device").await;
         });
         assert_eq!(said().len(), 1, "a copy {copies}: {:?}", said());

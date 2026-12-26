@@ -20,13 +20,13 @@ final _discordToken = RegExp(r'^[0-9a-f]{48}$');
 const _maxSnowflake = '18446744073709551615';
 final _snowflakeDigits = RegExp(r'^[1-9][0-9]{0,19}$');
 
-bool _validSnowflake(String value) =>
+bool validSnowflake(String value) =>
     _snowflakeDigits.hasMatch(value) &&
     (value.length < _maxSnowflake.length ||
         value.compareTo(_maxSnowflake) <= 0);
 
 String _snowflake(String value) {
-  if (!_validSnowflake(value)) {
+  if (!validSnowflake(value)) {
     throw const FormatException('Invalid Discord ID');
   }
   return value;
@@ -38,7 +38,7 @@ String _snowflake(String value) {
     '#discord',
     final guild,
     final channel,
-  ] when _validSnowflake(guild) && _validSnowflake(channel)) {
+  ] when validSnowflake(guild) && validSnowflake(channel)) {
     return (guild: guild, channel: channel);
   }
   return null;

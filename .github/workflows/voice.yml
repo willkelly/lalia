@@ -59,13 +59,11 @@ jobs:
       - name: DeepFilterNet
         if: success() || failure()
         run: |
-          curl -fsSLo out/model.tar.gz https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_ll_onnx.tar.gz
-          [[ $(cmake -E sha256sum out/model.tar.gz) == "5998e58e8ba0e09bb76986ef97b84afa065a571ef282d4a1222f341e3251cf3a "* ]]
-          tar xzf out/model.tar.gz -C out
+          tool/noise-model.sh out/strong
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
           cd tool/voice-probe/strong
-          cargo run --release --locked -- ../../../out/tmp/export
+          cargo run --release --locked -- ../../../out/strong/noise
       - name: Build for Apple processors too
         if: (success() || failure()) && matrix.runner == 'macos-15-intel'
         run: |

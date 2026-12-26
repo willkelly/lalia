@@ -1170,6 +1170,65 @@ fn message(&(_, device, event_id): &Event) -> MessageRef {
     MessageRef { device, event_id }
 }
 
+/// A Link can return a wrap before either worker gets a turn
+/// (HEGEL_SEED=205593877842, LALIA_BATCH=12).
+#[test]
+fn a_wrap_returns_before_the_next_job() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            for kind in [Approved(1, 1), Missing, Approved(1, 1)] {
+                h.service(h.head.next().with(4, kind)).await;
+            }
+            for r in PRIVATE {
+                h.post(1, r, &mut totals).await;
+            }
+            h.connect().await;
+            h.drain(0).await;
+            h.disconnect(&mut t).await;
+            h.restore(Step::Copy(1), &mut t, &mut totals).await;
+
+            // The writer confirms device 4 in Direct, its peer in Group.
+            // Each gives it the writer's key in just that chat.
+            assert_eq!(h.confirm(1, Direct, 4).await, Confirmation::Saved);
+            assert_eq!(h.confirm(0, Group, 4).await, Confirmation::Saved);
+            h.connect().await;
+            h.drain(0).await;
+            h.disconnect(&mut t).await;
+            h.restore(Step::PutBack(1), &mut t, &mut totals).await;
+            h.check(false);
+            let key = Key(2, 0);
+            for r in PRIVATE {
+                assert!(h.peers[1].model.keys[&(r, key)]);
+            }
+            h.connect().await;
+            h.quiet().await;
+            h.check(false);
+            for (r, by) in [(Direct, 2), (Group, 1)] {
+                let p = &h.peers[1];
+                assert!(p.node.readers(r.a()).unwrap().waiting.contains(&id(4)));
+                let view = h.latest(1, r);
+                assert!(
+                    view.wraps(r)
+                        .any(|(_, w)| (w.by, w.to, w.key) == (by, 4, key))
+                );
+                assert_eq!(p.model.keys[&(r, key)], r == Group);
+            }
+            h.disconnect(&mut t).await;
+            assert_eq!(h.confirm(1, Direct, 4).await, Confirmation::Saved);
+            for r in PRIVATE {
+                h.post(1, r, &mut totals).await;
+                assert_eq!(h.last_post(1, r).2 == key, r == Group);
+            }
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
 /// Between two sign-ins the time of the service has moved on by more than a
 /// device writes, so its numbers do too (HEGEL_SEED=145, LALIA_BATCH=1).
 #[test]

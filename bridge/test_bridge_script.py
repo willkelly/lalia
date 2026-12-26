@@ -16,7 +16,7 @@ import unittest
 
 
 HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "tool" / "discord-bridge.sh"
+SCRIPT = Path("repo/tool/discord-bridge.sh")
 NETWORK = "network-synthetic"
 
 # It knows its keys, a line for each, and says every command to a file.
@@ -85,6 +85,11 @@ class BridgeScript(unittest.TestCase):
         self.folder = self.data / "discord-bridge-lalia"
         self.programs = self.root / "programs"
         self.programs.mkdir()
+        (self.root / "repo").symlink_to(HERE.parent, target_is_directory=True)
+        # A shell search path must not redirect either relative path.
+        self.other = self.root / "other"
+        (self.other / "repo" / "tool").mkdir(parents=True)
+        (self.other / "programs").mkdir()
         self.asked = self.root / "asked"
         (self.root / "memory").mkdir()
         for name, text in (("lalia-bridge", PROGRAM), ("pass", PASS), ("python3", PYTHON)):
@@ -96,12 +101,14 @@ class BridgeScript(unittest.TestCase):
         path.chmod(0o700)
         return path
 
-    def script(self, *words, answers="", fault="", broken=""):
+    def script(self, *words, answers="", fault="", broken="", absolute=False):
         """broken: at this moment everything is killed, as when the computer stops."""
         done = subprocess.run(
-            ["bash", SCRIPT, self.programs, *words], input=answers, text=True,
+            # As IMPORT.md says it, from the folder above.
+            ["bash", SCRIPT, self.programs if absolute else self.programs.name, *words],
+            input=answers, text=True, cwd=self.root,
             capture_output=True, timeout=60, start_new_session=True,
-            env={**os.environ, "XDG_DATA_HOME": str(self.data), "ASKED": str(self.asked),
+            env={**os.environ, "CDPATH": str(self.other), "XDG_DATA_HOME": str(self.data), "ASKED": str(self.asked),
                  "XDG_RUNTIME_DIR": str(self.root / "memory"), "FAULT": fault, "BREAK": broken,
                  "PASSWORD_STORE_DIR": str(self.root / "store"), "GNUPGHOME": str(self.root / "gpg"),
                  "PATH": f"{self.programs}:{os.environ['PATH']}"})
@@ -133,8 +140,8 @@ class BridgeScript(unittest.TestCase):
         self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.folder / "token").stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.folder / "server").read_text(), "123")
-        # Later it asks for nothing.
-        code, said = self.script()
+        # Later it asks for nothing, also with the full path.
+        code, said = self.script(absolute=True)
         self.assertEqual(code, 0, said)
         self.assertNotIn("founder.mjs", said)
         self.assertIn("the bridge runs", said)

@@ -4,6 +4,7 @@ use lalia_core::{Chosen, Original, OwnPath, PlaceData};
 use lalia_pictures::{
     MAX_BYTES, Pixels, Place, ending, named_like_a_place, pasted, shape, without_place,
 };
+use lalia_proto::files::SMALL;
 use tokio::sync::OwnedRwLockReadGuard;
 
 use super::in_place::open_plain;
@@ -79,25 +80,49 @@ fn read_original(known: &Original) -> Result<Vec<u8>> {
 }
 
 /// All of a file that can be a picture, and enough of any other to see that.
-fn start_of(path: &Path) -> Result<Vec<u8>> {
+fn start_of(path: &Path, first: impl FnOnce(&[u8]) -> Result<()>) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    let file = open_plain(path)?;
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    let mut file = open_plain(path)?.take(MAX_BYTES + 1);
+    // Enough for every signature, including three camcorder packets.
+    file.by_ref().take(512).read_to_end(&mut bytes)?;
+    first(&bytes)?;
+    file.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
-fn unknown_place(name: &str) -> Option<PlaceData> {
-    named_like_a_place(name).then_some(PlaceData::Unknown)
+fn place_of(name: &str, bytes: &[u8]) -> Place {
+    let place = without_place(bytes);
+    if place == Place::Unknown && named_like_a_place(name) {
+        Place::MayHold
+    } else {
+        place
+    }
 }
 
 /// None if place data cannot be removed, so the person has to decide.
-fn prepare(path: PathBuf, original: bool) -> Result<Option<Prepared>> {
-    let bytes = start_of(&path)?;
+fn prepare(
+    path: PathBuf,
+    original: bool,
+    files: Weak<Files>,
+    number: u32,
+) -> Result<Option<Prepared>> {
+    let name = path.to_string_lossy();
+    let bytes = start_of(&path, |bytes| {
+        // Never try to clean part of a picture. In particular, WebP starts
+        // like AVI and WAV.
+        let warn = ending(bytes).is_none() && place_of(&name, bytes) == Place::MayHold;
+        let rest = {
+            let files = files.upgrade().context("closed")?;
+            files.warn_if_needed(number, warn)?;
+            files.before_read(&path)
+        };
+        rest();
+        Ok(())
+    })?;
     let whole = u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES);
-    let place = match without_place(&bytes) {
-        Place::Clean => None,
-        Place::Unknown => unknown_place(&path.to_string_lossy()),
+    let place = match place_of(&name, &bytes) {
+        Place::Clean | Place::Unknown => None,
         Place::MayHold => Some(PlaceData::Unknown),
         Place::Removed(_) | Place::Unreadable if original => Some(PlaceData::Kept),
         Place::Removed(clean) => {
@@ -159,6 +184,31 @@ pub(super) fn is_gone(error: &RequestError) -> bool {
         if error.kind() == ErrorKind::NotFound)
 }
 
+impl Files {
+    fn warn_if_needed(&self, number: u32, warn: bool) -> Result<()> {
+        let mut view = locked(&self.view);
+        let reading = view
+            .reading
+            .get_mut(&number)
+            .context("This file was left out.")?;
+        if reading.may_have_place != warn {
+            reading.may_have_place = warn;
+            drop(view);
+            self.view_changed();
+        }
+        Ok(())
+    }
+
+    /// A small file never queues behind a large one on the same disk.
+    pub(super) async fn choose_turn(
+        &self,
+        disk: &str,
+        size: u64,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.choosing.enter((disk.to_owned(), size > SMALL)).await
+    }
+}
+
 impl Node {
     /// Copy a file of this computer into the store, to be sent in this chat.
     /// It is durable before the message field shows it. Place and camera data
@@ -172,23 +222,46 @@ impl Node {
         feature: FeatureLabel,
         path: PathBuf,
         original: bool,
-    ) -> Result<Option<FileRef>> {
+    ) -> Result<Option<(FileRef, Option<PlaceData>)>> {
         let raw = path.file_name().context("not a file")?.to_string_lossy();
         let name = clean_name(&raw);
-        let disk = self.files.disk(&path).await?;
-        let _one = self.files.choosing.enter(disk.clone()).await;
+        locked(&self.files.view)
+            .reading
+            .insert(number, ReadingFile::new(number));
+        let added = self.read_draft(number, chat, feature, name, path, original);
+        let added = added.await;
+        let is_wanted = locked(&self.files.view).reading.remove(&number).is_some();
+        self.files.view_changed();
+        ensure!(is_wanted, "This file was left out.");
+        added
+    }
+
+    async fn read_draft(
+        &self,
+        number: u32,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        name: String,
+        path: PathBuf,
+        original: bool,
+    ) -> Result<Option<(FileRef, Option<PlaceData>)>> {
+        let (disk, size) = self.files.disk_and_size(&path).await?;
+        let _one = self.files.choose_turn(&disk, size).await;
+        let is_wanted = locked(&self.files.view).reading.contains_key(&number);
+        ensure!(is_wanted, "This file was left out.");
         let before = self.files.before_read(&path);
-        let prepared = self
-            .files
-            .disks
-            .on(&disk, before, move || prepare(path, original));
-        match prepared.await?? {
-            Some(prepared) => self
-                .add_draft(number, chat, feature, name, prepared, &disk)
-                .await
-                .map(Some),
-            None => Ok(None),
-        }
+        let files = Arc::downgrade(&self.files);
+        let read = move || prepare(path, original, files, number);
+        let prepared = self.files.disks.on(&disk, before, read);
+        let Some(prepared) = prepared.await?? else {
+            return Ok(None);
+        };
+        // A start that looked like text may have been only part of a binary file.
+        self.files
+            .warn_if_needed(number, prepared.place == Some(PlaceData::Unknown))?;
+        self.add_draft(number, chat, feature, name, prepared, &disk)
+            .await
+            .map(Some)
     }
 
     /// The same for bytes without a path, from the clipboard or another
@@ -200,7 +273,7 @@ impl Node {
         feature: FeatureLabel,
         name: String,
         bytes: Vec<u8>,
-    ) -> Result<FileRef> {
+    ) -> Result<(FileRef, Option<PlaceData>)> {
         let made = self.tasks.blocking(move || {
             let small = u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES);
             ensure!(
@@ -208,10 +281,9 @@ impl Node {
                 "This is too large to take without a file. Save it first, then attach the file."
             );
             let bytes = pasted(bytes);
-            let (bytes, place) = match without_place(&bytes) {
+            let (bytes, place) = match place_of(&name, &bytes) {
                 Place::Removed(clean) => (clean, Some(PlaceData::Removed)),
-                Place::Clean => (bytes, None),
-                Place::Unknown => (bytes, unknown_place(&name)),
+                Place::Clean | Place::Unknown => (bytes, None),
                 Place::MayHold => (bytes, Some(PlaceData::Unknown)),
                 Place::Unreadable => {
                     anyhow::bail!("Place and camera data of this picture cannot be removed.")
@@ -297,7 +369,14 @@ impl Node {
             _tag,
             _placing,
         } = self
-            .keep(name, prepared.source, prepared.lies, prepared.shape, &disk)
+            .keep(
+                name,
+                prepared.source,
+                prepared.lies,
+                prepared.shape,
+                &disk,
+                None,
+            )
             .await?;
         self.save_input(move |s| {
             s.store
@@ -315,7 +394,7 @@ impl Node {
         name: String,
         prepared: Prepared,
         disk: &str,
-    ) -> Result<FileRef> {
+    ) -> Result<(FileRef, Option<PlaceData>)> {
         let Prepared {
             source,
             lies,
@@ -328,7 +407,9 @@ impl Node {
             at,
             _tag,
             _placing,
-        } = self.keep(name, source, lies, shape, disk).await?;
+        } = self
+            .keep(name, source, lies, shape, disk, Some(number))
+            .await?;
         let saved = file.clone();
         let waits = self
             .save_input(move |s| {
@@ -342,13 +423,15 @@ impl Node {
             })
             .await?;
         ensure!(waits, "This file was left out.");
-        Ok(file)
+        Ok((file, place))
     }
 
     /// Puts the list of a shared folder into the store, as `keep` does.
     pub(in crate::sync) async fn keep_list(&self, bytes: Vec<u8>) -> Result<(TempTag, u64)> {
         let source = Source::Content(bytes);
-        let kept = self.keep(String::new(), source, None, None, "").await?;
+        let kept = self
+            .keep(String::new(), source, None, None, "", None)
+            .await?;
         let tag = kept._tag.context("a list is always copied")?;
         Ok((tag, kept.file.size))
     }
@@ -362,12 +445,13 @@ impl Node {
         lies: Option<(PathBuf, BlobHash)>,
         shape: Option<(u32, u32)>,
         disk: &str,
+        number: Option<u32>,
     ) -> Result<Kept> {
         // Its comparison with the store must not miss these bytes.
         self.files_ready().await?;
         if let Some((path, start)) = lies
             && let judged = Some((MAX_BYTES + 1, start))
-            && let Some(placed) = self.files.leave(path, disk, judged).await?
+            && let Some(placed) = self.files.leave(path, disk, judged, number).await?
         {
             return Ok(Kept {
                 file: FileRef {
@@ -425,7 +509,7 @@ impl Node {
         if let Some(judged) = judged {
             // It was read a second time for the store.
             let start = if let Some(copy) = self.files.copy_path(hash, size) {
-                let start = move || start_of(&copy).map(|start| hash_of(&start));
+                let start = move || start_of(&copy, |_| Ok(())).map(|start| hash_of(&start));
                 self.tasks.blocking(start).await??
             } else {
                 let start = 0..size.min(MAX_BYTES + 1);

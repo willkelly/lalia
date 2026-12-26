@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 use hegel::TestCase;
 use hegel::generators as gs;
 use lalia_proto::files::{
-    FolderFile, ListedFile, MAX_FOLDER_FILES, MAX_LIST_BYTES, TooMuch, is_shareable_path,
-    read_list, write_list,
+    FolderFile, ListedFile, TooMuch, is_shareable_path, read_list, write_list,
 };
 use lalia_proto::ids::BlobHash;
 use lalia_proto::wire::encode;
@@ -123,37 +122,66 @@ fn a_later_part_of_one_file_does_not_touch_the_others() {
     }
 }
 
+// The walk and writer cannot make the larger lists yet.
+fn incoming(files: &[FolderFile]) -> Vec<u8> {
+    encode(&BTreeMap::from([(0_u8, files)])).unwrap()
+}
+
 #[test]
 fn both_limits_hold_on_both_sides() {
-    let many = |n: usize, name: usize| -> Vec<_> {
-        (0..n)
-            .map(|i| FolderFile {
-                path: format!("{i:05}{}", "/abc".repeat(name)),
-                size: 1,
-                hash: None,
-                date_ms: None,
-            })
-            .collect()
-    };
-    let most = write_list(&many(MAX_FOLDER_FILES, 1)).unwrap();
-    assert_eq!(read_list(&most).unwrap().len(), MAX_FOLDER_FILES);
-    let over = many(MAX_FOLDER_FILES + 1, 1);
-    assert_eq!(write_list(&over), Err(TooMuch::Files));
-    assert_eq!(
-        write_list(&many(MAX_FOLDER_FILES, 120)),
-        Err(TooMuch::Names)
-    );
-
-    // What a faulty device sends.
-    let mut bytes = vec![0xa1, 0x00, 0x99, 0x27, 0x11];
-    for file in &over {
-        bytes.extend(encode(file).unwrap());
+    let mut files: Vec<_> = (0..=20_000)
+        .map(|i| FolderFile {
+            path: format!("{i:05}/abc"),
+            size: 1,
+            hash: Some(BlobHash::from_bytes([1; 32])),
+            date_ms: Some(5),
+        })
+        .collect();
+    let most = write_list(&files[..10_000]).unwrap();
+    assert!(most == incoming(&files[..10_000]));
+    assert!(matches!(write_list(&files[..10_001]), Err(TooMuch::Files)));
+    for n in [10_000, 10_001, 12_103, 20_000] {
+        let read = read_list(&incoming(&files[..n])).expect("list within both limits");
+        assert_eq!(read.len(), n);
+        for (listed, file) in read.iter().zip(&files) {
+            assert!(!listed.newer);
+            assert_eq!(&listed.file, file);
+        }
     }
-    assert_eq!(read_list(&bytes), None);
+    assert!(read_list(&incoming(&files)).is_none());
+    // Count before dropping duplicate paths. Reject even a bare huge count
+    // before trying to allocate the array.
+    files[20_000] = files[0].clone();
+    assert!(read_list(&incoming(&files)).is_none());
+    let mut header = vec![0xa1, 0x00, 0x9b];
+    header.extend(u64::MAX.to_be_bytes());
+    assert!(read_list(&header).is_none());
+
+    // Fill the byte allowance with valid paths, then lengthen one by a byte.
+    let files = &mut files[..10_000];
+    for file in files.iter_mut() {
+        file.path.push_str(&"/abc".repeat(75));
+    }
+    let room = 4_000_000 - incoming(files).len();
+    let (each, extra) = (room / files.len(), room % files.len());
+    for (i, file) in files.iter_mut().enumerate() {
+        file.path
+            .push_str(&"x".repeat(each + usize::from(i < extra)));
+    }
+    let full = write_list(files).unwrap();
+    assert_eq!(full.len(), 4_000_000);
+    assert_eq!(read_list(&full).unwrap().len(), 10_000);
+    files[0].path.push('x');
+    assert!(matches!(write_list(files), Err(TooMuch::Names)));
+    let over = incoming(files);
+    assert_eq!(over.len(), 4_000_001);
+    assert!(read_list(&over).is_none());
+
+    // Even a field the reader skips counts towards the byte limit.
     let mut long = write_list(&[]).unwrap();
     long[0] += 1;
     long.extend([0x18, 0x40, 0x5a]);
-    long.extend(u32::try_from(MAX_LIST_BYTES).unwrap().to_be_bytes());
-    long.resize(long.len() + MAX_LIST_BYTES, 0);
-    assert_eq!(read_list(&long), None);
+    long.extend(4_000_000_u32.to_be_bytes());
+    long.resize(long.len() + 4_000_000, 0);
+    assert!(read_list(&long).is_none());
 }

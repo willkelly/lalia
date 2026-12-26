@@ -31,6 +31,7 @@ class SeenCore
     implements DraftStore, FilmStore, NotesCore, VoiceCore, SearchingCore {
   SeenCore(this.inner, this.news, this.real, this.now) {
     inner.snapshots.listen((s) {
+      _checkFiles(s);
       if (_late case final late?) {
         late.add(s);
       } else {
@@ -67,6 +68,38 @@ class SeenCore
 
   /// What it asked the node to do, by name and in order.
   final commands = <String>[];
+
+  /// Every post, on both devices. The read answers identify the actual
+  /// drafts, even if none of those answers has reached the window yet.
+  final warnings = <int, Set<int>>{};
+  final _posts = <int, Command>{};
+  final _numbers = <int, int>{};
+  final _unknown = <int>{};
+  final missedWarnings = <String>[];
+
+  void _checkFiles(Snapshot s) {
+    for (final use in s.fileUses ?? const <FileUse>[]) {
+      if (use.item.isEmpty && use.placeData == PlaceData.unknown) {
+        _unknown.add(use.part);
+      }
+    }
+    if (s.seq case final seq?) {
+      if (s.waitingFile case final number?) _numbers[seq] = number;
+      final post = _posts.remove(seq);
+      if (post == null || s.error != null) return;
+      final seen = warnings[seq] ?? const <int>{};
+      for (final number in [
+        ...?(post.args['files'] as Map<int, NamedFile>?)?.keys,
+        for (final read in post.args['reading'] as List<int>? ?? const [])
+          _numbers[read],
+      ]) {
+        if (number == null ||
+            _unknown.contains(number) && !seen.contains(number)) {
+          missedWarnings.add('post $seq, file $number, warned at Send: $seen');
+        }
+      }
+    }
+  }
 
   /// What the app does not see yet, while the answers are held back.
   List<Snapshot>? _late;
@@ -192,6 +225,7 @@ class SeenCore
         size: film.size,
         drop: film.drop,
         gone: film.gone.whenComplete(news.tell),
+        loads: film.loads,
       );
     } finally {
       news.tell();
@@ -210,6 +244,7 @@ class SeenCore
 
   @override
   void send(Command command, int seq) {
+    if (command.op == 'submit') _posts[seq] = command;
     _open[seq] = command.op;
     _asks++;
     commands.add(command.op);

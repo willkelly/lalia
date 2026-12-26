@@ -593,7 +593,8 @@ impl voice::App {
     pub(super) async fn closed(&mut self) {
         let none = |open: &Open| open.shares + open.decoders == 0;
         let left = self.open.wait_for(none);
-        let left = tokio::time::timeout(std::time::Duration::from_secs(60), left).await;
-        assert!(left.is_ok(), "a node left its screen open");
+        super::worker::waits("a closed node to let go of its screen", left)
+            .await
+            .unwrap();
     }
 }
