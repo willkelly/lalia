@@ -1252,7 +1252,9 @@ class FrbCore
         frame.mine?.share?.sound,
         take: (number) =>
             soundSocket(sessionId: opened.sessionId, number: number),
-        close: _closeFile,
+        // Windows has neither these sockets nor POSIX close. Look it up
+        // only when there is a socket to close, never just to read voice.
+        close: (socket) => _closeFile(socket),
       );
     }
   }
@@ -2175,8 +2177,8 @@ class FrbCore
   @override
   PostedFilm? filmOf(FolderFileDto row) {
     final hash = row.hashHex;
-    if (hash == null) return null;
-    final key = folderFilmKey(share: row.share, hashHex: hash);
+    if (hash == null && !row.own) return null;
+    final key = folderFilmKey(share: row.share, path: row.path, hashHex: hash);
     return (
       _state.toUiChatId(key.chatIdHex),
       _itemOf(key.feature, key.item),

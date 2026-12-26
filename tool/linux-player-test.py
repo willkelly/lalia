@@ -41,6 +41,33 @@ class NativeCardDelay(unittest.TestCase):
                 GST_PLUGIN_SYSTEM_PATH_1_0="", GST_PLUGIN_PATH_1_0="", G_DEBUG="fatal-criticals"))
 
 
+class Voices(unittest.TestCase):
+    def test_the_test_film_itself_must_have_all_channels(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            film = Path(scratch) / "surround"
+            player["surround_film"](film, "flac", "5.1")
+            with self.assertRaisesRegex(RuntimeError, "could not make a 7.1 test film"):
+                player["check_surround_film"](film, "7.1")
+            film.write_bytes(b"broken")
+            with self.assertRaisesRegex(RuntimeError, "could not make a 5.1 test film"):
+                player["check_surround_film"](film, "5.1")
+
+    def check(self, mix):
+        tones = player["VOICES"]
+        samples = [round(sum(mix[name] * math.sin(math.tau * tones[name] * n / 48000) for name in mix))
+                   for n in range(24000)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            player["check_voices"](samples, 1024, player["LAYOUTS"]["7.1"])
+
+    def test_a_lost_channel_is_found(self):
+        whole = dict.fromkeys(player["VOICES"], 3000)
+        self.check(whole)
+        self.check(whole | {"LFE": 0, "BL": 1500, "FC": 2100})
+        for name, strength in ("BR", 0), ("SL", 300), ("FC", 1000):
+            with self.assertRaisesRegex(RuntimeError, f"lost {name}:"):
+                self.check(whole | {name: strength})
+
+
 class Pitch(unittest.TestCase):
     def check(self, *parts, gap=.35):
         # Each part of the recording: how long it is, and where in the tone it

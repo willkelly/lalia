@@ -182,13 +182,13 @@ impl Node {
     }
 
     /// Every content of the file store that is not empty, after it has let go
-    /// of what nobody needs. None if it was never opened.
+    /// of what nobody needs. None if there is no store.
     pub async fn stored_files(&self) -> Result<Option<BTreeSet<lalia_proto::ids::BlobHash>>> {
         self.files.stored_after_collection().await
     }
 
     /// Every content that the file store has in full now, also what nobody needs
-    /// any more. Nothing if it was never opened.
+    /// any more. Nothing if there is no store.
     pub async fn files_in_store(&self) -> Result<Vec<(lalia_proto::ids::BlobHash, u64)>> {
         self.files.stored_now().await
     }
@@ -237,6 +237,12 @@ impl Node {
         self.files.disk_holds()
     }
 
+    /// Until this is dropped the driver of the files learns nothing new from
+    /// the table.
+    pub async fn hold_file_driver(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.files.hold_driver().await
+    }
+
     /// Only files under this path wait for `disk_holds`, and the first `pass`
     /// reads there do not. The answer hears of each that begins to wait.
     pub fn only_hung(
@@ -249,6 +255,11 @@ impl Node {
 
     pub fn before_next_copy(&self, change: impl FnOnce() + Send + 'static) {
         self.files.before_next_copy(Box::new(change));
+    }
+
+    /// The same between the name of a saved copy and the note of it.
+    pub fn after_next_copy(&self, change: impl FnOnce() + Send + 'static) {
+        self.files.after_next_copy(Box::new(change));
     }
 
     pub fn free_room(&self) -> Option<i64> {

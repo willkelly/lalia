@@ -201,13 +201,11 @@ impl Node {
                     Ok((Some(_), _)) => {}
                     Err(error) => {
                         let Some(node) = weak.upgrade() else { return };
-                        // A stop refuses the next turn too. That is no failure.
-                        let stopped = node.state.lock().map(|s| s.stopped);
-                        if matches!(stopped, Ok(true)) {
+                        if !is_failure(&error) {
                             return;
                         }
                         tracing::error!(?error, "sync work failed");
-                        if stopped.is_err() || node.inputs.is_closed() {
+                        if node.state.lock().is_err() || node.inputs.is_closed() {
                             return;
                         }
                     }

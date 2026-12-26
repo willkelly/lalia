@@ -29,6 +29,8 @@ impl Files {
 
     pub(super) fn before_copy(&self) {}
 
+    pub(super) fn after_copy(&self) {}
+
     pub(super) fn stays(&self) -> bool {
         false
     }
@@ -52,7 +54,7 @@ impl Files {
 
     pub(in crate::sync) fn has_noted(&self) {}
 
-    pub(super) fn has_begun(&self) {}
+    pub(super) async fn has_begun(&self) {}
 
     pub(super) fn is_refused(&self, _: bool) {}
 
@@ -91,8 +93,13 @@ mod drawn {
         disk: Mutex<Option<Disk>>,
         /// Happens between the judging of a file and its copy.
         before_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// Happens when a copy for the person has its name, and that is not
+        /// known yet.
+        after_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         /// No read of a disk begins while a test holds this.
         disk_holds: Arc<Mutex<()>>,
+        /// No step of the driver begins while a test holds this.
+        driver_holds: Arc<tokio::sync::Mutex<()>>,
         /// Only reads under this path, after so many of them. Each says when
         /// it begins to hang.
         hung: Mutex<Option<Hung>>,
@@ -141,6 +148,12 @@ mod drawn {
             }
         }
 
+        pub fn after_copy(&self) {
+            if let Some(change) = locked(&self.probe.after_copy).take() {
+                change();
+            }
+        }
+
         pub fn stays(&self) -> bool {
             self.probe.stays.load(Ordering::SeqCst)
         }
@@ -165,7 +178,8 @@ mod drawn {
             }
         }
 
-        pub fn has_begun(&self) {
+        pub async fn has_begun(&self) {
+            drop(self.probe.driver_holds.lock().await);
             *locked(&self.probe.stepping) = tokio::task::try_id();
             if self.probe.refused.load(Ordering::SeqCst) {
                 self.probe.missed.store(true, Ordering::SeqCst);
@@ -269,7 +283,7 @@ mod drawn {
                     .await
                     .map_err(Fault::error)?,
             ) {
-                let has = match self.store.get() {
+                let has = match self.opened().await? {
                     Some(_) => self.here(file.hash, u64::MAX).await?,
                     None => 0,
                 };
@@ -279,11 +293,11 @@ mod drawn {
         }
 
         /// Every content of the store, once it has let go of what nobody needs.
-        /// None if it was never opened.
+        /// None if there is no store.
         pub(in crate::sync) async fn stored_after_collection(
             &self,
         ) -> Result<Option<BTreeSet<BlobHash>>> {
-            let Some(store) = self.store.get() else {
+            let Some(store) = self.opened().await? else {
                 return Ok(None);
             };
             // The run that begins next sees all rows of now. It is over when the
@@ -312,7 +326,7 @@ mod drawn {
             let view = locked(&self.view);
             if !exchange.rests() {
                 Some("a fetch")
-            } else if !view.saving.is_empty() {
+            } else if view.clearing || !view.saving.is_empty() {
                 Some("a copy")
             } else if !view.looking.is_empty() {
                 Some("a look at a file of the person")
@@ -372,7 +386,7 @@ mod drawn {
         }
 
         pub(in crate::sync) async fn stored_now(&self) -> Result<Vec<(BlobHash, u64)>> {
-            match self.store.get() {
+            match self.opened().await? {
                 Some(_) => self.all_stored().await,
                 None => Ok(Vec::new()),
             }
@@ -435,6 +449,10 @@ mod drawn {
             self.probe.disk_holds.clone()
         }
 
+        pub(in crate::sync) async fn hold_driver(&self) -> tokio::sync::OwnedMutexGuard<()> {
+            self.probe.driver_holds.clone().lock_owned().await
+        }
+
         /// Whatever a test did to the files of the person is found out now.
         pub(in crate::sync) async fn look_at_all(self: &Arc<Self>, node: &Node) -> Result<()> {
             for hash in node.input(|s| s.store.contents_with_paths()).await? {
@@ -455,9 +473,25 @@ mod drawn {
             *locked(&self.probe.before_copy) = Some(change);
         }
 
+        pub(in crate::sync) fn after_next_copy(&self, change: Box<dyn FnOnce() + Send>) {
+            *locked(&self.probe.after_copy) = Some(change);
+        }
+
+        /// Just after a start the store is still closed. Then this opens it, or
+        /// a test would hear that nothing is in it. None if this device has
+        /// not needed one yet. So these questions do not show whether the app
+        /// itself opens its store after a start.
+        async fn opened(&self) -> Result<Option<&FsStore>> {
+            Ok(if self.store.get().is_some() || self.has_store() {
+                Some(self.store().await?)
+            } else {
+                None
+            })
+        }
+
         /// By all files that the store has in full.
         async fn taken(&self) -> Result<u64> {
-            let Some(store) = self.store.get() else {
+            let Some(store) = self.opened().await? else {
                 return Ok(0);
             };
             let mut taken = 0;

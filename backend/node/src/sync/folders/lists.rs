@@ -111,7 +111,9 @@ impl Node {
                 for key in unsent {
                     node.send_again(&key).await;
                 }
-                if let Err(error) = node.read_lists().await {
+                if let Err(error) = node.read_lists().await
+                    && is_failure(&error)
+                {
                     tracing::error!(?error, "read the lists of shared folders");
                 }
                 node.folders.has_read(state_now, files_now);

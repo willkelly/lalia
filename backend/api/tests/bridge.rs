@@ -1485,6 +1485,62 @@ fn saved_files_come_with_one_edit_and_only_if_they_are_whole() {
     assert_eq!(lies_there(), untouched, "nothing is written there");
 }
 
+/// The disk of a saved file goes at each step of looking at it. That is never a
+/// reason against the file, and once the disk is back it is given.
+#[test]
+fn a_disk_that_goes_at_any_step_leaves_no_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let trial = dir.path().to_str().unwrap();
+    found_trial(trial, "Person").unwrap();
+    let mirror = Mirror::open(trial).unwrap();
+    mirror.channel(CHANNEL, "another name", None).unwrap();
+    let node = session_node(mirror.session_id()).unwrap();
+    node.set_files_stay(true);
+    let (disk, away) = (dir.path().join("disk"), dir.path().join("away"));
+    std::fs::create_dir(&disk).unwrap();
+    let path = disk.join("saved");
+    std::fs::write(&path, FILE).unwrap();
+    let message = id(NOW - 60_000);
+    let mut m = old(message, "text", None, None, true);
+    with_files(&mut m, &[(11, FILE)], None);
+    mirror.write_page(&[m], NOW).unwrap();
+    let look = || {
+        let looks = mirror.look_at_files(CHANNEL, message, vec![(11, path.clone())]);
+        let (node, nowhere) = (node.clone(), dir.path().join("nowhere"));
+        std::thread::spawn(move || {
+            let looked = block_on(looks.unwrap());
+            // Whoever waits for another step hears that none comes.
+            drop(node.only_hung(nowhere, 0));
+            looked
+        })
+    };
+
+    let holds = node.disk_holds();
+    let mut steps = 0;
+    loop {
+        let held = holds.lock().unwrap();
+        let begins = node.only_hung(disk.clone(), steps);
+        let looks = look();
+        // Every step waits in turn, until there is none so late.
+        if begins.recv().is_err() {
+            drop(held);
+            assert!(looks.join().unwrap().is_some(), "it was there all the time");
+            break;
+        }
+        std::fs::rename(&disk, &away).unwrap();
+        drop(held);
+        let looked = looks.join().unwrap();
+        assert!(looked.is_none(), "step {steps} found a reason");
+        std::fs::rename(&away, &disk).unwrap();
+        steps += 1;
+    }
+    assert!(steps >= 5, "only {steps} steps ask the disk");
+    let looked = look().join().unwrap().unwrap();
+    let told = mirror.name_files(CHANNEL, message, looked).unwrap();
+    assert_eq!(told, [(11, None)].into());
+    mirror.close().unwrap();
+}
+
 // Its `main` is not for the tests.
 #[allow(dead_code)]
 #[path = "../src/bin/lalia-bridge.rs"]

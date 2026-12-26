@@ -254,9 +254,8 @@ struct Talk {
 // - no deaf moment at the start: a click of -6 dB
 // - what was played before the press is not shown to it: 53 % and 48 %
 // - made to cut deep into my voice: 58 % and 49 %
-// The Macs and Windows gave -20 dB at most, and 63 to 68 % at the start. Later
-// in the press Windows and the Intel Mac gave 58 %; the Apple Mac has no number
-// yet, because its run ended at the start.
+// The Macs and Windows gave -20 dB at most, 63 to 68 % at the start and 58 %
+// later in the press.
 #ifdef __linux__
 constexpr bool kWide = false;
 #else

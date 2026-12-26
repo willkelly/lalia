@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
+import 'package:lalia/core/app_log.dart' show logPath;
 import 'package:lalia/core/core.dart' show CoreFailure, DraftStore, SavedDraft;
 import 'package:lalia/core/drain.dart' show cutGoodbye, drainProfile;
 import 'package:lalia/core/frb/api.dart';
@@ -1609,7 +1610,13 @@ void main() {
       expect(mark.existsSync(), marked);
       if (marked) expect(mark.lastModifiedSync(), isNot(DateTime(1970)));
       expect(open, isFalse);
-      await closeWindow(core, () async {});
+      final log = File(logPath(profile));
+      final before = log.readAsStringSync().length;
+      String recent() => log.readAsStringSync().substring(before);
+      await closeWindow(core, () async {
+        expect(recent(), isNot(contains(' app closing\n')));
+      });
+      expect(recent(), contains(' app closing\n'));
       core = await opening as FrbCore;
     }
     await core.close();

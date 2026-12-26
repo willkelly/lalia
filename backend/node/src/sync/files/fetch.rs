@@ -80,7 +80,9 @@ impl Files {
                     Outcome::OwnFault
                 }
                 Err(End::Own(Fault::Database(error))) => {
-                    tracing::error!(?error, "note a file");
+                    if is_failure(&error) {
+                        tracing::error!(?error, "note a file");
+                    }
                     Outcome::OwnFault
                 }
             };
@@ -148,8 +150,10 @@ impl Files {
         };
         let FileId { chat, hash } = fetch.file;
         let noted = node.file_note(move |s| s.store.set_file_reached(chat, hash, reached));
-        if let Err(fault) = noted.await {
-            tracing::error!(error = ?fault.error(), "note the pieces of a file");
+        if let Err(error) = noted.await.map_err(Fault::error)
+            && is_failure(&error)
+        {
+            tracing::error!(?error, "note the pieces of a file");
         }
     }
 

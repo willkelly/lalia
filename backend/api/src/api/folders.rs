@@ -11,7 +11,9 @@ use lalia_node::sync::folders::walk::Wide;
 use lalia_node::sync::folders::{
     FirstLook, ListState, Look, OwnFolder, Pick, PickState, ShareKey, is_saved,
 };
-use lalia_node::{FolderUse, FoldersRefuse, decode_chat_item_key, folder_film, is_below};
+use lalia_node::{
+    FolderUse, FoldersRefuse, decode_chat_item_key, folder_film, is_below, unread_film,
+};
 
 use super::*;
 use crate::view::{file, file_state};
@@ -669,11 +671,19 @@ fn share_key(share: &str) -> Result<ShareKey, String> {
 }
 
 /// The name of a film in a shared folder, for every call that takes a file or
-/// the film of a room.
+/// the film of a room. Without a hash it is one that only the device where the
+/// file lies can play, straight from there, and it has no room.
 #[frb(sync)]
-pub fn folder_film_key(share: String, hash_hex: String) -> Result<FileKeyDto, String> {
+pub fn folder_film_key(
+    share: String,
+    path: String,
+    hash_hex: Option<String>,
+) -> Result<FileKeyDto, String> {
     let (chat, item) = share_key(&share)?;
-    let key = folder_film(chat, &item, blob_hash(&hash_hex)?);
+    let key = match hash_hex {
+        Some(hash) => folder_film(chat, &item, blob_hash(&hash)?),
+        None => unread_film(chat, &item, &path),
+    };
     Ok(FileKeyDto {
         chat_id_hex: hex::encode(chat.as_bytes()),
         feature: FeatureDto::Folders,

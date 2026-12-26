@@ -4,7 +4,7 @@ use crate::wire::{Pages, Process};
 use crate::{History, ROOMS, Room, Trace, id};
 use lalia_core::sync::Inclusion;
 use lalia_node::sync::Observation;
-use lalia_proto::ids::{AudienceId, DeviceId};
+use lalia_proto::ids::{AudienceId, DeviceId, EntryHash};
 use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::sync::pair::{self, Binding, Reason};
 use lalia_proto::sync::walk::{Effect, Event};
@@ -78,6 +78,22 @@ enum Fact {
 pub(super) struct Log(Vec<(Binding, Fact)>);
 
 impl Log {
+    /// Whether these entries arrived in a single Records frame.
+    pub(super) fn together(&self, first: EntryHash, second: EntryHash) -> bool {
+        self.0.iter().any(|(_, fact)| {
+            let Fact::Input(Input::Records(batch)) = fact else {
+                return false;
+            };
+            let has = |hash| {
+                batch
+                    .records()
+                    .iter()
+                    .any(|e| entry_envelope_hash(e) == hash)
+            };
+            has(first) && has(second)
+        })
+    }
+
     pub(super) fn record(&mut self, _local: DeviceId, fact: &Observation<'_>) {
         use Observation as O;
         self.0.push(match fact {

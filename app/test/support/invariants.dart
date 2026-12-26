@@ -89,6 +89,32 @@ bool readable(UiState s, String chat) =>
     focused(s) == chat &&
     s.conv(chat).atEnd;
 
+/// Which chat the input line has to be for after each step of a history.
+class InputLine {
+  /// The chats that typing went to, the latest one last.
+  final _used = <String>[];
+
+  void check(UiState s, String why) {
+    final active = focused(s);
+    if (active != null && s.page(active) == null) {
+      _used
+        ..remove(active)
+        ..add(active);
+      return expect(s.composeChat, active, reason: why);
+    }
+    final shown = [
+      if (active != null)
+        for (final id in onScreen(s))
+          if (s.page(id) == null) id,
+    ];
+    expect(
+      s.composeChat,
+      _used.reversed.where(shown.contains).firstOrNull ?? shown.firstOrNull,
+      reason: 'the input line beside the page $active: $why',
+    );
+  }
+}
+
 void checkInvariants(UiState s, String why) {
   // One empty space waits at the bottom; no other space is empty.
   expect(s.spaces.last.columns, isEmpty, reason: 'no empty space: $why');

@@ -228,6 +228,7 @@ impl Node {
             let _turn = folders.following.enter(key.clone()).await;
             let followed = Self::follow_list(&weak, &key, list, files).await;
             let Some(node) = weak.upgrade() else { return };
+            let failed = followed.as_ref().is_err_and(is_failure);
             let problem = followed.err().map(|error| format!("{error:#}"));
             let changed = {
                 let mut view = node.folders.view();
@@ -244,7 +245,7 @@ impl Node {
             node.folders.has_followed();
             // Said once: a change here asks again.
             if changed {
-                if let Some(problem) = problem {
+                if let Some(problem) = problem.filter(|_| failed) {
                     tracing::error!(problem, "follow a folder");
                 }
                 node.files.view_changed();

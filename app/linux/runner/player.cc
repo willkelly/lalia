@@ -153,7 +153,7 @@ bool all_exist(const char* description) {
 const char* const openh264 = "h264parse ! openh264dec name=openh264";
 
 // What plays a track, in the words of gst-launch. Old AVI files cut their
-// sound anywhere, so MP3 and AC-3 need a parser that finds the frames again.
+// sound anywhere, so a parser finds the frames of MP2, MP3, AC-3 and DTS again.
 const char* codec(const GstStructure* format) {
   if (gst_structure_has_name(format, "video/x-vp8")) return "vp8dec";
   if (gst_structure_has_name(format, "video/x-vp9")) return "vp9dec";
@@ -169,16 +169,26 @@ const char* codec(const GstStructure* format) {
   if (gst_structure_has_name(format, "audio/x-eac3"))
     return "ac3parse ! avdec_eac3";
   if (gst_structure_has_name(format, "audio/x-flac")) return "avdec_flac";
+  // Also the first layer, DTS, of a DTS-HD or DTS:X track, and its lossless rest.
+  if (gst_structure_has_name(format, "audio/x-dts"))
+    return "dcaparse ! avdec_dca";
+  if (gst_structure_has_name(format, "audio/x-true-hd")) return "avdec_truehd";
+  // Uncompressed: what follows takes every kind of samples.
+  if (gst_structure_has_name(format, "audio/x-raw")) return "identity";
   gint version;
   if (gst_structure_get_int(format, "mpegversion", &version)) {
     if (gst_structure_has_name(format, "video/mpeg") && version == 4)
       return "avdec_mpeg4";
+    // Films from a DVD, and the oldest ones from a Blu-ray disc.
+    if (gst_structure_has_name(format, "video/mpeg") && version <= 2)
+      return "avdec_mpeg2video";
     if (gst_structure_has_name(format, "audio/mpeg")) {
       if (version == 4) return "avdec_aac";
       gint layer;
-      if (version == 1 && gst_structure_get_int(format, "layer", &layer) &&
-          layer == 3)
-        return "mpegaudioparse ! avdec_mp3";
+      if (version == 1 && gst_structure_get_int(format, "layer", &layer)) {
+        if (layer == 2) return "mpegaudioparse ! avdec_mp2float";
+        if (layer == 3) return "mpegaudioparse ! avdec_mp3";
+      }
     }
   }
   return nullptr;
@@ -245,6 +255,9 @@ bool replace_output(GstElement* bin, MediaTrack* mixed) {
          gst_element_sync_state_with_parent(output);
 }
 
+// The demuxer keeps the format of the first sound that cannot be played.
+const char* const refused_sound = "lalia-refused-sound";
+
 void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
   g_autoptr(GstObject) parent = gst_element_get_parent(demuxer);
   if (!parent) return;
@@ -256,12 +269,20 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
   bool video = g_str_has_prefix(type, "video/");
   if (!video && !g_str_has_prefix(type, "audio/")) return;
   const char* name = video ? "picture" : "audio";
+  const char* decoder = codec(format);
+  g_autofree char* spoken = gst_pb_utils_get_codec_description(caps);
+  // The sound never keeps the picture from playing: a track that nothing
+  // here can play is passed over. The first one is named if none is left.
+  if (!video && (!decoder || !all_exist(decoder))) {
+    if (!g_object_get_data(G_OBJECT(demuxer), refused_sound))
+      g_object_set_data_full(G_OBJECT(demuxer), refused_sound,
+                             g_strdup(spoken ? spoken : ""), g_free);
+    return;
+  }
   // Claim each slot once, even if two pads arrive on different threads.
   if (!g_object_replace_data(G_OBJECT(demuxer), name, nullptr, demuxer,
                              nullptr, nullptr))
     return;
-  const char* decoder = codec(format);
-  g_autofree char* spoken = gst_pb_utils_get_codec_description(caps);
   if (!decoder) {
     GST_ELEMENT_ERROR_WITH_DETAILS(
         pipeline, STREAM, WRONG_TYPE, ("Unsupported track"), (nullptr),
@@ -325,6 +346,13 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
   GST_ELEMENT_ERROR(pipeline, STREAM, FAILED, ("Cannot start track"), (nullptr));
 }
 
+// Whether an error comes from the track [name], "picture" or "audio".
+bool from_track(GstElement* pipeline, GstMessage* message, const char* name) {
+  g_autoptr(GstElement) track = gst_bin_get_by_name(GST_BIN(pipeline), name);
+  return track && gst_object_has_as_ancestor(GST_MESSAGE_SRC(message),
+                                             GST_OBJECT(track));
+}
+
 // The format of the track that an error is about, or nothing.
 std::string refused_format(GstElement* pipeline, GstMessage* message) {
   const GstStructure* details = nullptr;
@@ -334,10 +362,8 @@ std::string refused_format(GstElement* pipeline, GstMessage* message) {
   if (format) return format;
   // Its decoder gave up later.
   for (auto* name : {"picture", "audio"}) {
+    if (!from_track(pipeline, message, name)) continue;
     g_autoptr(GstElement) track = gst_bin_get_by_name(GST_BIN(pipeline), name);
-    if (!track || !gst_object_has_as_ancestor(GST_MESSAGE_SRC(message),
-                                             GST_OBJECT(track)))
-      continue;
     format = static_cast<const char*>(
         g_object_get_data(G_OBJECT(track), "lalia-format"));
     return format ? format : "";
@@ -469,6 +495,8 @@ struct Player {
   VideoTexture* texture = nullptr;
   bool stalled = false;
   bool missing = false;
+  // The sound is of a kind that we play, and its decoder gave up.
+  bool sound_broke = false;
   // The format that the error names.
   std::string format;
   bool audio_only = false;
@@ -597,6 +625,7 @@ Player::~Player() {
 // Another decoder of the system may play what OpenH264 did not. A package
 // has no other, and is complete.
 const char* Player::refusal() {
+  if (sound_broke) return "sound";
   if (missing) return incomplete;
 #ifndef LALIA_GST_PLUGINS
   g_autoptr(GstElement) limited =
@@ -951,6 +980,7 @@ bool Player::handle(GstMessage* message) {
                   g_quark_to_string(error->domain), error->code);
       missing = g_error_matches(error, GST_STREAM_ERROR,
                                 GST_STREAM_ERROR_CODEC_NOT_FOUND);
+      sound_broke = from_track(pipeline, message, "audio");
       format = refused_format(pipeline, message);
       return false;
     }
@@ -1002,6 +1032,12 @@ bool Player::handle(GstMessage* message) {
             !gst_structure_get_int(gst_caps_get_structure(caps, 0), "height",
                                    &height))
           return false;
+        // The picture of a DVD has pixels that are not square.
+        gint across, down;
+        if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0),
+                                       "pixel-aspect-ratio", &across, &down) &&
+            across > 0 && down > 0)
+          width = std::max<gint>(1, gst_util_uint64_scale_round(width, across, down));
         duration = ns / GST_MSECOND;
         texture = owner->acquire();
         if (!texture || !present()) return false;
@@ -1012,6 +1048,16 @@ bool Player::handle(GstMessage* message) {
         number(metadata, "duration_ms", duration);
         const auto* status = audio_status(pipeline);
         if (g_str_equal(status, "none")) media->mixed = false;
+        g_autoptr(GstElement) demuxer =
+            gst_bin_get_by_name(GST_BIN(pipeline), "demux");
+        const auto* refused = static_cast<const char*>(
+            g_object_get_data(G_OBJECT(demuxer), refused_sound));
+        if (refused && g_str_equal(status, "none")) {
+          status = "refused";
+          if (*refused)
+            fl_value_set_string_take(metadata, "audio_format",
+                                     fl_value_new_string(refused));
+        }
         fl_value_set_string_take(metadata, "audio", fl_value_new_string(status));
         phase = Phase::Paused;
         fl_method_call_respond_success(opening, metadata, nullptr);

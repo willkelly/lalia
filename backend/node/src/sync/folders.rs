@@ -308,7 +308,10 @@ impl Node {
                 let first = view.first.as_mut().filter(|f| f.nr == nr);
                 first.map(|first| first.look = look).is_some()
             };
-            if !is_new && let Err(error) = node.forget_choice(nr).await {
+            if !is_new
+                && let Err(error) = node.forget_choice(nr).await
+                && is_failure(&error)
+            {
                 tracing::error!(?error, "forget a chosen folder");
             }
             node.files.view_changed();

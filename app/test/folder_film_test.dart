@@ -2,8 +2,9 @@
 // doc/design/folders.md, for every state of the file and of its room.
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show TargetPlatform;
-import 'package:flutter/widgets.dart' show SizedBox;
+import 'package:flutter/material.dart'
+    show Focus, Icon, PopupMenuButton, Size, SizedBox, VoidCallback;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, sampled;
@@ -13,6 +14,8 @@ import 'package:lalia/core/frb/api/folders.dart';
 import 'package:lalia/core/player_device.dart';
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/core/voice.dart';
+import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/message_file.dart' show FileName;
 import 'package:lalia/ui/model.dart';
 
 import 'support/app.dart';
@@ -47,11 +50,11 @@ VoicePersonDto _person(String name) => VoicePersonDto(
 
 void main() {
   testWidgets(
-    'a film of a folder is played and watched together from its details',
+    'a film of a folder is played and watched together from its details and its line',
     (tester) async {
       final seen = <String>{};
       var run = 0;
-      await checkProperty(testCases: 150, seed: 77, (tc) async {
+      await checkProperty(testCases: 300, seed: 77, (tc) async {
         T pick<T>(List<T> from) => tc.draw(sampled(from));
         final (name, isFilm) = pick(const [
           ('a.mkv', true),
@@ -114,11 +117,14 @@ void main() {
               files: [file],
             ),
           );
+        final width = pick(const <double>[1600, 1000, 420]);
+        final isWide = width == 1600;
         final store = await pumpApp(
           tester,
           core: core,
           key: 'folder film ${run++}',
           player: hasPlayer ? FilmRunner() : null,
+          size: Size(width, 860),
           disposeAtEnd: false,
         );
         core.out.add(network({generalChannel.id: 'General'}));
@@ -130,7 +136,8 @@ void main() {
             : 'files:s0/In';
         store.dispatch(OpenFiles(key));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(name));
+        // Its middle can be missing where the line is narrow.
+        await tester.tap(find.byType(FileName));
         await tester.pumpAndSettle();
         final row = store.state.files.views[key]!.answer!.rows.single;
 
@@ -141,14 +148,16 @@ void main() {
           ['Ada'],
           ['Ada', 'Bo'],
         ]);
-        final inRoom = film != null && tc.draw(booleans(p: 0.25));
+        // One that is not read plays only here, alone.
+        final alone = isOwn && !file.ready;
+        final inRoom = film != null && !alone && tc.draw(booleans(p: 0.25));
         final VoiceView voice = (
           mine: inRoom ? inVoice(generalChannel.id).mine : null,
           place: null,
           film: inRoom ? film : null,
           places: const {},
           films: {
-            if (film != null && there.isNotEmpty)
+            if (film != null && !alone && there.isNotEmpty)
               film: [for (final name in there) _person(name)],
           },
           filmNames: {?film: name},
@@ -165,7 +174,7 @@ void main() {
             watch &&
             hasPlayer &&
             isFilm &&
-            file.ready &&
+            (file.ready || isOwn) &&
             !file.newer &&
             file.change != FileChangeDto.gone;
         final details = byId('files-details');
@@ -187,16 +196,82 @@ void main() {
         final names = there.join(' and ');
         final one = there.length == 1;
         shows('Play', plays);
-        shows('Watch together', plays && !inRoom && there.isEmpty);
-        shows('Join', plays && !inRoom && there.isNotEmpty);
+        final together = plays && !alone;
+        if (plays && alone) seen.add('played before it is read');
+        shows('Watch together', together && !inRoom && there.isEmpty);
+        shows('Join', together && !inRoom && there.isNotEmpty);
         shows('You watch this', plays && inRoom && there.isEmpty);
         if (there.isNotEmpty) {
           shows('You watch this with $names', plays && inRoom);
-          shows('$names ${one ? 'watches' : 'watch'} this', plays && !inRoom);
+          shows(
+            '$names ${one ? 'watches' : 'watch'} this',
+            together && !inRoom,
+          );
         }
         final isHere = isOwn || file.use == FileStateDto.here;
-        shows('3.4 GB to load. You join muted.', plays && !inRoom && !isHere);
-        shows('You join muted.', plays && !inRoom && isHere);
+        shows(
+          '3.4 GB to load. You join muted.',
+          together && !inRoom && !isHere,
+        );
+        shows('You join muted.', together && !inRoom && isHere);
+
+        // Its line has the same ways in, as two buttons or in a menu.
+        final join = inRoom || alone
+            ? null
+            : (there.isEmpty ? 'Watch together' : 'Join');
+        final onLine = tc.draw(booleans());
+        Finder line(Finder what) => find.descendant(
+          of: byId(ident('files-row', 's0', 'In/$name')),
+          matching: what,
+        );
+        final play = line(
+          find.byTooltip(RegExp('^Play ${RegExp.escape(name)}')),
+        );
+        final joinButton = line(find.byTooltip('$join, $name'));
+        final menu = line(find.byType(PopupMenuButton<VoidCallback>));
+        if (onLine) {
+          store.dispatch(CloseDetails(key));
+          await tester.pumpAndSettle();
+          final isMenu = menu.evaluate().isNotEmpty;
+          expect(isMenu, plays && join != null && !isWide, reason: why);
+          expect(
+            [play.evaluate().length, joinButton.evaluate().length],
+            [
+              plays && !isMenu ? 1 : 0,
+              plays && !isMenu && join != null ? 1 : 0,
+            ],
+            reason: why,
+          );
+          if (plays) seen.add(isMenu ? 'a menu' : 'buttons');
+        }
+        Future<void> press(String label) async {
+          if (!onLine) {
+            await tester.ensureVisible(says(label));
+            await tester.tap(says(label));
+          } else if (menu.evaluate().isEmpty) {
+            await click(tester, label == 'Play' ? play : joinButton);
+          } else {
+            // By the keyboard: into the line, and past its tick.
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+            await tester.pumpAndSettle();
+            for (var n = 0; n < 4; n++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+              await tester.pumpAndSettle();
+              if (Focus.of(
+                tester.element(
+                  find.descendant(of: menu, matching: find.byType(Icon)),
+                ),
+              ).hasFocus) {
+                break;
+              }
+            }
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await tester.pumpAndSettle();
+            await click(tester, find.text(label).last);
+            seen.add('$label in the menu');
+          }
+          await tester.pump();
+        }
 
         // What a press asks for. Nothing of it is kept.
         core.calls.clear();
@@ -226,13 +301,8 @@ void main() {
           );
           seen.add('ended');
         } else if (plays) {
-          final join = inRoom
-              ? null
-              : (there.isEmpty ? 'Watch together' : 'Join');
           if (join != null && tc.draw(booleans())) {
-            await tester.ensureVisible(says(join));
-            await tester.tap(says(join));
-            await tester.pump();
+            await press(join);
             expect(
               core.done.whereType<JoinFilm>().single.film,
               film,
@@ -240,9 +310,7 @@ void main() {
             );
             seen.add('joined');
           } else {
-            await tester.ensureVisible(says('Play'));
-            await tester.tap(says('Play'));
-            await tester.pump();
+            await press('Play');
             expect(core.films.single.$1, film, reason: why);
             expect(store.film!.name, name);
             expect(store.state.isOpen(filmPane), isTrue, reason: why);
@@ -279,7 +347,13 @@ void main() {
         'You join muted.',
         'joined',
         'played',
+        'played before it is read',
         'ended',
+        'a menu',
+        'buttons',
+        'Play in the menu',
+        'Watch together in the menu',
+        'Join in the menu',
       });
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),

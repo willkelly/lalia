@@ -797,6 +797,9 @@ pub struct Projection {
     /// device after whose entry the file first shows, so no entry may make a
     /// file show that an earlier entry of another device brought.
     pub named_by: BTreeMap<BlobHash, Naming>,
+    /// For each part in `files`, the entry that put this content in that
+    /// place. Moving a file or adding a second copy does not change `named_by`.
+    pub placed_by: Vec<Naming>,
 }
 
 /// The entry with which an item names a file.
@@ -1151,6 +1154,7 @@ pub struct Folded<F: FeatureDef> {
     // The entry that the row names, and its stamp.
     primary: Option<(Primary, i64)>,
     named_by: BTreeMap<BlobHash, Naming>,
+    parts: Vec<(BlobHash, u64, Naming)>,
 }
 
 /// T2: the stamp of the latest write that this new one competes with. The
@@ -1331,6 +1335,7 @@ impl<F: FeatureDef> Folded<F> {
             creator: create.map(|e| e.author),
             primary: create.map(|e| (Primary::of(e, Some(e.nr)), e.stamp_ms)),
             named_by: BTreeMap::new(),
+            parts: Vec::new(),
         };
         if let Some(create) = create {
             folded.note_files(create);
@@ -1347,8 +1352,17 @@ impl<F: FeatureDef> Folded<F> {
         let files = F::files(&self.state);
         let is_named = |hash: &BlobHash| files.iter().any(|file| file.hash == *hash);
         self.named_by.retain(|hash, _| is_named(hash));
-        for file in &files {
+        self.parts.truncate(files.len());
+        for (part, file) in files.iter().enumerate() {
             self.named_by.entry(file.hash).or_insert(by);
+            let placed = (file.hash, file.size, by);
+            if let Some(old) = self.parts.get_mut(part) {
+                if (old.0, old.1) != (file.hash, file.size) {
+                    *old = placed;
+                }
+            } else {
+                self.parts.push(placed);
+            }
         }
     }
 
@@ -1405,6 +1419,7 @@ impl<F: FeatureDef> Folded<F> {
             effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
             files: F::files(&self.state),
             named_by: self.named_by.clone(),
+            placed_by: self.parts.iter().map(|&(_, _, by)| by).collect(),
         })
     }
 }

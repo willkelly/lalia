@@ -2,7 +2,11 @@
 """Run installed Flutter playback checks on a private display."""
 
 import argparse
+import cmath
 from contextlib import contextmanager, nullcontext
+import json
+import math
+import operator
 import os
 from pathlib import Path
 import resource
@@ -117,12 +121,19 @@ def pipewire_output(env):
 
 
 @contextmanager
-def recorded(env, name, *, threshold, pitch=False):
+def recorded(env, name, *, threshold, pitch=False, voices=()):
     # All that the speaker plays, in monitor.raw.
     slow = pitch and busy()
     capture = Path(env["TMPDIR"]) / "monitor.raw"
     with child(["parec", "--device=check.monitor", "--raw", "--channels=1", "--rate=48000",
                 "--format=s16le", "--latency-msec=20", capture], env=env) as monitor:
+        if pitch:
+            # Give the private sink a stream before the film starts. Otherwise
+            # the recording can begin part way through the first tone.
+            subprocess.run(["parec", "--playback", "--device=check", "--raw", "--channels=1",
+                            "--rate=48000", "--format=s16le"], input=bytes(9600), env=env, check=True)
+            if not capture.stat().st_size:
+                raise RuntimeError(f"{name}: the monitor missed the opening silence")
         yield
         if monitor.poll() is not None:
             raise RuntimeError(f"{name}: the recording stopped during playback")
@@ -135,7 +146,9 @@ def recorded(env, name, *, threshold, pitch=False):
     if loud < 48000:
         raise RuntimeError(f"{name}: missing test tone: {loud} samples above threshold")
     print(f"{name} null sink: {loud} samples above threshold", flush=True)
-    if pitch:
+    if voices:
+        check_voices(samples, threshold, voices)
+    elif pitch:
         try:
             check_pitch(samples, threshold, gap=.35 if slow else 0)
         except Late as late:
@@ -145,7 +158,7 @@ def recorded(env, name, *, threshold, pitch=False):
 
 
 @contextmanager
-def pulse_output(env, *, voice=False):
+def pulse_output(env, *, voice=False, voices=()):
     # No default script (hardware discovery, restore modules, network),
     # no inherited PulseAudio configuration and no shared session daemon.
     scratch = env["TMPDIR"]
@@ -170,8 +183,8 @@ def pulse_output(env, *, voice=False):
         active = dict(env, PULSE_SERVER=server, LALIA_EXPECT_AUDIO="available")
         if voice:
             active.update(PULSE_SOURCE="mic.monitor", PULSE_SINK="check")
-        with recorded(active, "PulseAudio", threshold=256 if voice else 4096,
-                      pitch=not voice):
+        with recorded(active, "PulseAudio", threshold=256 if voice else 1024 if voices else 4096,
+                      pitch=not voice, voices=voices):
             yield active
 
 
@@ -236,6 +249,55 @@ def check_pitch(samples, threshold, tone=440, rate=48000, gap=0):
         raise Late(f"the tone takes {long:.2f} s")
 
 
+# Each channel of a cinema sound track with a tone of its own. The deep one is
+# for a loudspeaker that most people do not have, and may be left out.
+VOICES = {"FL": 300, "FR": 500, "FC": 700, "LFE": 60, "BL": 900, "BR": 1100, "SL": 1300, "SR": 1700}
+LAYOUTS = {"5.1": ("FL", "FR", "FC", "LFE", "BL", "BR"), "7.1": tuple(VOICES)}
+
+
+def check_voices(samples, threshold, voices, rate=48000, part=4800):
+    """Whether every channel in VOICES is heard in the one that the speaker has:
+    speech, which is in the middle, not much weaker than the rest."""
+    def strength(frequency):
+        turn = [cmath.exp(-2j * math.pi * frequency * n / rate) for n in range(part)]
+        heard = [abs(sum(map(operator.mul, samples[at:at + part], turn))) * 2 / part
+                 for at in range(0, len(samples) - part + 1, part)
+                 if max(map(abs, samples[at:at + part])) > threshold]
+        return sum(heard) / len(heard)
+    strong = {name: strength(VOICES[name]) for name in voices if name != "LFE"}
+    print("each channel in the mix:", {name: round(n) for name, n in strong.items()}, flush=True)
+    if weak := [name for name, n in strong.items() if n < max(strong.values()) / (2 if name == "FC" else 5)]:
+        raise RuntimeError(f"the mix has lost {', '.join(weak)}: {strong}")
+    if (other := strength(2300)) > max(strong.values()) / 20:
+        raise RuntimeError(f"the mix has a tone that no channel has: {other}")
+
+
+def check_surround_film(path, layout):
+    # FFmpeg 4.4 can finish successfully with an unreadable TrueHD 5.1
+    # track. Count channels in decoded frames, not in the container header.
+    probe = subprocess.run([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "frame=channels",
+        "-of", "json", str(path),
+    ], text=True, capture_output=True)
+    frames = [] if probe.returncode else json.loads(probe.stdout).get("frames", [])
+    channels = {frame.get("channels") for frame in frames}
+    if probe.stderr or channels != {len(LAYOUTS[layout])}:
+        raise RuntimeError(f"could not make a {layout} test film: {path.name}; "
+                           f"channels: {channels}. Check the FFmpeg encoder. {probe.stderr[:500].strip()}")
+
+
+def surround_film(path, codec, layout):
+    tones = "|".join(f"0.5*sin({VOICES[name]}*2*PI*t)" for name in LAYOUTS[layout])
+    generate(path, [
+        "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-f", "lavfi", "-i", "smptebars=size=160x90:rate=25:duration=4",
+        "-f", "lavfi", "-i", f"aevalsrc={tones}:c={layout}:s=48000:d=4",
+        "-c:v", "mpeg4", "-g", "1", "-threads", "2", *player_films.TRY, "-c:a", codec,
+        "-f", "matroska", str(path),
+    ])
+    check_surround_film(path, layout)
+
+
 def generate(path, command):
     # Use the build shell's GStreamer modules but a scratch profile and
     # registry for the fixture generators too.
@@ -285,10 +347,25 @@ def skewed_fixture(path):
 
 
 def codec_fixtures(root):
-    for name, *kind in player_films.FORMATS:
+    for name, *kind in (*player_films.FORMATS, *player_films.LINUX):
         path = root / name
         generate(path, player_films.command(path, *kind, "anullsrc=r=48000:cl=stereo"))
         yield path
+
+
+def sound_fixture(root, *codecs):
+    """A film with a sound track in each of the codecs. We have no decoder for ALAC."""
+    # qtdemux identifies ALAC. Some matroskademux versions give only
+    # audio/x-unknown, so the check could not ask for its name.
+    path = root / f"{'-'.join(codecs)}.mov"
+    generate(path, [
+        "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-f", "lavfi", "-i", "smptebars=size=160x90:rate=25:duration=4",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4",
+        "-map", "0", *(["-map", "1"] * len(codecs)), "-c:v", "libx264", "-threads", "2",
+        *(part for track, codec in enumerate(codecs) for part in (f"-c:a:{track}", codec)), str(path),
+    ])
+    return path.name
 
 
 def tone_film(path, codec, container, rate=192_000):
@@ -296,7 +373,8 @@ def tone_film(path, codec, container, rate=192_000):
         "ffmpeg", "-nostdin", "-loglevel", "error",
         "-f", "lavfi", "-i", "smptebars=size=160x90:rate=25:duration=4",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4,volume=6",
-        "-c:v", "mpeg4", "-g", "1", "-threads", "2", "-c:a", codec, "-ac", "2", "-b:a", str(rate),
+        "-c:v", "mpeg4", "-g", "1", "-threads", "2", *player_films.TRY,
+        "-c:a", codec, "-ac", "2", "-b:a", str(rate),
         "-f", container, str(path),
     ])
 
@@ -693,7 +771,10 @@ def main(bundle, watch, *, media=()):
                     bundle = beside(bundle, Path(scratch), env)
                 check_primary(bundle / "lalia", env)
                 video = dict(env, LALIA_EXPECT_AUDIO="none",
-                             LALIA_CODECS="\n".join(p.name for p in codec_fixtures(Path(scratch))),
+                             LALIA_CODECS="\n".join([
+                                 *(p.name for p in codec_fixtures(Path(scratch))),
+                                 sound_fixture(Path(scratch), "alac", "aac")]),
+                             LALIA_REFUSED_SOUND=sound_fixture(Path(scratch), "alac"),
                              LALIA_REFUSED=refused_fixture(Path(scratch)),
                              LALIA_SKEW_FIXTURE=skewed_fixture(Path(scratch) / "skew"))
                 silent = dict(env, LALIA_EXPECT_AUDIO="silent")
@@ -704,24 +785,39 @@ def main(bundle, watch, *, media=()):
                     ("libmp3lame", 0, 0, env),
                     ("ac3", 0, 0, env),
                     ("eac3", 0, 0, env),
+                    ("mp2", 0, 0, env),
+                    ("dca", 0, 0, env),
+                    ("truehd", 0, 0, env),
+                    ("pcm_s24le", 0, 0, env),
+                    ("truehd 5.1", 0, 0, env),
+                    ("dca 5.1", 0, 0, env),
+                    # FFmpeg makes no TrueHD with more than six channels.
+                    ("flac 7.1", 0, 0, env),
                     ("audio-tail", 400, 50, dict(silent, LALIA_TAIL_MS="2500")),
                     ("long-tail", 800, 50, dict(silent, LALIA_TAIL_MS="2500",
                                                LALIA_LATE_MS="6000", LALIA_DURATION_MS="8000")),
                     ("video-tail", 100, 100, dict(silent, LALIA_TAIL_MS="3000")),
                 ):
                     path = Path(scratch) / name
-                    if frames:
+                    codec, _, layout = name.partition(" ")
+                    if layout:
+                        surround_film(path, codec, layout)
+                    elif frames:
                         fixture(path, audio, frames, wave="sine" if name == "av" else "silence")
-                    elif name == "eac3":
-                        # Old AVI never had it.
+                    elif name in ("eac3", "truehd", "pcm_s24le"):
+                        # Old AVI never had them.
                         tone_film(path, name, "matroska")
+                    elif name == "dca":
+                        # DTS has no rate as low as the others.
+                        old_avi(path, name, rate=768_000)
                     else:
                         old_avi(path, name)
                     if name in ("video", "av"):
                         run_env = run_env.copy()
                         launch_probe(scratch, run_env, inherited=name == "av")
                     print(f"fixture: {name}", flush=True)
-                    output = pulse_output(run_env) if run_env.get("LALIA_EXPECT_AUDIO") is None else nullcontext(run_env)
+                    output = nullcontext(run_env) if run_env.get("LALIA_EXPECT_AUDIO") else pulse_output(
+                        run_env, voices=LAYOUTS.get(layout, ()))
                     try:
                         with output as player_env:
                             exercise(bundle / "lalia", dict(player_env, LALIA_PLAYER_FIXTURE=str(path),

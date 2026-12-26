@@ -1,6 +1,5 @@
-// With a reason, sends a program the quit event of a log off and says what it
-// answers. Without one, sends that of Cmd+Q again and again, as an impatient
-// person would, until the program no longer refuses, and says how often it did.
+// Send one quit event and report its answer. With a reason it is a log off,
+// without one it is Cmd+Q.
 // For tool/two-copies.py. The same from the JavaScript of osascript ended with
 // a crash of osascript.
 // quit-event PROCESS [REASON]
@@ -18,21 +17,15 @@ let quit = NSAppleEventDescriptor(
 if words.count > 2 {
   quit.setAttribute(NSAppleEventDescriptor(typeCode: code(words[2])), forKeyword: code("why?"))
 }
-let refusal = -128
-var refused = 0
-while true {
-  var answer = "yes"
-  do {
-    _ = try quit.sendEvent(options: .waitForReply, timeout: 5)
-  } catch {
-    let number = (error as NSError).code
-    if number == refusal && words.count == 2 {
-      refused += 1
-      Thread.sleep(forTimeInterval: 0.02)
-      continue
-    }
-    answer = "error \(number)"
+do {
+  // Sending can succeed even when the app cancels. keyErrorNumber is a
+  // parameter of the reply, not an attribute of the event we sent.
+  let reply = try quit.sendEvent(options: .waitForReply, timeout: 5)
+  if let number = reply.paramDescriptor(forKeyword: code("errn")) {
+    print("reply errn", number.int32Value)
+  } else {
+    print("reply without errn")
   }
-  print("refused \(refused), then \(answer)")
-  break
+} catch {
+  print("error", (error as NSError).code)
 }

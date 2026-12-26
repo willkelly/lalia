@@ -33,8 +33,11 @@ those store paths. The [app for others](desktop-apps.md) has no player yet.
 Tested combinations are WebM VP8 with and without Vorbis, WebM VP9/Opus
 and Ogg Theora/Vorbis. The [Linux build](first-network.md#linux-desktop)
 requires the AVI demuxer and FFmpeg via `libgstlibav.so`. The player
-selects H.264, HEVC and MPEG-4 Part 2 video, and AAC, AC-3, E-AC-3,
-FLAC and MP3 audio from this module. A system whose libav lacks H.264
+selects H.264, HEVC, MPEG-4 Part 2 and MPEG-1/2 video, and AAC, AC-3,
+E-AC-3, DTS, TrueHD, FLAC, MP2 and MP3 audio from this module, and takes
+uncompressed sound as it is. DTS-HD and DTS:X tracks begin with an ordinary
+DTS layer, and libav also adds the lossless rest of DTS-HD. The heights and
+objects of DTS:X and Atmos are not played. A system whose libav lacks H.264
 (Fedora's own) plays it with `openh264dec` behind `h264parse`: Baseline,
 Main and High with B-frames, but not interlaced, 10-bit, 4:2:2 or 4:4:4
 films. If no decoder is there, or OpenH264 cannot open the film, the
@@ -45,9 +48,15 @@ A package never does that: it brings every module in
 others, and fails with `package` if one is missing. A build with
 `LALIA_PLUGINS_BESIDE=1` loads them from `lib/gstreamer-1.0` beside the program, wherever that lies. They need
 libavcodec, libavformat, libavfilter and libavutil with the decoders `h264`,
-`hevc`, `mpeg4`, `aac`, `ac3`, `eac3`, `flac` and `mp3`, all without GPL parts.
+`hevc`, `mpeg4`, `mpeg2video`, `aac`, `ac3`, `eac3`, `dca`, `truehd`, `flac`,
+`mp2float` and `mp3`, all without GPL parts.
 Such a bundle's check runs from another folder, and a copy without a module
 must refuse to play.
+
+An interlaced film, as many DVDs and some Blu-ray discs of television are,
+plays without being repaired: both half pictures stand in one frame, so
+whatever moves has fine comb teeth at its edges. Still pictures look right.
+Pixels that are not square, as on every DVD, are shown at their true width.
 
 H.264, and H.265 with 8 and 10 bit, are required on every system (section 6
 of watch together).
@@ -77,6 +86,18 @@ PipeWire Pulse server. The desktop handles Bluetooth devices. The separate
 server and `parec` in the build shell are for the null-sink test only.
 There is no ALSA sink: a system without its library would play no film at all,
 because one plug-in that does not load stops the player.
+
+The pitch check sends 100 ms of silence to its private sink before
+starting the player, so the recorder can hear the beginning of the tone.
+The player itself adds no silence. NOT CHECKED: whether a sleeping sound
+card loses the first tenth of a second after Play or a seek. The private
+sink has no hardware to wake.
+
+During a call, GStreamer mixes the film down to stereo, including the
+low-frequency effects channel (LFE). Outside a call the sound server
+chooses how to mix the channels. It may omit LFE on speakers without a
+subwoofer, so the playback check requires dialogue and surround sound
+but allows the LFE tone to be absent.
 
 ### Sharing the render clock with a call
 

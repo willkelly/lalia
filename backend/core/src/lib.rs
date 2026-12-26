@@ -70,7 +70,7 @@ pub use files::{
 };
 pub use folders::{
     FolderUse, Follow, LISTS_BY_THEMSELVES, OwnShare, ReadFile, SharedContent, SharedFile, film_of,
-    folder_film, is_below,
+    folder_film, is_below, unread_film, unread_of,
 };
 pub use lost::flush;
 #[cfg(any(test, feature = "test-support"))]

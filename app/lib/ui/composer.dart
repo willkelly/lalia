@@ -18,6 +18,15 @@ class ComposerBar extends StatelessWidget {
   final FocusNode focusNode;
   final bool passOn;
 
+  /// What is done in the input line is done in its chat, so that one becomes
+  /// the active one first. By the keyboard and by a screen reader too.
+  static void activate(Store store, String chat) {
+    final s = store.state;
+    if (s.activeChat != chat && s.composeChat == chat) {
+      store.dispatch(FocusItem(chat));
+    }
+  }
+
   static double minimum(BuildContext context, UiState s) {
     final scale = lineScale(context);
     final compact = s.core.networkId != null && scale > 1.5;
@@ -600,6 +609,7 @@ class Composer extends StatelessWidget {
       onTap: !store.state.canComposeIfVisible(chat)
           ? null
           : () async {
+              ComposerBar.activate(store, chat);
               final epoch = store.state.previewEpoch;
               final gif = await pickGif(context, store);
               if (context.mounted &&
@@ -631,6 +641,7 @@ class Composer extends StatelessWidget {
       ),
     );
     void file() {
+      ComposerBar.activate(store, chat);
       if (picker) {
         chooseFiles(context, store, chat);
       } else {
@@ -673,7 +684,10 @@ class Composer extends StatelessWidget {
             ? null
             : controller.isOpen
             ? controller.close
-            : controller.open,
+            : () {
+                ComposerBar.activate(store, chat);
+                controller.open();
+              },
         child: icon,
       ),
       menuChildren: [
@@ -705,7 +719,10 @@ class Composer extends StatelessWidget {
     label: 'Ask a poll in $name',
     tooltip: true,
     radius: Lalia.radius,
-    onTap: () => store.dispatch(OpenPoll(chat)),
+    onTap: () {
+      ComposerBar.activate(store, chat);
+      store.dispatch(OpenPoll(chat));
+    },
     child: SizedBox.square(
       dimension: size,
       child: const Center(child: Glyph(Icons.poll_outlined, size: 22)),
@@ -729,6 +746,7 @@ class Composer extends StatelessWidget {
             padding: EdgeInsets.zero,
             icon: const Glyph(Icons.sentiment_satisfied_alt, size: 22),
             constraints: const BoxConstraints(minWidth: 56),
+            onOpened: () => ComposerBar.activate(store, chat),
             onSelected: _insert,
             itemBuilder: (context) => [
               for (final emoji in reactionChoices)
@@ -1113,6 +1131,7 @@ class Composer extends StatelessWidget {
                 ),
                 onPressed: canSend
                     ? () {
+                        ComposerBar.activate(store, chat);
                         if (store.state.activeChat == chat) {
                           _submit(store, chat);
                         }

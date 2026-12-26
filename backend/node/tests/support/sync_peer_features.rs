@@ -2783,6 +2783,7 @@ impl Kit {
     pub fn shown_files(&self, p: &Peer) -> BTreeMap<Key, Vec<AttachmentRef>> {
         let device = Device::read(&p.node, &Version::of(p), self, None);
         let mut named = self.named(p, &device);
+        named.retain(|_, files| !files.is_empty());
         for item in device.saved.items.iter().filter(|item| item.failed()) {
             named.remove(&Key(item.chat, item.feature, item.key.clone()));
         }

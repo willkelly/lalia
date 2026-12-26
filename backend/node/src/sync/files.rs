@@ -183,6 +183,8 @@ struct View {
     checked: bool,
     done: BTreeMap<FileId, u64>,
     saving: BTreeSet<FileKey>,
+    /// The start still looks for copies that the last run left unfinished.
+    clearing: bool,
     faults: Faults,
     /// Folders chosen for one file that the last look did not find. Only a
     /// click looks again.
@@ -222,6 +224,9 @@ pub(crate) struct Files {
     choosing: in_place::Lanes<String>,
     exchanging: in_place::Lanes<u32>,
     reading: in_place::Lanes<String>,
+    /// A disk thread removing a copy may outlive the node. The next node
+    /// must wait for it before writing at the same path.
+    copying: &'static in_place::Lanes<String>,
     /// Read between the check values of a file that stays where it is and the
     /// message or draft that names it.
     placing: Arc<tokio::sync::RwLock<()>>,
@@ -255,6 +260,7 @@ fn lying(rows: &[FileRow], shared: &[SharedContent]) -> BTreeMap<BlobHash, Lying
 
 impl Files {
     pub(super) fn new(db: Option<&Path>, local: DeviceId, trust: Arc<Trust>) -> Self {
+        static COPYING: OnceLock<in_place::Lanes<String>> = OnceLock::new();
         let dir = db.map(|db| {
             let mut dir = db.as_os_str().to_owned();
             dir.push("-files");
@@ -276,6 +282,7 @@ impl Files {
             decoding: Default::default(),
             choosing: Default::default(),
             exchanging: Default::default(),
+            copying: COPYING.get_or_init(Default::default),
             reading: Default::default(),
             placing: Default::default(),
             disks: Default::default(),
@@ -526,9 +533,13 @@ impl Node {
     pub async fn posted_name(&self, key: &FileKey) -> anyhow::Result<Option<String>> {
         let listed = self.listed_film(key);
         let key = key.clone();
-        let file = self.input(move |s| s.store.named_file(&key)).await?;
+        let file = self.input(move |s| {
+            let own = film::own_film(s, &key)?.map(|(_, file)| file.path);
+            Ok((s.store.named_file(&key)?, own))
+        });
+        let (file, own) = file.await?;
         let name = file.map(|file| file.name).or_else(|| {
-            let path = listed?.path;
+            let path = listed.map(|file| file.path).or(own)?;
             Some(path.rsplit('/').next()?.to_owned())
         });
         Ok(name.map(|name| clean_name(&name)))
@@ -735,6 +746,7 @@ impl Node {
         let mut wake = files.wake.subscribe();
         let mut stopped = files.stopped.subscribe();
         rows.mark_changed();
+        files.start_clearing(self);
         let mut asked = locked(&files.asks.1).take().expect("started once");
         self.tasks.spawn(async move {
             loop {
@@ -743,7 +755,7 @@ impl Node {
                 let changed = rows.has_changed().unwrap_or(false);
                 rows.borrow_and_update();
                 let Some(node) = weak.upgrade() else { return };
-                files.has_begun();
+                files.has_begun().await;
                 files.step(&node, changed).await;
                 files.has_dealt(&node, seen);
                 drop(node);
@@ -823,7 +835,10 @@ impl Files {
             match self.reload(node, waits, self.lags(times)).await {
                 Ok(()) => locked(&self.view).times = times,
                 Err(fault) => {
-                    tracing::error!(error = ?fault.error(), "read the table of files");
+                    let error = fault.error();
+                    if is_failure(&error) {
+                        tracing::error!(?error, "read the table of files");
+                    }
                     return;
                 }
             }
@@ -893,6 +908,14 @@ impl Files {
         let held = held.filter(|r| r.stored || r.lies.is_none());
         let held = held.map(|r| r.file.hash);
         let doubted: BTreeSet<_> = held.filter(|h| !checked || unread.contains(h)).collect();
+        if !waits {
+            // So a failed read of it says nothing about the next use, and must
+            // not keep it from being used: nothing else would look.
+            let view = &mut *locked(&self.view);
+            let lying = &view.lying;
+            let elsewhere = |hash: &BlobHash| lying.get(hash).is_some_and(|l| !l.stored);
+            view.faults.unread.retain(|hash| !elsewhere(hash));
+        }
         if !waits && !doubted.is_empty() {
             if let Err(error) = self.store().await {
                 tracing::error!(?error, "open the file store");

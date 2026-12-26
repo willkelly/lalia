@@ -301,6 +301,12 @@ Future<void> _history(
           chat.go();
           did = 'asked $question';
         case 'back' when chat.held.isNotEmpty:
+          // Sometimes the next message is already being typed.
+          if (chat.field.isEmpty && tc.draw(booleans())) {
+            chat.field = 'new words ${++number}';
+            await tester.enterText(composer(chat.ui), chat.field);
+            await check('step $step: typed ${chat.field} before taking back');
+          }
           final held = [
             for (final message in chat.held)
               if (!message.isPoll) message,

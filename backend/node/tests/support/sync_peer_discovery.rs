@@ -689,6 +689,7 @@ pub(super) async fn fresh(dir: &std::path::Path, clocks: [i64; 3]) -> History {
         dir: dir.to_owned(),
         early: false,
         bridge: false,
+        only_files: false,
         unconfirmed: None,
         confirmed_later: false,
         before_joining: BTreeSet::new(),

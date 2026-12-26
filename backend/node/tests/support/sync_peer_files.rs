@@ -5,7 +5,7 @@ use super::*;
 use iroh_blobs::get::fsm::{self, ConnectedNext, RequestCounters};
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesSeq, GetManyRequest, GetRequest};
-use lalia_core::{Asked as Answer, Bytes, FileKey, FileRow, Save, StoreFault};
+use lalia_core::{Asked as Answer, Bytes, FileKey, FileRow, PathState, Save, StoreFault};
 use lalia_node::LinkClock;
 use lalia_node::link_io::Transport;
 use lalia_node::sync::files::{FileState, LeftFiles};
@@ -105,11 +105,17 @@ pub const CASES: [&str; 20] = [
     WANTED_AND_SENT,
 ];
 
+#[derive(Clone)]
+struct Click {
+    content: (BlobHash, u64),
+    /// With the folder, if the file must be saved.
+    folder: Option<String>,
+}
+
 /// What the person at one device has clicked on, and has sent.
 #[derive(Clone, Default)]
 pub struct Asked {
-    /// With the folder, if the file must be saved.
-    wanted: BTreeMap<FileKey, Option<String>>,
+    wanted: RefCell<BTreeMap<FileKey, Click>>,
     /// What is here stays when nobody wants it any more.
     cancelled: BTreeSet<FileKey>,
     sent: BTreeSet<Key>,
@@ -178,9 +184,12 @@ impl Asked {
         asked
     }
 
-    /// Play fetches a file and does not save it.
-    pub fn want(&mut self, key: &FileKey) {
-        self.wanted.entry(key.clone()).or_default();
+    /// Play must not undo a save of the same file.
+    pub fn want(&mut self, key: FileKey, content: (BlobHash, u64), folder: Option<String>) {
+        let wanted = self.wanted.get_mut();
+        let old = wanted.remove(&key).filter(|old| old.content == content);
+        let folder = folder.or_else(|| old.and_then(|old| old.folder));
+        wanted.insert(key, Click { content, folder });
     }
 
     /// Only the entry that creates an item brings files along.
@@ -234,7 +243,7 @@ impl Asked {
     /// its rows. The table with these reasons is in `files.md`, section 3.
     fn why(&self, item: &Key, key: &FileKey, on_disk: bool) -> Option<Why> {
         let sent = [&self.sent, &self.sent_and_lost, &self.sent_later];
-        if self.wanted.contains_key(key) || self.cancelled.contains(key) {
+        if self.wanted.borrow().contains_key(key) || self.cancelled.contains(key) {
             Some(Why::Clicked)
         } else if sent.iter().any(|sent| sent.contains(item)) {
             Some(Why::Sent)
@@ -333,11 +342,11 @@ impl Ways {
     /// The device starts again, with or without its files.
     pub fn starts(&mut self, device: DeviceId, lost: bool) {
         let of = |had: &(DeviceId, BlobHash)| had.0 == device;
+        self.had_before.extend(self.had.extract_if(.., of));
         if lost {
             let gone = self.had_before.iter().filter(|had| of(had));
             self.lost.extend(gone.copied());
         }
-        self.had_before.extend(self.had.extract_if(.., of));
         self.chosen.retain(|chosen| !of(chosen));
     }
 
@@ -654,6 +663,17 @@ pub fn check(
     }
     let none = Asked::default();
     let asked = asked.unwrap_or(&none);
+    // The same part can later name another file, or even the original
+    // again. Only an observed change of the message ends the old click.
+    asked.wanted.borrow_mut().retain(|key, click| {
+        let item = Key(key.chat, key.feature, key.item.clone());
+        named.get(&item).is_none_or(|files| {
+            files
+                .get(key.part as usize)
+                .is_some_and(|file| (file.blob_hash, file.size) == click.content)
+        })
+    });
+    let wanted = asked.wanted.borrow();
     for row in before.iter().filter(|row| after.contains(row)) {
         assert_ne!(row.bytes, Bytes::Draft, "a draft outlived its message");
         let FileKey {
@@ -685,12 +705,12 @@ pub fn check(
             seen[if again { 6 } else { 0 }] += 1;
             seen[5] += usize::from(asked.unused.contains(&hash));
         }
-        let clicked = asked.wanted.get(&row.key);
+        let clicked = wanted.get(&row.key);
         let folder = match &row.save {
             Save::No => None,
             Save::Asked { folder, .. } | Save::Done { folder, .. } => Some(folder),
         };
-        assert_eq!(folder, clicked.and_then(Option::as_ref), "{row:?}");
+        assert_eq!(folder, clicked.and_then(|c| c.folder.as_ref()), "{row:?}");
     }
     let row = |key: &FileKey| before.iter().chain(after).find(|row| row.key == *key);
     for (item, files) in named {
@@ -740,7 +760,7 @@ pub fn check(
                 seen[1] += usize::from(bytes == Some(Bytes::Here));
                 seen[2] += usize::from(bytes == Some(Bytes::Wanted));
             }
-            if let Some(folder) = asked.wanted.get(&key) {
+            if let Some(Click { folder, .. }) = wanted.get(&key) {
                 let excused = asked.limited || asked.tight;
                 let given_up = excused && folder.is_none();
                 assert!(row.is_some() || given_up, "forgot {key:?}");
@@ -761,9 +781,16 @@ pub fn check(
 pub(super) fn strays_on_purpose(tc: &hegel::TestCase, t: &mut Trace, totals: &mut Seen) {
     let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
     let i = below(2);
-    // Every post draws whether it has files.
+    let sure = evidence::history() == 0;
+    // Every post draws whether it has files, except in the first history.
     let mut post = || Change::Post(i, CHANNELS[below(2)]);
     let mut changes = vec![Change::Link, post(), Change::Drain];
+    // The older table must not know the file yet.
+    if let Change::Post(i, r) = changes[1]
+        && sure
+    {
+        changes[1] = Change::Text(i, r);
+    }
     let copy = [restore::Step::Apart, restore::Step::Copy(i)];
     changes.extend(copy.map(Change::Restore));
     changes.extend(std::iter::repeat_with(&mut post).take(6));
@@ -776,7 +803,10 @@ pub(super) fn strays_on_purpose(tc: &hegel::TestCase, t: &mut Trace, totals: &mu
     worker::run(async {
         let mut history = History::new(dir.path(), [3_600_000; 2], false).await;
         history.features.draw(tc);
+        history.only_files = sure;
         history.run(&changes, &plan, first, t, totals).await;
+        let went = history.features.seen.of(STRAY_GONE);
+        assert!(!sure || went > 0, "no stray came and went");
         totals.add(&history.features.seen);
     });
 }
@@ -867,6 +897,22 @@ async fn take_many(conn: &iroh::endpoint::Connection, name: &str) -> Option<Vec<
 }
 
 impl History {
+    /// A plain post with a file that no other chat has.
+    pub(super) async fn post_file(&mut self, i: usize, r: Room, totals: &mut Seen) {
+        let event = self.next_event();
+        let id = (r.a(), self.peers[i].message(event));
+        let post = features::post(id, "a file".to_owned());
+        let post = features::with_file(post, &own_file(r.a()));
+        let sent = self.send(
+            i,
+            r,
+            Some(event),
+            features::Ask::Again(&post, false),
+            totals,
+        );
+        assert!(sent.await.is_some());
+    }
+
     fn folder(&self, seed: u8) -> PathBuf {
         let folder = self.dir.join(format!("downloads {seed}"));
         if !folder.exists() {
@@ -1305,6 +1351,8 @@ impl History {
 
     pub(super) async fn want_file(&mut self, i: usize, key: FileKey, folder: Option<String>) {
         let p = &self.peers[i];
+        let item = Key(key.chat, key.feature, key.item.clone());
+        let before = self.features.shown_files(p);
         let to = folder.clone().map(|folder| lalia_node::SaveTo {
             folder,
             is_own: is_own(p.seed),
@@ -1318,14 +1366,14 @@ impl History {
             return;
         }
         let named = self.features.shown_files(p);
-        let item = Key(key.chat, key.feature, key.item.clone());
-        if let Some(files) = named.get(&item) {
-            let hash = files[key.part as usize].blob_hash;
-            self.features.ways.get_mut().had(p.node.device_id(), hash);
-        }
+        let file = [&named, &before]
+            .into_iter()
+            .find_map(|view| view.get(&item)?.get(key.part as usize))
+            .expect("a successful click names a file");
+        let hash = file.blob_hash;
+        self.features.ways.get_mut().had(p.node.device_id(), hash);
         let asked = self.features.files.entry(p.seed).or_default();
-        let old = asked.wanted.entry(key).or_default();
-        *old = folder.or(old.take());
+        asked.want(key, (hash, file.size), folder);
     }
 
     pub(super) async fn cancel_file(&mut self, i: usize, key: FileKey) {
@@ -1341,12 +1389,12 @@ impl History {
             self.features.films.cancelled(p.seed, &key);
         }
         let asked = self.features.files.entry(p.seed).or_default();
-        asked.wanted.remove(&key);
+        asked.wanted.get_mut().remove(&key);
         asked.cancelled.insert(key);
         // It can have been saved before the click.
         for row in p.node.file_table().unwrap() {
             if let (Save::Done { folder, .. }, true) = (row.save, row.bytes != Bytes::Wanted) {
-                asked.wanted.entry(row.key).or_insert(Some(folder));
+                asked.want(row.key, (row.file.hash, row.file.size), Some(folder));
             }
         }
     }
@@ -1458,10 +1506,13 @@ impl History {
                 );
             }
             seen.many(MAKING_ROOM, p.node.made_room());
-            let asked = self.features.files.get(&p.seed);
-            let gone = asked.into_iter().flat_map(|asked| asked.wanted.keys());
-            let gone = gone.filter(|&key| rows.iter().all(|(row, _)| row.key != *key));
-            seen.many(GIVEN_UP, gone.count());
+            if let Some(asked) = self.features.files.get(&p.seed) {
+                let wanted = asked.wanted.borrow();
+                let gone = wanted
+                    .keys()
+                    .filter(|&key| rows.iter().all(|(row, _)| row.key != *key));
+                seen.many(GIVEN_UP, gone.count());
+            }
             // From here on nothing is given up and everything fits.
             p.act("commit", || p.node.set_file_limit(None)).await;
             p.node.set_free_room(None).await.unwrap();
@@ -1866,4 +1917,51 @@ impl History {
         self.features.seen.many(REFUSED, refused);
         self.features.seen.many(ELSEWHERE, elsewhere);
     }
+}
+
+/// The files of a device are lost, and with them the check values of a film
+/// that lies in its own place. It counts as there until a look, also when an
+/// older table comes back, and cannot be given any more
+/// (HEGEL_SEED=467601075664, LALIA_BATCH=10).
+#[test]
+fn a_look_after_the_check_values_are_lost() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            h.connect().await;
+            h.drain(0).await;
+            // Its files stay where they are.
+            h.features.keeps = Pick(1 << h.peers[0].seed);
+            let event = h.next_event();
+            let post = features::post((Channel.a(), h.peers[0].message(event)), "a film".into());
+            let post = features::with_file(post, "long.bin");
+            let ask = Ask::Again(&post, false);
+            let sent = h.send(0, Channel, Some(event), ask, &mut totals).await;
+            assert!(sent.is_some());
+            h.drain(0).await;
+            let row = |h: &History| {
+                let rows = h.peers[0].node.file_table().unwrap();
+                let row = rows.into_iter().find(|row| row.file.name == "long.bin");
+                row.map(|row| (row.bytes, row.lies))
+            };
+            let there = Some((Bytes::Here, Some(PathState::There)));
+            h.lose_files(0);
+            h.disconnect(&mut t).await;
+            // The first start since the film was sent. A copy starts it again.
+            h.restart(0, &mut t).await;
+            h.restore(restore::Step::Copy(0), &mut t, &mut totals).await;
+            h.restore(restore::Step::PutBack(0), &mut t, &mut totals)
+                .await;
+            assert_eq!(row(&h), there);
+            h.check(false);
+            h.peers[0].node.look_at_files().await.unwrap();
+            assert_eq!(row(&h), Some((Bytes::Gone, Some(PathState::Changed))));
+            h.check(false);
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
 }

@@ -76,16 +76,16 @@ pub enum Wide {
     Disk,
 }
 
-/// Whether two looks saw the same folder.
+/// Whether two looks saw the same folder or file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Place {
+pub(in crate::sync) struct Place {
     disk: u64,
     nr: u64,
 }
 
 impl Place {
     #[cfg(unix)]
-    fn of(meta: &Metadata) -> Self {
+    pub(in crate::sync) fn of(meta: &Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
             disk: meta.dev(),
@@ -95,8 +95,11 @@ impl Place {
 
     /// Rust does not tell the number of a file here. Another disk can only
     /// be mounted in a folder as a reparse point, which is left out as such.
+    /// NTFS gives a new file the time of one with the same name that went less
+    /// than 15 s ago. So `take_back` in `save.rs` needs the real number before
+    /// Lalia goes to anybody on Windows.
     #[cfg(windows)]
-    fn of(meta: &Metadata) -> Self {
+    pub(in crate::sync) fn of(meta: &Metadata) -> Self {
         use std::os::windows::fs::MetadataExt;
         Self {
             disk: 0,

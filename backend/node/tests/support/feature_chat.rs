@@ -465,7 +465,8 @@ impl Exchange for ChatFeature {
             .filter_map(|((chat, id), m)| {
                 let files = m?.files;
                 let key = Key(chat, Self::LABEL, plain::item(id));
-                (!files.is_empty()).then_some((key, files))
+                // An empty list ends earlier clicks. An unknown item cannot.
+                Some((key, files))
             })
             .collect()
     }

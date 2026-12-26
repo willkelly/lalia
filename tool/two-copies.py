@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import sqlite3
 import subprocess
@@ -212,11 +213,71 @@ class Windows:
     def click(self, window, process, right, bottom):
         self.show(window)
         area, corner = self.w.RECT(), self.w.POINT()
-        self.u.GetClientRect(self.w.HWND(window), self.c.byref(area))
-        self.u.ClientToScreen(self.w.HWND(window), self.c.byref(corner))
-        self.u.SetCursorPos(corner.x + area.right - right, corner.y + area.bottom - bottom)
+        handle = self.w.HWND(window)
+        dpi = self.u.GetDpiForWindow(handle)
+        if not (dpi and self.u.GetClientRect(handle, self.c.byref(area))
+                and self.u.ClientToScreen(handle, self.c.byref(corner))):
+            raise self.c.WinError(self.c.get_last_error())
+        scale = dpi / 96
+        x = corner.x + area.right - round(right * scale)
+        y = corner.y + area.bottom - round(bottom * scale)
+        # The other copy can still be on the screen just after the foreground changes.
+        if self.c.WinDLL("dwmapi").DwmFlush() != 0:
+            raise SystemExit("FAILED: Windows could not finish drawing the foreground window")
+        with self._pixels(x, y, scale) as green:
+            target = self.download_button(green, scale)
+        if target is None:
+            raise SystemExit(f"FAILED: no Download arrow on the newest message near ({x}, {y})")
+        dx, dy = target
+        if self.u.GetForegroundWindow() != window or not self.u.SetCursorPos(x + dx, y + dy):
+            raise SystemExit("FAILED: could not point at Download in the foreground window")
+        print(f"Download: clicking ({x + dx}, {y + dy}) near ({x}, {y})", flush=True)
         self.u.mouse_event(2, 0, 0, 0, 0)  # The left button goes down and up.
         self.u.mouse_event(4, 0, 0, 0, 0)
+
+    @contextlib.contextmanager
+    def _pixels(self, x, y, scale):
+        """Take the strip once. Reading each pixel from the screen itself is slow."""
+        g = self.c.WinDLL("gdi32", use_last_error=True)
+        self.u.GetDC.restype = g.CreateCompatibleDC.restype = self.w.HDC
+        g.CreateCompatibleBitmap.restype = self.w.HBITMAP
+        g.SelectObject.restype = self.w.HGDIOBJ
+        with contextlib.ExitStack() as stack:
+            def take(kind, value, release):
+                if not value:
+                    raise self.c.WinError(self.c.get_last_error())
+                handle = kind(value)
+                stack.callback(release, handle)
+                return handle
+
+            screen = take(self.w.HDC, self.u.GetDC(None), lambda dc: self.u.ReleaseDC(None, dc))
+            copy = take(self.w.HDC, g.CreateCompatibleDC(screen), g.DeleteDC)
+            left, top = round(16 * scale), round(80 * scale)
+            width, height = 2 * left, top + round(40 * scale)
+            bitmap = take(self.w.HBITMAP, g.CreateCompatibleBitmap(screen, width, height), g.DeleteObject)
+            take(self.w.HGDIOBJ, g.SelectObject(copy, bitmap), lambda old: g.SelectObject(copy, old))
+            if not g.BitBlt(copy, 0, 0, width, height, screen, x - left, y - top, 0x00CC0020):  # SRCCOPY
+                raise self.c.WinError(self.c.get_last_error())
+            yield lambda dx, dy: (g.GetPixel(copy, left + dx, top + dy) >> 8) & 255
+
+    @staticmethod
+    def download_button(green, scale):
+        """Find the arrow relative to its usual place. A warning below the
+        composer moves the whole chat up. Stay within the newest file row:
+        an older message can have a Download button too."""
+        for dy in range(round(24 * scale), -round(64 * scale) - 1, -1):
+            for dx in range(-round(4 * scale), round(4 * scale) + 1):
+                def lit(x, y):
+                    return green(dx + round(x * scale), dy + round(y * scale)) >= 128
+
+                # A line, a gap, the point, the two wings and a narrow stem.
+                if (all(lit(x, 5) for x in (-4, 0, 4))
+                        and not any(lit(x, 3) for x in (-4, 0, 4))
+                        and lit(0, 1) and lit(-4, -2) and lit(3, -2)
+                        and lit(-2, -5) and lit(1, -5)
+                        and not lit(-5, -5) and not lit(4, -5)):
+                    return dx, dy
+        return None
 
     def picture(self, path):
         subprocess.run(["powershell", "-NoProfile", "-Command", """
@@ -285,13 +346,29 @@ class Mac:
         self.quit(window, "rlgo")
 
     def quit(self, window, *reason):
-        """Sends the quit event of Cmd+Q until the app is gone, or with a reason once the one of a log off."""
+        """Send Cmd+Q, or with a reason the quit event of a log off."""
         done = subprocess.run([Path(self.folder.name, "quit-event"), str(window.pid), *reason],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         print(f"The quit event {reason}: {done.stdout.strip()}, its sender ended with {done.returncode}", flush=True)
         if done.returncode or not done.stdout.strip() or "-1743" in done.stdout:
             raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
-        return done.stdout
+        return done.stdout.strip()
+
+    def quit_twice(self, process, path):
+        # The goodbye can be shorter than a query to System Events. Watch
+        # only new log lines, starting before the first Cmd+Q.
+        with path.open("rb") as log, contextlib.closing(select.kqueue()) as events:
+            log.seek(0, os.SEEK_END)
+            events.control([
+                select.kevent(log.fileno(), filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                              fflags=select.KQ_NOTE_WRITE),
+                select.kevent(process.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                              fflags=select.KQ_NOTE_EXIT),
+            ], 0)
+            def more():
+                return process.poll() is None and events.control(None, 1, LIMIT)
+
+            check_quits(lambda: self.quit(process), log, more)
 
     def type(self, window, text, end="\r"):
         self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', *["key code 36"] * bool(end))
@@ -335,6 +412,20 @@ class Mac:
         self._do(window, "set frontmost to true", next(self.ways))
 
 
+def check_quits(quit_app, log, more):
+    # userCanceledErr, whether in the reply or reported by sendEvent itself.
+    cancelled = ("reply errn -128", "error -128")
+    if quit_app() not in cancelled:
+        raise SystemExit("FAILED: the app did not cancel the first Cmd+Q")
+    while b" app closing\n" not in (lines := log.read()):
+        if b" app closed\n" in lines or not more():
+            raise SystemExit("FAILED: no start of the goodbye after Cmd+Q")
+    if b" app closed\n" in lines:
+        raise SystemExit("FAILED: goodbye already over before the second Cmd+Q")
+    if quit_app() not in cancelled or b" app closed\n" in log.read():
+        raise SystemExit("FAILED: no second Cmd+Q refused during the goodbye")
+
+
 SAID = {"anna": "hello from the first copy", "ben": "hello from the second copy"}
 WRITTEN = list(SAID.values())  # and what is written beside the files
 CHAT = 0  # the tag of the feature
@@ -347,8 +438,12 @@ class Copy:
         self.runs = 0
         self.process = None
 
+    @property
+    def log_path(self):
+        return self.profile.with_name(self.profile.name + "-log.txt")
+
     def log(self):
-        path = self.profile.with_name(self.profile.name + "-log.txt")
+        path = self.log_path
         return path.read_text("utf-8", "replace") if path.exists() else ""
 
     def start(self):
@@ -400,11 +495,8 @@ class Copy:
 
     def stop(self, impatient=False):
         if impatient:
-            # The first Cmd+Q asks it to close. How long the goodbye takes differs, so the
-            # others come until the app is gone. None may cut it short, see below.
             process = self.process
-            if int(self.desk.quit(process).split(",")[0].split()[1]) < 2:
-                raise SystemExit("FAILED: it did not refuse a second Cmd+Q")
+            self.desk.quit_twice(process, self.log_path)
         else:
             process = self.leave()
         self.end(process)

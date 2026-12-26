@@ -196,7 +196,12 @@ impl<'a> FoldStmts<'a> {
         // not make it new: a message gets one with its first edit. Another
         // version of an entry keeps its first number.
         let create = shown.primary.create_nr;
-        let named: BTreeSet<_> = shown.named_by.values().map(|by| by.nr).collect();
+        let named: BTreeSet<_> = shown
+            .named_by
+            .values()
+            .chain(&shown.placed_by)
+            .map(|by| by.nr)
+            .collect();
         let mut new = BTreeSet::new();
         // What a rebuild has found, a message or an edit, counts once, also if
         // a message names no files.
@@ -291,6 +296,7 @@ impl<'a> FoldStmts<'a> {
                     effect,
                     files: _,
                     named_by: _,
+                    placed_by: _,
                 }),
             ) => {
                 let effect = effect.as_ref().map(encode).transpose()?;

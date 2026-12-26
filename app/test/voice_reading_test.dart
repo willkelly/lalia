@@ -47,7 +47,9 @@ class _Bridge implements RustLibApi {
       return Future<void>.value();
     }
     if (name.contains('VoiceSockets')) return null;
-    if (name.contains('Show')) return Future<void>.value();
+    if (name.contains('Show') || name.contains('DoStartFolders')) {
+      return Future<void>.value();
+    }
     return super.noSuchMethod(call);
   }
 }
@@ -84,33 +86,40 @@ void main() {
         ..asked.clear()
         ..gone = gone;
       final core = await FrbCore.openLocal(dataDir: 'none');
-      final told = <String>[];
+      final told = <Object>[];
       core.voice.listen(
         (view) => told.add(view.mine == null ? 'out' : 'in'),
-        onError: (Object _) => told.add('failed'),
+        onError: told.add,
         onDone: () => told.add('end'),
       );
+      // Even without sound (and on Windows without POSIX close), the
+      // first frame must leave the reader listening for the next one.
+      bridge.frames.last.complete(_frame(1));
+      await pumpEventQueue();
+      expect(told, ['out']);
+      expect(bridge.asked, ['next 0', 'next 1']);
       bridge.frames.last.complete(_frame(3, mine: true));
       await pumpEventQueue();
-      bridge.frames.last.completeError(StateError('broken'));
+      final broken = StateError('broken');
+      bridge.frames.last.completeError(broken);
       await pumpEventQueue();
-      expect(told, ['in', 'failed']);
-      expect(bridge.asked, ['next 0', 'next 3', 'leave']);
+      expect(told, ['out', 'in', broken]);
+      expect(bridge.asked, ['next 0', 'next 1', 'next 3', 'leave']);
       core.doVoice(const ReadVoiceAgain());
       await pumpEventQueue();
       // Whatever number comes now, it is news.
       expect(bridge.asked.last, 'next 0');
       bridge.frames.last.complete(_frame(3));
       await pumpEventQueue();
-      expect(told, ['in', 'failed', 'out']);
+      expect(told, ['out', 'in', broken, 'out']);
       // Closing does not wait for somebody to try again.
-      bridge.frames.last.completeError(StateError('broken'));
+      bridge.frames.last.completeError(broken);
       await pumpEventQueue();
       var closed = false;
       unawaited(core.close().then((_) => closed = true));
       await pumpEventQueue();
       expect(closed, isTrue, reason: 'closing waits for somebody');
-      expect(told, ['in', 'failed', 'out', 'failed', 'end']);
+      expect(told, ['out', 'in', broken, 'out', broken, 'end']);
     });
   }
 

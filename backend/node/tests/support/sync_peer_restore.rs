@@ -1194,3 +1194,32 @@ fn a_store_given_up_twice() {
         });
     });
 }
+
+/// A new device joins after both stores were lost, before anybody could
+/// introduce the private chats (HEGEL_SEED=670629339264, LALIA_BATCH=8).
+#[test]
+fn the_last_copy_of_a_private_chat() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h =
+                History::with(dir.path(), [3_600_000; 2], false, auto::Run::learner()).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            for i in [1, 0] {
+                h.restore(Step::Lose(i, Damage::Missing), &mut t, &mut totals)
+                    .await;
+                assert_eq!(h.has_to_learn(&h.peers[1]), i == 1);
+            }
+            h.add_peer(1, 3_600_000).await;
+            h.connect().await;
+            h.drain(0).await;
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                for r in PRIVATE {
+                    assert_eq!(p.node.trust().unwrap().body(r.a()), Some(&r.body()));
+                }
+                live::close(p).await;
+            }
+        });
+    });
+}

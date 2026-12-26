@@ -139,6 +139,7 @@ pub(crate) fn failed_item(
         effect: None,
         files: Vec::new(),
         named_by: BTreeMap::new(),
+        placed_by: Vec::new(),
     }))
 }
 

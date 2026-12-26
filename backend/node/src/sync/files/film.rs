@@ -1,14 +1,18 @@
-//! A posted file for the player, or one of a shared folder, piece by piece from the store.
+//! A posted file for the player, or one of a shared folder, piece by piece from
+//! the store. An own file that is not read yet comes from where it lies.
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use lalia_core::{Asked, Bytes, FileKey, FileRow};
+use anyhow::Context;
+use lalia_core::{
+    Asked, Bytes, FileKey, FileRow, OwnPath, OwnShare, PathState, SharedFile, unread_of,
+};
 use lalia_proto::ids::BlobHash;
 
 use super::{Files, locked};
 use crate::film::FilmSource;
-use crate::sync::Node;
+use crate::sync::{Node, State};
 
 struct Posted {
     /// Weak: a player must not keep the node open.
@@ -20,6 +24,30 @@ struct Posted {
     size: u64,
     /// The last part that was read from where the file lies.
     part: Option<(u64, bytes::Bytes)>,
+}
+
+/// An own file of a shared folder that has no hash yet
+/// (`doc/design/folders.md` 5.6).
+struct Own {
+    node: Weak<Node>,
+    key: FileKey,
+    at: OwnPath,
+    original: crate::sync::folders::walk::Place,
+}
+
+enum Playing {
+    Posted(Posted),
+    Own(Own),
+}
+
+pub(super) fn own_film(s: &State, key: &FileKey) -> anyhow::Result<Option<(OwnShare, SharedFile)>> {
+    let Some((share, path)) = unread_of(key) else {
+        return Ok(None);
+    };
+    if !s.store.sync()?.trust().rights(s.local, key.chat).reads {
+        return Ok(None);
+    }
+    s.store.own_file(key.chat, share, path)
 }
 
 impl Files {
@@ -39,6 +67,9 @@ impl Node {
         self: &Arc<Self>,
         key: &FileKey,
     ) -> anyhow::Result<Option<impl FilmSource + use<>>> {
+        if let Some(own) = self.own_film(key).await? {
+            return self.own_from_disk(key, own).await.map(Some);
+        }
         let mut changed = self.watch_files();
         let open = self.files.films.add(key);
         if let Some(listed) = self.listed_film(key) {
@@ -73,7 +104,7 @@ impl Node {
                 Bytes::Here | Bytes::Local => {
                     was_here = true;
                     if let Some(film) = self.film(row, &open).await? {
-                        return Ok(Some(film));
+                        return Ok(Some(Playing::Posted(film)));
                     }
                     if let Some(fault) = self.files.store_fault() {
                         anyhow::bail!("{fault}");
@@ -82,6 +113,37 @@ impl Node {
             }
             changed.changed().await?;
         }
+    }
+
+    /// The own file of a film that goes by its path. None also if this device may
+    /// not read the chat.
+    async fn own_film(&self, key: &FileKey) -> anyhow::Result<Option<(OwnShare, SharedFile)>> {
+        let key = key.clone();
+        self.input(move |s| own_film(s, &key)).await
+    }
+
+    async fn own_from_disk(
+        self: &Arc<Self>,
+        key: &FileKey,
+        (share, file): (OwnShare, SharedFile),
+    ) -> anyhow::Result<Playing> {
+        let place = share.place(&file.path);
+        let at = OwnPath {
+            disk: self.files.disk(&place).await?,
+            path: place.to_str().context("not a shared file")?.to_owned(),
+            size: file.size,
+            time: file.time,
+        };
+        // Asked before the player begins, because it can say no reason.
+        let there = self.files.own_bytes(&at, share.root, None, 0..0).await;
+        let (original, _) =
+            there.context("This file has changed, or its disk is not there. Look again.")?;
+        Ok(Playing::Own(Own {
+            node: Arc::downgrade(self),
+            key: key.clone(),
+            at,
+            original,
+        }))
     }
 
     /// From the table: the driver's rows are a moment older, and a right that
@@ -94,8 +156,10 @@ impl Node {
     /// Whether the item is still in the chat and this device may read it. The
     /// bytes can be lost all the same: the player hears that by itself.
     pub async fn may_play(&self, key: &FileKey) -> anyhow::Result<bool> {
-        let row = self.film_row(key).await?;
-        Ok(row.is_some_and(|row| row.bytes != Bytes::Barred))
+        match self.film_row(key).await? {
+            Some(row) => Ok(row.bytes != Bytes::Barred),
+            None => Ok(self.own_film(key).await?.is_some()),
+        }
     }
 
     /// Ends when a film goes from the chat, or may no longer be read. An error
@@ -114,7 +178,7 @@ impl Node {
         self: &Arc<Self>,
         row: FileRow,
         open: &Arc<FileKey>,
-    ) -> anyhow::Result<Option<impl FilmSource + use<>>> {
+    ) -> anyhow::Result<Option<Posted>> {
         let (hash, size) = (row.file.hash, row.file.size);
         {
             let view = locked(&self.files.view);
@@ -122,7 +186,9 @@ impl Node {
                 return Ok(None);
             }
         }
-        if self.files.lies_there(hash) {
+        // The row says it. What the driver knows can be a moment older, and the
+        // store does not have a file that was just sent.
+        if row.lies == Some(PathState::There) && !row.stored {
             if !self.files.look_at(hash).await? {
                 return Ok(None);
             }
@@ -177,12 +243,47 @@ impl Posted {
     }
 }
 
-impl FilmSource for Posted {
+impl FilmSource for Playing {
     fn size(&self) -> u64 {
-        self.size
+        match self {
+            Self::Posted(film) => film.size,
+            Self::Own(film) => film.at.size,
+        }
     }
 
     async fn read(&mut self, offset: u64, len: u32) -> Result<impl AsRef<[u8]> + Send> {
+        match self {
+            Self::Posted(film) => film.piece(offset, len).await,
+            Self::Own(film) => film.piece(offset, len).await,
+        }
+    }
+}
+
+impl Own {
+    async fn piece(&self, offset: u64, len: u32) -> Result<bytes::Bytes> {
+        let Some(node) = self.node.upgrade() else {
+            return Err(Error::other("this device is closed"));
+        };
+        let own = node.own_film(&self.key).await.map_err(Error::other)?;
+        let Some((share, file)) = own else {
+            return Err(Error::new(ErrorKind::NotFound, "the file is gone"));
+        };
+        if share.place(&file.path) != std::path::Path::new(&self.at.path)
+            || (file.size, file.time) != (self.at.size, self.at.time)
+        {
+            return Err(Error::other("the file has changed"));
+        }
+        let end = offset + u64::from(len);
+        let read = node
+            .files
+            .own_bytes(&self.at, share.root, Some(self.original), offset..end);
+        let (_, bytes) = read.await.map_err(Error::other)?;
+        Ok(bytes.into())
+    }
+}
+
+impl Posted {
+    async fn piece(&mut self, offset: u64, len: u32) -> Result<bytes::Bytes> {
         let Some(node) = self.node.upgrade() else {
             return Err(Error::other("this device is closed"));
         };

@@ -263,6 +263,7 @@ Future<void> run() async {
   final aligned = <int>{};
   // By player: it plays, and Flutter has a picture past 1.3 s of it.
   final shows = <int, Completer<void>>{};
+  final started = <int, int>{};
   var advanced = false;
   var startUs = 0;
   var startMs = 0;
@@ -278,8 +279,17 @@ Future<void> run() async {
         'at_us': int us,
       }) {
         if (id != 1) {
+          // A reused texture can still report the preceding film's picture.
+          if (name == 'aligned') started[id] = us;
           final shown = data['displayed_ns'];
-          if (name == 'position' && shown is int && shown > 1300000000) {
+          final copied = data['copied_at_us'];
+          final start = started[id];
+          if (name == 'position' &&
+              shown is int &&
+              shown > 1300000000 &&
+              start != null &&
+              copied is int &&
+              copied >= start) {
             final seen = shows[id];
             if (seen != null && !seen.isCompleted) seen.complete();
           }
@@ -394,7 +404,8 @@ Future<void> run() async {
 
   await reject('open', open(1), 'busy');
   final codecs = Platform.environment['LALIA_CODECS']?.split('\n') ?? [];
-  for (final (index, name) in codecs.indexed) {
+  final unheard = Platform.environment['LALIA_REFUSED_SOUND'];
+  for (final (index, name) in [...codecs, ?unheard].indexed) {
     final id = 13 + index;
     final request = {...open(id), 'path': '$tmp/$name'};
     final result = await player.invokeMethod<Object?>('open', request);
@@ -404,9 +415,20 @@ Future<void> run() async {
       'width': 160,
       'height': 90,
       'duration_ms': int ms,
-      'audio': 'available' || 'silent',
+      'audio': String audio,
     }) {
       check((ms - 4000).abs() < 100, 'bad $name duration: $ms');
+      if (name == unheard) {
+        check(
+          audio == 'refused' && '${result['audio_format']}'.contains('ALAC'),
+          'expected refused ALAC sound for $name: $result',
+        );
+      } else {
+        check(
+          audio == 'available' || audio == 'silent',
+          'missing audio for $name: $result',
+        );
+      }
       texture.value = picture;
     } else {
       fail('missing video or audio for $name: $result');

@@ -1506,10 +1506,18 @@ class ShellState extends State<Shell> {
       // it only once the frame is over.
       // In lines of the log at the person's text size.
       final scale = lineScale(context);
-      final chat = state.activeChat;
-      final composing = chat != null && state.composes(chat);
-      final input = composing ? ComposerBar.minimum(context, state) : 0.0;
-      final reason = composing ? ComposerBar.reasonHeight(state, scale) : 0.0;
+      final chat = state.composeChat;
+      final composing = chat != null;
+      // Also for a chat that is folded away in its stack: whether there is
+      // room for it must not depend on whether the input line is there.
+      final reserves =
+          composing ||
+          fit > 1 &&
+              state
+                  .columnsFor(fit)
+                  .any((c) => c.items.any((item) => state.composes(item.chat)));
+      final input = reserves ? ComposerBar.minimum(context, state) : 0.0;
+      final reason = reserves ? ComposerBar.reasonHeight(state, scale) : 0.0;
       // A strip that is a whole number of lines but for the rounding
       // of the division still has them all.
       // A stack's smallest item must still have six lines after
@@ -1567,7 +1575,7 @@ class ShellState extends State<Shell> {
           (lines + itemChromeLines) *
           (minItemLines + itemChromeLines) /
           (max(minItemLines, smallest) + itemChromeLines);
-      final minimum = input + reason;
+      final minimum = composing ? input + reason : 0.0;
       // A single log can scroll when the window is short. A visible
       // stack must keep its six lines per item and its divider positions.
       final stacked =
@@ -1663,15 +1671,19 @@ class ShellState extends State<Shell> {
                 padding: padding,
                 child: MetaData(
                   metaData: (fileChat: chat),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: maxInput),
-                    child: ComposerBar(
-                      key: ValueKey(chat),
-                      store: store,
-                      chat: chat,
-                      passOn: widget.passOn,
-                      controller: controller(chat),
-                      focusNode: focusNode(chat),
+                  // Beside an active page, every press in it is for its chat.
+                  child: Listener(
+                    onPointerDown: (_) => ComposerBar.activate(store, chat),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: maxInput),
+                      child: ComposerBar(
+                        key: ValueKey(chat),
+                        store: store,
+                        chat: chat,
+                        passOn: widget.passOn,
+                        controller: controller(chat),
+                        focusNode: focusNode(chat),
+                      ),
                     ),
                   ),
                 ),

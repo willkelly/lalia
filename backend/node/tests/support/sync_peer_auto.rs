@@ -78,12 +78,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
     let script = changes
         .iter()
         .position(|c| matches!(c, Change::RemoveWriter(..)));
-    let end = changes.iter().rposition(|c| {
-        matches!(
-            c,
-            Change::Resume(..) | Change::DamageWrap(..) | Change::RepairWrap(..)
-        )
-    });
+    let after = proof::after_blocks(changes);
     let mut faults = Vec::new();
     for _ in 0..tc.draw(gs::integers::<usize>().max_value(4)) {
         let at = tc.draw(
@@ -95,14 +90,14 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
             .iter()
             .any(|c| matches!(c, Change::AddPeer(..)));
         let fault = fault(if third { 3 } else { 2 }, tc);
-        if script.zip(end).is_none_or(|(a, b)| at < a || at > b) {
+        if script.is_none_or(|start| at < start || at >= after) {
             faults.push((at, Change::Fail(fault)));
         }
     }
     if coin() {
         let at = tc.draw(
             gs::integers::<usize>()
-                .min_value(proof::after_blocks(changes))
+                .min_value(after)
                 .max_value(changes.len()),
         );
         let third = changes[..at]
@@ -127,9 +122,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
                 room: SHARED[tc.draw(gs::integers::<usize>().max_value(3))],
             });
         }
-        if script.zip(end).is_none_or(|(a, b)| at < a || at > b) {
-            faults.push((at, Change::Outage(outage)));
-        }
+        faults.push((at, Change::Outage(outage)));
     }
     // From the back, so that earlier positions stay valid.
     faults.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
@@ -300,12 +293,19 @@ impl History {
         !r.dm() || (p.model.established(r) && !p.model.dormant.contains(&r))
     }
 
-    /// Whether a private chat is still to come to this device. A bridge has
-    /// none that it could learn of.
+    /// In a helper history a chat starts with its first post. In any
+    /// history the last device that knows it can lose its store.
+    pub(super) fn known_somewhere(&self, r: Room) -> bool {
+        self.peers.iter().any(|p| p.model.established(r))
+    }
+
+    /// Whether a private chat is still to come to this device.
     pub(super) fn has_to_learn(&self, p: &Peer) -> bool {
         self.learning()
             && p.seed != profile::BRIDGE
-            && PRIVATE.into_iter().any(|r| !self.learned(p, r))
+            && PRIVATE
+                .into_iter()
+                .any(|r| !self.learned(p, r) && self.known_somewhere(r))
     }
 
     /// Settle everything before a script that checks exact states.
@@ -497,8 +497,8 @@ impl History {
     }
 
     fn outputs(&mut self) -> bool {
-        let mut found = Vec::new();
-        for p in self.peers.iter().filter(|p| p.auto) {
+        let (mut found, mut words) = (Vec::new(), Vec::new());
+        for (i, p) in self.peers.iter().enumerate().filter(|(_, p)| p.auto) {
             for r in ROOMS {
                 for row in p.node.inclusion_page(r.a(), 0, 1000).unwrap().2 {
                     let hash = row.key.id();
@@ -506,6 +506,11 @@ impl History {
                         continue;
                     }
                     let saved = p.node.record(r.a(), hash).unwrap().unwrap();
+                    if saved.kind == Kind::Attestation {
+                        // Its store was lost, and nobody had its old word.
+                        words.push((i, r, hash));
+                        continue;
+                    }
                     if saved.kind != Kind::Wrap {
                         assert_eq!(saved.kind, Kind::Entry);
                         continue;
@@ -530,7 +535,11 @@ impl History {
                 }
             }
         }
-        let fresh = !found.is_empty();
+        let fresh = !found.is_empty() || !words.is_empty();
+        for (i, r, hash) in words {
+            self.attested(i, r);
+            assert!(self.originals.contains_key(&(r, hash)), "another word");
+        }
         for (key, original, output) in found {
             assert!(self.originals.insert(key, original).is_none());
             self.run.outputs.push(output);
@@ -733,6 +742,38 @@ fn a_wrap_is_due_by_the_list_that_its_device_had() {
             assert_eq!(judged(high + 1), (h.head.version, false));
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
+            }
+        });
+    });
+}
+
+/// A device loses its store before anybody has heard of it. Then its worker
+/// learns the private chats and gives its word for them again
+/// (HEGEL_SEED=467601075664, LALIA_BATCH=10).
+#[test]
+fn a_worker_gives_a_lost_word_again() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let run = Run {
+                auto: [false, true, false],
+                ..Default::default()
+            };
+            let mut h = History::with(dir.path(), [3_600_000; 2], false, run).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            let lose = restore::Step::Lose(1, broken::Damage::Missing);
+            h.restore(lose, &mut t, &mut totals).await;
+            let gone = |h: &History| {
+                let words = h.originals.values();
+                words.filter(|o| o.env.signer == id(2)).count()
+            };
+            assert_eq!(gone(&h), 0);
+            h.connect().await;
+            h.drain(0).await;
+            assert_eq!(gone(&h), PRIVATE.len());
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                live::close(p).await;
             }
         });
     });

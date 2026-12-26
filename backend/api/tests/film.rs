@@ -224,9 +224,33 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         let own = node.own_folders().unwrap();
         matches!(own[..], [ref own] if matches!(own.look, Look::Reading { left: 1 }))
     });
+    // Nobody has read it yet, and it opens at once, straight from the folder.
+    assert_eq!(hash(), None);
+    let film_key = |hash| folder_film_key(share.clone(), "b.mp4".into(), hash).unwrap();
+    let unread = film_key(None);
+    let play_unread = || ends(&run, "Play on an unread film", do_film(a, unread.clone()));
+    let early = [(); 2].map(|()| {
+        let open = play_unread().unwrap().unwrap();
+        assert_eq!(open.size, bytes.len() as u64 - 4);
+        (open.id, take(a, open.id).unwrap())
+    });
+    let [(first, mut early), (second, mut late)] = early;
+    let name = ends(&run, "its name", do_file_name(a, unread.clone())).unwrap();
+    assert_eq!(name.as_deref(), Some("b.mp4"));
+    let unknown = folder_film_key(share.clone(), "c.mp4".into(), None).unwrap();
+    let opened = ends(&run, "a film that is not there", do_film(a, unknown));
+    assert_eq!(opened.unwrap(), None);
     node.end_folder_minute();
     until("the list", &|| hash().is_some());
-    let key = folder_film_key(share.clone(), hex::encode(hash().unwrap().as_bytes())).unwrap();
+    let end = bytes.len() as u64 - 4;
+    assert_eq!(
+        read(&mut early, end - 9, 9).unwrap(),
+        bytes[bytes.len() - 9..],
+        "a film goes on when its file is read"
+    );
+    drop(early);
+    assert!(!ends(&run, "a closed film", do_film_gone(a, first)).unwrap());
+    let key = film_key(Some(hex::encode(hash().unwrap().as_bytes())));
     let film = FilmIdDto {
         feature: key.feature,
         item: key.item.clone(),
@@ -259,8 +283,17 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let played = hash();
     fs::write(sub("Films/a.txt"), "a").unwrap();
     fs::rename(sub("Films/b.mp4"), sub("b.mp4")).unwrap();
+    fs::write(sub("Films/b.mp4"), "another film").unwrap();
+    assert!(
+        read(&mut late, 0, 9).is_err(),
+        "bytes of a file that the look did not find"
+    );
+    assert!(!ends(&run, "a film that has changed", do_film_gone(a, second)).unwrap());
+    assert!(play_unread().is_err());
+    fs::remove_file(sub("Films/b.mp4")).unwrap();
     do_look_again(a, share.clone()).unwrap();
     until("a list without the film", &|| !is_listed(played));
+    assert_eq!(play_unread().unwrap(), None);
     ends(&run, "the use of the film", async {
         let mut changed = node.watch_files();
         while do_file_name(a, key.clone()).await.unwrap().is_some() {
@@ -275,7 +308,19 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let open = open.unwrap();
     let mut player = take(a, open.id).unwrap();
     assert_eq!(read(&mut player, 0, 9).unwrap(), bytes[4..][..9]);
-    do_stop_folder(a, share, "stop".into()).unwrap();
+    let from_disk = play_unread().unwrap().unwrap();
+    let mut late = take(a, from_disk.id).unwrap();
+    assert_eq!(read(&mut late, 0, 9).unwrap(), bytes[4..][..9]);
+    do_stop_folder(a, share.clone(), "stop".into()).unwrap();
+    assert!(
+        ends(
+            &run,
+            "an unread film without its folder",
+            do_film_gone(a, from_disk.id)
+        )
+        .unwrap()
+    );
+    assert_eq!(play_unread().unwrap(), None);
     assert!(ends(&run, "a film without its folder", do_film_gone(a, open.id)).unwrap());
     let left = voice(&|frame| frame.mine.is_none());
     assert_eq!(left.notice.unwrap().kind, VoiceNoticeKindDto::FilmUnshared);

@@ -30,6 +30,22 @@ impl std::fmt::Display for Ended {
 
 impl std::error::Error for Ended {}
 
+/// The node was stopped before this step. Only its end, so nobody logs it.
+#[derive(Debug)]
+pub(crate) struct AfterStop(pub(crate) &'static str);
+
+impl std::fmt::Display for AfterStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for AfterStop {}
+
+pub(crate) fn is_failure(error: &anyhow::Error) -> bool {
+    !error.is::<AfterStop>()
+}
+
 pub(crate) struct Shared {
     state: NodeLock<State>,
     tasks: Arc<NodeTasks>,

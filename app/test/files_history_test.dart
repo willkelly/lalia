@@ -21,6 +21,7 @@ import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
 import 'package:lalia/ui/files_pane.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/pane.dart' show ComposerBar;
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
@@ -206,7 +207,11 @@ class _World {
           name: 'Mine',
           device: 'You',
           mine: true,
-          files: [file('mine.md')..change = null],
+          files: [
+            file('mine.md')..change = null,
+            StagedFile('mine 2.md', ready: false),
+            StagedFile('In/log 1.txt', ready: false),
+          ],
           own: _own(),
         ),
       );
@@ -255,6 +260,10 @@ class _World {
         ['the own folder tells more', 'look again'],
       ],
     };
+    // Files beside the chat, and the files in use.
+    if (isWide && !isLong && chance(0.2)) {
+      return const ['open beside', 'the other pane', 'type in the message box'];
+    }
     final given = isLong && chance(0.9)
         ? 'files:s0'
         : isWide && chance(0.3)
@@ -451,6 +460,13 @@ class _World {
         expect(row.framed, line.spot == view.frame, reason: 'frame $reason');
         expect(row.tick, line.tick, reason: reason);
         expect(row.buttons, line.buttons, reason: reason);
+        for (final words in const [
+          'Not read yet',
+          'Still being written',
+          'Could not be read',
+        ]) {
+          if (line.label.contains(words)) count(words);
+        }
       }
       final said = find.descendant(
         of: pane(key),
@@ -492,6 +508,24 @@ class _World {
       if (view.isDetailed && bar.evaluate().isEmpty) continue;
       expect(texts(bar), m.bar, reason: 'bar of $key, $after');
     }
+    // It stands below as long as its chat is seen, and hears no key that was
+    // meant for the files.
+    expect(
+      [
+        for (final bar in tester.widgetList<ComposerBar>(
+          find.byType(ComposerBar),
+        ))
+          bar.chat,
+      ],
+      [
+        if (isWide
+            ? m.panes.any((pane) => pane.last == FilesModel.chat)
+            : m.at == FilesModel.chat)
+          FilesModel.chat,
+      ],
+      reason: after,
+    );
+    expect(store.state.conv(FilesModel.chat).draft, isEmpty, reason: after);
     if (isWide) {
       expect(
         [
@@ -512,6 +546,12 @@ class _World {
       );
     }
   }
+
+  /// Where the panes and the message box are.
+  List<Rect> _rects() => [
+    for (final pane in m.panes) tester.getRect(byId(ident('pane', pane.last))),
+    for (final bar in find.byType(ComposerBar).evaluate()) _rect(bar),
+  ];
 
   int _half(Spot spot) {
     for (final folder in core.shares) {
@@ -682,11 +722,28 @@ class _World {
       if (isWide && m.panes.length == 2)
         'the other pane': () async {
           view?.isTyping = false;
+          final before = _rects();
           m.active = 1 - m.active;
           // Its title.
           await tester.tapAt(
             tester.getTopLeft(byId(ident('pane', m.at))) + const Offset(30, 24),
           );
+          await settle();
+          expect(_rects(), before, reason: history.join('; '));
+        },
+      if (isWide && isFiles && m.panes.any((p) => p.last == FilesModel.chat))
+        'type in the message box': () async {
+          view!.isTyping = false;
+          final before = _rects(), box = composer(FilesModel.chat);
+          await click(tester, box);
+          await settle();
+          m.active = m.panes.indexWhere((p) => p.last == FilesModel.chat);
+          expect(_rects(), before, reason: history.join('; '));
+          expect(store.state.activeChat, FilesModel.chat);
+          tester.testTextInput.enterText('one');
+          await settle();
+          expect(store.state.conv(FilesModel.chat).draft, 'one');
+          tester.testTextInput.enterText('');
           await settle();
         },
       if (m.panes.length == 2 && isFiles)
@@ -795,7 +852,10 @@ class _World {
             by > 0 ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.arrowUp,
             shift: ticking,
           );
-          m.moveFrame(by, ticking: ticking);
+          m
+            ..moveFrame(by, ticking: ticking)
+            // At the last line it has asked for more.
+            ..hear();
           final framed = m.view.frame;
           if (framed == null) return;
           // The list follows, in the smallest window too.
@@ -1052,7 +1112,10 @@ class _World {
           if (late.isNotEmpty) count('a late list stays new');
           m.hear();
         },
-      if (works && !isTiny && m.question(at).share != null && at != 'files:own')
+      if (works &&
+          !isTiny &&
+          m.question(at).share != null &&
+          !at.startsWith('files:own'))
         'follow': () async {
           final q = m.question(at);
           final folder = core.shares.firstWhere((f) => f.share == q.share);
@@ -1435,6 +1498,7 @@ void main() {
         'open beside',
         'close',
         'the other pane',
+        'type in the message box',
         'the next 500',
         'a line while the ticked are out',
         'a line beside a tick that waits',
@@ -1464,6 +1528,9 @@ void main() {
         'look again',
         'the own folder tells more',
         'own words',
+        'Not read yet',
+        'Still being written',
+        'Could not be read',
         'a file is added',
         'a file changes',
         'a file goes',

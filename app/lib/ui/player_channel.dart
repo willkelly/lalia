@@ -198,10 +198,8 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
         durationMs: _need<int>(answer, 'duration_ms'),
         width: _need<int>(answer, 'width'),
         height: _need<int>(answer, 'height'),
-        audio: switch (answer?['audio']) {
-          null => null,
-          final value => _need<String>({'audio': value}, 'audio'),
-        },
+        audio: _need<String?>(answer, 'audio'),
+        audioFormat: _need<String?>(answer, 'audio_format'),
       );
       if (_opening == player && surface.audio == 'available') {
         _audible = player;

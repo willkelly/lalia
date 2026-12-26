@@ -52,6 +52,7 @@ class PlayerSurface {
     required this.width,
     required this.height,
     this.audio,
+    this.audioFormat,
   });
 
   final int texture;
@@ -60,10 +61,14 @@ class PlayerSurface {
   final int height;
 
   /// What became of the file's sound: `available`, `silent` (it has
-  /// sound and this device has nothing to play it on), `none`, or null
+  /// sound and this device has nothing to play it on), `refused` (it has
+  /// sound, and no track of it in a format that plays), `none`, or null
   /// from a device that does not say; another value is kept as it came
   /// and means as little as null.
   final String? audio;
+
+  /// The device's name for the format of a `refused` sound.
+  final String? audioFormat;
 }
 
 /// Something a player said, about [player] while [revision] was the
@@ -179,7 +184,8 @@ class PlayerOther extends PlayerEvent {
 }
 
 /// Why a player did not do what it was asked.  [kind] is the device's
-/// code (`unreadable`, `unsupported`, `decoder` if the system lacks one,
+/// code (`unreadable`, `unsupported`, `sound` if its decoder failed at the
+/// sound, `decoder` if the system lacks one for the picture,
 /// `package` if a package that brings its own lacks one, `invalid`, `busy`,
 /// `closed`, `playback`, [asleep]), [absent] where there is no player on this
 /// device, or one this version does not know, kept as it came.  Of the rest

@@ -38,6 +38,7 @@ pub(crate) const TABLE: &str = "CREATE TABLE IF NOT EXISTS files (row INTEGER PR
          CREATE TABLE IF NOT EXISTS found_messages (chat BLOB, nr INTEGER, PRIMARY KEY(chat, nr)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS download_folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS copy_parts (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS this_device (id BLOB NOT NULL);";
 
@@ -682,7 +683,12 @@ pub(crate) fn find_strays(
         let size = i64::try_from(file.size)?;
         let named = shown.named_by.get(&file.hash);
         let by = named.map(|by| by.device.as_bytes());
-        let new = named.is_some_and(|by| new.contains(&by.nr));
+        // Two parts can name the same bytes. An own edit can move them
+        // or add a copy without being the first to name them.
+        let placed = shown.placed_by[usize::try_from(part)?];
+        let new = named.is_some_and(|by| {
+            new.contains(&by.nr) || (placed.device == by.device && new.contains(&placed.nr))
+        });
         let (own, stray): (bool, bool) = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM this_device WHERE id=?3),
                 EXISTS(SELECT 1 FROM strays WHERE hash=?1 AND size=?2)",
@@ -1446,9 +1452,43 @@ impl CoreStore {
         self.save_step(key, asked, folder, name, false)
     }
 
-    /// The copy is durable under this name.
+    /// Lalia is about to write an unfinished copy there. Only what is noted
+    /// here is ever removed from a folder of the person. `disk` is where the
+    /// disk of its folder begins now.
+    pub fn begin_copy(&mut self, path: &str, disk: Option<&str>) -> Result<()> {
+        self.files_tx(|db| {
+            let sql = "INSERT INTO copy_parts(path,disk) VALUES(?1,?2)
+                 ON CONFLICT DO UPDATE SET disk=excluded.disk";
+            db.execute(sql, params![path, disk])?;
+            Ok(((), false))
+        })
+    }
+
+    /// Nothing unfinished lies there any more.
+    pub fn end_copy(&mut self, path: &str) -> Result<()> {
+        self.files_tx(|db| {
+            db.execute("DELETE FROM copy_parts WHERE path=?1", [path])?;
+            Ok(((), false))
+        })
+    }
+
+    /// Where unfinished copies may lie, each with its disk.
+    pub fn begun_copies(&self) -> Result<Vec<(String, Option<String>)>> {
+        let mut stmt = self.conn.prepare("SELECT path,disk FROM copy_parts")?;
+        let parts = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(parts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The copy is durable under this name. False if the person has cancelled
+    /// it since the name was committed, or wants it elsewhere. A message that
+    /// went meanwhile takes no saved copy with it.
     pub fn file_saved(&mut self, key: &FileKey, folder: &str, name: &str) -> Result<bool> {
-        self.save_step(key, folder, folder, name, true)
+        if self.save_step(key, folder, folder, name, true)? {
+            return Ok(true);
+        }
+        // A file of a shared folder loses its row here only by a click: what is
+        // being saved keeps it when the folder ends (`leave_share`).
+        Ok(self.file(key)?.is_none() && FolderUse::of(key).is_none())
     }
 
     fn save_step(

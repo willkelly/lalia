@@ -515,7 +515,8 @@ abstract class RustLibApi extends BaseApi {
 
   FileKeyDto crateApiFoldersFolderFilmKey({
     required String share,
-    required String hashHex,
+    required String path,
+    String? hashHex,
   });
 
   Future<FoldersCanDto> crateApiFoldersFoldersCanDtoDefault();
@@ -3524,14 +3525,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   FileKeyDto crateApiFoldersFolderFilmKey({
     required String share,
-    required String hashHex,
+    required String path,
+    String? hashHex,
   }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(share, serializer);
-          sse_encode_String(hashHex, serializer);
+          sse_encode_String(path, serializer);
+          sse_encode_opt_String(hashHex, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
         },
         codec: SseCodec(
@@ -3539,7 +3542,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiFoldersFolderFilmKeyConstMeta,
-        argValues: [share, hashHex],
+        argValues: [share, path, hashHex],
         apiImpl: this,
       ),
     );
@@ -3548,7 +3551,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiFoldersFolderFilmKeyConstMeta =>
       const TaskConstMeta(
         debugName: "folder_film_key",
-        argNames: ["share", "hashHex"],
+        argNames: ["share", "path", "hashHex"],
       );
 
   @override

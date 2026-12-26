@@ -3,6 +3,7 @@
 Nothing with the hooks for our tests is packed. The Linux download brings every library its build asks for."""
 import gzip
 import importlib.util
+import io
 import os
 from pathlib import Path
 import re
@@ -98,6 +99,100 @@ def windows_program(at_start, later):
     return bytes(data)
 
 
+class TwoCopies(unittest.TestCase):
+    def test_second_quit_must_be_refused_during_goodbye(self):
+        check = importlib.import_module("two-copies").check_quits
+        refused = "reply errn -128"
+        closing, closed = b"1 app closing\n", b"2 app closed\n"
+
+        def play(lines, first=refused, second=refused, during_second=b""):
+            log = io.BytesIO()
+            replies = []
+
+            def append(line):
+                position = log.tell()
+                log.seek(0, io.SEEK_END)
+                log.write(line)
+                log.seek(position)
+
+            def quit_app():
+                if replies:
+                    append(during_second)
+                replies.append(first if not replies else second)
+                return replies[-1]
+
+            def more():
+                self.assertEqual(replies, [first])
+                if not lines:
+                    return False
+                append(lines.pop(0))
+                return True
+
+            check(quit_app, log, more)
+            self.assertEqual(replies, [first, second])
+            self.assertFalse(lines)
+
+        play([b"1 rust event\n", closing])
+        play([closing], first="error -128", second="error -128")
+        for answer in ("yes", "reply without errn", "reply errn 0", "reply errn -1280", "error -600"):
+            with self.subTest(answer=answer):
+                with self.assertRaisesRegex(SystemExit, "first Cmd"):
+                    play([closing], first=answer)
+                with self.assertRaisesRegex(SystemExit, "no second"):
+                    play([closing], second=answer)
+        with self.assertRaisesRegex(SystemExit, "no start"):
+            play([])
+        with self.assertRaisesRegex(SystemExit, "already over"):
+            play([closing + closed])
+        with self.assertRaisesRegex(SystemExit, "no second"):
+            play([closing], during_second=closed)
+
+
+class WindowsDownload(unittest.TestCase):
+    # The light pixels of the 20-pixel Download icon on Windows Server.
+    arrow = (
+        "    #####   ",
+        "   ######   ",
+        "   ######   ",
+        "   ### ##   ",
+        "   ### ##   ",
+        " ##### #####",
+        " ##### #####",
+        "  ###  #### ",
+        "   #######  ",
+        "    #####   ",
+        "     ##     ",
+        "            ",
+        "            ",
+        "############",
+        "############",
+    )
+
+    def picture(self, icons, scale=1):
+        find = importlib.import_module("two-copies").Windows.download_button
+        bright = {((x - 6) * scale + i, (y - 8 + offset) * scale + j)
+                  for offset, rows in icons for y, row in enumerate(rows)
+                  for x, pixel in enumerate(row) if pixel == '#'
+                  for i in range(scale) for j in range(scale)}
+        return find(lambda x, y: 209 if (x, y) in bright else 28, scale)
+
+    def test_click_the_newest_download_with_or_without_a_warning(self):
+        for scale in (1, 2):
+            for offset in (0, -35, -48):
+                with self.subTest(scale=scale, offset=offset):
+                    point = self.picture([(offset - 95, self.arrow), (offset, self.arrow)], scale)
+                    self.assertIsNotNone(point)
+                    dx, dy = point
+                    self.assertLessEqual(abs(dx), 3 * scale)
+                    self.assertLessEqual(abs(dy - offset * scale), 3 * scale)
+
+    def test_no_guess_when_the_button_is_missing(self):
+        self.assertIsNone(self.picture([]))
+        self.assertIsNone(self.picture([(-95, self.arrow)]))  # Only the earlier file.
+        self.assertIsNone(self.picture([(0, self.arrow[:-2])]))  # No line under the arrow.
+        self.assertIsNone(self.picture([(0, ['############'] * 15)]))
+
+
 class Archive(unittest.TestCase):
     def test_rights(self):
         wanted = {"lalia": 0o755, "lalia/lalia": 0o755, "lalia/versions": 0o755, "lalia/versions/7": 0o755,
@@ -132,7 +227,8 @@ class Archive(unittest.TestCase):
         for name, at_start, later, fits in [
                 (other, ["KERNEL32.dll", "lalia_api.dll"], [], True), (other, ["plugin.dll"], [], False),
                 (ours, [], ["mfplat.dll"], True), (ours, ["mfplat.dll"], [], False), (ours, [], ["mf.dll"], False),
-                (other, [], ["mfplat.dll"], False), (below, ["KERNEL32.dll"], [], True), (below, [], ["mfplat.dll"], False)]:
+                (other, [], ["mfplat.dll"], False), (below, ["KERNEL32.dll"], [], True), (below, [], ["mfplat.dll"], False),
+                ("plugins/lalia_api.dll", [], ["mfplat.dll"], False)]:
             with self.subTest(name=name, at_start=at_start, later=later), tempfile.TemporaryDirectory() as folder:
                 app = Path(folder)
                 (app / "plugins").mkdir()

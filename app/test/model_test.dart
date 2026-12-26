@@ -2672,12 +2672,14 @@ void main() {
     final sim = Sim(calendarTime: drawMoment(tc));
     final log = <String>[];
     final outstanding = Outstanding();
+    final line = InputLine();
     void checked(UiEvent e) {
       final before = sim.s;
       sim.fire(e);
       log.add(describe(e));
       final why = log.join('\n');
       checkInvariants(sim.s, why);
+      line.check(sim.s, why);
       checkStep(before, e, sim.s, sim.effects, why, outstanding);
     }
 

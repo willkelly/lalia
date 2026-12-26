@@ -1660,7 +1660,7 @@ pub fn lalia_api::api::folders::do_show_folder_views(session_id: u64, views: Vec
 pub fn lalia_api::api::folders::do_start_folders(session_id: u64, downloads: String) -> Result<(), ApiError>
 pub fn lalia_api::api::folders::do_stop_folder(session_id: u64, share: String, action_id: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::folders::do_stop_follow(session_id: u64, share: String, path: String) -> Result<(), ApiError>
-pub fn lalia_api::api::folders::folder_film_key(share: String, hash_hex: String) -> Result<FileKeyDto, String>
+pub fn lalia_api::api::folders::folder_film_key(share: String, path: String, hash_hex: Option<String>) -> Result<FileKeyDto, String>
 pub fn lalia_api::api::found_trial(dir: &str, name: &str) -> Result<(), ApiError>
 pub fn lalia_api::api::go_on_without_database(data_dir: String) -> Result<StartDto, ApiError>
 pub fn lalia_api::api::handshake_ping(message: String) -> String

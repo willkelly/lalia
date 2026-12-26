@@ -446,6 +446,12 @@ mixin StagedFolders implements FolderStore {
 
   @override
   PostedFilm? filmOf(FolderFileDto row) => switch (row.hashHex) {
+    // Named as the real ones are: 48 bytes of the share, and a letter.
+    null when row.own => (
+      generalChannel.id,
+      '$inFolder${row.share.padRight(96, '0')}75${row.path}',
+      0,
+    ),
     null => null,
     final hash => (generalChannel.id, '$inFolder${row.share}/$hash', 0),
   };

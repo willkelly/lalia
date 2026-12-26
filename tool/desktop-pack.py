@@ -134,7 +134,7 @@ def check_windows(app):
     shipped = {path.name.lower() for path in files if path.parent == app}
     if "lalia_api.dll" not in shipped or "vcruntime140.dll" not in shipped:
         refuse("the Rust library or the Visual C++ runtime is missing")
-    foreign = [(path.name, name, later) for path in files for name, later in imports(path)
+    foreign = [(path.relative_to(app).as_posix(), name, later) for path in files for name, later in imports(path)
                if name not in shipped and not WINDOWS.fullmatch(name)]
     for path, name, later in foreign:
         print(f"Not in every Windows: {path} loads {name}{' at its first use' if later else ''}")

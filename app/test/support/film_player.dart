@@ -54,9 +54,14 @@ FocusNode pictureKeys(WidgetTester tester) => tester
 /// around it does not depend on what happens in the film.
 class PictureKeeps {
   final _edges = <Object, EdgeInsets>{};
-  void check(WidgetTester tester, double shape, String after) {
-    final pane = tester.getRect(pictureInPane);
-    final picture = tester.getRect(byId('film-picture'));
+  void check(
+    WidgetTester tester,
+    double shape,
+    String after, {
+    Finder Function(String) findId = byId,
+  }) {
+    final pane = tester.getRect(findId(ident('pane', filmPane)));
+    final picture = tester.getRect(findId('film-picture'));
     final edges = EdgeInsets.fromLTRB(
       picture.left - pane.left,
       picture.top - pane.top,
@@ -82,7 +87,7 @@ class PictureKeeps {
     final below = tester.getRect(
       find
           .ancestor(
-            of: byId('film-position'),
+            of: findId('film-position'),
             matching: find.byType(HintsAbove),
           )
           .first,

@@ -1129,7 +1129,8 @@ struct Call {
     mine: u64,
     heard: Option<usize>,
     count: u64,
-    skipped: u32,
+    /// After which word another one came that was not the next, and when, in ms.
+    jumps: Vec<(u64, usize, usize)>,
     latest: u64,
     /// The next word when the first one was heard.
     first: u64,
@@ -1205,7 +1206,7 @@ impl Call {
             mine: length(mine),
             heard: None,
             count: 0,
-            skipped: 0,
+            jumps: Vec::new(),
             latest: 0,
             first: 0,
             behind: 0,
@@ -1248,6 +1249,12 @@ impl Call {
         self.arrives = self.arrives.max(self.spoken + late);
     }
 
+    /// The last block was made up, or a part of it.
+    fn fills(&self) -> bool {
+        let engine = &self.link.device.call.as_ref().unwrap().engine;
+        engine.streams[&1].voiced != engine.next
+    }
+
     fn listen(&mut self, sound: &Stereo) {
         // The strongest tone of the middle, away from the edges of a word.
         let power = |word: usize| {
@@ -1267,7 +1274,9 @@ impl Call {
         let best = match self.heard {
             Some(word) if there((word + 1) % TONES) => (word + 1) % TONES,
             Some(word) if there(word) => return,
-            // What fills a gap is quiet, and it is no word.
+            // What fills a gap is no word, and can sound like the one before
+            // the last.
+            _ if self.fills() => return,
             _ => match best.filter(|&word| all[word] >= 0.6 * sum.max(100.)) {
                 Some(best) => best,
                 None => return,
@@ -1275,7 +1284,9 @@ impl Call {
         };
         let before = self.heard.replace(best);
         let steps = before.map_or(0, |b| (best + TONES - b) % TONES);
-        self.skipped += u32::from(steps > 1);
+        if let Some(before) = before.filter(|_| steps > 1) {
+            self.jumps.push((self.now / 1_000_000, before, best));
+        }
         self.count += u64::from(steps == 1);
         // Some were spoken and are still on their way.
         let late = (self.now + 2 * self.theirs).saturating_sub(self.spoken) / (2 * self.theirs);
@@ -1343,7 +1354,8 @@ impl Call {
     /// The first word after a break comes in time. It is still to be spoken,
     /// and while it overlaps with the second one it is not clear.
     fn begins(&mut self) {
-        (self.count, self.skipped, self.latest, self.heard) = (0, 0, 0, None);
+        self.jumps.clear();
+        (self.count, self.latest, self.heard) = (0, 0, None);
         let start = self.now;
         while self.heard.is_none() {
             self.step(true);
@@ -1356,12 +1368,14 @@ impl Call {
     /// Everything is heard, in order and in time.
     fn talk(&mut self, seconds: u64) {
         self.run(1000 * seconds);
-        let (words, skipped, latest) = (self.count, self.skipped, self.latest);
+        let (words, jumps, latest) = (self.count, &self.jumps, self.latest);
         let (bound, spoken) = (self.bound(), self.word - self.first);
         assert!(
-            skipped == 0 && latest <= bound && words + bound / 20 + 1 >= spoken,
-            "after {} s: {words} of {spoken} words, {skipped} jumps, {latest} ms late of {bound}",
-            self.now / 1_000_000_000
+            jumps.is_empty() && latest <= bound && words + bound / 20 + 1 >= spoken,
+            "after {} s: {words} of {spoken} words, {latest} ms late of {bound}, jumps (ms, from, to \
+             of {TONES}): {jumps:?}; {} blocks at once",
+            self.now / 1_000_000_000,
+            self.takes,
         );
     }
 }

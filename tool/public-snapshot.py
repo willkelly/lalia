@@ -39,6 +39,7 @@ LEFT_OUT = {
     "doc/history.md": "working notes",
     "doc/speed.": "working notes",
     "old-sync-tests/": "not in the build",
+    "backend/api/tests/profiles/dedcae88c/": "NOT CHECKED in public builds: kept form 7 profiles",
     "bridge/IMPORT.md": "only for the owner's own import",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",

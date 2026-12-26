@@ -43,23 +43,28 @@ impl Act {
 /// A fixed block of steps must stay whole. A returning writer also needs
 /// every confirmation in that block before anything can drain.
 pub(super) fn after_blocks(changes: &[Change]) -> usize {
-    let mut from = changes
-        .iter()
-        .rposition(|c| {
-            matches!(
-                c,
-                Change::WrapCut(..)
-                    | Change::SkippedTail(_)
-                    | Change::Resume(..)
-                    | Change::RepairWrap(..)
-            )
-        })
-        .map_or(0, |i| i + 1);
-    while matches!(
-        changes.get(from),
-        Some(Change::Post(..) | Change::Confirm(..) | Change::Clock(..))
-    ) {
-        from += 1;
+    let last = changes.iter().rposition(|c| {
+        matches!(
+            c,
+            Change::WrapCut(..)
+                | Change::SkippedTail(_)
+                | Change::Resume(..)
+                | Change::RepairWrap(..)
+        )
+    });
+    let mut from = last.map_or(0, |i| i + 1);
+    // Voice can be inserted between the returning writer's confirmations.
+    // Do not include a trailing call that has no more clicks behind it.
+    let returning = last.is_some_and(|i| matches!(changes[i], Change::Resume(..)));
+    for (i, change) in changes.iter().enumerate().skip(from) {
+        if matches!(
+            change,
+            Change::Post(..) | Change::Confirm(..) | Change::Clock(..)
+        ) {
+            from = i + 1;
+        } else if !returning || !matches!(change, Change::Voice(..)) {
+            break;
+        }
     }
     from
 }

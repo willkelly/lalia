@@ -23,7 +23,7 @@ use lalia_proto::wire::decode;
 use rusqlite::{OptionalExtension, params};
 
 use crate::CoreStore;
-use crate::db::Connection;
+use crate::db::{Connection, Statement};
 use crate::files::{self, Bytes, FileKey, FileRow, OwnPath, PathState};
 use crate::schema::read_u64;
 
@@ -46,6 +46,10 @@ pub(crate) const CLEAR: &str =
 
 /// The length of the key of a share.
 const SHARE: usize = 48;
+
+pub(crate) const OWN_FILE: &str = "SELECT s.root,s.looked,f.size,f.time,f.hash
+    FROM shares s JOIN shared_files f ON f.share=s.share
+    WHERE s.share=?1 AND s.chat=?2 AND f.path=?3 AND s.share<>x''";
 const LIST: u8 = b'l';
 /// The list that the person has seen last. `first` says that they have not
 /// seen the folder itself.
@@ -56,6 +60,8 @@ const CHOSEN: u8 = b'd';
 const FOLLOWED: u8 = b'f';
 /// A film that the person watches. By its content, not by its path.
 const WATCHED: u8 = b'w';
+/// A film that lies in an own folder and is not read yet.
+const UNREAD: u8 = b'u';
 /// So much is fetched of all lists together before anybody opens a folder.
 pub const LISTS_BY_THEMSELVES: u64 = 64_000_000;
 
@@ -110,6 +116,26 @@ pub fn film_of(key: &FileKey) -> Option<(&[u8], BlobHash)> {
     let known = key.feature == FeatureLabel::Folders && kind == WATCHED && key.part == 0;
     let hash = BlobHash::from_bytes(hash.try_into().ok()?);
     known.then_some((share, hash))
+}
+
+/// An own file that nobody has read yet, as a film. It has no hash, so it goes
+/// by its path. No row and no other device ever has this name.
+pub fn unread_film(chat: AudienceId, share: &[u8], path: &str) -> FileKey {
+    FileKey {
+        chat,
+        feature: FeatureLabel::Folders,
+        item: [share, &[UNREAD], path.as_bytes()].concat(),
+        part: 0,
+    }
+}
+
+/// The share and the path of such a film. None if this is another use.
+pub fn unread_of(key: &FileKey) -> Option<(&[u8], &str)> {
+    let (share, rest) = key.item.split_at_checked(SHARE)?;
+    let (&kind, path) = rest.split_first()?;
+    let known = key.feature == FeatureLabel::Folders && kind == UNREAD && key.part == 0;
+    let path = std::str::from_utf8(path).ok()?;
+    known.then_some((share, path))
 }
 
 /// Whether a path lies in this folder of the share. Everything lies in ``.
@@ -258,6 +284,24 @@ fn follows(db: &Connection) -> Result<Vec<Follow>> {
     Ok(follows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn follows_of(db: &Connection, share: &[u8]) -> Result<Vec<Follow>> {
+    let mut all = follows(db)?;
+    all.retain(|f| f.share == share);
+    Ok(all)
+}
+
+const SKIPS: &str = "SELECT 1 FROM follow_skip WHERE share=?1 AND follow=?2 AND path=?3";
+
+/// Two follows of the same share may skip different files.
+fn followed(follows: &[Follow], skips: &mut Statement<'_>, path: &str) -> Result<bool> {
+    for f in follows {
+        if is_below(path, &f.path) && !skips.exists(params![f.share, f.path, path])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn stop_follow(db: &Connection, follow: &Follow) -> Result<()> {
     let key = params![follow.share, follow.path];
     db.execute("DELETE FROM follows WHERE share=?1 AND path=?2", key)?;
@@ -373,6 +417,33 @@ impl CoreStore {
     /// Everything in a folder, sorted by path.
     pub fn shared_files(&self, share: &[u8]) -> Result<Vec<SharedFile>> {
         Ok(read(&self.conn, share)?.into_values().collect())
+    }
+
+    /// An own file as the last look found it, with the folder of its share. None
+    /// if this chat has no such share of this device any more.
+    pub fn own_file(
+        &self,
+        chat: AudienceId,
+        share: &[u8],
+        path: &str,
+    ) -> Result<Option<(OwnShare, SharedFile)>> {
+        let args = params![share, chat.as_bytes(), path];
+        let row = self.conn.query_row(OWN_FILE, args, |r| {
+            let own = OwnShare {
+                chat,
+                share: share.to_vec(),
+                root: r.get(0)?,
+                looked_ms: r.get(1)?,
+            };
+            let file = SharedFile {
+                path: path.to_owned(),
+                size: read_u64(r, 2)?,
+                time: r.get(3)?,
+                hash: r.get::<_, Option<_>>(4)?.map(BlobHash::from_bytes),
+            };
+            Ok((own, file))
+        });
+        Ok(row.optional()?)
     }
 
     /// The files of an own folder that are to be read, the small ones first.
@@ -684,8 +755,7 @@ impl CoreStore {
             let of_kind = [share, &[kind]].concat();
             uses.extend(files::uses_of_item(&self.conn, chat, label, &of_kind)?);
         }
-        let follows = follows(&self.conn)?;
-        let follows: Vec<_> = follows.iter().filter(|f| f.share == share).collect();
+        let follows = follows_of(&self.conn, share)?;
         self.files_tx(|db| {
             let mut changed = false;
             let mut known = BTreeSet::new();
@@ -715,21 +785,13 @@ impl CoreStore {
             let Some(folder) = loaded_folder(db, share)?.filter(|_| is_there) else {
                 return Ok(((), changed));
             };
-            let mut skips =
-                db.prepare("SELECT 1 FROM follow_skip WHERE share=?1 AND follow=?2 AND path=?3")?;
+            let mut skips = db.prepare(SKIPS)?;
             for listed in files.iter().filter(|listed| !listed.newer) {
                 let FolderFile {
                     path, size, hash, ..
                 } = &listed.file;
                 let Some(hash) = *hash else { continue };
-                if known.contains(path) {
-                    continue;
-                }
-                let mut wanted = false;
-                for follow in follows.iter().filter(|f| is_below(path, &f.path)) {
-                    wanted |= !skips.exists(params![share, follow.path, path])?;
-                }
-                if wanted {
+                if !known.contains(path) && followed(&follows, &mut skips, path)? {
                     let key = file_key(chat, share, FOLLOWED, path);
                     want(db, &key, path, (hash, *size), &folder)?;
                     changed = true;
@@ -800,28 +862,26 @@ impl CoreStore {
 
     /// What is saved stays. What only this follow wanted goes.
     pub fn stop_follow(&mut self, share: &[u8], path: &str) -> Result<()> {
-        let mut follows = follows(&self.conn)?;
-        let Some(at) = follows
-            .iter()
-            .position(|f| (&*f.share, &*f.path) == (share, path))
-        else {
+        let mut follows = follows_of(&self.conn, share)?;
+        let Some(at) = follows.iter().position(|f| f.path == path) else {
             return Ok(());
         };
         let gone = follows.swap_remove(at);
         let label = FeatureLabel::Folders;
-        let followed = [&*gone.share, &[FOLLOWED]].concat();
-        let uses = files::uses_of_item(&self.conn, gone.chat, label, &followed)?;
+        let prefix = [share, &[FOLLOWED]].concat();
+        let uses = files::uses_of_item(&self.conn, gone.chat, label, &prefix)?;
         self.files_tx(|db| {
             stop_follow(db, &gone)?;
+            let mut skips = db.prepare(SKIPS)?;
             for row in uses {
                 let Some(file) = FolderUse::of(&row.key) else {
                     continue;
                 };
-                let of_another = follows
-                    .iter()
-                    .any(|f| f.share == gone.share && is_below(&file.path, &f.path));
                 let saved = matches!(row.save, files::Save::Done { .. });
-                if is_below(&file.path, &gone.path) && !of_another && !saved {
+                if saved || !is_below(&file.path, path) {
+                    continue;
+                }
+                if !followed(&follows, &mut skips, &file.path)? {
                     files::remove(db, &row.key)?;
                 }
             }

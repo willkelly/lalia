@@ -648,6 +648,20 @@ impl History {
         Some(decodes)
     }
 
+    /// Lose only the record used for sync. The message stays in the chat.
+    pub(super) async fn lose_record(&mut self, i: usize, r: Room, hash: EntryHash) {
+        let d = self.peers[i].seed;
+        self.peers[i].node.shutdown().await.unwrap();
+        let fault = DiskCorruption::LoseSyncRecord {
+            audience_id: r.a(),
+            id: hash,
+        };
+        self.reopen(i, Some(fault)).await;
+        self.peers[i].model.saved.remove(&(r, hash));
+        self.hole(d, r, hash);
+        self.quiet.missing = Some((d, r, hash));
+    }
+
     // The device lists the entries again from its own records, once a walk has
     // read the key. Only a post of another device makes the two sides
     // differ, and so the walk read the keys at all. In half of the draws the
@@ -696,15 +710,7 @@ impl History {
         }
         if let Some((hash, old)) = &gone {
             let place = self.features.place(&self.peers[i], a, old);
-            self.peers[i].node.shutdown().await.unwrap();
-            let fault = DiskCorruption::LoseSyncRecord {
-                audience_id: a,
-                id: *hash,
-            };
-            self.reopen(i, Some(fault)).await;
-            self.peers[i].model.saved.remove(&(r, *hash));
-            self.hole(d, r, *hash);
-            self.quiet.missing = Some((d, r, *hash));
+            self.lose_record(i, r, *hash).await;
             kept = Some(place);
         }
         self.write(other, r, Late::Any, totals).await;

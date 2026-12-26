@@ -47,7 +47,7 @@ pub use lalia_core::search;
 pub use lalia_core::unfit_steps;
 pub use lalia_core::{
     Asked, Bytes, FileKey, FileRow, FolderUse, PlaceData, Save, SaveTo, film_of, folder_film,
-    is_below,
+    is_below, unread_film, unread_of,
 };
 pub use lalia_core::{
     CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, FIRST_FORM, Failed,

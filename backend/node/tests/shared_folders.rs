@@ -10,7 +10,7 @@ mod test_common;
 #[path = "support/worker.rs"]
 mod worker;
 
-use gated_node::{Device, Loss, network};
+use gated_node::{Device, Loss, hold_disks, network};
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_core::Bytes;
 use lalia_node::film::{FilmSource, serve};
@@ -22,7 +22,7 @@ use lalia_node::sync::folders::{
 };
 use lalia_node::{
     CommandOutcome, FileKey, FileRow, FolderState, FoldersFeature, SignedEnvelope, WindowRow,
-    folder_film,
+    folder_film, unread_film,
 };
 use lalia_proto::files::{FolderFile, write_list};
 use lalia_proto::ids::BlobHash;
@@ -31,11 +31,12 @@ use lalia_proto::roster::{AudienceKind, Role};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 use test_common::{TestRosterBuilder, seed_aud};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::oneshot;
 
 const SHARER: u8 = 1;
 const VIEWER: u8 = 2;
@@ -50,6 +51,10 @@ type File = (u64, i64, [u8; 32]);
 type Files = BTreeMap<String, File>;
 
 fn roster(version: u64, sharer_is_in: bool) -> SignedEnvelope {
+    people(version, sharer_is_in).sign()
+}
+
+fn people(version: u64, sharer_is_in: bool) -> TestRosterBuilder {
     let mut r = TestRosterBuilder::new(network(), 250).version(version);
     r = r.member(SHARER, Role::Member, true);
     r = r.device(SHARER, SHARER, sharer_is_in);
@@ -58,7 +63,7 @@ fn roster(version: u64, sharer_is_in: bool) -> SignedEnvelope {
         .device(VIEWER, VIEWER, true);
     r = r.audience(seed_aud(1), AudienceKind::Channel, &[SHARER, VIEWER]);
     r.audiences[0].initial_name = Some("general".to_owned());
-    r.sign()
+    r
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,6 +247,10 @@ struct Film {
 impl Film {
     async fn open(device: &Device, share: &[u8], file: File) -> Self {
         let key = folder_film(seed_aud(1), share, BlobHash::from_bytes(file.2));
+        Self::open_key(device, key, file).await
+    }
+
+    async fn open_key(device: &Device, key: FileKey, file: File) -> Self {
         assert!(device.node.posted_name(&key).await.unwrap().is_some());
         let film = device.node.film_when_here(&key).await.unwrap().unwrap();
         assert_eq!(film.size(), file.0);
@@ -1627,18 +1636,6 @@ fn goes_on(device: &Device) {
     device.advance(due.max(device.now()));
 }
 
-/// No disk answers until what this gives is dropped.
-fn hold_disks(holds: Arc<Mutex<()>>) -> mpsc::Sender<()> {
-    let ((end, ended), (says, held)) = (mpsc::channel(), mpsc::channel());
-    std::thread::spawn(move || {
-        let _held = holds.lock().unwrap();
-        says.send(()).unwrap();
-        ended.recv().ok();
-    });
-    held.recv().unwrap();
-    end
-}
-
 /// A file is changed after it was read, while another one is still read with
 /// it. Nobody clicks, and the list does not keep what is no longer there.
 #[test]
@@ -2039,6 +2036,166 @@ fn a_folder_of_copies_that_is_gone_is_not_made_by_itself() {
     });
 }
 
+/// Lalia was killed while it wrote a copy that nobody wants any more. The next
+/// start that finds the folder removes what is left, and nothing else.
+#[test]
+fn an_unfinished_copy_goes_with_the_next_start() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        let db = profiles.path().join(format!("other/{VIEWER}.sqlite"));
+        let db = rusqlite::Connection::open(db).unwrap();
+        let noted = || {
+            let mut parts = db.prepare("SELECT path FROM copy_parts").unwrap();
+            let parts = parts.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            parts.map(|part| PathBuf::from(part.unwrap())).collect()
+        };
+        // It is noted before it is written, and this keeps the note.
+        db.execute_batch(
+            "CREATE TRIGGER killed BEFORE DELETE ON copy_parts BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .unwrap();
+        world.meet().await;
+        world.step(Op::Get(0)).await;
+        world.meet().await;
+        world.viewer.node.files_rest().await.unwrap();
+        let parts: Vec<PathBuf> = noted();
+        let [part] = &parts[..] else {
+            panic!("{parts:?}")
+        };
+        let loaded = world.loaded();
+        assert_eq!(part.parent(), Some(&*loaded));
+        assert!(!part.exists(), "it has its name now");
+        db.execute_batch("DROP TRIGGER killed").unwrap();
+        let other = loaded.join(".lalia-0123456789abcdef.part");
+        for path in [part, &other] {
+            fs::write(path, "half").unwrap();
+        }
+        let away = base.join("Viewer/away");
+        for is_there in [false, true] {
+            if is_there {
+                fs::rename(&away, &loaded).unwrap();
+            } else {
+                fs::rename(&loaded, &away).unwrap();
+            }
+            world.step(Op::RestartViewer).await;
+            world.viewer.node.files_rest().await.unwrap();
+            assert_eq!(noted().is_empty(), is_there);
+        }
+        assert!(!part.exists(), "it stays for ever");
+        assert!(other.exists(), "Lalia has not noted this one");
+        assert_eq!(fs::read(loaded.join("a.txt")).unwrap(), [0; 1]);
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// The copy of a file has just got its name, and no row says so yet. Then the
+/// person cancels it, and has maybe made something of it already, or its owner
+/// ends the folder.
+#[test]
+fn a_copy_that_is_cancelled_at_the_last_moment_goes_if_it_is_still_that_file() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Cancelled,
+        /// Another file of the same size and time.
+        Replaced,
+        /// More of it, with the same time.
+        Appended,
+        /// As much as before, but at another time.
+        Rewritten,
+        Ended,
+    }
+    use Then::*;
+    for then in [Cancelled, Replaced, Appended, Rewritten, Ended] {
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        worker::run(async {
+            let mut world = World::new(&base, profiles.path(), 1).await;
+            world.meet().await;
+            let node = world.viewer.node.clone();
+            let key = ((seed_aud(1), world.share.clone()), "a.txt".to_owned());
+            let (size, _, hash) = world.known["a.txt"];
+            let get = || {
+                let pick = Pick {
+                    key: key.0.clone(),
+                    path: key.1.clone(),
+                    size,
+                    hash: Some(BlobHash::from_bytes(hash)),
+                };
+                let node = node.clone();
+                async move { node.get_folder_files(vec![pick]).await.unwrap() }
+            };
+            let (says, hears) = oneshot::channel();
+            let (goes_on, waits) = mpsc::channel::<()>();
+            node.after_next_copy(move || {
+                says.send(()).unwrap();
+                waits.recv().unwrap();
+            });
+            assert_eq!(get().await, [PickState::Good]);
+            tokio::select! {
+                () = passes(&mut world, |_| false) => {}
+                named = hears => named.unwrap(),
+            }
+            let copy = world.loaded().join("a.txt");
+            assert_eq!(fs::read(&copy).unwrap(), [0; 1]);
+            let (row, _) = node.folder_uses().remove(&key).unwrap();
+            assert!(!is_saved(&row), "{row:?}");
+
+            let time = fs::metadata(&copy).unwrap().modified().unwrap();
+            let left = match then {
+                Cancelled | Ended => vec![0],
+                Replaced | Rewritten => vec![9],
+                Appended => vec![0, 9],
+            };
+            let at = if then == Replaced {
+                base.join("mine")
+            } else {
+                copy.clone()
+            };
+            if !matches!(then, Cancelled | Ended) {
+                fs::write(&at, &left).unwrap();
+                let later = Duration::from_secs(u64::from(then == Rewritten));
+                let file = fs::File::options().write(true).open(&at).unwrap();
+                file.set_modified(time + later).unwrap();
+            }
+            if then == Replaced {
+                fs::rename(&at, &copy).unwrap();
+            }
+            if then == Ended {
+                let sharer = world.sharer.node.clone();
+                let stops = sharer.stop_folder(seed_aud(1), world.share.clone(), "stop".into());
+                stops.await.unwrap();
+                world.sharer.knows(&world.viewer);
+                passes(&mut world, |w| w.known().is_none()).await;
+            } else {
+                node.cancel_file(row.key).await.unwrap();
+            }
+            goes_on.send(()).unwrap();
+            let gone = |w: &World| !w.viewer.node.folder_uses().contains_key(&key);
+            passes(&mut world, gone).await;
+            node.files_rest().await.unwrap();
+            if then == Cancelled {
+                assert!(!copy.exists(), "nobody knows {copy:?}");
+                assert_eq!(get().await, [PickState::Good]);
+                passes(&mut world, |w| {
+                    let uses = w.viewer.node.folder_uses();
+                    uses.get(&key).is_some_and(|(row, _)| is_saved(row))
+                })
+                .await;
+            }
+            let kept = fs::read(&copy).unwrap_or_else(|e| panic!("{then:?}: {copy:?}: {e}"));
+            assert_eq!(kept, left, "{then:?}");
+            assert!(!world.loaded().join("a (2).txt").exists());
+            worker::shutdown(&world.sharer.node, "sharer").await;
+            worker::shutdown(&world.viewer.node, "viewer").await;
+        });
+    }
+}
+
 /// Who follows a folder does not click. Its files come when the folder for
 /// them is back, also without a newer list.
 #[test]
@@ -2275,4 +2432,49 @@ async fn passes(world: &mut World, done: impl Fn(&World) -> bool) {
             r = files.changed() => r.unwrap(),
         }
     }
+}
+
+/// Of an own file that is not read yet nothing is played any more once this
+/// device may not read the chat, though its folder still lies there.
+#[test]
+fn an_unread_film_ends_with_the_right_to_read() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "a.txt", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        let share = node.own_folders().unwrap().remove(0).share.share;
+        let film = |path: &str| unread_film(seed_aud(1), &share, path);
+        write(&films, "b.mp4", 40_000);
+        node.folder_news("b.mp4").await;
+        assert!(node.film_when_here(&film("b.mp4")).await.unwrap().is_none());
+        // The look finds it, and the minute after it does not end.
+        goes_on(&device);
+        node.looks_end().await.unwrap();
+        let file = on_disk(&films.join("b.mp4"));
+        let mut player = Film::open_key(&device, film("b.mp4"), file).await;
+        // A different file with the very same size, time and bytes is not
+        // the one that was opened. Keep the old inode alive across the swap.
+        fs::rename(films.join("b.mp4"), base.join("old")).unwrap();
+        assert_eq!(write(&films, "b.mp4", 40_000), file);
+        assert!(!player.plays().await, "the opened file was replaced");
+        let mut player = Film::open_key(&device, film("b.mp4"), file).await;
+        // Both chats are readable. Only one has this share.
+        let mut both = people(2, true).audience(seed_aud(2), AudienceKind::Channel, &[SHARER]);
+        both.audiences[1].initial_name = Some("other".to_owned());
+        device.apply(&both.sign()).await;
+        assert!(node.may_play(&player.key).await.unwrap());
+        let elsewhere = unread_film(seed_aud(2), &share, "b.mp4");
+        assert!(!node.may_play(&elsewhere).await.unwrap(), "wrong chat");
+        assert!(node.film_when_here(&elsewhere).await.unwrap().is_none());
+        both.version = 3;
+        both.devices[0].active = false;
+        device.apply(&both.sign()).await;
+        assert!(!player.plays().await);
+        assert!(!node.may_play(&player.key).await.unwrap());
+        assert_eq!(node.posted_name(&player.key).await.unwrap(), None);
+        worker::shutdown(node, "sharer").await;
+    });
 }

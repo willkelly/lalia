@@ -168,6 +168,7 @@ void main() {
     for (final answer in const [
       {'texture': '12', 'duration_ms': 1, 'width': 1},
       {...good, 'audio': 3},
+      {...good, 'audio': 'refused', 'audio_format': 3},
     ]) {
       runner((call) => answer);
       expect(
@@ -179,10 +180,13 @@ void main() {
     for (final answer in const [
       good,
       {...good, 'audio': 'surround'},
+      {...good, 'audio': 'refused'},
+      {...good, 'audio': 'refused', 'audio_format': 'DTS'},
     ]) {
       runner((call) => answer);
       final surface = await ChannelPlayerDevice().open(1, '/store/abc', 1);
       expect(surface.audio, answer['audio']);
+      expect(surface.audioFormat, answer['audio_format']);
     }
   });
 

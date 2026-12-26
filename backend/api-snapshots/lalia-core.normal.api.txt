@@ -939,11 +939,15 @@ pub fn lalia_core::folder_film(chat: lalia_proto::ids::AudienceId, share: &[u8],
 pub fn lalia_core::folders::film_of(key: &crate::files::FileKey) -> Option<(&[u8], lalia_proto::ids::BlobHash)>
 pub fn lalia_core::folders::folder_film(chat: lalia_proto::ids::AudienceId, share: &[u8], hash: lalia_proto::ids::BlobHash) -> crate::files::FileKey
 pub fn lalia_core::folders::is_below(path: &str, folder: &str) -> bool
+pub fn lalia_core::folders::unread_film(chat: lalia_proto::ids::AudienceId, share: &[u8], path: &str) -> crate::files::FileKey
+pub fn lalia_core::folders::unread_of(key: &crate::files::FileKey) -> Option<(&[u8], &str)>
 pub fn lalia_core::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
 pub fn lalia_core::is_below(path: &str, folder: &str) -> bool
 pub fn lalia_core::is_disk_full(error: &dyn std::error::Error + 'static) -> bool
 pub fn lalia_core::registry::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
 pub fn lalia_core::unix_now_ms() -> i64
+pub fn lalia_core::unread_film(chat: lalia_proto::ids::AudienceId, share: &[u8], path: &str) -> crate::files::FileKey
+pub fn lalia_core::unread_of(key: &crate::files::FileKey) -> Option<(&[u8], &str)>
 pub lalia_core::Bytes::fn may_be_read(self: Self) -> bool
 pub lalia_core::Bytes::fn should_be_here(self: Self) -> bool
 pub lalia_core::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
@@ -953,6 +957,8 @@ pub lalia_core::CoreStore::fn add_own_path(self: &mut Self, file: &FileRef, at: 
 pub lalia_core::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
 pub lalia_core::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, files: &[SharedFile], looked_ms: i64) -> Result<()>
+pub lalia_core::CoreStore::fn begin_copy(self: &mut Self, path: &str, disk: Option<&str>) -> Result<()>
+pub lalia_core::CoreStore::fn begun_copies(self: &Self) -> Result<Vec<(String, Option<String>)>>
 pub lalia_core::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
 pub lalia_core::CoreStore::fn cancel_file(self: &mut Self, key: &FileKey) -> Result<()>
 pub lalia_core::CoreStore::fn changes(self: &Self) -> u64
@@ -970,6 +976,7 @@ pub lalia_core::CoreStore::fn drain_checkpoints(self: &mut Self) -> Result<()>
 pub lalia_core::CoreStore::fn drop_awaited_share(self: &mut Self) -> Result<()>
 pub lalia_core::CoreStore::fn drop_films(self: &mut Self, films: &[FileKey]) -> Result<()>
 pub lalia_core::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
+pub lalia_core::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
 pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
@@ -1030,6 +1037,7 @@ pub lalia_core::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T) -> St
 pub lalia_core::CoreStore::fn offer_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
 pub lalia_core::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::CoreStore::fn own_file(self: &Self, chat: AudienceId, share: &[u8], path: &str) -> Result<Option<(OwnShare, SharedFile)>>
 pub lalia_core::CoreStore::fn own_files(self: &Self) -> Result<u64>
 pub lalia_core::CoreStore::fn own_paths(self: &Self, hash: BlobHash) -> Result<Vec<(OwnPath, PathState)>>
 pub lalia_core::CoreStore::fn own_shares(self: &Self) -> Result<Vec<OwnShare>>
@@ -1135,6 +1143,8 @@ pub lalia_core::store::CoreStore::fn add_own_path(self: &mut Self, file: &FileRe
 pub lalia_core::store::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
 pub lalia_core::store::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::store::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, files: &[SharedFile], looked_ms: i64) -> Result<()>
+pub lalia_core::store::CoreStore::fn begin_copy(self: &mut Self, path: &str, disk: Option<&str>) -> Result<()>
+pub lalia_core::store::CoreStore::fn begun_copies(self: &Self) -> Result<Vec<(String, Option<String>)>>
 pub lalia_core::store::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
 pub lalia_core::store::CoreStore::fn cancel_file(self: &mut Self, key: &FileKey) -> Result<()>
 pub lalia_core::store::CoreStore::fn changes(self: &Self) -> u64
@@ -1152,6 +1162,7 @@ pub lalia_core::store::CoreStore::fn drain_checkpoints(self: &mut Self) -> Resul
 pub lalia_core::store::CoreStore::fn drop_awaited_share(self: &mut Self) -> Result<()>
 pub lalia_core::store::CoreStore::fn drop_films(self: &mut Self, films: &[FileKey]) -> Result<()>
 pub lalia_core::store::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
+pub lalia_core::store::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
 pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::store::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
@@ -1212,6 +1223,7 @@ pub lalia_core::store::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T
 pub lalia_core::store::CoreStore::fn offer_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::store::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
 pub lalia_core::store::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::store::CoreStore::fn own_file(self: &Self, chat: AudienceId, share: &[u8], path: &str) -> Result<Option<(OwnShare, SharedFile)>>
 pub lalia_core::store::CoreStore::fn own_files(self: &Self) -> Result<u64>
 pub lalia_core::store::CoreStore::fn own_paths(self: &Self, hash: BlobHash) -> Result<Vec<(OwnPath, PathState)>>
 pub lalia_core::store::CoreStore::fn own_shares(self: &Self) -> Result<Vec<OwnShare>>
@@ -1489,3 +1501,5 @@ pub use lalia_core::sync::RecoveryPage (= recovery::RecoveryPage)
 pub use lalia_core::sync::SharePage (= share::SharePage)
 pub use lalia_core::sync::Work (= jobs::Work)
 pub use lalia_core::unix_now_ms (= clock::unix_now_ms)
+pub use lalia_core::unread_film (= folders::unread_film)
+pub use lalia_core::unread_of (= folders::unread_of)

@@ -5,6 +5,7 @@
 use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::link_io::Transport;
+use lalia_node::sync::files::FileState;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -104,12 +105,40 @@ impl Two {
     }
 
     fn send(&self, name: &str) -> FileKeyDto {
-        let item = self.post(name, self.choose(name)).unwrap().item.unwrap();
+        self.key(self.post(name, self.choose(name)).unwrap().item.unwrap())
+    }
+
+    fn key(&self, item: String) -> FileKeyDto {
         FileKeyDto {
             chat_id_hex: self.chat.clone(),
             feature: FeatureDto::Chat,
             item,
             part: 0,
+        }
+    }
+
+    /// A click on Play, and what the player then reads.
+    fn play(
+        &self,
+        key: &FileKeyDto,
+    ) -> impl FnMut(usize, usize) -> std::io::Result<Vec<u8>> + use<> {
+        let film = async { tokio::time::timeout(LIMIT, do_film(self.a, key.clone())).await };
+        let film = self.run.block_on(film).expect("a click on Play ends");
+        let film = film.unwrap().expect("it is here");
+        let socket = lalia_take_film(self.a, film.id);
+        assert!(socket >= 0);
+        // SAFETY: a socket is given to its first caller only, which is this one.
+        let mut player = UnixStream::from(unsafe { OwnedFd::from_raw_fd(socket) });
+        player.set_nonblocking(false).unwrap();
+        move |offset, len| {
+            let ask = [
+                (offset as u64).to_le_bytes().as_slice(),
+                &(len as u32).to_le_bytes(),
+            ]
+            .concat();
+            player.write_all(&ask)?;
+            let mut piece = vec![0; len];
+            player.read_exact(&mut piece).map(|()| piece)
         }
     }
 
@@ -639,23 +668,7 @@ fn the_sender_plays_and_saves_it_from_its_place() {
     let (path, bytes) = (two.path("film.mp4"), content(11));
     fs::write(&path, &bytes).unwrap();
     let key = two.send("film.mp4");
-    let film = two.run.block_on(do_film(two.a, key.clone()));
-    let film = film.unwrap().expect("it is here");
-    let socket = lalia_take_film(two.a, film.id);
-    assert!(socket >= 0);
-    // SAFETY: a socket is given to its first caller only, which is this one.
-    let mut player = UnixStream::from(unsafe { OwnedFd::from_raw_fd(socket) });
-    player.set_nonblocking(false).unwrap();
-    let mut read = |offset: usize, len: usize| {
-        let ask = [
-            (offset as u64).to_le_bytes().as_slice(),
-            &(len as u32).to_le_bytes(),
-        ]
-        .concat();
-        player.write_all(&ask)?;
-        let mut piece = vec![0; len];
-        player.read_exact(&mut piece).map(|()| piece)
-    };
+    let mut read = two.play(&key);
     // Across two blocks, and at the end.
     for (offset, len) in [(0, 9), ((1 << 20) - 5, 10), (SIZE - 7, 7)] {
         assert!(
@@ -677,6 +690,73 @@ fn the_sender_plays_and_saves_it_from_its_place() {
     // Bytes that are not of this film are never shown.
     with_time_of(&path, || fs::write(&path, content(12)).unwrap());
     read(2 << 20, 9).unwrap_err();
+}
+
+/// A failed read says nothing about the next use. The store takes no part in
+/// giving this file, so nothing of the store decides when it is good again.
+#[test]
+fn after_a_failed_read_it_is_used_again_from_its_place() {
+    let mut two = Two::start();
+    fs::write(two.path("a.txt"), b"hello").unwrap();
+    let file = two.choose("a.txt");
+    let item = two.post("a.txt", file.clone()).unwrap().item.unwrap();
+    let key = two.key(item);
+    two.state(0, &key, FileStateDto::OnlyHere);
+    // What asks the store first fails while the store cannot be opened.
+    let store = two.dir.path().join("a/lalia.sqlite3-files/blobs.db");
+    assert!(!store.exists(), "nothing was copied so far");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let node = session_node(two.a).unwrap();
+    let is_good_again = || {
+        two.run.block_on(node.files_rest()).unwrap();
+        let rows = node.files(&[node.file_table().unwrap()[0].key.chat]);
+        assert!(matches!(&rows[..], [(_, FileState::OnlyHere)]), "{rows:?}");
+    };
+    for first in [true, false] {
+        fs::write(&store, "no database").unwrap();
+        let picture = do_picture(two.a, file.clone(), 100);
+        two.run.block_on(picture).unwrap_err();
+        fs::remove_file(&store).unwrap();
+        // The device tries again at once after the first one, and after the
+        // second one by its timer. A click waits for that.
+        if first {
+            is_good_again();
+        }
+        assert_eq!(two.play(&key)(0, 5).unwrap(), b"hello");
+        is_good_again();
+    }
+    two.want(&key);
+    two.got("a.txt", &key, b"hello");
+}
+
+/// The driver learns of a new row only after it was made. A click does not wait
+/// for that, and does not take the older answer.
+#[test]
+fn it_plays_at_once_after_sending() {
+    let two = Two::start();
+    fs::write(two.path("a.txt"), b"hello").unwrap();
+    let node = session_node(two.a).unwrap();
+    two.run.block_on(node.files_rest()).unwrap();
+    let _held = two.run.block_on(node.hold_file_driver());
+    let key = two.send("a.txt");
+    assert_eq!(two.play(&key)(0, 5).unwrap(), b"hello");
+}
+
+#[test]
+fn it_plays_at_once_after_choosing_it_again() {
+    let mut two = Two::start();
+    let path = two.path("a.txt");
+    fs::write(&path, b"hello").unwrap();
+    let key = two.send("a.txt");
+    fs::write(&path, b"something else").unwrap();
+    let node = session_node(two.a).unwrap();
+    two.run.block_on(node.look_at_files()).unwrap();
+    two.state(0, &key, FileStateDto::Moved);
+    two.run.block_on(node.files_rest()).unwrap();
+    let _held = two.run.block_on(node.hold_file_driver());
+    fs::write(&path, b"hello").unwrap();
+    two.choose("a.txt");
+    assert_eq!(two.play(&key)(0, 5).unwrap(), b"hello");
 }
 
 #[test]

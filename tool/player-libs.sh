@@ -56,7 +56,7 @@ static=(--prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-stat
 # Only what the player uses, all of it FFmpeg's own code under the LGPL.
 (cd ffmpeg-8.1.2 && ./configure --prefix="$prefix" --enable-pic --disable-shared --enable-static --disable-programs --disable-doc \
     --disable-autodetect --disable-network --disable-everything \
-    --enable-decoder=h264,hevc,mpeg4,aac,ac3,eac3,flac,mp3 && make -j"$(nproc)" install)
+    --enable-decoder=h264,hevc,mpeg4,mpeg2video,aac,ac3,eac3,flac,mp2float,mp3,dca,truehd && make -j"$(nproc)" install)
 
 meson_install() { # SOURCE [OPTION...]
     python3 -m mesonbuild.mesonmain setup "$1-build" "$1" --prefix="$prefix" --libdir=lib --buildtype=release \

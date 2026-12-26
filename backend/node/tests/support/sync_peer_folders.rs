@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, UNIX_EPOCH};
+use tokio::time::Instant;
 
 /// Nothing that a device does here may take so long, also on a full machine.
 const WAIT: Duration = Duration::from_secs(300);
@@ -181,6 +182,20 @@ impl Taken {
         of.is_some_and(|of| !of.saved || Some(of.hash) == hash)
     }
 
+    /// Nobody shares it any more, and what was wanted can have come just before
+    /// that, in the content of any list since the last look. A click on an older
+    /// list takes the newer content by itself.
+    fn end(&mut self, lists: &[Files]) {
+        for (path, (_, hash)) in lists.iter().flatten() {
+            if self.follows(path) || self.uses.get(path).is_some_and(|of| !of.saved) {
+                self.maybe.extend(hash);
+            }
+        }
+        self.maybe.extend(self.uses.values().map(|of| of.hash));
+        self.uses.clear();
+        self.follows.clear();
+    }
+
     /// It is no longer wanted, but it can just have been saved.
     fn drop_use(&mut self, path: &str) {
         if let Some(gone) = self.uses.remove(path) {
@@ -292,6 +307,37 @@ impl Folders {
             share.files.insert(path.to_owned(), file);
             share.dates.insert(path.to_owned(), self.written);
         }
+    }
+}
+
+/// A click on the first list got what the second one says, and then the folder
+/// ended. The model called that copy one that nobody asked for (HEGEL_SEED=1,
+/// LALIA_BATCH=19).
+#[test]
+fn what_was_clicked_can_come_in_a_newer_content() {
+    let list = |content: u8| {
+        let file = |n| (1, Some([n; 32]));
+        Files::from([("a".to_owned(), file(content)), ("b".to_owned(), file(9))])
+    };
+    let clicked = Use {
+        size: 1,
+        hash: [1; 32],
+        saved: false,
+        followed: false,
+    };
+    for saved in [false, true] {
+        let of = Use {
+            saved,
+            ..clicked.clone()
+        };
+        let mut taken = Taken {
+            uses: BTreeMap::from([("a".to_owned(), of)]),
+            ..Taken::default()
+        };
+        taken.end(&[list(1), list(2)]);
+        let come = if saved { 1..=1 } else { 1..=2 };
+        let come = come.map(|content| [content; 32]);
+        assert_eq!(taken.maybe, come.collect());
     }
 }
 
@@ -436,24 +482,37 @@ fn content(row: &FileRow) -> (u64, Hash) {
     (row.file.size, *row.file.hash.as_bytes())
 }
 
-/// Until something changes at one of these devices.
-struct Changes(Vec<tokio::sync::watch::Receiver<u64>>);
+/// Until something changes at one of these devices. The file store tells of
+/// each time it cleaned up, so changes alone do not show that it goes on.
+struct Changes {
+    watches: Vec<tokio::sync::watch::Receiver<u64>>,
+    /// What was last waited for, and since when.
+    lacks: Option<(String, Instant)>,
+    rounds: usize,
+    tries: usize,
+}
 
 impl Changes {
     fn new(peers: &[Peer]) -> Self {
         let of = |p: &Peer| [p.node.watch_files(), p.node.watch_state()];
-        Self(peers.iter().flat_map(of).collect())
+        Self {
+            watches: peers.iter().flat_map(of).collect(),
+            lacks: None,
+            rounds: 0,
+            tries: 0,
+        }
     }
 
     fn seen(&mut self) {
-        for watch in &mut self.0 {
+        for watch in &mut self.watches {
             watch.borrow_and_update();
         }
     }
 
     async fn next(&mut self) {
-        let mut waits: Vec<Pin<Box<_>>> =
-            self.0.iter_mut().map(|w| Box::pin(w.changed())).collect();
+        let mut waits: Vec<Pin<Box<_>>> = (self.watches.iter_mut())
+            .map(|w| Box::pin(w.changed()))
+            .collect();
         std::future::poll_fn(|cx| {
             let ready = waits.iter_mut().any(|w| w.as_mut().poll(cx).is_ready());
             if ready {
@@ -463,6 +522,30 @@ impl Changes {
             }
         })
         .await;
+    }
+
+    /// Until something changes after `seen`, while this is still not there.
+    /// Time goes on to where a device tries again what its disk refused.
+    async fn wait_for(&mut self, peers: &[Peer], lacks: String) {
+        for p in peers {
+            if let Some(due) = p.node.files_due().filter(|&due| due > p.route.time()) {
+                p.route.reach(due);
+                self.tries += 1;
+            }
+        }
+        assert!(self.tries < 100, "tried without end: {lacks}");
+        let since = match self.lacks.take() {
+            Some((old, since)) if old == lacks => since,
+            _ => {
+                self.rounds += 1;
+                eprintln!("peer-folders-wait {}: {lacks}", self.rounds);
+                Instant::now()
+            }
+        };
+        assert!(self.rounds < 200, "changes without end: {lacks}");
+        let next = tokio::time::timeout_at(since + WAIT, self.next()).await;
+        assert!(next.is_ok(), "it never comes: {lacks}");
+        self.lacks = Some((lacks, since));
     }
 }
 
@@ -668,10 +751,8 @@ impl Live<'_> {
             return;
         };
         let mut changes = Changes::new(&self.h.peers);
-        let (mut tries, mut rounds) = (0, 0);
         loop {
             in_time("all is quiet", self.settle()).await;
-            rounds += 1;
             changes.seen();
             for p in &self.h.peers {
                 all_read(p).await;
@@ -680,18 +761,11 @@ impl Live<'_> {
             let Some(lacks) = all.filter_map(|(i, s)| self.lacks(i, s)).next() else {
                 break;
             };
-            for p in &self.h.peers {
-                if let Some(due) = p.node.files_due() {
-                    p.route.reach(due);
-                    tries += 1;
-                }
-            }
-            eprintln!("peer-folders-wait {rounds}: {lacks}");
-            assert!(tries < 100, "tried without end: {lacks}");
-            assert!(rounds < 200, "changes without end: {lacks}");
-            let next = tokio::time::timeout(WAIT, changes.next()).await;
-            assert!(next.is_ok(), "nothing changes any more: {lacks}");
+            changes.wait_for(&self.h.peers, lacks).await;
         }
+        // A copy goes on for a moment after its path has gone from the list
+        // (HEGEL_SEED=1093, LALIA_BATCH=4).
+        self.h.files_rest().await;
         // What a chat or another folder still gives stays proven.
         for p in &self.h.peers {
             let clears = p.node.clear_check_values();
@@ -731,16 +805,7 @@ impl Live<'_> {
             } else {
                 "removed device with copies"
             }));
-            // It can have come just before the end.
-            let come = lists
-                .iter()
-                .flatten()
-                .filter(|(path, _)| taken.follows(path));
-            let come: Vec<_> = come.filter_map(|(_, file)| file.1).collect();
-            taken.maybe.extend(come);
-            taken.maybe.extend(taken.uses.values().map(|of| of.hash));
-            taken.uses.clear();
-            taken.follows.clear();
+            taken.end(lists);
         }
         let of_share = follows.iter().map(|(follow, ..)| follow);
         let of_share = of_share.filter(|follow| follow.share == share.key.1);
@@ -835,9 +900,8 @@ impl Live<'_> {
         let Some(count) = self.folders.as_ref().map(|f| f.shares.len()) else {
             return;
         };
-        let (mut changes, mut rounds) = (Changes::new(&self.h.peers), 0);
+        let mut changes = Changes::new(&self.h.peers);
         loop {
-            rounds += 1;
             changes.seen();
             for p in &self.h.peers {
                 all_read(p).await;
@@ -847,9 +911,7 @@ impl Live<'_> {
             let Some(lacks) = gone.find_map(|(i, s)| self.lacks(i, s)) else {
                 break;
             };
-            assert!(rounds < 200, "changes without end: {lacks}");
-            let next = tokio::time::timeout(WAIT, changes.next()).await;
-            assert!(next.is_ok(), "nothing changes any more: {lacks}");
+            changes.wait_for(&self.h.peers, lacks).await;
         }
         for (i, s) in (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s))) {
             if !self.is_shared(s) && self.reads(i, self.folders.as_ref().unwrap().shares[s].chat) {
@@ -1117,12 +1179,8 @@ impl Live<'_> {
             if shows && wants {
                 return;
             }
-            for p in &self.h.peers {
-                if let Some(due) = p.node.files_due() {
-                    p.route.reach(due);
-                }
-            }
-            in_time("the newest list is there", changes.next()).await;
+            let lacks = format!("{i} shows folder {s}: {shows}, wants that: {wants}");
+            changes.wait_for(&self.h.peers, lacks).await;
         }
     }
 
@@ -1297,8 +1355,7 @@ impl Live<'_> {
             .filter(|(file, of)| of.followed && !of.saved && is_inside(file, &path));
         let open: Vec<_> = open.map(|(file, _)| file.clone()).collect();
         for file in open {
-            let mut others = taken.follows.keys();
-            if !others.any(|folder| is_inside(&file, folder)) {
+            if !taken.follows(&file) {
                 taken.drop_use(&file);
             }
         }
@@ -1362,9 +1419,8 @@ impl Live<'_> {
         // The list comes, and nothing is wanted or made.
         let before = rows(&self.h.peers[i], &key);
         let newest = list_of(&self.h.peers[owner], &key);
-        let (mut changes, mut rounds) = (Changes::new(&self.h.peers), 0);
+        let mut changes = Changes::new(&self.h.peers);
         loop {
-            rounds += 1;
             in_time("all is quiet", self.settle()).await;
             changes.seen();
             let p = &self.h.peers[i];
@@ -1377,13 +1433,12 @@ impl Live<'_> {
             if is_new && of.all(|(.., problem)| problem.is_some() || before.is_empty()) {
                 break;
             }
-            assert!(rounds < 200, "changes without end: {follows:?}");
-            let next = tokio::time::timeout(WAIT, changes.next()).await;
-            assert!(
-                next.is_ok(),
-                "nothing says that {folder:?} is gone: {follows:?}"
-            );
+            let lacks = format!("{:?} of {newest:?}, {follows:?}", known.list);
+            changes.wait_for(&self.h.peers, lacks).await;
         }
+        let shown = known(&self.h.peers[i], &key).unwrap();
+        let told = &self.folders.as_ref().unwrap().shares[s].files;
+        assert_eq!(files_of(&shown), *told, "not the newest list");
         let now = rows(&self.h.peers[i], &key);
         assert_eq!(now, before, "wanted without a folder");
         assert!(!folder.exists(), "{folder:?} was made again");
@@ -1443,6 +1498,35 @@ fn a_click_on_what_has_followed_its_owner() {
             live.settle_folders().await;
             let of = &live.folders.as_ref().unwrap().taken[&(2, 0)].uses["a.txt"];
             assert!(of.saved && Some(of.hash) == clicked[1]["a.txt"].1, "{of:?}");
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+/// The disk of a device refuses the newest list while its folder of copies is
+/// gone. It tries again when the time has come, or sooner if anything else
+/// lets it (HEGEL_SEED=274, LALIA_BATCH=10).
+#[test]
+fn a_disk_refuses_the_list_while_the_copies_are_gone() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut t = Trace::default();
+            h.connect().await;
+            h.drain(0).await;
+            let mut live = live::begin(&mut h, 0).await;
+            for (by, act) in [(0, Act::Share), (1, Act::Follow)] {
+                live.act_folder(by, act, Pick(0)).await.unwrap();
+                live.settle_folders().await;
+            }
+            for act in [Act::Refuse, Act::Gone] {
+                live.act_folder(1, act, Pick(0)).await.unwrap();
+            }
+            live.settle_folders().await;
             h.disconnect(&mut t).await;
             for p in &h.peers {
                 live::close(p).await;

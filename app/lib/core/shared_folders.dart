@@ -12,6 +12,14 @@ const inFolder = 'folder:';
 /// Whether this film lies in a shared folder, and not in a message.
 bool isFolderFilm(PostedFilm film) => film.$2.startsWith(inFolder);
 
+/// Whether this film is an own one that Lalia has not read yet. It plays only
+/// here, straight from its folder. The letter after the share says it.
+bool isUnreadFilm(PostedFilm film) {
+  const at = inFolder.length + 96;
+  final item = film.$2;
+  return isFolderFilm(film) && item.length > at && item.startsWith('75', at);
+}
+
 /// Why a film of a folder ends or does not begin, alone and together. True
 /// also if only the film is gone from the folder.
 const folderFilmGone = 'This film is no longer shared.';
@@ -46,7 +54,8 @@ abstract interface class FolderStore implements Core {
   FileUse? useOf(FolderFileDto row);
 
   /// The name of a film, for playing it and for the room where people watch it
-  /// together. Null while its owner has not read it.
+  /// together. Null while its owner has not read it, except for that owner, who
+  /// can play it alone.
   PostedFilm? filmOf(FolderFileDto row);
 
   /// Every file that fits the question and is not here, also those that no

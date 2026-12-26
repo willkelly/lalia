@@ -147,7 +147,9 @@ impl Files {
             let noted = node.file_note(move |s| s.store.file_given(hash, &chats));
             noted.await.map_err(Fault::error)
         };
-        if let Err(error) = tasks.node(noted).await.flatten() {
+        if let Err(error) = tasks.node(noted).await.flatten()
+            && is_failure(&error)
+        {
             tracing::error!(?error, "note that a file was given");
         }
     }

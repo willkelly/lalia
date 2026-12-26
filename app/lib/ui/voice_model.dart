@@ -189,9 +189,14 @@ extension FilmRooms on UiState {
   bool inFilm(PostedFilm film) => voice?.film == film;
 
   /// A film whose message has not arrived here has no name, and no room that
-  /// I could join.
+  /// I could join. Others know a film by its content, so one that is not read
+  /// yet has no room either.
   bool canJoinFilm(PostedFilm film) =>
-      hasSound && voice != null && !inFilm(film) && _open(film.$1);
+      !isUnreadFilm(film) &&
+      hasSound &&
+      voice != null &&
+      !inFilm(film) &&
+      _open(film.$1);
 
   /// Null as long as nobody else is there and I am not.
   String? watchWords(PostedFilm film) {

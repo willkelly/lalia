@@ -3047,10 +3047,12 @@ fn wire__crate__api__folders__folder_film_key_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_share = <String>::sse_decode(&mut deserializer);
-            let api_hash_hex = <String>::sse_decode(&mut deserializer);
+            let api_path = <String>::sse_decode(&mut deserializer);
+            let api_hash_hex = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, String>((move || {
-                let output_ok = crate::api::folders::folder_film_key(api_share, api_hash_hex)?;
+                let output_ok =
+                    crate::api::folders::folder_film_key(api_share, api_path, api_hash_hex)?;
                 std::result::Result::Ok(output_ok)
             })())
         },

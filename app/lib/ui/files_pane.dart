@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/frb/api.dart' show FileStateDto;
 import '../core/frb/api/folders.dart';
+import '../core/voice.dart' show PostedFilm;
 import '../core/protocol.dart' show FileUse, FileUseState;
 import 'calendar_time.dart' show shortDay;
 import 'file_card.dart' show byteSize;
@@ -61,9 +62,22 @@ String? listWords(MissingListDto missing, String owner) {
 bool isHere(FileUse? use) =>
     use?.state == FileUseState.saved || use?.state == FileUseState.here;
 
-/// What is said of a file beside its state, or null.
-String? _rowWords(FolderFileDto row, FileUse? use, String owner) {
-  if (row.change == FileChangeDto.gone || row.own) return null;
+/// What is said of a file beside its state, or null. [own] is the folder if
+/// this computer shares it.
+String? _rowWords(
+  FolderFileDto row,
+  FileUse? use,
+  String owner,
+  OwnFolderDto? own,
+) {
+  if (row.change == FileChangeDto.gone) return null;
+  if (row.own) {
+    if (row.hashHex != null || own == null) return null;
+    if (own.written.contains(row.path)) return 'Still being written';
+    // One that could not be read counts among them until the look is over, so
+    // this does not say that it is being read.
+    return own.look == LookDto.quiet ? 'Could not be read' : 'Not read yet';
+  }
   if (use != null) return isHere(use) ? null : fileUseText(use);
   if (row.newer) return 'Update Lalia to get this file';
   return row.hashHex == null ? "Not ready yet on $owner's computer" : null;
@@ -282,13 +296,12 @@ class _FilesPaneState extends State<FilesPane> {
     if (key == LogicalKeyboardKey.tab && !keys.isShiftPressed) {
       final row = _framed.currentContext;
       if (row == null) return KeyEventResult.ignored;
-      // The tick and the buttons of this line come first.
-      final first = Focus.of(
-        row,
-        scopeOk: true,
-      ).traversalDescendants.firstOrNull;
-      if (first == null) return KeyEventResult.ignored;
-      first.requestFocus();
+      // The tick and the buttons of this line come first, from the left: a
+      // button that came later is the last one in the tree.
+      final nodes = [...Focus.of(row, scopeOk: true).traversalDescendants]
+        ..sort((a, b) => a.rect.left.compareTo(b.rect.left));
+      if (nodes.isEmpty) return KeyEventResult.ignored;
+      nodes.first.requestFocus();
       return KeyEventResult.handled;
     }
     final entry = s
@@ -1064,7 +1077,12 @@ class _FilesPaneState extends State<FilesPane> {
         const SizedBox(width: 8),
         ConstrainedBox(
           constraints: BoxConstraints(
-            minWidth: room.isNarrow ? 0 : 118 * scale,
+            // Two buttons for a film stand before the others.
+            minWidth: switch (room) {
+              _Room.wide => 160 * scale,
+              _Room.half => 118 * scale,
+              _Room.narrow || _Room.slim => 0,
+            },
             maxWidth: room.isNarrow ? _lineEnd : double.infinity,
           ),
           child: Align(
@@ -1200,7 +1218,7 @@ class _FilesPaneState extends State<FilesPane> {
     final gone = file?.change == FileChangeDto.gone;
     final size = byteSize((folder?.bytes ?? file!.size).toInt());
     final day = _day(folder == null ? file!.dateMs : folder.dateMs);
-    final words = file == null ? null : _rowWords(file, use, owner);
+    final words = file == null ? null : _rowWords(file, use, owner, share?.own);
     final inside = entry.path.split('/')..removeLast();
     final question = view.answer!.question;
     // Where a file lies, unless everything here lies at one place.
@@ -1227,7 +1245,7 @@ class _FilesPaneState extends State<FilesPane> {
       null => (null, true),
     };
     final under = [
-      if (room == _Room.slim && tag != null) tag,
+      if (room.isNarrow && tag != null) tag,
       if (folder != null) ...[
         fileCount(folder.files, 'file'),
         if (whole) share?.mine ?? false ? 'shared by you' : 'from $owner',
@@ -1239,6 +1257,7 @@ class _FilesPaneState extends State<FilesPane> {
     final (Widget? end, String? state) = file == null
         ? _folderEnd(folder!, isOwn: share?.own != null)
         : _fileEnd(file, use, name);
+    final film = file == null ? null : _filmEnd(file, name, room);
     final ticked = _tickOf([entry], complete: true);
     final isTicked = ticked != null && ticked.$1 != false;
     final framed = entry.isAt(view.frame);
@@ -1288,7 +1307,7 @@ class _FilesPaneState extends State<FilesPane> {
                       child: FileName(name, size: 15),
                     ),
                   ),
-                  if (tag != null && room != _Room.slim) _tag(tag, good: good),
+                  if (tag != null && !room.isNarrow) _tag(tag, good: good),
                 ],
               ),
               if (under.isNotEmpty)
@@ -1303,7 +1322,9 @@ class _FilesPaneState extends State<FilesPane> {
         ),
         size: ExcludeSemantics(child: Text(size, style: _small)),
         date: ExcludeSemantics(child: Text(day, maxLines: 1, style: _small)),
-        end: end,
+        end: film == null
+            ? end
+            : Row(mainAxisSize: MainAxisSize.min, children: [film, ?end]),
       ),
     );
     void open() => store.dispatch(
@@ -1347,6 +1368,62 @@ class _FilesPaneState extends State<FilesPane> {
     }
     final words = '${folder.here} of ${folder.files} here';
     return (Text(words, style: _small), words);
+  }
+
+  /// What can be played of [file]. One that is still being written cannot.
+  PostedFilm? _film(FolderFileDto file) =>
+      _folder(file.share)?.own?.written.contains(file.path) ?? false
+      ? null
+      : store.filmIn(file);
+
+  /// The ways to a film from its line, by the rules of the details. Where there
+  /// is no room for both they are in a menu. Null for any other file.
+  Widget? _filmEnd(FolderFileDto file, String name, _Room room) {
+    final film = _film(file);
+    if (film == null) return null;
+    final join = s.joinFilmLabel(film);
+    final ways = [
+      (
+        label: 'Play',
+        said: playLabel(s, name),
+        icon: Icons.play_arrow,
+        press: () => store.playIn(file),
+      ),
+      if (s.canJoinFilm(film))
+        (
+          label: join,
+          said: '$join, $name',
+          icon: Icons.groups_outlined,
+          press: () => store.watchPosted(film),
+        ),
+    ];
+    if (room == _Room.wide || ways.length == 1) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final way in ways)
+            IconButton(
+              tooltip: way.said,
+              visualDensity: VisualDensity.compact,
+              onPressed: way.press,
+              icon: Icon(way.icon, size: 20),
+            ),
+        ],
+      );
+    }
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Play or watch $name',
+      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      icon: const Icon(Icons.play_arrow, size: 20),
+      onSelected: (press) => press(),
+      itemBuilder: (_) => [
+        for (final way in ways)
+          PopupMenuItem(
+            value: way.press,
+            child: Text(way.label, semanticsLabel: way.said),
+          ),
+      ],
+    );
   }
 
   /// What stands at the end of a file's line, and how a voice says it.
@@ -1535,7 +1612,7 @@ class _FilesPaneState extends State<FilesPane> {
         '$owner took it away.${isHere(use) ? ' Your copy stays.' : ''}'
       else if (file.olderHere)
         '$owner changed this file. You have the older one. Both can stay.',
-      ?_rowWords(file, use, owner),
+      ?_rowWords(file, use, owner, folder?.own),
     ];
     Widget fact(String name, String value) => Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -1608,7 +1685,7 @@ class _FilesPaneState extends State<FilesPane> {
                   icon: Icons.download_outlined,
                   main: true,
                 ),
-              if (store.filmIn(file) case final film?) ...[
+              if (_film(file) case final film?) ...[
                 const SizedBox(height: 8),
                 _button(
                   'Play',

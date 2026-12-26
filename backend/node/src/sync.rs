@@ -62,8 +62,9 @@ use crate::tasks::{self, NodeTasks};
 use crate::voice::{self, Voice};
 use crate::{Entropy, LinkClock, RouterShutdown, SigningKey, builtin_features, link_io};
 pub use recovery::{ReaderReport, RecoveredDm, RecoveryRun};
+pub(crate) use shared::AfterStop;
 pub use shared::Ended;
-use shared::Shared;
+use shared::{Shared, is_failure};
 pub use work::{Class, WorkItem};
 
 /// Up to which count the member has now seen each writer.
@@ -325,7 +326,7 @@ impl Node {
     /// wait here for a commit, so not for a thread that must never wait.
     fn refused(&self, why: &'static str) -> anyhow::Error {
         match self.state.lock() {
-            Ok(_) => anyhow::anyhow!(why),
+            Ok(_) => AfterStop(why).into(),
             Err(ended) => ended.into(),
         }
     }

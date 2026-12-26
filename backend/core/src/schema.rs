@@ -77,7 +77,11 @@ const VIEWS: [&str; 5] = [
 ];
 
 /// The form of all that a profile saves. It grows with every change that an
-/// older version cannot read, or would lose (long-history.md, 7). It stands in
+/// older version cannot read, or would lose (long-history.md, 7). It does not
+/// grow for a new table if an older version may write to the store as if the
+/// table were not there: its rows may be missing or out of date at any start,
+/// nothing of the person is lost with them, and what this version then does by
+/// them harms nothing. `copy_parts` only says what to clean up. It stands in
 /// `identity.cbor` first and then in the database.
 pub const STORE_FORM: u32 = FIRST_FORM + CHANGES.len() as u32;
 /// The first form that changes by itself. A store before it is converted.
@@ -87,7 +91,9 @@ pub const FIRST_FORM: u32 = 2;
 /// that brings a new table holds its CREATE TABLE as of that form, though the
 /// text below makes it too: a later step may alter it, and it runs before that
 /// text. Both may share one constant until the table changes; then the step
-/// keeps the old text as its own. No step rewrites a message.
+/// keeps the old text as its own. A table that made no new form has no step.
+/// The first step that changes it makes it before that, IF NOT EXISTS. No step
+/// rewrites a message.
 const CHANGES: [&str; 5] = [
     // 3: files of messages have tables of their own.
     FILES_AT_FIRST,

@@ -2,7 +2,6 @@
 use std::cell::Cell;
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 
-use anyhow::Context;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -144,7 +143,7 @@ impl NodeTasks {
         // Counted first, as in `spawn`.
         let tracked = self.tracker.track_future(job);
         let started = (!self.tracker.is_closed()).then(|| self.handle.spawn(tracked));
-        async move { Ok(started.context("closing")?.await?) }
+        async move { Ok(started.ok_or(crate::sync::AfterStop("closing"))?.await?) }
     }
 
     /// A running blocking job cannot be aborted with its async parent.

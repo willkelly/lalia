@@ -776,6 +776,7 @@ pub lalia_node::sync::Node::async fn folder_room(self: &Self) -> Option<u64>
 pub lalia_node::sync::Node::async fn follow_folder(self: &Arc<Self>, key: ShareKey, path: String, only_later: bool) -> Result<()>
 pub lalia_node::sync::Node::async fn get_folder_files(self: &Arc<Self>, picks: Vec<Pick>) -> Result<Vec<PickState>>
 pub lalia_node::sync::Node::async fn hold_clicks(self: &Self) -> impl Sized + '_
+pub lalia_node::sync::Node::async fn hold_file_driver(self: &Self) -> tokio::sync::OwnedMutexGuard<()>
 pub lalia_node::sync::Node::async fn hold_follow(self: &Self, share: ShareKey) -> impl Sized
 pub lalia_node::sync::Node::async fn hold_lists(self: &Self) -> oneshot::Sender<()>
 pub lalia_node::sync::Node::async fn import<F: FeatureDef>(self: &Self, chat: AudienceId, items: Vec<(EventId, <F>::Command)>) -> Result<Result<usize, CommandRefusal<<F>::Refuse>>>
@@ -824,6 +825,7 @@ pub lalia_node::sync::Node::async fn write_page(self: &Self, chat: AudienceId, d
 pub lalia_node::sync::Node::fn accept_link(self: &Arc<Self>, socket: Arc<dyn crate::link_io::Socket>)
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
 pub lalia_node::sync::Node::fn add_address(self: &Self, addr: iroh::EndpointAddr) -> Result<()>
+pub lalia_node::sync::Node::fn after_next_copy(self: &Self, change: impl FnOnce() + Send + 'static)
 pub lalia_node::sync::Node::fn before_next_copy(self: &Self, change: impl FnOnce() + Send + 'static)
 pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
 pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId], ask: impl Fn(AudienceId) -> Ask) -> Result<Channels, Ended>
@@ -1210,6 +1212,8 @@ pub use lalia_node::sync::profile::ServiceRefusal (= lalia_proto::service::Refus
 pub use lalia_node::sync::profile::StoreInUse (= lalia_core::StoreInUse)
 pub use lalia_node::sync::profile::Wish (= lalia_proto::signer::Wish)
 pub use lalia_node::sync::profile::Writer (= lalia_core::Writer)
+pub use lalia_node::unread_film (= lalia_core::unread_film)
+pub use lalia_node::unread_of (= lalia_core::unread_of)
 pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)
 pub use lalia_node::voice::App (= lalia_proto::live::App)
 pub use lalia_node::voice::FilmId (= lalia_proto::live::FilmId)

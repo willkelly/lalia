@@ -262,6 +262,44 @@ impl AsyncSliceReader for Blocks {
     }
 }
 
+impl Files {
+    /// These bytes as they lie there, unproven. Only for the person whose own
+    /// file it is. An error if the file was another one before or after.
+    pub(super) async fn own_bytes(
+        &self,
+        at: &OwnPath,
+        root: String,
+        original: Option<folders::walk::Place>,
+        range: Range<u64>,
+    ) -> Result<(folders::walk::Place, Vec<u8>)> {
+        let before = self.before_read(Path::new(&at.path));
+        let at = at.clone();
+        let disk = at.disk.clone();
+        let read = move || {
+            let mut file = open_same(&at)?;
+            let opened = file.metadata().map_err(|_| PathState::Away)?;
+            let place = folders::walk::Place::of(&opened);
+            let inside =
+                || folders::walk::is_inside(Path::new(&root), Path::new(&at.path), &opened);
+            if original.is_some_and(|old| old != place) || !inside().unwrap_or(false) {
+                return Err(PathState::Changed);
+            }
+            let mut bytes = Vec::new();
+            file.seek(SeekFrom::Start(range.start))
+                .and_then(|_| {
+                    (&mut file)
+                        .take(range.end - range.start)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|_| PathState::Away)?;
+            let is_same = mark(&file).is_ok_and(|mark| mark == (at.size, at.time));
+            is_same.then_some((place, bytes)).ok_or(PathState::Changed)
+        };
+        let bytes = self.disks.on(&disk, before, read).await?;
+        bytes.map_err(|state| Found(state).into())
+    }
+}
+
 /// The check values of one content, in a file of ours.
 struct Checks {
     path: PathBuf,
@@ -397,10 +435,10 @@ fn take_in(
     }))
 }
 
-/// The real path, if the file is to stay there. A folder that is emptied by
-/// itself is none, and Lalia's own is none either.
-fn lasting(path: &Path, own: Option<&Path>) -> Option<(String, String)> {
-    let real = path.canonicalize().ok()?;
+/// The real path and its disk, if the file is to stay there. A folder that is
+/// emptied by itself is none, and Lalia's own is none either.
+fn lasting(path: &Path, own: Option<&Path>) -> io::Result<Option<(String, String)>> {
+    let found = real(path)?;
     let var = |name| std::env::var_os(name).map(PathBuf::from);
     let home = var("HOME").or_else(|| var("USERPROFILE"));
     let mut passing = vec![std::env::temp_dir()];
@@ -418,10 +456,9 @@ fn lasting(path: &Path, own: Option<&Path>) -> Option<(String, String)> {
         }),
     );
     let real_passing = passing.iter().filter_map(|dir| dir.canonicalize().ok());
-    let stays = !real_passing.into_iter().any(|dir| real.starts_with(dir));
-    let disk = disk_of(&real)?.into_os_string().into_string().ok()?;
-    let real = real.into_os_string().into_string().ok()?;
-    stays.then_some((real, disk))
+    let passing: Vec<_> = real_passing.collect();
+    let stays = |real: &str| !passing.iter().any(|dir| Path::new(real).starts_with(dir));
+    Ok(found.filter(|(real, _)| stays(real)))
 }
 
 /// A chosen file that waits for its row. Until then nothing clears its check
@@ -525,14 +562,13 @@ impl Files {
         let found = self.disks.on(on, self.before_read(&path), move || {
             // A test chooses files in a folder that passes.
             let own = own.filter(|_| !stays);
-            let (path, disk) = if stays {
-                real(&path)?
+            if stays {
+                real(&path)
             } else {
-                lasting(&path, own.as_deref())?
-            };
-            Some((path, disk))
+                lasting(&path, own.as_deref())
+            }
         });
-        let Some((path, disk)) = found.await? else {
+        let Some((path, disk)) = found.await?? else {
             return Ok(None);
         };
         let guard = self.placing.clone().read_owned().await;
@@ -726,7 +762,9 @@ impl Files {
         let files = self.clone();
         // A boxed one, because a look can start others.
         let look: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            if let Err(error) = files.look_at(hash).await {
+            if let Err(error) = files.look_at(hash).await
+                && is_failure(&error)
+            {
                 tracing::warn!(?error, "look for a file");
             }
             locked(&files.view).looking.remove(&hash);
@@ -837,7 +875,7 @@ impl Files {
 
     /// Whether the store was ever opened: a profile that only gives files from
     /// where they lie needs none for them.
-    fn has_store(&self) -> bool {
+    pub(super) fn has_store(&self) -> bool {
         let dir = self.dir.as_ref();
         dir.is_some_and(|dir| dir.join("blobs.db").exists())
     }
@@ -925,10 +963,13 @@ impl<W: iroh_blobs::util::SendStream> AsyncStreamWriter for Wire<'_, W> {
     }
 }
 
-fn real(path: &Path) -> Option<(String, String)> {
-    let real = path.canonicalize().ok()?;
-    let disk = disk_of(&real)?.into_os_string().into_string().ok()?;
-    Some((real.into_os_string().into_string().ok()?, disk))
+/// None: Lalia cannot write such a name down. That stays so. An error only says
+/// that the disk does not have the file now.
+fn real(path: &Path) -> io::Result<Option<(String, String)>> {
+    let real = path.canonicalize()?;
+    let disk = disk_of(&real).ok_or(ErrorKind::NotFound)?;
+    let text = |path: PathBuf| path.into_os_string().into_string().ok();
+    Ok(text(real).zip(text(disk)))
 }
 
 #[cfg(test)]
@@ -973,11 +1014,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
         std::fs::write(&file, "x").unwrap();
+        let lasting = |path: &Path, own| lasting(path, own).unwrap();
         assert_eq!(lasting(&file, None), None, "a temporary folder");
         let source = Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = source.join("Cargo.toml");
         assert!(lasting(&manifest, None).is_some());
         assert_eq!(lasting(&manifest, Some(source)), None, "Lalia's own");
+        // That says nothing about where it lies when its disk is back.
+        let away = super::lasting(&source.join("away/file"), None);
+        assert_eq!(away.unwrap_err().kind(), ErrorKind::NotFound);
     }
 
     #[test]

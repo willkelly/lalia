@@ -36,10 +36,13 @@ the app for macOS is built on an Intel one, for both processors, and
 If no Apple processor is free for the check, the run says "NOT CHECKED on an
 Apple processor", and the other checks count as usual.
 
-Built, not shown (2026-12-26, until a run on GitHub is green): that the app for
-macOS asks for no newer system than 14.0, that it ends on the ordinary request
-to quit, and that `lalia_api.dll` loads Media Foundation (`mfplat.dll`) only at
-its first use.
+NOT CHECKED on macOS (2026-12-26): that the app needs no newer system than
+14.0, that it ends on the ordinary request to quit, and that a second Cmd+Q
+while it says goodbye also gets a cancellation reply.
+
+NOT CHECKED on Windows (2026-12-26): that `lalia_api.dll` loads Media
+Foundation (`mfplat.dll`) only at its first use and that the voice list
+works without a sound worker.
 
 NOT CHECKED: Windows N, which has no Media Foundation. The app should start there
 and use OpenH264 for the picture. GitHub's Windows Server has it, so a green run

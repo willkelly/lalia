@@ -91,6 +91,7 @@
   pub field lalia_contract::Projection.effect: Option<SummaryEffect>
   pub field lalia_contract::Projection.files: Vec<FileRef>
   pub field lalia_contract::Projection.named_by: std::collections::BTreeMap<lalia_proto::ids::BlobHash, Naming>
+  pub field lalia_contract::Projection.placed_by: Vec<Naming>
   pub field lalia_contract::Projection.primary: Primary
   pub field lalia_contract::Projection.view: ItemRowView
   pub field lalia_contract::Rank.group: Vec<u8>

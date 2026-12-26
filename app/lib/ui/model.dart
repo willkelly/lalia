@@ -1114,6 +1114,7 @@ class UiState {
       ..edits.addAll(edits)
       ..nextSeq = nextSeq
       .._looking = _looking
+      .._used = _used
       ..search = search
       .._searches = _searches
       .._editing = _editing
@@ -1712,6 +1713,22 @@ class UiState {
   /// Whether [id] has an input line of its own below the panes. A page
   /// may have fields of its own.
   bool composes(String id) => page(id) == null;
+
+  /// The chats that were active, the latest one last.
+  List<String> _used = const [];
+
+  /// The chat of the input line. While a page is active that is the chat that
+  /// was active last of those beside it, so the panes keep their height.
+  String? get composeChat {
+    final active = activeChat;
+    if (active == null || composes(active)) return active;
+    final shown = [
+      for (final Item(:chat) in visibleItems)
+        if (composes(chat)) chat,
+    ];
+    return _used.reversed.where(shown.contains).firstOrNull ??
+        shown.firstOrNull;
+  }
 
   /// Whether the film goes on without its pane. A dialog over the panes does
   /// not count, or the small bar would come and go with each question.
@@ -3541,6 +3558,14 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     ..settleEdits()
     .._settleJumps();
   _settle(s);
+  if (s.activeChat case final active?
+      when s.composes(active) && s._used.lastOrNull != active) {
+    s._used = [
+      for (final chat in s._used)
+        if (chat != active) chat,
+      active,
+    ];
+  }
   if ((s.finding?.chat ?? s.title?.chat) != s.activeChat ||
       s.dialog != null ||
       s.drawerOpen ||

@@ -7,7 +7,7 @@ use lalia_contract::{
     ItemStatus, RawEntryRow, WriteWho,
 };
 use lalia_proto::chat::AuthorId;
-use lalia_proto::files::FolderFile;
+use lalia_proto::files::{FolderFile, ListedFile};
 use lalia_proto::ids::{EventId, MemberId};
 
 use super::*;
@@ -295,6 +295,134 @@ fn name_strays(store: &CoreStore, tc: &TestCase, strays: &BTreeSet<u8>) -> BTree
         own.extend(rows.into_iter().filter(|r| r.1 == Bytes::Here).map(|r| r.0));
     }
     own
+}
+
+#[test]
+fn an_own_file_comes_back_in_its_new_place() {
+    bridge_edit(&[1, 2], &[2]);
+}
+
+#[test]
+fn an_own_file_comes_back_a_second_time() {
+    bridge_edit(&[1], &[1, 3]);
+}
+
+/// The bridge has an older table. It receives the post and then the edit.
+/// Attachments 1 and 3 have the same content.
+fn bridge_edit(before: &[u8], after: &[u8]) {
+    use lalia_features::{ChatFeature, chat_item_key};
+    use lalia_proto::chat::{ChatPayload, MessageRef};
+    use lalia_proto::origin::{Changing, File, FileCopy, Fixed, Origin};
+    use lalia_proto::wire::encode;
+
+    let chat = AudienceId::from_bytes([0; 32]);
+    let bridge = device(2);
+    let target = MessageRef {
+        device: bridge,
+        event_id: EventId::from_bytes([1; 16]),
+    };
+    let item = chat_item_key(target);
+    let file = |id| File {
+        id,
+        name: format!("{id}.bin"),
+        size: 8,
+        mime: None,
+        width: None,
+        height: None,
+        length_ms: None,
+        description: None,
+        flags: None,
+    };
+    let fixed = Fixed {
+        id: 10,
+        files: Some(vec![file(1), file(2), file(3)]),
+        ..Default::default()
+    };
+    let copy = |&id: &u8| FileCopy {
+        id: id.into(),
+        hash: BlobHash::from_bytes([if id == 3 { 1 } else { id }; 32]),
+        size: 8,
+        width: None,
+        height: None,
+    };
+    let change = |files: &[u8]| Changing {
+        copies: Some(files.iter().map(copy).collect()),
+        ..Default::default()
+    };
+    let post = ChatPayload::Post {
+        posted_time_ms: 1,
+        text: "post".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        sent_ms: None,
+        count: None,
+        poll: None,
+        origin: Some(Box::new(Origin {
+            fixed,
+            now: change(before),
+        })),
+    };
+    let edit = ChatPayload::Edit {
+        posted_time_ms: 2,
+        target,
+        text: "edit".into(),
+        link_preview: None,
+        origin: Some(Box::new(change(after))),
+    };
+    let payloads = [post, edit].map(|p| encode(&p).unwrap());
+    let entries: Vec<_> = (1_u8..)
+        .zip(&payloads)
+        .map(|(n, payload)| RawEntryRow {
+            device: bridge,
+            event_id: EventId::from_bytes([n; 16]),
+            author: Some(AuthorId::Device(bridge)),
+            stamp_ms: n.into(),
+            nr: n.into(),
+            mark: false,
+            payload,
+        })
+        .collect();
+    let ops = lalia_contract::FeatureOps::of::<ChatFeature>();
+    let receive = |store: &CoreStore, n: usize| {
+        let shown = (ops.fold_row)(&item, &entries[..n], None).unwrap();
+        let new = BTreeSet::from([i64::try_from(n).unwrap()]);
+        correct(&store.conn, chat, FeatureLabel::Chat, &item, &shown.files).unwrap();
+        find_strays(&store.conn, chat, FeatureLabel::Chat, &item, &shown, &new).unwrap();
+        let rows = store.files().unwrap().into_iter();
+        rows.map(|r| (r.key.part, r.file.hash))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let rows = |files: &[u8]| {
+        (0..)
+            .zip(files.iter().map(|id| copy(id).hash))
+            .collect::<BTreeMap<_, _>>()
+    };
+    for stopped in [false, true] {
+        let mut store = store();
+        assert_eq!(receive(&store, 1), rows(before));
+        let mut expected = rows(after);
+        if stopped {
+            let key = FileKey {
+                chat,
+                feature: FeatureLabel::Chat,
+                item: item.clone(),
+                part: 0,
+            };
+            store.cancel_file(&key).unwrap();
+            if before[0] == after[0] {
+                expected.remove(&0);
+            }
+        } else {
+            for file in before.iter().map(copy) {
+                store.file_arrived(chat, file.hash, file.size).unwrap();
+            }
+        }
+        assert_eq!(receive(&store, 2), expected, "stopped: {stopped}");
+        let bytes = if stopped { Bytes::Wanted } else { Bytes::Here };
+        assert!(store.files().unwrap().iter().all(|row| row.bytes == bytes));
+    }
 }
 
 /// A row whose chat had the whole file needs this note as long as no copy is
@@ -590,6 +718,46 @@ fn cancel_without_the_right_ends_the_copy_and_keeps_the_file() {
     assert_eq!(now(&store), (Bytes::Here, Save::No), "nothing to cancel");
     let kept = store.collect_files(None, 0, &BTreeSet::new()).unwrap();
     assert_eq!(kept.keep, [file.hash].into());
+}
+
+/// A copy just got its name. Whether it stays is what a person meant: Cancel is
+/// about the copy, and to delete a message is not.
+#[test]
+fn only_a_click_ends_a_copy_that_has_its_name() {
+    for (feature, item) in [
+        (FeatureLabel::Chat, vec![1]),
+        (FeatureLabel::Folders, [&[4; 48][..], b"da"].concat()),
+    ] {
+        for click in [false, true] {
+            let mut store = store();
+            let chat = AudienceId::from_bytes([0; 32]);
+            let part = 0;
+            let key = FileKey {
+                chat,
+                feature,
+                item: item.clone(),
+                part,
+            };
+            let file = FileRef {
+                hash: BlobHash::from_bytes([1; 32]),
+                size: 1,
+                name: "a".into(),
+                shape: None,
+            };
+            put(&store.conn, &key, &file).unwrap();
+            hold(&store.conn, file.hash, file.size, Some(chat)).unwrap();
+            set_save(&store.conn, &key, Some(("d", "n")), false).unwrap();
+            if click {
+                store.cancel_file(&key).unwrap();
+            } else if feature == FeatureLabel::Folders {
+                store.leave_share(chat, &[4; 48]).unwrap();
+            } else {
+                remove(&store.conn, &key).unwrap();
+            }
+            let stays = store.file_saved(&key, "d", "n").unwrap();
+            assert_eq!(stays, !click, "{feature:?}");
+        }
+    }
 }
 
 /// A device that may not read a chat for a time can lose the file meanwhile.
@@ -1037,6 +1205,27 @@ fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
     let chat = AudienceId::from_bytes([0; 32]);
     let files = std::slice::from_ref(&file);
     store.await_share(chat, "/films", files, 1).unwrap();
+    assert!(store.own_file(chat, b"", "a").unwrap().is_none());
+    // A player asks again for each piece. Neither the other shares nor
+    // the other paths of this share may be walked for it.
+    {
+        let sql = format!("EXPLAIN QUERY PLAN {}", crate::folders::OWN_FILE);
+        let mut query = store.conn.prepare_built(&sql).unwrap();
+        let args = params![&[7_u8; 48][..], chat.as_bytes(), "a"];
+        let steps = query.query_map(args, |r| r.get::<_, String>(3)).unwrap();
+        let plan = steps
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("SEARCH s USING PRIMARY KEY (share=?)"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH f USING PRIMARY KEY (share=? AND path=?)"),
+            "{plan}"
+        );
+    }
     file.hash = Some(hash);
     let read = ReadFile { file, at: Some(at) };
     store.files_read(b"", &[read]).unwrap();
@@ -1107,4 +1296,45 @@ fn two_follows_of_one_folder_are_told_apart_by_their_path() {
         store.stop_follow(&share, path).unwrap();
     }
     assert_eq!(paths(&store), [("b".into(), false)]);
+}
+
+/// The outer follow skips the old file. Both follows want the new one.
+#[test]
+fn stopping_an_inner_follow_leaves_only_what_the_outer_one_wants() {
+    let mut store = store();
+    let (chat, share) = (AudienceId::from_bytes([0; 32]), [4; 48]);
+    let old = ListedFile {
+        file: FolderFile {
+            path: "b/d/old".into(),
+            size: 3,
+            hash: Some(BlobHash::from_bytes([1; 32])),
+            date_ms: None,
+        },
+        newer: false,
+    };
+    store.set_loaded_folder(chat, &share, "Films").unwrap();
+    store.follow(chat, &share, "b", Some(&[old])).unwrap();
+    store.follow(chat, &share, "b/d", None).unwrap();
+
+    // The list has asked for both copies. Stop before either can be saved.
+    let [old, new] = [("old", 1), ("new", 2)].map(|(name, content)| {
+        let key = FileKey {
+            chat,
+            feature: FeatureLabel::Folders,
+            item: [&share[..], b"fb/d/", name.as_bytes()].concat(),
+            part: 0,
+        };
+        let file = FileRef {
+            hash: BlobHash::from_bytes([content; 32]),
+            size: 3,
+            name: name.into(),
+            shape: None,
+        };
+        put(&store.conn, &key, &file).unwrap();
+        ask_save(&store.conn, &key, "Films").unwrap();
+        store.file(&key).unwrap().unwrap()
+    });
+    store.stop_follow(&share, "b/d").unwrap();
+    assert_eq!(store.file(&old.key).unwrap(), None, "b skips the old file");
+    assert_eq!(store.files().unwrap(), [new]);
 }

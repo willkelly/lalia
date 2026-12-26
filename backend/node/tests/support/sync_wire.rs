@@ -52,6 +52,10 @@ struct Log {
 }
 
 impl Process {
+    pub(super) fn together(&self, first: EntryHash, second: EntryHash) -> bool {
+        self.log.lock().unwrap().walk.together(first, second)
+    }
+
     pub(super) fn start(node: &Node) -> Self {
         let local = node.device_id();
         let log = Arc::new(Mutex::new(Log::default()));
@@ -123,6 +127,19 @@ impl Process {
 
     pub(super) fn starts(&self) -> usize {
         self.live.lock().unwrap().starts
+    }
+
+    /// Require the first call that `check_pairs` checks for zero effects.
+    pub(super) fn check_first_trigger(&self, peer: DeviceId, chat: AudienceId) {
+        let log = self.log.lock().unwrap();
+        let first = log.pairs.iter().find_map(|fact| match fact {
+            Fact::Before(b) if b.key == (peer, chat) => Some(b),
+            _ => None,
+        });
+        let b = first.expect("the linked bridge was called for the recovered chat");
+        assert_eq!(b.event, Input::Trigger);
+        assert!(!b.agreed.is_empty());
+        assert_eq!(b.scope, SyncScope::None);
     }
 
     pub(super) fn broke(&self, session: Session) -> bool {
@@ -213,8 +230,6 @@ enum Fact {
     First(Start, Vec<u8>),
     Failed(Binding, Option<Reason>),
     Complete(Binding, SyncScope, bool),
-    /// The first part of the history ends here, and `check` runs.
-    Settled,
 }
 
 impl Fact {
@@ -274,7 +289,6 @@ pub(super) fn check(history: &History, t: &mut Trace) {
     for p in history.retired.iter().chain(open) {
         let log = {
             let mut log = p.log.lock().unwrap();
-            log.pairs.push(Fact::Settled);
             // The rest follows its pairs until the process ends.
             Log {
                 pairs: Vec::new(),
@@ -360,7 +374,6 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
     let mut completed = None;
     let mut failed = None;
     let mut closing = BTreeSet::new();
-    let mut first = facts.iter().any(|f| matches!(f, Fact::Settled));
     for fact in facts {
         let (key, state, demand, effects) = match fact {
             Fact::Before(b) => {
@@ -400,10 +413,6 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 continue;
             }
             Fact::First(..) => continue,
-            Fact::Settled => {
-                first = false;
-                continue;
-            }
         };
         let b = before.take().unwrap();
         assert_eq!(b.key, key);
@@ -439,8 +448,12 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 } else {
                     // A new chat, or one whose comparison is ready again,
                     // calls all linked devices, also those that may not have
-                    // it. Nothing may come of that.
-                    assert!(!first && effects.is_empty());
+                    // it. So does a private chat that comes back after a loss
+                    // while a bridge is linked. Nothing may come of the call.
+                    assert!(
+                        effects.is_empty(),
+                        "{peer:?} has no right in {a:?}: {effects:?}"
+                    );
                     assert_eq!(state, State::Idle(Reason::Permission));
                 }
             }
@@ -498,6 +511,7 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 Effect::Open(s, _) | Effect::Accept(s) => {
                     assert_eq!(state, State::Open(s, Stage::Walking));
                     assert!(b.ready && b.agreed.contains(&s.binding.handle));
+                    assert_ne!(b.scope, SyncScope::None, "{peer:?} in {a:?}");
                     assert_eq!((s.binding.id.peer, s.binding.id.audience), key);
                     assert_eq!(
                         (Some(s.head), s.cut, s.observed),

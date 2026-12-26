@@ -8,7 +8,7 @@ import 'app_log.dart';
 import 'core.dart';
 import 'drain.dart';
 import 'frb/api.dart'
-    show StartStateDto, isNewerProfile, isProfileInUse, waitForProfile;
+    show StartStateDto, isNewerProfile, isProfileInUse, logLine, waitForProfile;
 import 'frb_core.dart';
 import 'locked.dart';
 import 'protocol.dart';
@@ -279,7 +279,10 @@ Future<void> closeWindow(Core core, Future<void> Function() hide) async {
     return drainProfile(
       dataDir,
       save: core.save,
-      hide: hide,
+      hide: () async {
+        await hide();
+        logLine(text: 'closing');
+      },
       close: (asked) => Future.any([core.close(), asked]),
     );
   }

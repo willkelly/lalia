@@ -41,6 +41,7 @@ String spokenTime(int ms) {
 String filmProblem(String kind, [String? format]) => switch (kind) {
   'unsupported' =>
     'This computer cannot play this kind of video${_of(format)}.',
+  'sound' => 'This computer cannot play the sound of this video${_of(format)}.',
   'decoder' => 'This computer lacks a decoder for this video${_of(format)}.',
   'package' =>
     'This copy of Lalia is incomplete and cannot play this '
@@ -54,6 +55,11 @@ String filmProblem(String kind, [String? format]) => switch (kind) {
 };
 
 String _of(String? format) => format == null ? '' : ': $format';
+
+/// The picture plays all the same.
+String refusedSound([String? format]) =>
+    'This film’s sound${format == null ? '' : ' ($format)'} '
+    'cannot be played here.';
 
 String tooMuchText(int speed) =>
     'This computer is too slow for ${rateLabel(speed)}';
@@ -603,6 +609,11 @@ class _FilmViewState extends State<FilmView> {
         const Text(
           'No sound on this device',
           style: TextStyle(color: Lalia.soft),
+        ),
+      if (surface.audio == 'refused')
+        Text(
+          refusedSound(surface.audioFormat),
+          style: const TextStyle(color: Lalia.soft),
         ),
     ];
   }

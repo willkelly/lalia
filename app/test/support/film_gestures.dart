@@ -11,6 +11,7 @@ import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart' show FileName, MessageFile;
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/pane.dart' show ComposerBar;
 
 import 'app.dart';
 import 'chat_gestures.dart' show writable;
@@ -62,6 +63,8 @@ class FilmGestures extends ScreenFeature {
       for (final (row, by, before, last) in [
         if (!w.two) (broughtPlaying, w.across(d), plays, _bring),
         (_away.name, d, [_post, _watch], _away),
+        if (d is Windowed && !d.held.narrow)
+          (_input.name, d, [_post, _watch, _hide], _show),
         (_show.name, d, [_post, _watch, _hide], _show),
         for (final one in [_alone, _mineForAll])
           (one.name, d, [...plays, _pauseMine], one),
@@ -236,6 +239,15 @@ class FilmGestures extends ScreenFeature {
   Map<String, Object?> shown(Device d) {
     expect(d.player.wrong.all, isEmpty);
     final me = voice.caller(d), film = d.store.film;
+    // A pane laid out behind a dialog has no node in the semantics tree.
+    // Measure its widgets there; elsewhere require the screen reader's IDs.
+    Finder inPane(String id) => d.store.state.dialog == null
+        ? byId(id)
+        : find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.identifier == id,
+            description: id,
+          );
+
     if (d is Windowed && d.held.showsFilm) {
       if (film?.surface case final surface?) {
         // The people of a room stand above the picture.
@@ -243,6 +255,7 @@ class FilmGestures extends ScreenFeature {
           d.tester,
           surface.width / surface.height,
           d.world.history.lastOrNull ?? 'the start',
+          findId: inPane,
         );
       }
     }
@@ -271,7 +284,7 @@ class FilmGestures extends ScreenFeature {
       ],
       if (d is Windowed)
         'the picture and the small bar': [
-          byId('film-picture').evaluate().length,
+          inPane('film-picture').evaluate().length,
           byId('film-show').evaluate().length,
         ],
       if (d is Windowed && !d.covered)
@@ -376,6 +389,7 @@ class FilmGestures extends ScreenFeature {
     _close,
     _hide,
     _show,
+    _input,
     _away,
     _pauseMine,
     _pauseAll,
@@ -457,8 +471,35 @@ class FilmGestures extends ScreenFeature {
       held.chat = filmPane;
       expect(held.showsFilm, isTrue);
     }
-    await _back(w, d, chat);
+    if (d is! Windowed || held.narrow || held.filmAway) {
+      return _back(w, d, chat);
+    }
+    // The input line stays for the chat beside it, so nothing moves when the
+    // person goes there, by the header or into the line itself.
+    final beside = held.onScreen.where((pane) => pane != filmPane);
+    List<Rect> rects() => [
+      d.tester.getRect(find.byType(ComposerBar)),
+      for (final id in [filmPane, ...beside])
+        d.tester.getRect(byId(ident('pane', id))),
+    ];
+    expect(composer(chat), findsOneWidget);
+    final before = rects();
+    if (w.wants(d, _input.name) || w.tc.draw(booleans())) {
+      w.note('${d.name}: into the input line');
+      await _input.press(d, chat);
+      held.chat = chat;
+      await w.quiet();
+      expect(d.store.state.activeChat, chat);
+    } else {
+      await _back(w, d, chat);
+    }
+    expect(rects(), before, reason: 'only the active pane has changed');
   }
+
+  final _input = Gesture<String>(
+    'into the input line beside a film',
+    window: (d, chat) => d.tap(composer(chat)),
+  );
 
   Future<void> _back(World w, Device d, String chat) async {
     d.held.chat = chat;
@@ -485,6 +526,7 @@ class FilmGestures extends ScreenFeature {
   late final _show = Gesture<void>(
     'show the film again',
     leadsTo: const {
+      'into the input line beside a film',
       'continue on my own',
       'try the film again',
       'jump for everyone',

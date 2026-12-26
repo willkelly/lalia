@@ -371,29 +371,37 @@ impl Peer {
         self.model.apply(&roster, Some(&event), &[], self.now);
         // Each writer creates both DMs under its first head. The approved
         // sibling can therefore join with an independent revocation history.
-        let private = if self.seed == profile::BRIDGE {
-            &[][..]
-        } else {
-            &PRIVATE
-        };
-        for &r in private {
-            let join = Join(r, self.seed);
-            let intro = join.event().unwrap();
-            // A learner signs the same attestation once it knows the DM.
-            if !learner {
-                self.model.apply(&join, Some(&intro), &[], self.now);
-                self.node.create_dm(r.body()).await.unwrap();
+        for r in PRIVATE {
+            // After the last copy is lost there is nothing to introduce
+            // to a learner, so don't count its future signature.
+            if self.keeps(r) && (!learner || originals.keys().any(|&(room, _)| room == r)) {
+                self.start_chat(r, originals, learner).await;
             }
-            let Event::Introduce { attestation, .. } = intro else {
-                unreachable!()
-            };
-            let hash = entry_envelope_hash(&attestation);
-            assert!(
-                originals
-                    .insert((r, hash), share::Original::attestation(attestation))
-                    .is_none()
-            );
         }
+    }
+
+    /// A learner signs the same attestation once it knows the DM.
+    async fn start_chat(
+        &mut self,
+        r: Room,
+        originals: &mut BTreeMap<(Room, EntryHash), share::Original>,
+        learner: bool,
+    ) {
+        let join = Join(r, self.seed);
+        let intro = join.event().unwrap();
+        if !learner {
+            self.act("commit", || self.node.create_dm(r.body())).await;
+            self.model.apply(&join, Some(&intro), &[], self.now);
+        }
+        let Event::Introduce { attestation, .. } = intro else {
+            unreachable!()
+        };
+        let hash = entry_envelope_hash(&attestation);
+        assert!(
+            originals
+                .insert((r, hash), share::Original::attestation(attestation))
+                .is_none()
+        );
     }
 
     /// The service tells this device a head.
@@ -573,6 +581,8 @@ struct History {
     early: bool,
     /// The third device is a bridge.
     bridge: bool,
+    /// Every drawn post is a plain one with a file.
+    only_files: bool,
     /// The third device signs in and nobody has confirmed it yet: the step
     /// before which its person does, and on which device the service says so.
     unconfirmed: Option<(usize, usize)>,
@@ -656,6 +666,7 @@ impl History {
             dir: dir.to_owned(),
             early,
             bridge: false,
+            only_files: false,
             unconfirmed: None,
             confirmed_later: false,
             before_joining: BTreeSet::new(),
@@ -754,7 +765,11 @@ impl History {
         if self.connected.is_none() {
             return;
         }
-        for j in 1..self.peers.len() {
+        // Only the source can bring the new head to the hub. If its Link
+        // ends, advance its dial clock before waiting for any other leaf.
+        let mut leaves: Vec<_> = (1..self.peers.len()).collect();
+        leaves.sort_by_key(|&j| j != i);
+        for j in leaves {
             let cut = if j == 1 {
                 &self.connected
             } else {
@@ -1095,6 +1110,9 @@ impl History {
     }
 
     async fn post(&mut self, i: usize, r: Room, totals: &mut Seen) {
+        if self.only_files {
+            return self.post_file(i, r, totals).await;
+        }
         // There are only settings here. The device must first know them all.
         while r == Personal && !self.features.ready(&self.peers[i], r.a()) {
             if !self.step(i).await {
@@ -1514,7 +1532,7 @@ impl History {
                 let trust = n.trust().unwrap();
                 for r in ROOMS {
                     // It can have learned the chat since the model looked.
-                    if self.learning() && r.dm() && !p.model.established(r) {
+                    if !settled && self.learning() && r.dm() && !p.model.established(r) {
                         continue;
                     }
                     let expected = edges::scope(&p.model, r, [p.seed, other.seed]);
@@ -1553,13 +1571,15 @@ impl History {
             let book = snap.key_book().unwrap();
             let keys = self.installed(&book);
             assert_eq!(keys, p.model.keys, "peer={} settled={settled}", p.seed);
-            // The first private chat writes both sets. A helper hub's
-            // history begins without one, and a bridge never has one. After a
-            // loss it can take a while until one comes back.
+            // The first private chat writes both sets. A learner joining
+            // after the last copy was lost starts without one too.
+            let learner = self.discovering()
+                && p.seed == 3
+                && PRIVATE.into_iter().all(|r| !self.known_somewhere(r));
             assert!(
                 self.helper()
                     || p.seed == profile::BRIDGE
-                    || (self.restored.begun_again(p.seed) && !p.model.written)
+                    || ((self.restored.begun_again(p.seed) || learner) && !p.model.written)
                     || (book.confirmed_private_devices.is_some()
                         && book.revoked_approvals.is_some())
             );
@@ -1613,15 +1633,21 @@ impl History {
                 lalia_test_fixtures::unconfirmed(path, ROOMS.map(Room::a), id(p.seed)).unwrap();
             for (r, (saved, unconfirmed)) in ROOMS.into_iter().zip(unsent) {
                 let a = r.a();
-                if !p.keeps(r) {
-                    // The settings of another person never arrive here.
-                    assert_eq!(n.readers(a).unwrap(), p.model.readers(r));
-                    assert!(n.inclusion_page(a, 0, 1).unwrap().2.is_empty());
-                    continue;
-                }
                 if r.dm() {
                     let known = p.model.established(r).then(|| r.body());
                     assert_eq!(trust.body(a), known.as_ref());
+                    if settled {
+                        assert_eq!(
+                            trust.witness(a).is_some(),
+                            p.keeps(r) && self.known_somewhere(r)
+                        );
+                    }
+                }
+                if !p.keeps(r) {
+                    // Only one's own settings, and no private chats on a bridge.
+                    assert_eq!(n.readers(a).unwrap(), p.model.readers(r));
+                    assert!(n.inclusion_page(a, 0, 1).unwrap().2.is_empty());
+                    continue;
                 }
                 let blind = p.model.head.kind(p.seed) == Blind;
                 let accepted = snap
@@ -1744,6 +1770,9 @@ impl History {
                 assert!(admitted.iter().all(|post| accepted.contains(post)));
                 if settled {
                     assert!(ready);
+                    if r.dm() && !self.known_somewhere(r) {
+                        assert!(rows.is_empty());
+                    }
                     let ids = rows.iter().map(|row| row.key.id()).collect::<BTreeSet<_>>();
                     assert_eq!(
                         ids,
@@ -1800,6 +1829,24 @@ impl History {
         };
         self.settle(goal).await;
         self.check(true);
+        // The scripts after a drain use both chats. Only after checking
+        // that the last copy is gone may a member start the chat anew.
+        let mut started = false;
+        for r in PRIVATE {
+            if !self.known_somewhere(r) {
+                assert!(self.restored.any_begun_again());
+                for p in &mut self.peers {
+                    if p.keeps(r) {
+                        p.start_chat(r, &mut self.originals, p.seed != 1).await;
+                    }
+                }
+                started = true;
+            }
+        }
+        if started {
+            self.settle(goal).await;
+            self.check(true);
+        }
     }
     /// What the sibling reads although its key was not the first one of the
     /// sender, and older than the sibling. Of private chats only.
@@ -2398,8 +2445,8 @@ fn commands_loss_and_restart() {
     for own in evidence::side_by_side("peer-resume", 14..15, 4, disk::on_purpose) {
         seen.add_of(&own, &disk::ROWS[0].join(" "));
     }
-    // About one of three goes that far: it needs a file, and a version that
-    // reads all that is here.
+    // The first history always goes that far. By chance only few do: it needs
+    // a file, and a version that reads all that is here.
     for own in evidence::side_by_side("peer-strays", 19..20, 24, |tc, t, totals| {
         files::strays_on_purpose(&tc, t, totals);
     }) {

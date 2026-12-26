@@ -259,4 +259,187 @@ fn a_store_given_up_beside_a_bridge() {
             }
         });
     });
+    private_chats_come_back_beside_a_bridge();
+}
+
+/// The drawn history races the two links after the hub loses its store.
+/// Force the bridge to be linked before the member returns the private
+/// chats, before the first wire check (HEGEL_SEED=1093, LALIA_BATCH=17).
+fn private_chats_come_back_beside_a_bridge() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            h.bridge = true;
+            h.connect().await;
+            h.add_peer(0, 3_600_000).await;
+            h.drain(0).await;
+            h.disconnect(&mut t).await;
+            let lose = Step::Lose(0, broken::Damage::Book);
+            h.restore(lose, &mut t, &mut totals).await;
+            assert_eq!(totals.of(restore::LOST), 1);
+            for leaf in [2, 1] {
+                h.only(leaf).await;
+                h.settle_edges(&[leaf], &[]).await;
+            }
+            for room in PRIVATE {
+                h.peers[0]
+                    .wiring
+                    .check_first_trigger(id(profile::BRIDGE), room.a());
+            }
+            wire::check(&h, &mut t);
+            h.disconnect(&mut t).await;
+            for p in std::mem::take(&mut h.peers) {
+                live::close(&p).await;
+                h.retired.push(p.let_go());
+            }
+            wire::check_ended(&h, &mut t);
+        });
+    });
+}
+
+/// The bridge has two copies of the same file in the edited message, each
+/// with its own number outside. Only the post brought new bytes.
+fn duplicate_file(
+    mut post: features::Fact<features::Payload>,
+    id: MessageRef,
+) -> features::Fact<features::Payload> {
+    use lalia_proto::chat::ChatPayload;
+    use lalia_proto::wire::{decode, encode};
+    let ChatPayload::Post {
+        origin: Some(origin),
+        posted_time_ms,
+        ..
+    } = decode(&post.value).unwrap()
+    else {
+        panic!("expected a mirrored post");
+    };
+    let mut change = origin.now;
+    let files = change.fixed.insert(origin.fixed).files.as_mut().unwrap();
+    let copies = change.copies.as_mut().unwrap();
+    files.push(lalia_proto::origin::File {
+        id: 2,
+        ..files[0].clone()
+    });
+    copies.push(lalia_proto::origin::FileCopy {
+        id: 2,
+        ..copies[0].clone()
+    });
+    post.value = encode(&ChatPayload::Edit {
+        target: post.id.1,
+        text: "twice".into(),
+        posted_time_ms,
+        link_preview: None,
+        origin: Some(Box::new(change)),
+    })
+    .unwrap();
+    post.id.1 = id;
+    post
+}
+
+/// HEGEL_SEED=1095044101487, LALIA_BATCH=17. After a complete loss the
+/// bridge must fetch its own file again, for both parts, without a click.
+#[test]
+fn a_bridge_gets_its_edited_files_back() {
+    evidence::fixed(|| {
+        worker::run(async {
+            for together in [true, false] {
+                refill(together).await;
+            }
+        });
+    });
+}
+
+async fn refill(together: bool) {
+    use lalia_core::Bytes;
+
+    eprintln!("bridge refill: together={together}");
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+    let (mut t, mut totals) = (Trace::default(), Seen::default());
+    h.bridge = true;
+    h.connect().await;
+    h.add_peer(0, 3_600_000).await;
+    let bridge = h.peers[2].node.device_id();
+    let event = h.next_event();
+    let id = (Bridged.a(), h.peers[2].message(event));
+    let post = features::with_file(features::post(id, "once".into()), "list.bin");
+    let ask = Ask::Again(&post, false);
+    let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+    let (first, written, _) = send.await.unwrap();
+    let item = written.fact.item.clone().unwrap();
+    let file = &written.files[0];
+    h.drain(0).await;
+    h.want_file(0, files::key(&item, 0), None).await;
+    h.files_done().await;
+    assert_eq!(h.peers[0].node.file_table().unwrap()[0].bytes, Bytes::Here);
+    let event = h.next_event();
+    let edit = duplicate_file(written.fact, h.peers[2].message(event));
+    let ask = Ask::Again(&edit, false);
+    let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+    let (second, _, _) = send.await.unwrap();
+    h.drain(0).await;
+    assert_eq!(h.peers[2].node.file_table().unwrap().len(), 2);
+    h.disconnect(&mut t).await;
+
+    let lose = Step::Lose(2, broken::Damage::Book);
+    h.restore(lose, &mut t, &mut totals).await;
+    assert_eq!(totals.of(restore::LOST), 1);
+    h.lose_files(2);
+    h.restart_as(2, h.peers[2].core.clone(), &mut t).await;
+    assert_eq!(h.features.seen.of(files::LOST), 1);
+    let node = &h.peers[2].node;
+    assert_eq!(node.device_id(), bridge);
+    assert!(node.file_table().unwrap().is_empty());
+    assert!(node.files_in_store().await.unwrap().is_empty());
+    for hash in [first, second] {
+        assert!(!h.held(2, Bridged, hash));
+    }
+    let received = |h: &History, hash| {
+        let row = h.peers[2].node.record(Bridged.a(), hash).unwrap().unwrap();
+        assert_eq!(row.signer, bridge);
+        assert_eq!(row.status, Status::Admitted);
+        assert_eq!(row.origin.unwrap().peer, h.peers[0].node.device_id());
+    };
+    if together {
+        h.connect().await;
+    } else {
+        // The hub loses just the edit. Its other neighbour can repair it,
+        // but only after the bridge has received and opened the post.
+        h.lose_record(0, Bridged, second).await;
+        h.only(2).await;
+        h.settle_edges(&[2], &[]).await;
+        h.files_done().await;
+        received(&h, first);
+        assert!(!h.held(2, Bridged, second));
+        let rows = h.peers[2].node.file_table().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, files::key(&item, 0));
+        assert_eq!(rows[0].bytes, Bytes::Here);
+        h.only(1).await;
+    }
+    h.settle_edges(&[1, 2], &[]).await;
+    h.quiet.missing = None;
+    received(&h, first);
+    received(&h, second);
+    assert_eq!(h.peers[2].wiring.together(first, second), together);
+    h.drain(0).await;
+    let p = &h.peers[2];
+    let rows = p.node.file_table().unwrap();
+    assert_eq!(rows.len(), 2, "together={together}: {rows:?}");
+    for part in 0..2 {
+        let key = files::key(&item, part);
+        let row = rows.iter().find(|row| row.key == key).unwrap();
+        assert_eq!(row.bytes, Bytes::Here);
+        assert_eq!(row.file.name, file.name);
+        assert_eq!(row.file.hash, file.blob_hash);
+        assert_eq!(row.file.size, file.size);
+    }
+    // A member reads the bytes back from the bridge.
+    h.take_files(0, 2).await;
+    h.disconnect(&mut t).await;
+    for p in &h.peers {
+        live::close(p).await;
+    }
 }

@@ -224,7 +224,10 @@ impl Files {
         let missing = match self.missing(node, chosen, waits).await {
             Ok(missing) => missing,
             Err(fault) => {
-                tracing::error!(error = ?fault.error(), "measure the free room");
+                let error = fault.error();
+                if is_failure(&error) {
+                    tracing::error!(?error, "measure the free room");
+                }
                 return None;
             }
         };
@@ -261,12 +264,17 @@ impl Files {
         let (collected, strays) = match decided.await {
             Ok(decided) => decided,
             Err(fault) => {
-                tracing::error!(error = ?fault.error(), "decide which files to keep");
+                let error = fault.error();
+                if is_failure(&error) {
+                    tracing::error!(?error, "decide which files to keep");
+                }
                 return None;
             }
         };
-        if let Err(fault) = self.clear_checks(node).await {
-            tracing::error!(error = ?fault.error(), "clear check values");
+        if let Err(error) = self.clear_checks(node).await.map_err(Fault::error)
+            && is_failure(&error)
+        {
+            tracing::error!(?error, "clear check values");
         }
         let hollow = self.to_forget();
         let mut unwanted: BTreeSet<_> = stored.difference(&collected.keep).copied().collect();

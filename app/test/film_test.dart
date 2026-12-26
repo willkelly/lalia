@@ -403,7 +403,10 @@ class _History {
               durationMs: filmMs,
               width: tc.draw(sampled([640, 100, 3000])),
               height: 480,
-              audio: tc.draw(sampled(['available', 'silent', 'none'])),
+              audio: tc.draw(
+                sampled(['available', 'silent', 'refused', 'none']),
+              ),
+              audioFormat: tc.draw(sampled([null, 'DTS'])),
             ),
           );
           place = place.clamp(0, filmMs);
@@ -415,6 +418,7 @@ class _History {
             sampled([
               'playback',
               'unsupported',
+              'sound',
               'decoder',
               'package',
               'new word',
@@ -782,8 +786,14 @@ class _History {
           reason: after,
         );
       }
+      final surface = film.surface!, shape = surface.width / surface.height;
+      final sound = surface.audio == 'refused';
+      expect(
+        find.text(refusedSound(surface.audioFormat)),
+        sound && !hidden ? findsOneWidget : findsNothing,
+        reason: after,
+      );
       if (!hidden) {
-        final surface = film.surface!, shape = surface.width / surface.height;
         // A word that comes leads no hand to the wrong button.
         final button = tester.getCenter(byId('film-speed'));
         expect(
@@ -829,7 +839,7 @@ class _History {
     );
     if (problem case final kind?) {
       says(filmProblem(kind, format), true);
-      if (const {'unsupported', 'decoder', 'package'}.contains(kind)) {
+      if (const {'unsupported', 'sound', 'decoder', 'package'}.contains(kind)) {
         expect(
           find.textContaining('video: ${format ?? ''}'),
           format == null ? findsNothing : findsOneWidget,

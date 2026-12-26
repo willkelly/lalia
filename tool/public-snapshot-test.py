@@ -55,6 +55,10 @@ class Snapshot(unittest.TestCase):
             self.assertEqual(found("harmless", name), [], name)
 
     def test_unknown_files(self):
+        profiles = "backend/api/tests/profiles/"
+        for file in ("ada.txt", "bo/identity.cbor", "ada/lalia.sqlite3-files/blobs.db"):
+            self.assertIn("NOT CHECKED", snapshot.left_out(profiles + "dedcae88c/" + file))
+            self.assertIsNone(snapshot.left_out(profiles + "10ced4ccb/" + file))
         self.assertEqual(found(b"\xff\x00", "a.sqlite3"), ["an unknown binary file"])
         self.assertIn("a font that is not known as free", found(b"x", "app/fonts/typefaces.pack"))
 

@@ -407,6 +407,17 @@ class FilesModel {
     );
   }
 
+  /// Why nobody can get or play a file of an own folder yet.
+  String? _unread(FolderFileDto row) {
+    final own = _folders[row.share]!.own!;
+    if (row.hashHex != null) return null;
+    if (own.written.contains(row.path)) return 'Still being written';
+    return switch (own.look) {
+      LookDto.quiet => 'Could not be read',
+      LookDto.looking || LookDto.reading || LookDto.away => 'Not read yet',
+    };
+  }
+
   LineModel _fileLine(FolderQuestionDto q, FolderFileDto row) {
     final parts = row.path.split('/'), name = parts.removeLast();
     final isGone = row.change == FileChangeDto.gone;
@@ -415,7 +426,7 @@ class FilesModel {
     final (String? state, String? words, String? button) = switch (row) {
       _ when isGone && isHere => ('your copy stays', null, null),
       _ when isGone => ('no longer there', null, null),
-      _ when row.own => ('yours', null, null),
+      _ when row.own => ('yours', _unread(row), null),
       _ when row.file != null => switch (row.file!.state) {
         FileStateDto.saved => ('here', null, null),
         FileStateDto.fetching => ('50 %', 'half', 'Cancel'),

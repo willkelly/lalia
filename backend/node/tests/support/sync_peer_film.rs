@@ -304,7 +304,8 @@ impl History {
         if row(&node, &key).is_some() {
             let hash = file.blob_hash;
             self.features.ways.get_mut().had(node.device_id(), hash);
-            self.features.files.entry(p.seed).or_default().want(&key);
+            let asked = self.features.files.entry(p.seed).or_default();
+            asked.want(key.clone(), (hash, file.size), None);
         }
         self.features.films.open.push(Film {
             seed: p.seed,

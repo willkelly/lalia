@@ -24,7 +24,7 @@ features = ["*/test-support", "*/convert", "lalia-voice/opus", "lalia-screen/cod
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 355
+passed = 363
 skipped = 1
 
 # Alone, because a call with any other package would turn on test-support.
@@ -36,7 +36,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 141
+passed = 147
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -49,7 +49,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 147
+passed = 165
 skipped = 0
 
 # Needs libopus: the shell of desktop.scm has it.
@@ -70,22 +70,22 @@ skipped = 0
 [suite.app]
 command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded test"
 files = ["app/test/*_test.dart"]
-passed = 1627
+passed = 1628
 skipped = 0
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
 command = "cargo build --offline --locked --release -p lalia-api --bin lalia-bridge && LALIA_BRIDGE=${CARGO_TARGET_DIR:-$PWD/target}/release/lalia-bridge ${PYTHON:-python3} -B -m unittest discover -v -s bridge"
 files = ["bridge/test_*.py"]
-passed = 204
+passed = 205
 skipped = 3
 
 # test_planted.py builds a small crate, so it needs cargo, git and patch. The start program needs a static C library.
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
-passed = 36
-skipped = 0
+passed = 41
+skipped = 1
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
 # Every step of both ways round counts. 0264c7482 does not know polls, notes and files at a post: skipped before its update.
@@ -138,6 +138,7 @@ skipped = 0
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
+"skip needs the compiler of macOS" = "the macOS job of .github/workflows/native.yml runs it by its name"
 "feature */bundled-sqlite" = "chooses the SQLite of the phone and desktop builds, hides no test"
 "feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"

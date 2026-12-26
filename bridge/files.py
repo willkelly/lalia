@@ -83,23 +83,28 @@ class SavedFiles:
         return sorted(messages.items(), key=lambda item: -int(item[0]))
 
     def whole(self, copy):
-        """Where it lies, if it is still what was saved, or None."""
+        """Where it lies, if it is still what was saved, or None. A file that is not there
+        is looked for once more after its folder was seen: that may just have come back."""
         if copy.path is None:
             return None
-        try:
-            folder = self.folder.resolve(strict=True)
-            path = (folder / copy.path).resolve()
-            if not path.is_relative_to(folder):
-                return None
-            with open(path, "rb") as file:
-                same = hashlib.file_digest(file, "sha256").hexdigest() == copy.sha256
-                return path if same and file.tell() == copy.size else None
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as error:
-            if not self.lists():
+        for _ in range(2):
+            try:
+                return self._look(copy)
+            except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as error:
+                if not self.lists():
+                    raise Away from error
+            except OSError as error:
                 raise Away from error
+        return None
+
+    def _look(self, copy):
+        folder = self.folder.resolve(strict=True)
+        path = (folder / copy.path).resolve()
+        if not path.is_relative_to(folder):
             return None
-        except OSError as error:
-            raise Away from error
+        with open(path, "rb") as file:
+            same = hashlib.file_digest(file, "sha256").hexdigest() == copy.sha256
+            return path if same and file.tell() == copy.size else None
 
 
 async def apart(run, *args):

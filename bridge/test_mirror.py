@@ -2717,6 +2717,43 @@ class Mirror(unittest.TestCase):
                 asked = self.given(home, folder, answer)[0]
                 self.assertEqual([message for _, message, _ in asked], [old[1], old[0]])
 
+    def test_a_file_that_was_away_for_a_moment_gets_no_lasting_reason(self):
+        class Leaves(files_module.SavedFiles):
+            """Its folder goes just before the first look, and may be back at the next one."""
+            back, went = True, False
+
+            def whole(self, copy):
+                if not self.went:
+                    self.went = True
+                    self.folder.rename(self.folder.with_name("away"))
+                return super().whole(copy)
+
+            def lists(self):
+                away = self.folder.with_name("away")
+                if self.back and away.exists():
+                    away.rename(self.folder)
+                return super().lists()
+
+        class LeavesForGood(Leaves):
+            back = False
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+            discord, old, copy = self.saved_before(home, {"50": 0, "51": 0})
+            self.walk(discord, home, saved=copy, alone=True, said=[])
+            folder = Path(home) / "grabs"
+            _, gone = self.grab(folder, "2026-01-01", [(file, old[0], CHANNEL, b"one") for file in ("50", "51")])
+            (folder / gone["path"]).unlink()
+            with patch.object(files_module, "SavedFiles", LeavesForGood):
+                self.assertEqual(self.given(home, folder), ([], [files_module.AWAY.format(folder)]))
+            folder.with_name("away").rename(folder)
+            with patch.object(files_module, "SavedFiles", Leaves):
+                asked, said = self.given(home, folder)
+            self.assertEqual([[file for file, _ in pairs] for _, _, pairs in asked], [["50"]])
+            # One that is really gone is told, and not looked for at each start.
+            self.assertEqual(said, ["Of 2 files on Discord, 1 are in Lalia and 1 are not; "
+                                    f"1: {files_module.CHANGED}."])
+            self.assertEqual(self.given(home, folder)[0], [])
+
     def test_a_disk_that_does_not_answer_keeps_nobody_from_ending(self):
         async def check(home, folder, pipe, held):
             places = Places(Path(home) / "spool", "1")

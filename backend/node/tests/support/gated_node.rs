@@ -28,6 +28,19 @@ pub fn network() -> NetworkId {
     NetworkId::from_bytes([7; 32])
 }
 
+/// No disk answers until what this gives is dropped.
+pub fn hold_disks(holds: Arc<std::sync::Mutex<()>>) -> std::sync::mpsc::Sender<()> {
+    use std::sync::mpsc;
+    let ((end, ended), (says, held)) = (mpsc::channel(), mpsc::channel());
+    std::thread::spawn(move || {
+        let _held = holds.lock().unwrap();
+        says.send(()).unwrap();
+        ended.recv().ok();
+    });
+    held.recv().unwrap();
+    end
+}
+
 #[derive(Default)]
 struct Time {
     now: watch::Sender<u64>,
