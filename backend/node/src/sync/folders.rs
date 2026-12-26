@@ -70,6 +70,7 @@ pub struct Review {
     /// What could not be looked at.
     pub unread: u64,
     pub wide: Option<Wide>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,6 +264,17 @@ const EMPTY: &str = "This folder is empty, or nothing in it can be shared.";
 const AWAY: &str = "The folder is empty or its disk is not connected. The others still see the \
                     list. Look again when it is there.";
 
+fn review_warnings(walked: &Walked) -> Result<Vec<String>> {
+    let warning = walked.cloud_warning();
+    if walked.files.is_empty() {
+        if let Some(warning) = warning {
+            anyhow::bail!("{warning} Nothing in this folder can be shared.");
+        }
+        anyhow::bail!(EMPTY);
+    }
+    Ok(warning.into_iter().collect())
+}
+
 fn message_ref(share: &[u8]) -> Result<MessageRef> {
     lalia_features::decode_chat_item_key(share).context("not a share")
 }
@@ -378,7 +390,7 @@ impl Node {
             Err(NoWalk::Cancelled) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        ensure!(!walked.files.is_empty(), EMPTY);
+        let warnings = review_warnings(&walked)?;
         let files = found(&walked);
         list_of(&files)?;
         let name = root.file_name().unwrap_or(root.as_os_str());
@@ -389,6 +401,7 @@ impl Node {
             left_out: walked.left_out,
             unread: u64::try_from(walked.unread.len())?,
             wide,
+            warnings,
         };
         let root = text(&root)?.to_owned();
         let node = weak.upgrade().context("closing")?;

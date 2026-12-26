@@ -210,11 +210,37 @@ fn may_be_remote(root: &Path) -> bool {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         rustix::fs::statfs(root).is_ok_and(|disk| REMOTE.contains(&(disk.f_type as u32)))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        windows_remote(root, |drive| {
+            // SAFETY: drive is a terminated wide drive root for the whole call.
+            unsafe { GetDriveTypeW(drive.as_ptr()) }
+        })
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = root;
         false
     }
+}
+
+#[cfg(windows)]
+fn windows_remote(root: &Path, drive_type: impl FnOnce([u16; 4]) -> u32) -> bool {
+    use std::path::{Component, Prefix};
+    // UNC paths (including verbatim UNC) need no call to the server.
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return true;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return true;
+    };
+    let drive = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // Only removable, fixed, CD-ROM and RAM drives are known to be local.
+    !matches!(drive_type(drive), 2 | 3 | 5 | 6)
 }
 
 impl Own {
@@ -492,6 +518,23 @@ mod tests {
     use super::*;
     use crate::sync::input_tests;
     use std::task::{Context, Waker};
+
+    #[cfg(windows)]
+    #[test]
+    fn only_local_drives_can_rely_on_notices() {
+        for path in [r"\\host\share\films", r"\\?\UNC\host\share\films"] {
+            assert!(windows_remote(Path::new(path), |_| unreachable!()));
+        }
+        for path in [r"Z:\films", r"\\?\Z:\films"] {
+            for kind in 0..=7 {
+                let remote = windows_remote(Path::new(path), |drive| {
+                    assert_eq!(String::from_utf16(&drive).unwrap(), "Z:\\\0");
+                    kind
+                });
+                assert_eq!(remote, matches!(kind, 0 | 1 | 4 | 7), "{path} {kind}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn a_new_look_gets_its_own_minute() {

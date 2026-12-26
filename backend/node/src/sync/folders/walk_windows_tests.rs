@@ -6,7 +6,7 @@ use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
-use super::{LeftOut, NoWalk, located, root, walk, walk_entering};
+use super::{LeftOut, NoWalk, Original, Place, located, open_local, root, walk, walk_entering};
 use crate::own_folder::{MARK, mark};
 
 fn cmd(args: &[&str], path: &[&Path]) {
@@ -18,12 +18,13 @@ fn cmd(args: &[&str], path: &[&Path]) {
 #[test]
 fn a_folder_replaced_with_the_same_creation_time_is_unread() {
     let dir = tempfile::tempdir().unwrap();
-    let top = dir.path().join("top");
+    let top = dir.path().canonicalize().unwrap().join("top");
     let child = top.join("child");
     fs::create_dir_all(&child).unwrap();
-    let (before, place) = located(&child).unwrap();
-    assert_ne!(place.disk, 0);
-    assert_eq!(place.disk, located(&top).unwrap().1.disk);
+    let (before, held, _) = located(&child).unwrap();
+    assert_ne!(held.id.disk, 0);
+    assert_eq!(held.id.disk, located(&top).unwrap().1.id.disk);
+    drop(held);
     let replace = |path: &Path| {
         if path == child {
             fs::rename(path, dir.path().join("old")).unwrap();
@@ -46,6 +47,120 @@ fn a_folder_replaced_with_the_same_creation_time_is_unread() {
     let walked = walk_entering(&top, &[], replace, |_| true).unwrap();
     assert!(walked.files.is_empty(), "{walked:?}");
     assert_eq!(walked.unread, ["child"]);
+}
+
+#[test]
+fn a_folder_exchanged_for_a_junction_gives_nothing_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let chosen = shared.join("inside");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&chosen).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(chosen.join("one"), "ours").unwrap();
+    fs::write(outside.join("two"), "private").unwrap();
+    let at = shared.canonicalize().unwrap();
+    let before = walk(&at, &[], |_| true).unwrap();
+    assert_eq!(before.files.len(), 1);
+    assert_eq!(before.files[0].path, "inside/one");
+    let during = walk_entering(
+        &at,
+        &[],
+        |folder| {
+            if folder == at.join("inside") {
+                fs::rename(&chosen, dir.path().join("moved")).unwrap();
+                cmd(&["mklink", "/J"], &[&chosen, &outside]);
+            }
+        },
+        |_| true,
+    )
+    .unwrap();
+    assert!(during.files.is_empty(), "{during:?}");
+    assert_eq!(during.unread, ["inside"]);
+    let after = walk(&at, &[], |_| true).unwrap();
+    assert!(after.files.is_empty(), "{after:?}");
+    assert_eq!(after.left_out.links, 1);
+}
+
+#[test]
+fn restoring_the_folder_cannot_disguise_an_outside_handle_even_with_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let inside = shared.join("inside");
+    let moved = dir.path().join("moved");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(inside.join("film"), "ours").unwrap();
+    fs::hard_link(inside.join("film"), outside.join("film")).unwrap();
+    let root = shared.canonicalize().unwrap();
+    let path = root.join("inside").join("film");
+    fs::rename(&inside, &moved).unwrap();
+    cmd(&["mklink", "/J"], &[&inside, &outside]);
+    let wrong = File::open(&path).unwrap();
+    assert!(open_local(&path).is_err());
+    fs::remove_dir(&inside).unwrap();
+    fs::rename(&moved, &inside).unwrap();
+
+    let right = open_local(&path).unwrap();
+    assert_eq!(
+        Place::opened(&wrong).unwrap(),
+        Place::opened(&right).unwrap()
+    );
+    assert!(Original::check(&root, &path, &wrong, None).is_err());
+    let from_outside = Original {
+        id: Place::opened(&wrong).unwrap(),
+        file: wrong.into(),
+    };
+    assert!(from_outside.check_name(&path).is_err());
+    assert!(Original::check(&root, &path, &right, None).is_ok());
+}
+
+#[test]
+fn an_offline_file_is_counted_once_and_not_opened_for_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("shared").join("inside");
+    fs::create_dir_all(&plain).unwrap();
+    let offline = plain.join("offline");
+    fs::write(&offline, "away").unwrap();
+    fs::write(plain.join("local"), "here").unwrap();
+    let root = dir.path().join("shared").canonicalize().unwrap();
+    let path = offline.canonicalize().unwrap();
+    cmd(&["attrib", "+o"], &[&offline]);
+    let walked = walk(&root, &[], |_| true).unwrap();
+    let warning = walked.cloud_warning().unwrap();
+    assert_eq!(warning, "1 file is only in the cloud.");
+    assert_eq!(walked.files.len(), 1);
+    assert_eq!(walked.files[0].path, "inside/local");
+    assert_eq!(walked.left_out, LeftOut::default());
+    assert!(walked.unread.is_empty());
+    assert!(super::mark(&path).unwrap().is_none());
+    assert!(open_local(&path).is_err());
+    cmd(&["attrib", "-o"], &[&offline]);
+    assert!(open_local(&path).is_ok());
+    let walked = walk(&root, &[], |_| true).unwrap();
+    assert_eq!((walked.cloud_warning(), walked.files.len()), (None, 2));
+}
+
+#[test]
+fn extended_paths_survive_and_unpaired_surrogates_are_never_replaced() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().canonicalize().unwrap().join("shared");
+    let part = "a".repeat(140);
+    let long = shared.join(&part).join(&part);
+    fs::create_dir_all(&long).unwrap();
+    fs::write(long.join("film"), "ours").unwrap();
+    let bad = shared.join(OsString::from_wide(&[0xd800]));
+    fs::create_dir(&bad).unwrap();
+    assert!(root(&bad, &[]).is_err());
+    let walked = walk(&shared, &[], |_| true).unwrap();
+    assert_eq!(walked.left_out.names, 1);
+    assert_eq!(walked.files.len(), 1);
+    assert_eq!(walked.files[0].path, format!("{part}/{part}/film"));
+    assert!(open_local(&long.join("film")).is_ok());
 }
 
 #[test]

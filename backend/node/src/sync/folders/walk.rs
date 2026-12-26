@@ -15,12 +15,12 @@ use lalia_proto::files::{MAX_FOLDER_FILES, is_shareable_path};
 use super::observe::wait_if_silent;
 use crate::own_folder::{LOADED, MARK};
 
-#[cfg(any(windows, test))]
 mod unhashed;
 #[cfg(windows)]
+mod windows;
 pub(in crate::sync) use unhashed::Original;
-#[cfg(unix)]
-pub(in crate::sync) type Original = Place;
+#[cfg(windows)]
+pub(in crate::sync) use windows::open_local;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Found {
@@ -52,9 +52,37 @@ pub struct Walked {
     /// Sorted by path.
     pub files: Vec<Found>,
     pub left_out: LeftOut,
+    /// A folder that needs fetching counts once. Its contents are unknown.
+    pub(super) cloud_files: u32,
+    pub(super) cloud_folders: u32,
     /// Files and folders that could not be looked at. Whatever a list says of
     /// them stays, but is not ready.
     pub unread: Vec<String>,
+}
+
+impl Walked {
+    fn skip_cloud(&mut self, meta: &Metadata) {
+        if meta.is_dir() {
+            self.cloud_folders += 1;
+        } else {
+            self.cloud_files += 1;
+        }
+    }
+
+    pub(super) fn cloud_warning(&self) -> Option<String> {
+        Some(match (self.cloud_files, self.cloud_folders) {
+            (0, 0) => return None,
+            (1, 0) => "1 file is only in the cloud.".into(),
+            (n, 0) => format!("{n} files are only in the cloud."),
+            (0, 1) => "1 folder is only in the cloud.".into(),
+            (0, n) => format!("{n} folders are only in the cloud."),
+            (files, folders) => {
+                let file = if files == 1 { "file" } else { "files" };
+                let folder = if folders == 1 { "folder" } else { "folders" };
+                format!("{files} {file} and {folders} {folder} are only in the cloud.")
+            }
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +91,8 @@ pub enum NoWalk {
     Unreadable(#[from] Error),
     #[error("This is not a folder.")]
     NoFolder,
+    #[error("This folder is only in the cloud.")]
+    Cloud,
     #[error("Lalia saves files from private chats here, so this folder cannot be shared.")]
     Own,
     #[error("This folder is hidden, or inside a hidden one. Lalia never shares hidden files.")]
@@ -94,8 +124,8 @@ pub(in crate::sync) struct Place {
     nr: [u8; 16],
 }
 
+#[cfg(unix)]
 impl Place {
-    #[cfg(unix)]
     pub(in crate::sync) fn of(meta: &Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -104,38 +134,8 @@ impl Place {
         }
     }
 
-    #[cfg(unix)]
     pub(in crate::sync) fn opened(file: &File) -> Result<Self> {
         Ok(Self::of(&file.metadata()?))
-    }
-
-    /// NTFS can give a replacement the original creation time. Ask for
-    /// FILE_ID_INFO: on ReFS even the 64-bit file index can be ambiguous.
-    #[cfg(windows)]
-    pub(in crate::sync) fn opened(file: &File) -> Result<Self> {
-        use std::os::windows::io::{AsRawHandle, RawHandle};
-        const FILE_ID_INFO: i32 = 18;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetFileInformationByHandleEx(
-                file: RawHandle,
-                class: i32,
-                info: *mut Place,
-                size: u32,
-            ) -> i32;
-        }
-        let mut info = Place {
-            disk: 0,
-            nr: [0; 16],
-        };
-        let size = u32::try_from(size_of::<Place>()).expect("FILE_ID_INFO");
-        // SAFETY: the borrowed handle stays open. Place has the C layout of
-        // FILE_ID_INFO (ULONGLONG followed by 16 bytes), all bits valid.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(file.as_raw_handle(), FILE_ID_INFO, &mut info, size)
-        };
-        check_file_id(ok, info.disk, info.nr)?;
-        Ok(info)
     }
 }
 
@@ -155,29 +155,40 @@ pub(in crate::sync) const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[cfg(windows)]
 pub(in crate::sync) fn open_for_attributes(path: &Path) -> Result<File> {
+    attributes(path, 0)
+}
+
+#[cfg(windows)]
+fn attributes(path: &Path, flags: u32) -> Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     const READ_ATTRIBUTES: u32 = 0x80;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     File::options()
         .access_mode(READ_ATTRIBUTES)
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT | flags)
         .open(path)
 }
 
 /// Look at the name itself. Take attributes and identity from one look,
 /// including for a directory or a junction.
-fn located(path: &Path) -> Result<(Metadata, Place)> {
+fn located(path: &Path) -> Result<(Metadata, Original, bool)> {
     #[cfg(unix)]
     {
         let meta = look_at(path)?;
         let place = Place::of(&meta);
-        Ok((meta, place))
+        let link = is_link(&meta);
+        Ok((meta, place, link))
     }
     #[cfg(windows)]
     {
         wait_if_silent(path);
-        let file = open_for_attributes(path)?;
-        Ok((file.metadata()?, Place::opened(&file)?))
+        let file = attributes(path, windows::OPEN_NO_RECALL)?;
+        let (meta, id, link) = windows::inspect(path, &file)?;
+        let held = Original {
+            file: file.into(),
+            id,
+        };
+        Ok((meta, held, link))
     }
 }
 
@@ -227,8 +238,33 @@ pub(in crate::sync) fn is_link(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-fn is_plain_folder(meta: &Metadata) -> bool {
-    meta.is_dir() && !is_link(meta)
+fn cloud_only(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        needs_recall(meta.file_attributes())
+    }
+    #[cfg(unix)]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+#[cfg(any(windows, test))]
+fn needs_recall(attributes: u32) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x40000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x400000;
+    attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(any(windows, test))]
+fn known_cloud_tag(tag: u32) -> bool {
+    const ONEDRIVE: u32 = 0x8000_0021;
+    const CLOUD: u32 = 0x9000_001a;
+    // IO_REPARSE_TAG_CLOUD and CLOUD_1 through CLOUD_F only.
+    tag == ONEDRIVE || tag & !0xf000 == CLOUD
 }
 
 fn nanos(time: SystemTime) -> i64 {
@@ -248,8 +284,8 @@ fn look_at(path: &Path) -> Result<Metadata> {
 /// The size of a shared file and when it was changed. None if there is no file
 /// there now.
 pub(super) fn mark(path: &Path) -> Result<Option<(u64, i64)>> {
-    match look_at(path) {
-        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+    match located(path) {
+        Ok((meta, _, false)) if meta.is_file() && !cloud_only(&meta) => {
             Ok(Some((meta.len(), nanos(meta.modified()?))))
         }
         Ok(_) => Ok(None),
@@ -297,27 +333,18 @@ pub(super) fn real(folder: &Path) -> PathBuf {
     real.unwrap_or_else(|| folder.to_owned())
 }
 
-fn shared_file(root: &Path, path: &Path, found: &Metadata) -> Result<bool> {
-    Ok(path.starts_with(root)
-        && real_path(path)? == path
-        && found.is_file()
-        && !is_link(found)
-        && !is_marked_hidden(found))
-}
-
-/// Whether the file that was opened by this path lies there, without a link
-/// on the way and on the disk of the shared folder.
-pub(in crate::sync) fn is_inside(root: &Path, path: &Path, opened: Place) -> Result<bool> {
-    let (_, top) = located(root)?;
-    let (found, place) = located(path)?;
-    Ok(shared_file(root, path, &found)? && place == opened && place.disk == top.disk)
-}
-
 /// The real path of a folder that somebody chose, if it may be shared.
 pub fn root(chosen: &Path, own: &[PathBuf]) -> std::result::Result<PathBuf, NoWalk> {
     let root = real_path(chosen)?;
-    if !look_at(&root)?.is_dir() {
+    if root.to_str().is_none() {
+        return Err(Error::new(ErrorKind::InvalidData, "invalid folder name").into());
+    }
+    let (meta, _held, link) = located(&root)?;
+    if !meta.is_dir() || link {
         return Err(NoWalk::NoFolder);
+    }
+    if cloud_only(&meta) {
+        return Err(NoWalk::Cloud);
     }
     if is_own(&root, own)? {
         return Err(NoWalk::Own);
@@ -346,7 +373,7 @@ pub fn wide(root: &Path, home: Option<&Path>) -> Result<Option<Wide>> {
     if home.is_some_and(|home| home.starts_with(root)) {
         return Ok(Some(Wide::Home));
     }
-    let disk = |path| Ok::<_, Error>(located(path)?.1.disk);
+    let disk = |path| Ok::<_, Error>(located(path)?.1.place().disk);
     Ok((disk(root)? != disk(parent)?).then_some(Wide::Disk))
 }
 
@@ -354,7 +381,7 @@ struct Folder {
     /// Empty for the shared folder itself.
     path: String,
     /// Itself and every folder around it, up to the shared one.
-    way: Vec<(PathBuf, Place)>,
+    way: Vec<(PathBuf, Original)>,
 }
 
 /// Everything in `root` that is shared. `progress` hears the number of files
@@ -374,14 +401,18 @@ pub(super) fn walk_entering(
     mut enter: impl FnMut(&Path),
     mut progress: impl FnMut(usize) -> bool,
 ) -> std::result::Result<Walked, NoWalk> {
-    let (meta, top) = located(root)?;
-    if !is_plain_folder(&meta) {
+    let (meta, held, link) = located(root)?;
+    if !meta.is_dir() || link {
         return Err(NoWalk::NoFolder);
     }
+    if cloud_only(&meta) {
+        return Err(NoWalk::Cloud);
+    }
+    let top = held.place();
     let mut walked = Walked::default();
     let mut open = vec![Folder {
         path: String::new(),
-        way: vec![(root.to_owned(), top)],
+        way: vec![(root.to_owned(), held)],
     }];
     while let Some(folder) = open.pop() {
         let mut found = Walked::default();
@@ -427,6 +458,8 @@ pub(super) fn walk_entering(
         walked.files.append(&mut found.files);
         walked.unread.append(&mut found.unread);
         walked.left_out.add(found.left_out);
+        walked.cloud_files += found.cloud_files;
+        walked.cloud_folders += found.cloud_folders;
         if walked.files.len() > MAX_FOLDER_FILES {
             return Err(NoWalk::TooMany);
         }
@@ -437,12 +470,19 @@ pub(super) fn walk_entering(
     Ok(walked)
 }
 
-fn same_way(way: &[(PathBuf, Place)]) -> Result<()> {
-    for (path, place) in way {
-        let (meta, now) = located(path)?;
-        if !is_plain_folder(&meta) || now != *place {
+fn same_way(way: &[(PathBuf, Original)]) -> Result<()> {
+    for (path, held) in way {
+        let (meta, now, link) = located(path)?;
+        if !meta.is_dir()
+            || link
+            || cloud_only(&meta)
+            || now.place() != held.place()
+            || cfg!(windows) && path.file_name().is_some() && is_marked_hidden(&meta)
+        {
             return Err(Error::other("the folder was exchanged"));
         }
+        #[cfg(windows)]
+        windows::check_folder(path, held, &held.file)?;
     }
     Ok(())
 }
@@ -456,7 +496,8 @@ fn look_into(
     mut progress: impl FnMut(usize) -> bool,
 ) -> Result<()> {
     let at = folder.way.last().map_or(Path::new(""), |(path, _)| path);
-    let left_out = &mut found.left_out;
+    #[cfg(windows)]
+    let _held = windows::hold_for_listing(&folder.way)?;
     let entries = std::fs::read_dir(at)?;
     if !progress(0) {
         return Ok(());
@@ -469,38 +510,60 @@ fn look_into(
         let (full, name) = (entry.path(), entry.file_name());
         // Its drive may be off.
         if own.contains(&full) {
-            left_out.own += 1;
+            found.left_out.own += 1;
             continue;
         }
         let path = name.to_str().map(|name| match folder.path.as_str() {
             "" => name.to_owned(),
             above => format!("{above}/{name}"),
         });
+        #[cfg(windows)]
+        {
+            if path.is_none() {
+                found.left_out.names += 1;
+                continue;
+            }
+            // RECALL_ON_OPEN may only be reported by directory enumeration.
+            let listed = entry.metadata()?;
+            if cloud_only(&listed) {
+                found.skip_cloud(&listed);
+                continue;
+            }
+        }
         // What the folder itself says of a file can be old on Windows.
-        let (meta, place) = match located(&full) {
+        let (meta, place, link) = match located(&full) {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::InvalidData => return Err(e),
             Err(_) => {
                 found.unread.extend(path.filter(|p| is_shareable_path(p)));
                 continue;
             }
         };
         if is_private(&name) || is_marked_hidden(&meta) {
-            left_out.hidden += 1;
+            found.left_out.hidden += 1;
         } else if is_unfinished(&name) {
-            left_out.unfinished += 1;
-        } else if is_link(&meta) {
-            left_out.links += 1;
+            found.left_out.unfinished += 1;
+        } else if link {
+            found.left_out.links += 1;
+        } else if cloud_only(&meta) {
+            found.skip_cloud(&meta);
         } else if !meta.is_dir() && !meta.is_file() {
-            left_out.special += 1;
-        } else if meta.is_dir() && place.disk != top.disk {
-            left_out.disks += 1;
+            found.left_out.special += 1;
+        } else if place.place().disk != top.disk {
+            found.left_out.disks += 1;
         } else if let Some(path) = path.filter(|p| is_shareable_path(p)) {
             if meta.is_dir() {
                 let mut way = folder.way.clone();
                 way.push((full, place));
                 inside.push(Folder { path, way });
             } else {
+                #[cfg(windows)]
+                if place.check_name(&full).is_err() {
+                    found.unread.push(path);
+                    continue;
+                }
                 found.files.push(Found {
                     path,
                     size: meta.len(),
@@ -508,7 +571,7 @@ fn look_into(
                 });
             }
         } else {
-            left_out.names += 1;
+            found.left_out.names += 1;
         }
     }
     Ok(())

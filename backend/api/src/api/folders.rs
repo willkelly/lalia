@@ -657,6 +657,7 @@ fn chosen(look: FirstLook) -> ChosenFolderDto {
         },
         FirstLook::Reviewed(review) => ChosenFolderDto {
             state: ChosenStateDto::Reviewed,
+            warnings: review.warnings,
             name: review.name,
             files: review.files,
             bytes: review.bytes,

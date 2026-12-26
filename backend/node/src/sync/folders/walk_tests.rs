@@ -1,11 +1,13 @@
 //! The walk against trees that are drawn, with a model that knows only how
 //! each tree was made. Inside the crate, because nothing outside needs it.
-#![cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +26,68 @@ const UNFINISHED: [&str; 5] = [
 ];
 const HIDDEN: [&str; 4] = [".ssh", ".lalia-00.part", ".env", "..."];
 
+#[test]
+fn only_cloud_files_explain_why_a_folder_cannot_be_shared() {
+    use crate::sync::folders::{EMPTY, review_warnings};
+
+    let mut walked = Walked::default();
+    assert_eq!(review_warnings(&walked).unwrap_err().to_string(), EMPTY);
+    walked.cloud_files = 2;
+    assert_eq!(
+        review_warnings(&walked).unwrap_err().to_string(),
+        "2 files are only in the cloud. Nothing in this folder can be shared."
+    );
+    walked.files.push(super::Found {
+        path: "local".into(),
+        size: 1,
+        time: 0,
+    });
+    let warnings = review_warnings(&walked).unwrap();
+    assert_eq!(warnings, ["2 files are only in the cloud."]);
+    walked.cloud_files = 0;
+    assert!(review_warnings(&walked).unwrap().is_empty());
+}
+
+#[test]
+fn a_cloud_folder_does_not_count_as_one_file() {
+    assert_eq!(Walked::default().cloud_warning(), None);
+    for (cloud_files, cloud_folders, expected) in [
+        (1, 0, "1 file is only in the cloud."),
+        (2, 0, "2 files are only in the cloud."),
+        (0, 1, "1 folder is only in the cloud."),
+        (0, 2, "2 folders are only in the cloud."),
+        (2, 1, "2 files and 1 folder are only in the cloud."),
+        (1, 3, "1 file and 3 folders are only in the cloud."),
+    ] {
+        let walked = Walked {
+            cloud_files,
+            cloud_folders,
+            ..Walked::default()
+        };
+        assert_eq!(walked.cloud_warning().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn only_known_cloud_tags_and_local_content_are_eligible() {
+    use super::{known_cloud_tag, needs_recall};
+
+    for variant in 0..16 {
+        assert!(known_cloud_tag(0x9000_001a | variant << 12));
+    }
+    assert!(known_cloud_tag(0x8000_0021));
+    for tag in [0, 0xa000_0003, 0xa000_000c, 0xb000_001a, 0x9001_001a] {
+        assert!(!known_cloud_tag(tag));
+    }
+    for recall in [0x1000, 0x40000, 0x400000] {
+        assert!(needs_recall(recall));
+        assert!(needs_recall(0x400 | recall));
+    }
+    assert!(!needs_recall(0x400));
+    assert!(!needs_recall(0x80000 | 0x400), "pinned and local");
+}
+
+#[cfg(unix)]
 fn bad_name(which: u8) -> OsString {
     match which {
         0 => "line\nbreak".into(),
@@ -35,11 +99,19 @@ fn bad_name(which: u8) -> OsString {
     }
 }
 
+#[cfg(windows)]
+fn bad_name(which: u8) -> OsString {
+    let mark = ['\u{200b}', '\u{202e}', '\u{2066}', '\u{00ad}'][usize::from(which)];
+    format!("exe{mark}gpj").into()
+}
+
 struct Made<'a> {
     tc: &'a TestCase,
+    #[cfg(unix)]
     outside: PathBuf,
     own: Vec<PathBuf>,
     /// Closed ones must be opened again, or the tree cannot be removed.
+    #[cfg(unix)]
     closed: Vec<PathBuf>,
     wanted: Walked,
     left: usize,
@@ -105,17 +177,31 @@ impl Made<'_> {
             };
             let open = shown.is_ok() && path.is_some();
             match what {
+                #[cfg(unix)]
                 0 => {
                     let to = [".", "..", "gone", "file", "secret"][self.below(5) as usize];
                     symlink(self.outside.join(to), &full).unwrap();
                     count(|l| &mut l.links);
                 }
+                #[cfg(unix)]
                 1 => {
                     // The path of a socket has to be short when it is made.
                     let short = self.outside.with_file_name("s");
                     drop(UnixListener::bind(&short).unwrap());
                     fs::rename(short, &full).unwrap();
                     count(|l| &mut l.special);
+                }
+                #[cfg(windows)]
+                0 | 1 if open => {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // FILE_ATTRIBUTE_HIDDEN or FILE_ATTRIBUTE_SYSTEM.
+                    fs::File::options()
+                        .write(true)
+                        .create_new(true)
+                        .attributes(if what == 0 { 2 } else { 4 })
+                        .open(&full)
+                        .unwrap();
+                    count(|l| &mut l.hidden);
                 }
                 2 => {
                     // Known by its mark, or by its path if that is lost.
@@ -135,6 +221,7 @@ impl Made<'_> {
                         self.own.push(full);
                     }
                 }
+                #[cfg(unix)]
                 3 if open => {
                     fs::create_dir(&full).unwrap();
                     fs::write(full.join("unseen"), "").unwrap();
@@ -181,8 +268,10 @@ fn a_walk_finds_what_was_put_there_and_nothing_private() {
         let at = base.join("shared");
         let mut made = Made {
             tc: &tc,
+            #[cfg(unix)]
             outside: outside.clone(),
             own: vec![base.join("not/there")],
+            #[cfg(unix)]
             closed: Vec::new(),
             wanted: Walked::default(),
             left: 40,
@@ -191,17 +280,23 @@ fn a_walk_finds_what_was_put_there_and_nothing_private() {
         made.wanted.files.sort();
         made.wanted.unread.sort();
         // Another way to the same folder is no way around.
-        let link = base.join("link");
-        symlink(&base, &link).unwrap();
         let own = made.own.clone();
-        let chosen = root(&link.join("shared"), &own).unwrap();
+        #[cfg(unix)]
+        let chosen = {
+            let link = base.join("link");
+            symlink(&base, &link).unwrap();
+            root(&link.join("shared"), &own).unwrap()
+        };
+        #[cfg(windows)]
+        let chosen = root(&dir.path().join("SHARED"), &own).unwrap();
         assert_eq!(chosen, at);
         let walked = walk(&chosen, &own, |_| true);
         let again = walk(&chosen, &own, |_| true);
 
         // Then somebody puts a link in the place of a folder in the middle, or
         // Lalia begins to save files there.
-        let saves = tc.draw(gs::booleans());
+        // The Windows junction test exchanges the folder before reading it.
+        let saves = cfg!(windows) || tc.draw(gs::booleans());
         let folders = made.wanted.files.iter();
         let folders: BTreeSet<_> = folders
             .filter_map(|f| f.path.rsplit_once('/').map(|(folder, _)| folder.to_owned()))
@@ -222,8 +317,11 @@ fn a_walk_finds_what_was_put_there_and_nothing_private() {
                         }
                         return true;
                     }
-                    fs::rename(at.join(folder), base.join("moved")).unwrap();
-                    symlink(&outside, at.join(folder)).unwrap();
+                    #[cfg(unix)]
+                    {
+                        fs::rename(at.join(folder), base.join("moved")).unwrap();
+                        symlink(&outside, at.join(folder)).unwrap();
+                    }
                 }
                 wait = wait.saturating_sub(1);
                 true
@@ -234,6 +332,7 @@ fn a_walk_finds_what_was_put_there_and_nothing_private() {
             }
             walked
         });
+        #[cfg(unix)]
         for closed in &made.closed {
             fs::set_permissions(closed, fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -285,7 +384,7 @@ fn some_folders_are_refused_or_asked_about() {
     assert_eq!(wide(&root("home/films").unwrap()), None);
     assert_eq!(wide(&root("home").unwrap()), Some(Wide::Home));
     assert_eq!(wide(&base), Some(Wide::Home));
-    assert_eq!(wide(Path::new("/")), Some(Wide::Disk));
+    assert_eq!(wide(base.ancestors().last().unwrap()), Some(Wide::Disk));
 }
 
 /// Lalia marks its folder and saves the first file while a look reads it.

@@ -627,7 +627,7 @@ async fn a_chosen_file_says_how_far_it_is_read_and_ends_when_it_is_left_out() {
         let seen = std::cell::RefCell::new(&mut said);
         let goes_on = files.reads(5, SIZE);
         let taken = in_place::take_in(
-            std::fs::File::open(&path).unwrap(),
+            &std::fs::File::open(&path).unwrap(),
             path.to_str().unwrap().into(),
             String::new(),
             None,
