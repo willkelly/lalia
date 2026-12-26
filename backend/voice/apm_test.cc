@@ -743,6 +743,7 @@ class BareEchoControl {
 // people talk at once, and the app must sound like WebRTC with that setting,
 // and not like WebRTC with its own. All three run here, because each kind of
 // processor rounds in its own way: numbers from another one say little.
+// So a newer WebRTC that sounds different is not found here.
 static void gentle_echo_control() {
   webrtc::EchoCanceller3Config chosen;
   auto& nearend = chosen.suppressor.nearend_tuning;

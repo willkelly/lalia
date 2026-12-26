@@ -50,10 +50,12 @@ class X11:
         # Closing a window like a person does needs a window manager.
         self.manager = None
         if not self._managed():
-            self.manager = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.manager = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL)  # Its errors are for the log.
             until("window manager", self._managed)
 
     def _managed(self):
+        if self.manager and self.manager.poll() is not None:
+            raise SystemExit(f"FAILED: openbox ended with {self.manager.returncode}")
         return subprocess.run(["xdotool", "get_desktop"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode == 0
 

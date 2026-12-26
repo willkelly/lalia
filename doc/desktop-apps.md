@@ -96,9 +96,10 @@ app started. A real desktop with a graphics card was not part of it.
 
 Fedora Silverblue has everything already, and nobody has to add a package. In
 its unchanged official images 44 and 45 two copies exchanged messages and files
-on 2026-12-24 with [`silverblue.py`](../tool/silverblue.py), and with OpenGL ES
-taken away Lalia named the command. That was an older app, and the script has
-changed since. It also kept running on GNOME's Wayland compositor the day before.
+on 2026-12-26 with [`silverblue.py`](../tool/silverblue.py), and with OpenGL ES
+taken away Lalia named the command. One earlier run on 44 ended before Lalia
+started, because the test's own window manager did not come up; why is unknown.
+An older app also kept running on GNOME's Wayland compositor on 2026-12-23.
 NOT CHECKED there: the drawn window on Wayland, the file dialog, SELinux (a
 container does not show it) and a graphics card. Kinoite and Bluefin were not
 tried. Fedora builds Mesa without H.264 and H.265 for the graphics chip, so
@@ -111,9 +112,10 @@ profile. `two-copies.py` and `silverblue.py` check that with `--old`: an older
 app writes two made-up profiles, the new one opens them and must have the same
 messages, and an old and a new copy talk to each other. The first copy opens its
 profile alone, so nobody can send again what got lost. Both apps need the same
-features for it. The two of 2026-12-24 save the same way, so the green run shows
-that the check works, not that a changed table is carried over. The first
-download for friends will be kept as the old one.
+features for it. No older app saves in today's way yet, so on 2026-12-26 the same
+pack was the old and the new one. That shows only that the check runs, not that a
+changed table is carried over. The first download for friends will be kept as the
+old one.
 
 ## Starting an app that is not signed
 
