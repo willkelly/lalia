@@ -461,8 +461,9 @@ static void off_is_as_if_never_on() {
 // whether each break falls before or after the block that is played then. Still
 // a piece of 200 ms can come through in one run and not in the next.
 static void same_sound_again() {
-  constexpr int kQuiet = 4000, kLearns = 400, kCount = 7000, kPiece = 20;
-  constexpr int kDelay = 43 * 48;
+  // Static, or Microsoft's compiler wants the function below to capture them.
+  static constexpr int kQuiet = 4000, kLearns = 400, kCount = 7000, kPiece = 20;
+  static constexpr int kDelay = 43 * 48;
   constexpr int kHistories = 6;
   struct Counts {
     int runs = 0, early = 0, later = 0, row = 0, rows = 0, histories = 0;

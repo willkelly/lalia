@@ -96,11 +96,24 @@ app started. A real desktop with a graphics card was not part of it.
 
 Fedora Silverblue has everything already, and nobody has to add a package. In
 its unchanged official images 44 and 45 two copies exchanged messages and files
-on 2026-12-23, and the app also kept running on GNOME's Wayland compositor.
+on 2026-12-24 with [`silverblue.py`](../tool/silverblue.py), and with OpenGL ES
+taken away Lalia named the command. It also kept running on GNOME's Wayland
+compositor the day before.
 NOT CHECKED there: the drawn window on Wayland, the file dialog, SELinux (a
 container does not show it) and a graphics card. Kinoite and Bluefin were not
 tried. Fedora builds Mesa without H.264 and H.265 for the graphics chip, so
 films and shared screens must work without it.
+
+## Older profiles
+
+From the first download for friends on, every newer Lalia opens every older
+profile. `two-copies.py` and `silverblue.py` check that with `--old`: an older
+app writes two made-up profiles, the new one opens them and must have the same
+messages, and an old and a new copy talk to each other. The first copy opens its
+profile alone, so nobody can send again what got lost. Both apps need the same
+features for it. The two of 2026-12-24 save the same way, so the green run shows
+that the check works, not that a changed table is carried over. The first
+download for friends will be kept as the old one.
 
 ## Starting an app that is not signed
 
@@ -160,8 +173,8 @@ WebRTC and RNNoise with [`voice-libs.sh`](../tool/voice-libs.sh), and the
 strong noise suppression DeepFilterNet 3. [`voice-probe`](../tool/voice-probe)
 then gives each of them invented sound and looks at what comes out. It says
 nothing about real microphones and loudspeakers, and keeps no files. The Mac
-with an Intel processor only builds for Apple processors; the other Mac runs
-that.
+with an Intel processor also builds them for Apple processors, but only the
+other Mac can run those.
 
 `voice-libs.sh` is also the way for the Linux download, because Guix cannot
 build for the oldest system we support. Our own app from `tool/linux-build`
@@ -220,19 +233,21 @@ folder from there.
 ## Files on Windows and macOS: checked in part
 
 On 2026-12-24 two copies pasted files, sent them to each other and downloaded
-them, before and after a restart, on GitHub's Windows and on its Mac with an
-Intel processor. On Windows the workflow also tests what the clipboard and a
-drop hand over.
+them, before and after a restart, on GitHub's Windows and on its Macs with an
+Intel and with an Apple processor.
 
-NOT CHECKED: nobody has chosen or dropped a file in the real window there, and
-no person has tried any of it. Try it on a real Windows computer and on a real
-Mac, with files made for the test:
+The workflow also pastes, drops and chooses files and pictures in the real
+window (`tool/desktop-files.py`), with a core that only writes down what comes.
+All of it came as it should on Windows and on the Macs with both processors.
+
+NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and
+on a real Mac, with files made for the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
   at once: both wait above the message field.
 - Drop two files on the open chat. Both wait, in their order. A folder is refused
   in words.
 - Copy a file in Explorer or Finder and paste it with Ctrl+V or Cmd+V. It waits.
-- Paste a screenshot, and drag a picture out of a browser. Nothing waits, and a
-  line says that only files can be attached so far.
+- Paste a screenshot, and drag a picture out of a browser. Each waits as a
+  picture.
 - Enter a full path where one is asked for: `C:\…`, `\\server\…` or `/Users/…`.

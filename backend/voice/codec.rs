@@ -19,7 +19,9 @@ const SET_LOSS: c_int = 4014;
 const SET_DTX: c_int = 4016;
 const RESET: c_int = 4028;
 
-#[link(name = "opus")]
+// Windows has to know that it is linked in and does not come from a DLL.
+#[cfg_attr(windows, link(name = "opus", kind = "static", modifiers = "-bundle"))]
+#[cfg_attr(not(windows), link(name = "opus"))]
 unsafe extern "C" {
     fn opus_encoder_create(
         hz: c_int,

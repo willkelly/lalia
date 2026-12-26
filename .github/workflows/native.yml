@@ -169,6 +169,99 @@ jobs:
         run: |
           cmake --build app/build/windows/x64 --config Release --target desktop_data_test
           app/build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
+      # The same window with a core that writes down what it is asked to take.
+      # It replaces the app in the build folder, which is packed by now.
+      - name: Build the window for the check of files and pictures
+        if: (success() || failure()) && matrix.system != 'linux'
+        working-directory: app
+        env:
+          LALIA_MEDIA: "OFF"
+        run: |
+          flutter build ${{ matrix.system }} --release --no-tree-shake-icons -t tool/files_check.dart
+          case ${{ matrix.system }} in
+            windows) cd build/windows/x64/runner/Release ;;
+            macos) cd build/macos/Build/Products/Release ;;
+          esac
+          mkdir -p "$GITHUB_WORKSPACE/out/window"
+          # An artifact would lose the links inside the app of a Mac.
+          tar czf - $([ ${{ matrix.system }} = macos ] && echo Lalia.app || echo .) \
+            > "$GITHUB_WORKSPACE/out/window/window.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && matrix.system != 'linux'
+        with:
+          name: window-for-${{ matrix.system }}
+          path: out/window
+          if-no-files-found: error
+          retention-days: 7
+
+  pictures:
+    name: Files and pictures on ${{ matrix.runner }}
+    # Apart from the two copies, so that neither hides the result of the other.
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: windows, runner: windows-2025}
+          - {system: macos, runner: macos-15}
+          - {system: macos, runner: macos-15-intel}
+    runs-on: ${{ matrix.runner }}
+    # Only a job that got a machine says something here.
+    outputs:
+      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: window-for-${{ matrix.system }}
+          path: got
+      - name: Paste, drop and choose
+        run: |
+          mkdir window
+          tar xzf got/window.tar.gz -C window
+          case ${{ matrix.system }} in
+            windows)
+              cmake -S tool/files-source -B source
+              cmake --build source --config Release
+              python3 tool/desktop-files.py window/lalia.exe source/Release/files-source.exe result ;;
+            macos)
+              mkdir source
+              swiftc -O tool/files-source/mac.swift -o source/files-source
+              python3 tool/desktop-files.py window/Lalia.app/Contents/MacOS/Lalia source/files-source result ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && hashFiles('result/**') != ''
+        with:
+          name: files-${{ matrix.runner }}
+          path: |
+            result/*.png
+            result/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  files:
+    name: Edits of a shared file on ${{ matrix.runner }}
+    # What a person may do to a file that somebody loads is up to the system.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      apple: ${{ matrix.runner == 'macos-15' && job.status || '' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          cargo test --release --locked -p lalia-node $FEATURES --test folder_file_edits -- --nocapture
 
   check:
     name: Two copies on ${{ matrix.runner }}
@@ -194,7 +287,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "*-${{ matrix.system }}"
+          pattern: "{lalia,profile-tool}-${{ matrix.system }}"
           path: got
       - name: Say so if there is nothing to check
         if: hashFiles('got/**') == ''
@@ -252,8 +345,8 @@ jobs:
 
   unchecked:
     name: Say so if no Apple processor was free
-    needs: check
-    if: ${{ !cancelled() && needs.check.outputs.apple == '' }}
+    needs: [check, pictures, files]
+    if: ${{ !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '' || needs.files.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
-      - run: echo "::warning::NOT CHECKED on an Apple processor. GitHub had no machine for it."
+      - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."

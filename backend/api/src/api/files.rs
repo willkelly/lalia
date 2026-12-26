@@ -202,7 +202,7 @@ pub async fn do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>
     #[cfg(not(unix))]
     {
         let _ = file_key(session_id, key)?;
-        Err("films cannot be played on this system yet".into())
+        Err("films cannot be played on this system yet".to_string().into())
     }
 }
 

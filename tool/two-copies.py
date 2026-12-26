@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Start a finished app twice on this machine and let the copies talk.
 
-    python3 tool/two-copies.py APP PROFILE_TOOL OUT
+    python3 tool/two-copies.py APP PROFILE_TOOL OUT [--old APP PROFILE_TOOL]
 
 APP is the program of the app, PROFILE_TOOL the matching lalia-profile. OUT is
 a new folder: it gets the screenshots, the logs and result.json. Everything in
 the profiles is synthetic, and the copies only use 127.0.0.1.
+
+With --old an older app and its tool make the profiles and write in them first.
+Then one copy is new and talks to the old one, and at the end both are new. Each
+new app must open the profile of the old one and have all its messages. Only the
+first copy proves that by itself: nobody who could send them again runs then. Its
+new app starts while the old one still runs.
 
 On Linux this needs DISPLAY, xdotool, xclip, wmctrl, ImageMagick and openbox. A
 program that ends in .exe is started there with Wine. On Windows and macOS it
@@ -18,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -27,12 +34,13 @@ LIMIT = 120  # Seconds for any one step. Reaching it is a failure.
 
 
 def until(what, ready):
+    """WHAT names it in the failure. A function gives the state of that moment."""
     end = time.monotonic() + LIMIT
     while time.monotonic() < end:
         if found := ready():
             return found
         time.sleep(0.2)
-    raise SystemExit(f"FAILED: no {what} within {LIMIT} s")
+    raise SystemExit(f"FAILED: no {what() if callable(what) else what} within {LIMIT} s")
 
 
 class X11:
@@ -167,10 +175,21 @@ class Windows:
         self.u.SetForegroundWindow(self.w.HWND(window))
         until("foreground window", lambda: self.u.GetForegroundWindow() == window)
 
-    def type(self, window, text):
+    def end_session(self, window, ends):
+        """Sends what Windows sends when somebody logs off, and what follows if another program says no."""
+        for message, value, wanted in ((0x11, 0, 1), (0x16, ends, 0)):  # WM_QUERYENDSESSION, WM_ENDSESSION
+            answer = self.c.c_size_t()
+            # The window has the five seconds that Windows gives. The last value says "log off".
+            if not self.u.SendMessageTimeoutW(self.w.HWND(window), message, self.w.WPARAM(value),
+                                              self.w.LPARAM(-0x80000000), 0, 5000, self.c.byref(answer)):
+                raise SystemExit(f"FAILED: no answer to the message {message:#x}")
+            if answer.value != wanted:
+                raise SystemExit(f"FAILED: {answer.value} is the answer to the message {message:#x}")
+
+    def type(self, window, text, end="\r"):
         self.show(window)
         time.sleep(1)  # The text field takes the focus after the window has it.
-        for char in text.upper() + "\r":
+        for char in text.upper() + end:
             # Letters and space have the same number as key and as character.
             scan = self.u.MapVirtualKeyW(ord(char), 0)
             self._send(ord(char), scan, 0)
@@ -212,6 +231,8 @@ class Mac:
     ways = itertools.cycle(['keystroke "q" using command down',
                             'click (first button of window 1 whose subrole is "AXCloseButton")'])
 
+    owner = None
+
     def _script(self, process, *lines):
         text = "\n".join(["on run argv", 'tell application "System Events"',
                           "tell (first process whose unix id is (item 1 of argv as integer))",
@@ -223,7 +244,9 @@ class Mac:
         pass
 
     def end(self):
-        pass
+        if self.owner:
+            self.owner.kill()
+            self.owner.wait()
 
     def window(self, process):
         return process if self._script(process, "count windows").stdout.strip() not in ("", "0") else None
@@ -249,12 +272,47 @@ class Mac:
     def show(self, window):
         self._do(window, "set frontmost to true")
 
-    def type(self, window, text):
-        self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', "key code 36")
+    def end_session(self, window, ends):
+        self.quit(window, "rlgo")
+
+    def quit(self, window, *reason):
+        """Sends the quit event of Cmd+Q, or with a reason the one of a log off."""
+        done = subprocess.run(["osascript", "-l", "JavaScript", "-e", """
+            ObjC.import("Foundation");
+            const code = word => [...word].reduce((sum, c) => sum * 256 + c.charCodeAt(0), 0);
+            function run([pid, reason]) {
+              const make = $.NSAppleEventDescriptor;
+              const quit = make.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+                code("aevt"), code("quit"), make.descriptorWithProcessIdentifier(+pid), -1, 0);
+              if (reason) quit.setAttributeDescriptorForKeyword(make.descriptorWithTypeCode(code(reason)), code("why?"));
+              const error = Ref();
+              const reply = quit.sendEventWithOptionsTimeoutError(3, 5, error);  // 3 waits for the reply.
+              return reply.isNil() ? "error " + error[0].code : "reply " + ObjC.unwrap(reply.description);
+            }""", str(window.pid), *reason], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(f"The quit event {reason}: {done.stdout.strip()}, osascript ended with {done.returncode}", flush=True)
+        if done.returncode or not done.stdout.strip() or "-1743" in done.stdout:
+            raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
+        return done.stdout
+
+    def type(self, window, text, end="\r"):
+        self._do(window, "set frontmost to true", "delay 1", f'keystroke "{text}"', *["key code 36"] * bool(end))
 
     def copy_file(self, path):
-        subprocess.run(["osascript", "-e", "on run argv", "-e", "set the clipboard to POSIX file (item 1 of argv)",
-                        "-e", "end run", str(path)], check=True)
+        # A file can be gone from the clipboard when the program that copied it has
+        # ended. Finder does not end, so this waits until the next file or the end.
+        self.end()
+        self.owner = subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                                       "set the clipboard to POSIX file (item 1 of argv)", "-e", 'log "copied"',
+                                       "-e", "delay 3600", "-e", "end run", str(path)], stderr=subprocess.PIPE)
+        said, has = self.owner.stderr.readline(), self.clipboard()
+        print(f"The clipboard has {has}", flush=True)
+        if "furl" not in has:
+            raise SystemExit(f"FAILED: this check could not copy {path}: {said}")
+
+    def clipboard(self):
+        """The kinds and sizes of what was copied. A paste that does nothing says no reason."""
+        return subprocess.run(["osascript", "-e", "clipboard info"], text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT).stdout.strip()
 
     def paste(self, window):
         self._do(window, "set frontmost to true", "delay 1", 'keystroke "v" using command down')
@@ -341,12 +399,65 @@ class Copy:
         if process.returncode:
             raise SystemExit(f"FAILED: {self.name} closed with {process.returncode}")
 
-    def stop(self):
-        self.end(self.leave())
+    def stop(self, twice=False):
+        process = self.leave()
+        if twice:
+            answer = self.desk.quit(process)
+            # -128 is the "cancel" of a living app.
+            if "-128" not in answer or "app closed" in self.log()[self.seen:]:
+                raise SystemExit("FAILED: it did not refuse a second Cmd+Q during its goodbye, or that was over before")
+        self.end(process)
         self.process = None
         # Without a new start nothing may cut the goodbye short.
         if "app open" in self.log()[self.seen:] and not self.log().endswith("app closed\n"):
             raise SystemExit(f"FAILED: {self.name} ended before its goodbye was over")
+
+
+def log_off(copy):
+    """Somebody logs off with a message sent and a text in the field, while the other copy is connected."""
+    windows = sys.platform == "win32"
+
+    def has_all():
+        until(lambda: f"{sorted(WRITTEN)} at {copy.name}, only {copy.texts()}", lambda: copy.texts() == sorted(WRITTEN))
+
+    def ends():
+        asked = time.monotonic()
+        copy.desk.end_session(copy.window, 1)
+        copy.end(copy.process)  # A crash would show in the exit code.
+        if windows:
+            return
+        if (took := time.monotonic() - asked) > 5:
+            raise SystemExit(f"FAILED: Lalia held up the log off for {took:.1f} s")
+        # Flutter's "cancel" stops the log off and closes the app only then, with a goodbye.
+        if "app closed" in copy.log()[copy.seen:]:
+            raise SystemExit("FAILED: Lalia stopped the log off and closed after it")
+
+    if windows:
+        copy.desk.end_session(copy.window, 0)
+        time.sleep(2)
+        if not copy._alive() or not copy.desk.shown(copy.window, copy.process):
+            raise SystemExit("FAILED: another program stopped the log off, but Lalia closes")
+    WRITTEN.append("sent before the end")
+    copy.desk.type(copy.window, WRITTEN[-1])
+    has_all()
+    copy.desk.type(copy.window, "words before the end", end="")
+    time.sleep(2)  # Nothing outside the window says when the text is saved.
+    if windows:
+        copy.desk.end_session(copy.window, 1)
+        copy.process.kill()  # Windows may do that now.
+        copy.process.wait()
+    else:
+        ends()
+    copy.start()
+    copy.logged("connected 1 direct 1")
+    time.sleep(2)
+    copy.desk.type(copy.window, "")
+    WRITTEN.append("words before the end")
+    has_all()
+    # An update of a program ends no process on Windows, so this one has to end by itself.
+    ends()
+    copy.process = None
+    print("The log off kept the message and the words", flush=True)
 
 
 def main():
@@ -354,6 +465,7 @@ def main():
     parser.add_argument("app", type=lambda p: Path(p).resolve())
     parser.add_argument("tool", type=lambda p: Path(p).resolve())
     parser.add_argument("out", type=lambda p: Path(p).resolve())
+    parser.add_argument("--old", nargs=2, type=lambda p: Path(p).resolve(), metavar=("APP", "PROFILE_TOOL"))
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     wine = ["wine"] if sys.platform == "linux" and args.app.suffix == ".exe" else []
@@ -398,8 +510,10 @@ def main():
             raise SystemExit("FAILED: the window is not fully on the screen")
         first.stop()
 
+        old_app, old_tool = args.old or (args.app, args.tool)
+
         def tool(*words):
-            done = subprocess.run([*wine, str(args.tool), *words], stdout=subprocess.PIPE, text=True)
+            done = subprocess.run([*wine, str(old_tool), *words], stdout=subprocess.PIPE, text=True)
             if done.returncode:
                 raise SystemExit(f"FAILED: lalia-profile {words[0]} ended with {done.returncode}")
             return done.stdout.strip()
@@ -416,7 +530,7 @@ def main():
             others = ",".join(str(p) for name, p in ports.items() if name != path.name)
             env = {**clean, "LALIA_V2_PROFILE": native(path),
                    "LALIA_V2_PORT": str(ports[path.name]), "LALIA_V2_PEER_PORTS": others}
-            copies.append(Copy(desk, [*wine, str(args.app)], args.out, path.name, env, path))
+            copies.append(Copy(desk, [*wine, str(old_app)], args.out, path.name, env, path))
         pair = copies[1:]
         names = []
 
@@ -437,7 +551,7 @@ def main():
                 names.append(file.name)
                 WRITTEN.append(f"{('first', 'second')[run - 1]} file from {giver.name}")
                 desk.type(giver.window, WRITTEN[-1])
-                until(f"{WRITTEN[-1]!r} at {taker.name}, only {taker.texts()}",
+                until(lambda: f"{WRITTEN[-1]!r} at {taker.name}, only {taker.texts()}",
                       lambda: taker.texts() == sorted(WRITTEN))
                 time.sleep(2)
                 # The button of the last message. It is found by its place, so a new layout moves it.
@@ -458,7 +572,7 @@ def main():
                     desk.type(copy.window, SAID[copy.name])
                     wanted = sorted(text for name, text in SAID.items() if name <= copy.name)
                     for side in pair:
-                        until(f"{wanted} at {side.name}, only {side.texts()}", lambda: side.texts() == wanted)
+                        until(lambda: f"{wanted} at {side.name}, only {side.texts()}", lambda: side.texts() == wanted)
             exchange_files(run)
             for copy in pair:
                 if copy.texts() != sorted(WRITTEN):
@@ -469,8 +583,12 @@ def main():
             if run == 1:
                 for copy in pair:
                     copy.stop()
-        # A second start of a profile waits, and opens it when the first has ended.
+            pair[1].app = [*wine, str(args.app)]
+        # A second start of a profile waits, and opens it when the first has ended. The other
+        # copy is away: it would send again what the new app lost, before anybody could look.
+        pair[1].stop()
         first_app = pair[0].process
+        pair[0].app = [*wine, str(args.app)]
         pair[0].start()
         pair[0].logged("app start")
         time.sleep(3)
@@ -478,7 +596,15 @@ def main():
             raise SystemExit("FAILED: two apps have the same profile open")
         first_app.kill()
         first_app.wait()
-        pair[0].logged("connected 1 direct 1")
+        pair[0].logged("app open")
+        until(lambda: f"{sorted(WRITTEN)} in the profile that anna took over, only {pair[0].texts()}",
+              lambda: pair[0].texts() == sorted(WRITTEN))
+        time.sleep(2)  # Nothing says when the picture shows the messages. It is only for people.
+        desk.show(pair[0].window)
+        desk.picture(args.out / "taken-over-anna.png")
+        pair[1].start()
+        for copy in pair:
+            copy.logged("connected 1 direct 1")
         # The other copy vanishes, so the goodbye to it takes long. Meanwhile
         # the person starts the app again.
         stays, vanishes = pair
@@ -494,7 +620,23 @@ def main():
             if leaving.poll() is None:
                 leaving.kill()
                 leaving.wait()
-        stays.stop()
+        if sys.platform in ("win32", "darwin"):
+            vanishes.start()
+            for copy in pair:
+                copy.logged("connected 1 direct 1")
+            if sys.platform == "darwin":
+                # A frozen copy does not answer the goodbye, so that takes seconds.
+                stays.process.send_signal(signal.SIGSTOP)
+                try:
+                    vanishes.stop(twice=True)
+                finally:
+                    stays.process.send_signal(signal.SIGCONT)
+                vanishes.start()
+                vanishes.logged("connected 1 direct 1")
+            log_off(stays)
+            vanishes.stop()
+        else:
+            stays.stop()
         for copy in copies:
             text = copy.log()
             if any(words in text for words in (*WRITTEN, *names, "Anna", "Ben", str(anna), str(ben))):

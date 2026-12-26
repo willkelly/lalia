@@ -16,6 +16,10 @@ set(runner "${CMAKE_CURRENT_SOURCE_DIR}/../../../app/linux/runner")
 add_library(rubberband STATIC "${LIBS}/rubberband/single/RubberBandSingle.cpp")
 target_include_directories(rubberband PUBLIC "${LIBS}/rubberband")
 target_link_libraries(rubberband PUBLIC Threads::Threads)
+if(APPLE)
+  # There it takes Apple's Fourier transform.
+  target_link_libraries(rubberband PUBLIC "-framework Accelerate")
+endif()
 
 add_executable(player_probe probe.cc)
 target_link_libraries(player_probe PRIVATE PkgConfig::GST)
