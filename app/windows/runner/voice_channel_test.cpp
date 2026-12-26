@@ -284,8 +284,15 @@ void Joins() {
 }
 }  // namespace
 
+#ifdef _WIN32
+void VoiceSettingsTest();
+#endif
+
 int main() {
   Panel();
   Joins();
+#ifdef _WIN32
+  VoiceSettingsTest();
+#endif
   std::puts("Windows voice channel: methods, notices and joins passed");
 }

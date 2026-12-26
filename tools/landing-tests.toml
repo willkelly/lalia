@@ -170,6 +170,7 @@ skipped = 0
 "file app/windows/runner/player_channel_test.cpp" = "player_channel_check in the manual Windows film trial"
 "file app/windows/runner/app_sound_test.cpp" = "app_sound_check in the Windows job of .github/workflows/native.yml"
 "file app/windows/runner/voice_channel_test.cpp" = "voice_channel_check in the Windows voice trial of .github/workflows/native.yml"
+"file app/windows/runner/voice_settings_test.cpp" = "voice_channel_check in the Windows voice trial of .github/workflows/native.yml"
 "file app/windows/runner/wasapi_test.cpp" = "wasapi_check in tool/parts/sound.sh and the Windows voice trial of .github/workflows/native.yml"
 "file app/linux/runner/app_sound_test.cc" = "OPEN: tool/linux-sound.py runs it in the shell of desktop.scm, no landing does"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"

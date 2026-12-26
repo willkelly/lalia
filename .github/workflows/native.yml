@@ -442,7 +442,7 @@ jobs:
       - *checkout
       - name: Build without running or installing
         run: |
-          cmake -S tool/toast-probe -B out/toast -G "Visual Studio 17 2022" -A x64
+          cmake -S tool/toast-probe -B out/toast -A x64
           cmake --build out/toast --config Release --target toast-probe
           cd out/toast/Release
           sha256sum toast-probe.exe > toast-probe.exe.sha256
@@ -460,3 +460,64 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."
+
+  windows-flutter-tests:
+    name: Flutter app tests on Windows x64
+    if: inputs.windows_voice
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+      DART_SUPPRESS_ANALYTICS: "true"
+    steps:
+      - name: Require an x64 trial without updates
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          test "$RUNNER_ARCH" = X64
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the trial"; exit 1; }
+      - *checkout
+      - name: Install Flutter on Windows
+        run: *windows-flutter
+      - *check-tools
+      # Keep the test entry points out of the app that goes to friends.
+      - name: Build the core and the test sign-in service
+        run: |
+          cargo build --release --locked -p lalia-api --lib $FEATURES,windows-films,test-support
+          cargo build --release --locked -p lalia-service --lib --example devices
+          # test/support/sign_in_service.dart opens these exact names beside the core.
+          cp target/release/lalia_service.dll target/release/liblalia_service.so
+          cp target/release/examples/devices.dll target/release/libdevices.so
+      - name: Prepare the app tests
+        id: prepare
+        working-directory: app
+        run: |
+          flutter pub get --enforce-lockfile
+          test -s .dart_tool/package_config.json
+          dart format --output=none --set-exit-if-changed lib test tool
+      - name: Keep the test peers and sign-in on this machine
+        shell: pwsh
+        run: |
+          $tester = Get-Item "$env:RUNNER_TEMP\flutter\bin\cache\artifacts\engine\windows-x64\flutter_tester.exe"
+          New-NetFirewallRule -DisplayName 'Lalia Flutter tests' -Program $tester.FullName `
+            -Direction Outbound -RemoteAddress Internet -Action Block
+      - name: Run the app suite with voice and films
+        id: suite
+        working-directory: app
+        env:
+          LALIA_API_LIB: ${{ github.workspace }}\target\release\lalia_api.dll
+          LALIA_V2_LOCAL_ONLY: "1"
+        run: |
+          flutter test --no-pub --concurrency=4 --reporter expanded \
+            --file-reporter=json:windows-flutter.json \
+            --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.suite.outcome != 'skipped'
+        with:
+          name: windows-flutter-results
+          path: app/windows-flutter.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the lockfiles even if the tests failed
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: git diff --exit-code -- app/pubspec.lock Cargo.lock

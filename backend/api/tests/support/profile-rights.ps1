@@ -52,14 +52,17 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
     # Check the file remains readable. Like repair_child, request WRITE_DAC
     # on a fresh handle. Only refusal to open that handle proves the block.
     [void]$blocked.GetAccessControl($access)
+    $refused = $false
     try {
         $again = OpenForRules
     } catch [UnauthorizedAccessException] {
         if ($_.Exception.GetBaseException().HResult -ne 0x80070005) { throw }
-        return
+        $refused = $true
     }
-    $again.Dispose()
-    throw 'The blocked file still grants permission to change its access rules'
+    if (!$refused) {
+        $again.Dispose()
+        throw 'The blocked file still grants permission to change its access rules'
+    }
 } else {
     if (!$env:LALIA_TEST_ENTRIES) { throw 'No access rules checked' }
     foreach ($name in $env:LALIA_TEST_ENTRIES.Split(';')) {

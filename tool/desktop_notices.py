@@ -23,12 +23,46 @@ APACHE = "The Apache License is at the end."
 LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine", "GNU C library"
 GPL3 = Path("/usr/share/common-licenses/GPL-3")
 BAND = "Library rubberband-4.0.0"
-WINDOWS_GST = "Library GStreamer 1.28.9 for Windows"
+WINDOWS_GST = "Library GStreamer 1.28.9 source kit"
 WINDOWS_GPL3 = EXTRA / "GPL-3.0.txt"
+# The Windows kit's share/licenses omits Good and Libav. Both source
+# archives contain LGPL 2.1 in COPYING. The kit's copy differs only in
+# whitespace and “Franklin Street” for “Franklin St” in the FSF address.
+LGPL21 = "ffmpeg/LGPL-2.1-or-later.txt"
+LGPL21_SHA = "fc6926266b1023645b8fc4ec8709cbfed48e5bf8e3444519b4cc8fbeb8b69614"
+KIT_LICENSES = """
+    gstreamer-1.0/LGPL-2.0-or-later.txt gst-plugins-base-1.0/LGPL-2.0-or-later.txt
+    gst-plugins-bad-1.0/LGPL-2.0-or-later.txt libvpx/LICENSE libvpx/PATENTS
+    bzip2/LICENSE libffi/LICENSE glib/LGPL-2.0-or-later.txt proxy-libintl/LGPL-2.0-or-later.txt
+    libogg/COPYING opus/COPYING orc/COPYING pcre2/LICENCE libtheora/COPYING
+    libtheora/LICENSE libvorbis/COPYING zlib/README
+""".split() + [LGPL21]
+KIT_LIBRARIES = {
+    "gstreamer-1.0": "gstreamer-1.0-0 gstbase-1.0-0",
+    "gst-plugins-base-1.0": ("gstapp-1.0-0 gstaudio-1.0-0 gstpbutils-1.0-0 gstriff-1.0-0 "
+                            "gstrtp-1.0-0 gsttag-1.0-0 gstvideo-1.0-0"),
+    "ffmpeg": "avcodec-61 avfilter-10 avformat-61 avutil-59 swresample-5 swscale-8",
+    "bzip2": "bz2", "libffi": "ffi-7", "glib": "glib-2.0-0 gmodule-2.0-0 gobject-2.0-0",
+    "proxy-libintl": "intl-8", "libogg": "ogg-0", "opus": "opus-0", "orc": "orc-0.4-0",
+    "pcre2": "pcre2-8-0", "libtheora": "theoradec-1 theoraenc-1",
+    "libvorbis": "vorbis-0 vorbisenc-2", "zlib": "z-1",
+}
+KIT_PLUGINS = {
+    "gstreamer-1.0": "coreelements",
+    "gst-plugins-base-1.0": "app audioconvert audioresample ogg opus theora videoconvertscale volume vorbis",
+    "gst-plugins-bad-1.0": "wasapi2",
+    "gst-plugins-good-1.0": "audioparsers autodetect avi isomp4 matroska vpx",
+    "gst-libav-1.0": "libav",
+}
+KIT_DLLS = {f"{name}.dll": part for part, names in KIT_LIBRARIES.items() for name in names.split()}
+KIT_DLLS.update({f"gstreamer-1.0/gst{name}.dll": part for part, names in KIT_PLUGINS.items() for name in names.split()})
 FILM_SOURCES = {
     BAND: "https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 "
           "SHA-256 af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9",
-    WINDOWS_GST: "https://gitlab.freedesktop.org/gstreamer/cerbero/-/tree/1.28.9/recipes",
+    # The source kit includes FFmpeg and GLib, but omits the recipes and patches.
+    WINDOWS_GST: "https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz "
+                 "SHA-256 42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595",
+    "GStreamer 1.28.9 recipes and patches": "https://gitlab.freedesktop.org/gstreamer/cerbero/-/tree/1.28.9/recipes",
 }
 VOICE = ["Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
          "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]
@@ -111,7 +145,15 @@ def describe(path, app, player):
     if name in player:
         if name == "lalia_player.dll":
             return "Lalia's film player, including Rubber Band.", [LALIA, BAND]
-        return "From GStreamer 1.28.9 for Windows. Its notices are below.", [WINDOWS_GST]
+        if name not in KIT_DLLS:
+            refuse(f"{name}: no reviewed GStreamer kit component")
+        part = KIT_DLLS[name]
+        text = f"GStreamer 1.28.9 for Windows: {part}."
+        if part in ("gst-plugins-good-1.0", "gst-libav-1.0"):
+            text += f" For the LGPL 2.1 in COPYING, see {LGPL21} below."
+        if name == "gstreamer-1.0/gstvpx.dll":
+            text += " Includes libvpx; see libvpx/LICENSE and libvpx/PATENTS below."
+        return text, [WINDOWS_GST]
     return about(path)
 
 
@@ -313,6 +355,9 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
         check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE}, player=player)
     if system == "windows-films":
         terms, text = sdk_notices(sdk)
+        lgpl = (sdk / "share/licenses" / LGPL21).read_text("utf-8").strip()
+        if hashlib.sha256(lgpl.encode()).hexdigest() != LGPL21_SHA:
+            refuse(f"{LGPL21}: changed LGPL 2.1 text")
         expected = {BAND: linux_licenses()[BAND], WINDOWS_GST: (hashlib.sha256(text.encode()).hexdigest(), terms)}
         check_libraries(folder / "lalia", header, entries, expected, text_of(WINDOWS_GPL3), player)
     if not found.get("Rust crate Apache License", "").strip():
@@ -324,12 +369,8 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
     return found
 
 
-def unnamed(folder, parts, system=None, *, player=(), sdk=None):
-    """What an unpacked archive does not say about its programs, its libraries and these other parts."""
-    parts = set(parts)
-    for path in programs(folder):
-        parts.update(describe(path, folder / "lalia" if player else folder, player)[1])
-    texts = texts_in(folder, system, player=player, sdk=sdk)
+def sources_in(folder, system):
+    """Check each source address in the unpacked archive."""
     places = {}
     for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines():
         part, address = line.split(": ", 1)
@@ -342,6 +383,16 @@ def unnamed(folder, parts, system=None, *, player=(), sdk=None):
         for part, address in FILM_SOURCES.items():
             if places.get(part) != address:
                 refuse(f"{part}: missing or changed source in SOURCES.txt")
+    return places
+
+
+def unnamed(folder, parts, system=None, *, player=(), sdk=None):
+    """What an unpacked archive does not say about its programs, its libraries and these other parts."""
+    parts = set(parts)
+    for path in programs(folder):
+        parts.update(describe(path, folder / "lalia" if player else folder, player)[1])
+    texts = texts_in(folder, system, player=player, sdk=sdk)
+    places = sources_in(folder, system)
     fonts = {path.name.removesuffix("-LICENSE.txt"): path.read_text("utf-8") for path in folder.rglob("*-LICENSE.txt")}
     return [f"{part}: no license text" for part in sorted(parts) if not texts.get(part, "").strip()] + \
         [f"{part}: not in SOURCES.txt" for part in sorted(parts) if not places.get(part, "").strip()] + \
@@ -356,7 +407,8 @@ def check(system, folder, *, player=(), sdk=None):
     elif windows_has_voice(system):
         parts += VOICE
     if system == "windows-films":
-        parts += FILM_SOURCES
+        # The kit's recipes are build instructions, not another library.
+        parts += [BAND, WINDOWS_GST]
     if missing := unnamed(folder, parts, system, player=player, sdk=sdk):
         refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
     print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
@@ -399,17 +451,19 @@ def sdk_notices(sdk):
     """
     folder = sdk / "share/licenses"
     files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.parts)
-    notices = []
+    notices = {}
     for path in files:
         text = path.read_text("utf-8", "replace").strip()
         if text:
             # Keep upstream rules of '=' characters apart from our section breaks.
-            notices.append(f"\n--- {path.relative_to(folder).as_posix()}\n    " + text.replace("\n", "\n    ") + "\n")
-    body = "".join(notices)
-    for component in ("gstreamer", "glib", "ffmpeg", "opus", "ogg", "vorbis", "theora", "vpx",
-                      "GNU (Lesser|Library) General Public License"):
-        if not re.search(component, body, re.I):
-            refuse(f"{folder}: missing GStreamer SDK notices for {component}")
+            name = path.relative_to(folder).as_posix()
+            notices[name] = f"\n--- {name}\n    " + text.replace("\n", "\n    ") + "\n"
+    for name in KIT_LICENSES:
+        if name not in notices:
+            refuse(f"{folder}: missing GStreamer SDK notices for {name}")
+    if "GNU LESSER GENERAL PUBLIC LICENSE" not in notices[LGPL21] or "Version 2.1, February 1999" not in notices[LGPL21]:
+        refuse(f"{folder}: missing LGPL 2.1 in {LGPL21}")
+    body = "".join(notices.values())
     return "GStreamer under the LGPL and accompanying libraries under the terms below.", body
 
 

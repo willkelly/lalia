@@ -50,8 +50,8 @@ set(voice_sources "${CMAKE_CURRENT_SOURCE_DIR}/../../linux/runner")
 set(voice_headers "${CMAKE_CURRENT_SOURCE_DIR}/../../../backend/voice")
 if(TARGET voice_worker)
   # The worker links the recorder and Opus for both channels.
-  target_sources(${BINARY_NAME} PRIVATE voice_channel.cpp app_sound.cpp
-    app_sound_sources.cpp app_loopback.cpp)
+  target_sources(${BINARY_NAME} PRIVATE voice_channel.cpp voice_settings.cpp
+    app_sound.cpp app_sound_sources.cpp app_loopback.cpp)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_VOICE LALIA_APP_SOUND
     WINVER=0x0A00 _WIN32_WINNT=0x0A00)
   target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
@@ -74,6 +74,7 @@ endif()
 if(EXISTS "${voice_headers}/line.h")
   add_executable(voice_channel_check EXCLUDE_FROM_ALL
     "voice_channel.cpp" "voice_channel_test.cpp"
+    "voice_settings.cpp" "voice_settings_test.cpp" "utils.cpp"
     "${voice_sources}/voice_devices.cc" "${voice_sources}/voice_runner.cc")
   apply_standard_settings(voice_channel_check)
   target_compile_definitions(voice_channel_check PRIVATE NOMINMAX)

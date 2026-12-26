@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -134,9 +135,11 @@ class Libraries(unittest.TestCase):
             voice = {f"Library {name}": f"https://example.org/{name}" for name in names}
             self.assertEqual(dict(notices.library_sources("windows", root)), {})
             self.assertEqual(dict(notices.library_sources("windows-voice", root)), voice)
-            self.assertEqual(dict(notices.library_sources("windows-films", root)), voice | notices.FILM_SOURCES)
+            places = dict(notices.library_sources("windows-films", root))
+            self.assertEqual(places, voice | notices.FILM_SOURCES)
             app = root / "unpacked/lalia"
             app.mkdir(parents=True)
+            self.check_kit_sources(app, places)
             (app / "LICENSE.txt").write_text("Lalia")
             (app / "RUST-LIBRARY.html").write_text("Rust")
             missing = notices.VOICE[0]
@@ -148,6 +151,26 @@ class Libraries(unittest.TestCase):
             (root / "noise").rename(root / "voice/omitted")
             with self.assertRaisesRegex(SystemExit, "DeepFilterNet3-model"):
                 notices.libraries(root, voice_only=True)
+
+    def check_kit_sources(self, app, places):
+        notices = packing.desktop_notices
+        kit = "Library GStreamer 1.28.9 source kit"
+        recipes = "GStreamer 1.28.9 recipes and patches"
+        self.assertTrue(places[kit].endswith("cerbero-1.28.9.tar.xz SHA-256 "
+                                            "42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595"))
+        self.assertTrue(places[recipes].endswith("/cerbero/-/tree/1.28.9/recipes"))
+        sources = app / "SOURCES.txt"
+        lines = {name: f"{name}: {address}\n" for name, address in places.items()}
+        whole = "".join(lines.values())
+        sources.write_text(whole)
+        self.assertEqual(notices.sources_in(app.parent, "windows-films"), places)
+        for part in (kit, recipes):
+            for replacement, reason in (("", "missing"), (f"{part}: https://example.org/wrong\n", "changed"),
+                                        (lines[part] * 2, "duplicate")):
+                sources.write_text(whole.replace(lines[part], replacement))
+                with self.subTest(part, reason=reason), self.assertRaisesRegex(SystemExit, reason):
+                    notices.sources_in(app.parent, "windows-films")
+        sources.write_text(whole)
 
     def test_the_download_brings_what_the_build_asks_for(self):
         asked = set()
@@ -177,7 +200,10 @@ class Names(unittest.TestCase):
         self.assertIn("#[cfg(windows)]\nmod windows_profiles;", (source / "lib.rs").read_text())
         self.assertIn('#[unsafe(no_mangle)]\nunsafe extern "C" fn lalia_private_profiles(',
                       (source / "windows_profiles.rs").read_text())
-        self.assertIn('#[cfg(windows)]\n#[unsafe(no_mangle)]\npub extern "C" fn lalia_take_film_stream(',
+        self.assertIn('#[cfg(any(unix, all(windows, feature = "windows-films")))]\nmod film;',
+                      (source / "lib.rs").read_text())
+        self.assertIn('#[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]\n'
+                      '#[unsafe(no_mangle)]\npub extern "C" fn lalia_take_film_stream(',
                       (source / "film/stream.rs").read_text())
         shown.remove("lalia_private_profiles")
         shown.remove("lalia_take_film_stream")
@@ -307,6 +333,25 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_windows_leaves_build_files_behind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, app = Path(tmp, "Release"), Path(tmp, "app")
+            (build / "data").mkdir(parents=True)
+            for name in ("lalia.exe", "lalia_api.dll", "lalia-share.exe", "vcruntime140.dll"):
+                (build / name).write_bytes(windows_program([], []))
+            extra = ("lalia.lib", "lalia.exp", "voice_worker.lib", "data/symbols.PDB")
+            for name in extra:
+                (build / name).write_bytes(b"build output")
+            shutil.copytree(build, app, ignore=packing.windows_build_files)
+            packing.check_windows(app)
+            for name in extra:
+                with self.subTest(name=name):
+                    self.assertFalse((app / name).exists())
+                    shutil.copyfile(build / name, app / name)
+                    with self.assertRaisesRegex(SystemExit, "Windows build file"):
+                        packing.check_windows(app)
+                    (app / name).unlink()
+
     def test_windows_films_ship_only_the_listed_plugins_and_their_imports(self):
         with tempfile.TemporaryDirectory() as tmp:
             app, sdk, player = (Path(tmp, name) for name in ("lalia", "sdk", "player"))
@@ -360,17 +405,47 @@ class Archive(unittest.TestCase):
             (sdk / "rubberband/COPYING").write_text("Rubber Band terms")
             licenses = sdk / "share/licenses"
             licenses.mkdir(parents=True)
-            (licenses / "gstreamer").write_text("GNU Lesser General Public License")
-            for component in ("glib", "opus", "ogg", "vorbis", "theora", "vpx"):
-                (licenses / component).write_text(f"Terms of {component}")
-            with self.assertRaisesRegex(SystemExit, "missing GStreamer SDK notices"):
+            for name in notices.KIT_LICENSES:
+                path = licenses / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(f"Terms of {name}")
+            with self.assertRaisesRegex(SystemExit, "missing LGPL 2.1"):
                 notices.sdk_notices(sdk)
-            (licenses / "ffmpeg").write_text("Windows FFmpeg terms")
+            (licenses / notices.LGPL21).write_text("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999")
+            # A name in another notice cannot replace the actual text.
+            (licenses / "README").write_text("GNU Lesser General Public License\n" + "\n".join(notices.KIT_LICENSES))
+            for name in ("ffmpeg/LGPL-2.1-or-later.txt", "libvpx/LICENSE", "libvpx/PATENTS",
+                         "libtheora/LICENSE", "proxy-libintl/LGPL-2.0-or-later.txt", "pcre2/LICENCE"):
+                with self.subTest(name=name):
+                    path = licenses / name
+                    terms = path.read_text()
+                    path.write_text("  \n")
+                    with self.assertRaisesRegex(SystemExit, f"missing GStreamer SDK notices for {name}"):
+                        notices.sdk_notices(sdk)
+                    path.write_text(terms)
             text = "".join(notices.film_notices(sdk))
             self.assertIn("Rubber Band terms", text)
             self.assertIn("Version 3, 29 June 2007", text)
-            self.assertIn("Windows FFmpeg terms", text)
+            self.assertIn("--- ffmpeg/LGPL-2.1-or-later.txt\n    GNU LESSER GENERAL PUBLIC LICENSE", text)
             self.assertNotIn("Decoders:", text)
+
+    def test_windows_names_the_plugins_without_their_own_kit_notice(self):
+        notices = packing.desktop_notices
+        app = Path("app")
+        plugins = {"gstreamer-1.0/" + name for name in packing.player_plugins()}
+        for name in plugins:
+            text, sources = notices.describe(app / name, app, plugins)
+            self.assertEqual(sources, [notices.WINDOWS_GST])
+            if Path(name).stem in ("gstaudioparsers", "gstautodetect", "gstavi", "gstisomp4",
+                                   "gstmatroska", "gstvpx", "gstlibav"):
+                self.assertIn("gst-libav" if name.endswith("gstlibav.dll") else "gst-plugins-good", text)
+                self.assertIn("ffmpeg/LGPL-2.1-or-later.txt", text)
+            if name.endswith("gstvpx.dll"):
+                self.assertIn("libvpx/LICENSE", text)
+                self.assertIn("libvpx/PATENTS", text)
+        for name in ("other.dll", "gstreamer-1.0/gstother.dll", "gstvpx.dll", "avcodec-62.dll"):
+            with self.assertRaisesRegex(SystemExit, "no reviewed GStreamer kit component"):
+                notices.describe(app / name, app, {name})
 
     def test_windows_voice_requires_the_linked_runner_and_all_three_weights(self):
         with tempfile.TemporaryDirectory() as tmp:

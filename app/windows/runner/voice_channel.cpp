@@ -8,6 +8,7 @@
 
 #ifdef LALIA_VOICE
 #include "core_library.h"
+#include "voice_settings.h"
 #include "voice_worker.h"
 #include "wasapi_sound.h"
 #endif
@@ -99,8 +100,11 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger, HWND window,
           messenger, panel,
           [window] { return PostMessageW(window, kChanged, 0, 0) != 0; },
           TakeVoice,
-          [bus, panel](const VoiceLines& lines) {
+          [bus, panel, ini = VoiceIni{VoiceIniPath()}](
+              const VoiceLines& lines) mutable {
+            const auto read = ini.recall(*panel);
             voice_run(lines, bus, panel, *wasapi_sound());
+            if (read) panel->write_down(read);
           }) {}
 #endif
 

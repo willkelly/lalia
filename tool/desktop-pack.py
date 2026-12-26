@@ -235,8 +235,20 @@ def check_player(app, files):
         refuse("lalia.exe does not name lalia_player.dll")
 
 
+WINDOWS_BUILD_FILES = (".lib", ".exp", ".pdb")
+
+
+def windows_build_files(folder, names):
+    return [name for name in names if name.lower().endswith(WINDOWS_BUILD_FILES)]
+
+
 def check_windows(app, player=()):
-    files = [path for path in app.rglob("*") if path.suffix.lower() in (".exe", ".dll")]
+    files = []
+    for path in app.rglob("*"):
+        if path.suffix.lower() in WINDOWS_BUILD_FILES:
+            refuse(f"Windows build file in the app: {path.relative_to(app)}")
+        if path.suffix.lower() in (".exe", ".dll"):
+            files.append(path)
     # Windows looks beside the program, not in the folders below it.
     shipped = {path.name.lower() for path in files if path.parent == app and path.suffix.lower() == ".dll"}
     if "lalia_api.dll" not in shipped or "vcruntime140.dll" not in shipped:
@@ -386,7 +398,8 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     number = os.environ.get("LALIA_RELEASE", "0").split()[0]
     inner = app / "versions" / number if system == "linux" else app
     # macOS bundles are full of links. Copy them as links.
-    shutil.copytree(ROOT / build, inner, symlinks=True)
+    shutil.copytree(ROOT / build, inner, symlinks=True,
+                    ignore=windows_build_files if system == "windows" else None)
     check_fonts(app)
     if system == "macos":
         subprocess.run(["lipo", "-create", "-output", tools / "lalia-profile", *(

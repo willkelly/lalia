@@ -19,6 +19,7 @@ import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/ui/sign_in_screen.dart';
 
 import 'support/hegel.dart';
+import 'support/profiles.dart' show testHome;
 import 'support/sign_in_service.dart';
 
 /// What can go wrong at one step to the outside.
@@ -311,8 +312,8 @@ const _strange = [
 
 /// The app on one device, from start to start.
 class _Device {
-  _Device(this.folder)
-    : environment = {'HOME': folder, 'LALIA_V2_LOCAL_ONLY': '1'},
+  _Device(String home)
+    : _home = testHome(home),
       online = SignInService(),
       joined = {},
       devices = {},
@@ -322,8 +323,7 @@ class _Device {
 
   /// A second window on the same computer.
   _Device._beside(_Device first)
-    : folder = first.folder,
-      environment = first.environment,
+    : _home = first._home,
       online = first.online,
       joined = first.joined,
       devices = first.devices,
@@ -333,8 +333,9 @@ class _Device {
     opens = first.opens;
   }
 
-  final String folder;
-  final Map<String, String> environment;
+  final (String, Map<String, String>) _home;
+  String get _profiles => '${_home.$1}/lalia-profiles';
+  Map<String, String> get environment => _home.$2;
   final SignInService online;
 
   late _Outside outside;
@@ -347,7 +348,7 @@ class _Device {
   /// The person of each folder that has joined, and the folder that opens.
   final Map<String, String> joined;
   final Map<String, String> devices;
-  late String opens = '$folder/.local/share/lalia-profiles/default';
+  late String opens = '$_profiles/default';
 
   /// The folders whose database is gone, with what was left of each.
   final Map<String, String?> lost;
@@ -383,7 +384,7 @@ class _Device {
   void _kept(String folder) {
     final files = [
       for (final entry in Directory(folder).listSync())
-        if (entry is Directory && entry.path.contains('/backup-'))
+        if (entry is Directory && entry.uri.path.contains('/backup-'))
           for (final file in entry.listSync()) file as File,
     ];
     if (lost[folder] case final left?) {
@@ -398,8 +399,7 @@ class _Device {
   }
 
   void strange(String name, {required bool keys}) {
-    final folder = Directory('${this.folder}/.local/share/lalia-profiles/$name')
-      ..createSync(recursive: true);
+    final folder = Directory('$_profiles/$name')..createSync(recursive: true);
     final own = File('$opens/identity.cbor');
     if (keys && own.existsSync()) own.copySync('${folder.path}/identity.cbor');
     _foreign[folder.path] = _files(folder.path);
