@@ -107,8 +107,7 @@ class FilmGestures extends ScreenFeature {
     }
     // While the answers are held back only the core can see a file that
     // just came. After release, quiet waits for the screen to see it too.
-    for (final MapEntry(key: place, value: poster) in _poster.entries) {
-      if (poster != d && !_asked.contains((d, place))) continue;
+    for (final place in _films(d.world).keys) {
       // Of a chat that is not open the core tells no files.
       if (_id(place).$1 != d.store.state.activeChat ||
           !voice.calls(d.world).knows(me, place)) {
@@ -121,7 +120,16 @@ class FilmGestures extends ScreenFeature {
           ?.where((use) => (use.chat, use.item, use.part) == _id(place))
           .firstOrNull
           ?.state;
-      if (!(d.world.linked || _has(d, place)
+      final has = _has(d, place);
+      if (!has && !_asked.contains((d, place))) {
+        // These films have no picture preview and nobody presses Download.
+        // Without a link nothing can arrive while the app starts again.
+        if (!d.world.linked && (snapshot.fileUses == null || state != null)) {
+          return 'no file use for the film $place, got $state';
+        }
+        continue;
+      }
+      if (!(d.world.linked || has
           ? state?.isHere ?? false
           : state == FileUseState.nobodyOnline)) {
         final here = snapshot.fileUses?.map(
@@ -169,15 +177,18 @@ class FilmGestures extends ScreenFeature {
   bool _has(Device d, String place) =>
       _poster[place] == d || _came.contains((d, place));
 
-  /// The files that a device wants since it watched. The download goes on
-  /// after the person has left.
+  /// Files asked for by watching in this run of the app.
   final _asked = <(Device, String)>{};
 
   /// One person can have two devices.
   final _poster = <String, Device>{};
 
   @override
-  void restarted(Device d) => d.player.die();
+  void restarted(Device d) {
+    d.player.die();
+    // The player is gone. What came in full stays in _came.
+    _asked.removeWhere((key) => key.$1 == d);
+  }
 
   /// A press is for a moment that comes, and a player needs time to be there.
   @override
@@ -503,17 +514,14 @@ class FilmGestures extends ScreenFeature {
     voice.calls(w).join(voice.caller(d), place, w.now);
     if (_poster[place] != d) _asked.add((d, place));
     await w.quiet();
-    if (!d.held.showsFilm) await _appears(w, d);
+    await _appears(w, d);
   }
 
-  /// The film came to the screen. If it was open out of sight, or nothing else
-  /// fits beside it, it has the keyboard now, and the person goes back to the
-  /// chat.
-  Future<void> _appears(World w, Device d, {bool asked = false}) async {
+  /// The requested film has the keyboard. Go back to the chat.
+  Future<void> _appears(World w, Device d) async {
     final held = d.held, chat = held.chat;
     final there = held.filmAway || held.panes.contains(filmPane);
     if (!there) held.open(filmPane, beside: true);
-    if (!there && !held.narrow && !asked) return;
     expect(d.store.state.activeChat, filmPane);
     expect(d.store.state.filmHidden, isFalse);
     if (d is Windowed) expect(byId('film-picture'), findsOneWidget);
@@ -596,7 +604,7 @@ class FilmGestures extends ScreenFeature {
       await w.quiet();
       await press(null);
       expect(d.store.state.dialog, isNull);
-      await _appears(w, d, asked: true);
+      await _appears(w, d);
     },
   );
 
@@ -879,6 +887,7 @@ class FilmGestures extends ScreenFeature {
     headless: (d, _) => d.store.continueAlone(),
     deed: (w, d, press) async {
       await _goesAlone(w, d, () => press(null));
+      await _appears(w, d);
       d.store.closeFilm();
       await w.quiet();
     },
@@ -949,7 +958,10 @@ class FilmGestures extends ScreenFeature {
       w.note('${d.name}: and together again at $mine ms');
       await press(null);
       voice.calls(w).join(me, place, w.now);
-      if (voice.caller(w.across(d)).place == place) return w.quiet();
+      if (voice.caller(w.across(d)).place == place) {
+        await w.quiet();
+        return _appears(w, d);
+      }
       final now = w.screenNow;
       // The room is new, and with it the join that the press is of.
       await w.until(
@@ -966,6 +978,7 @@ class FilmGestures extends ScreenFeature {
           );
       _off[d] = (step: me.step, join: null, ms: 0);
       await w.quiet();
+      await _appears(w, d);
     },
   );
 

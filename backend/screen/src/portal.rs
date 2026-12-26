@@ -48,7 +48,13 @@ impl Source for Wgc {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
             let rate = FrameRate::new(Setting::NORMAL.per_second, 1).map_err(io::Error::other)?;
-            Ok(match capture::open_picked(rate).await {
+            let owner = std::env::var(crate::program::PICKER_OWNER)
+                .ok()
+                .and_then(|value| {
+                    let (pid, window) = value.split_once(':')?;
+                    Some((pid.parse().ok()?, window.parse().ok()?))
+                });
+            Ok(match capture::open_picked(rate, owner).await {
                 Ok(Some(stream)) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
                 Ok(None) => Err(Refused::Cancelled),
                 Err(error) => Err(Refused::Failed(error.to_string())),

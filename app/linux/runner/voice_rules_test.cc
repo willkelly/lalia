@@ -690,4 +690,5 @@ int main(int argc, char** argv) {
           "chosen anew", "speaker lost", "microphone failed",
           "microphone missing", "microphone refused"})
       check(seen[what] >= 5, std::string("hardly ever: ") + what);
+  std::puts("# pass 1");
 }

@@ -16,10 +16,12 @@ import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart'
     show
+        DevicesListed,
         DismissVoiceNotice,
         DoVoice,
         FilmRooms,
         OpenSettings,
+        SelectChat,
         SetVoiceEffect,
         VoiceControls,
         VoiceEnded,
@@ -1583,6 +1585,46 @@ void main() {
     variant: onLinux,
     timeout: const Timeout(Duration(minutes: 20)),
   );
+
+  testWidgets('join words follow the microphone list', (tester) async {
+    final core = StagedVoice();
+    final store = await pumpApp(tester, core: core);
+    core.out.add(network(_chats));
+    core.told.add(viewOf(_nowhere));
+    await tester.pumpAndSettle();
+    const hold = 'Your microphone is on only while you hold F9.';
+    expect(find.byTooltip('Join voice. $hold'), findsOneWidget);
+    expect(store.state.joinFilmWords, hold);
+
+    store.dispatch(SelectChat(_dm));
+    const absent =
+        'You join without a microphone. '
+        'You hear the others, but they cannot hear you.';
+    for (final way in Way.values) {
+      store.dispatch(_audio(1, Mic.off, way: way));
+      await tester.pumpAndSettle();
+      final usual = switch (way) {
+        Way.hold => hold,
+        Way.speak =>
+          'You join with your microphone on. It sends when you speak.',
+        Way.always =>
+          'You join with your microphone on. It sends all the time.',
+      };
+      for (final (hasMic, words) in [
+        (null, usual),
+        (false, absent),
+        (true, usual),
+      ]) {
+        store.dispatch(DevicesListed(microphones: hasMic, speaker: true));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Join voice. $words'), findsOneWidget);
+        expect(
+          store.state.joinFilmWords,
+          'You leave the voice of General. $words',
+        );
+      }
+    }
+  }, variant: onLinux);
 
   testWidgets('Space holds only on the talk button', (tester) async {
     final core = StagedVoice();

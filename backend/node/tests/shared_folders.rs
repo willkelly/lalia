@@ -1538,6 +1538,50 @@ fn a_private_change_starts_no_look() {
     });
 }
 
+#[test]
+fn a_download_into_a_marked_folder_inside_a_share_starts_no_look_at_every_write() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "a.txt", 1);
+    write(&films, "loaded/.lalia-loaded", 1);
+    write(&films, "moved/.lalia-own", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        let files = || folder(&device).unwrap().list.unwrap().files;
+        for n in 1..=3 {
+            write(&films, "loaded/film.mkv", n);
+            write(&films, "moved/sub/file.txt", n);
+            // Move in one visible file last, so there is just one notice
+            // to wait for and no later write to it in the next round.
+            let last = format!("{n}.txt");
+            write(&base, &last, 1);
+            fs::rename(base.join(&last), films.join(&last)).unwrap();
+            let news = node.folder_news(&last).await;
+            assert_eq!(news, [last].into());
+            settled(&device).await;
+            assert_eq!(files(), n + 1);
+        }
+        // The person takes the mark away, then replaces the other folder.
+        // Each change by itself must lead to a look.
+        fs::remove_file(films.join("loaded/.lalia-loaded")).unwrap();
+        node.folder_news("loaded").await;
+        settled(&device).await;
+        assert_eq!(files(), 5);
+        fs::rename(films.join("moved"), base.join("away")).unwrap();
+        write(&films, "moved/new.txt", 1);
+        node.folder_news("moved").await;
+        settled(&device).await;
+        assert_eq!(files(), 6);
+        write(&films, "moved/another.txt", 1);
+        node.folder_news("moved/another.txt").await;
+        settled(&device).await;
+        assert_eq!(files(), 7);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
 /// A drive can be gone for hours. Only its own share waits for it.
 #[test]
 fn a_look_that_hangs_holds_up_nothing_else() {
@@ -1694,7 +1738,16 @@ fn a_change_after_the_read_is_not_lost() {
 /// that a click is needed, and a click finds everything.
 #[test]
 fn a_folder_that_is_not_watched_says_so() {
-    for watches in [Watches::None, Watches::Only(0), Watches::Only(1)] {
+    // One recursive watch covers both folders. On Linux one watch covers
+    // only the root, so it is the second call that fails.
+    let all = if cfg!(target_os = "linux") { 2 } else { 1 };
+    for watches in [
+        Watches::None,
+        Watches::Only(0),
+        Watches::Only(1),
+        Watches::Only(2),
+    ] {
+        let silent = !matches!(watches, Watches::Only(n) if n >= all);
         let (base, profiles) = (place(), place());
         let base = fs::canonicalize(base.path()).unwrap();
         let films = base.join("Films");
@@ -1710,13 +1763,17 @@ fn a_folder_that_is_not_watched_says_so() {
                 assert_eq!(own.silent, silent, "{watches:?} {own:?}");
                 assert_eq!((own.look, own.problem), (Look::Quiet, None), "{watches:?}");
             };
-            is_silent(true);
+            is_silent(silent);
             assert_eq!(files(), 2);
             write(&films, "b/new.txt", 1);
             let click = || node.look_again((seed_aud(1), own().share.share));
-            click();
+            if silent {
+                click();
+            } else {
+                node.folder_news("b/new.txt").await;
+            }
             settled(&device).await;
-            is_silent(true);
+            is_silent(silent);
             assert_eq!(files(), 3, "{watches:?}");
             // Another program has given some back.
             node.set_watches(None);

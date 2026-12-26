@@ -631,11 +631,16 @@ class Store extends ChangeNotifier {
         startMs: startMs,
         speed: speed,
       ),
+      asked: true,
     );
     if (room) dispatch(const DoVoice(LeaveVoice()));
   }
 
-  void _show(PostedFilm? of, MyFilm Function(FilmDevice device) make) {
+  void _show(
+    PostedFilm? of,
+    MyFilm Function(FilmDevice device) make, {
+    required bool asked,
+  }) {
     if (player case final FilmDevice device) {
       // The pane is for the next one now.
       final before = _film;
@@ -650,7 +655,12 @@ class Store extends ChangeNotifier {
       _filmOf = of;
       _film = film;
       dispatch(FilmNamed(film.name));
-      dispatch(const ShowPage(filmPane, asked: false));
+      // An unsolicited room can appear beside the chat, but must not
+      // replace it or bring a hidden pane to the front.
+      if (asked ||
+          !_state.narrow && !_state.drawerOpen && !_state.isOpen(filmPane)) {
+        dispatch(ShowPage(filmPane, asked: asked));
+      }
       _tellSign();
       notifyListeners();
     }
@@ -672,6 +682,9 @@ class Store extends ChangeNotifier {
   /// that join may still be on the way.
   BigInt? _roomShown;
 
+  /// Only a local request for this film gives its room the keyboard.
+  PostedFilm? _focusRoom;
+
   /// In the room of a film its player is open, and nowhere else.
   void _followRoom() {
     final voice = _state.voice, mine = voice?.mine, told = mine?.film;
@@ -687,6 +700,8 @@ class Store extends ChangeNotifier {
       return;
     }
     final film = voice!.film!;
+    final asked = _focusRoom == film;
+    _focusRoom = null;
     final (chat, item, part) = film;
     _roomShown = mine.join;
     // Where nobody is, the film that I watched goes on for all from my place.
@@ -710,6 +725,7 @@ class Store extends ChangeNotifier {
         beginMs: begin,
         tell: _tellVoice,
       ),
+      asked: asked,
     );
   }
 
@@ -753,7 +769,12 @@ class Store extends ChangeNotifier {
   };
 
   /// Opens the room of a film, or joins the people there.
-  void watchPosted(PostedFilm film) => dispatch(DoVoice(JoinFilm(film)));
+  void watchPosted(PostedFilm film) => _joinFilm(film, asked: true);
+
+  void _joinFilm(PostedFilm film, {required bool asked}) {
+    _focusRoom = asked ? film : null;
+    dispatch(DoVoice(JoinFilm(film)));
+  }
 
   /// Leaves the room, and goes on from my place.
   void continueAlone() {
@@ -828,6 +849,7 @@ class Store extends ChangeNotifier {
 
   /// "Watch together" on a film that is not read yet. The room opens when it is.
   Future<void> watchWhenRead(FolderFileDto file) async {
+    final page = _state.activeChat;
     final PostedFilm? film;
     try {
       film = await _folders?.filmWhenRead(file);
@@ -836,7 +858,7 @@ class Store extends ChangeNotifier {
       return;
     }
     if (!_disposed && film != null && _state.canJoinFilm(film)) {
-      watchPosted(film);
+      _joinFilm(film, asked: _state.activeChat == page);
     }
   }
 
@@ -1278,6 +1300,20 @@ class Store extends ChangeNotifier {
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
+    // A later edit or change of focus wins over a pending room join.
+    if (_focusRoom != null &&
+        (event is ComposerEvent ||
+            event is LayoutEvent ||
+            event is VoiceRefused ||
+            event is VoiceEnded ||
+            event is DoVoice &&
+                (event.deed is JoinVoice || event.deed is LeaveVoice) ||
+            previous.activeChat != _state.activeChat ||
+            _state.dialog != null ||
+            _state.typesInHeader ||
+            !_state.windowFocused)) {
+      _focusRoom = null;
+    }
     if (_state.baseline &&
         (event is CoreSnapshot ||
             event is ChannelInput ||

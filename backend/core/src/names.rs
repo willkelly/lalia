@@ -51,6 +51,7 @@ number!(
 /// What a connection has read of `names` since its last transaction ended.
 #[derive(Default)]
 pub(crate) struct Known {
+    pub(crate) read: crate::fault::NameRead,
     numbers: RefCell<BTreeMap<Vec<u8>, Short>>,
     ids: RefCell<BTreeMap<Short, Vec<u8>>>,
     /// Saving one entry asks for its item many times.
@@ -87,6 +88,7 @@ pub(crate) fn id(db: &Connection, n: Short) -> Result<Vec<u8>> {
     if let Some(id) = db.known.ids.borrow().get(&n) {
         return Ok(id.clone());
     }
+    db.known.read.check(n)?;
     let id: Vec<u8> = db.query_row("SELECT id FROM names WHERE short=?", [n], |r| r.get(0))?;
     db.known.add(n, &id);
     Ok(id)

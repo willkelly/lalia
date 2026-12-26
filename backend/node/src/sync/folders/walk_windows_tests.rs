@@ -44,7 +44,7 @@ fn a_folder_replaced_with_the_same_creation_time_is_unread() {
             assert_eq!(fs::metadata(path).unwrap().created().unwrap(), created);
         }
     };
-    let walked = walk_entering(&top, &[], replace, |_| true).unwrap();
+    let walked = walk_entering(&top, &[], None, replace, |_| true).unwrap();
     assert!(walked.files.is_empty(), "{walked:?}");
     assert_eq!(walked.unread, ["child"]);
 }
@@ -66,6 +66,7 @@ fn a_folder_exchanged_for_a_junction_gives_nothing_away() {
     let during = walk_entering(
         &at,
         &[],
+        None,
         |folder| {
             if folder == at.join("inside") {
                 fs::rename(&chosen, dir.path().join("moved")).unwrap();

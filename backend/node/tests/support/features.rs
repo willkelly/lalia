@@ -38,6 +38,23 @@ pub struct Projection<R> {
     pub unread: BTreeMap<Key, personal::Counted>,
 }
 
+/// Only the rank within a stamp changes. The writer and the entry keep their names.
+#[derive(Clone, Copy)]
+pub enum Order {
+    Signed,
+    Swap([MessageRef; 2]),
+}
+
+impl Order {
+    pub fn rank(self, id: MessageRef) -> MessageRef {
+        match self {
+            Self::Swap([a, b]) if id == a => b,
+            Self::Swap([a, b]) if id == b => a,
+            Self::Signed | Self::Swap(_) => id,
+        }
+    }
+}
+
 // A generator supplies wire bytes and the independent meaning of each
 // operation. The core owns selection, grouping, ordering and revisions.
 #[derive(Clone)]
@@ -51,6 +68,8 @@ pub struct Sample {
 
 pub trait Generate: FeatureDef<Command = Payload, Refuse = std::convert::Infallible> {
     const OPERATIONS: &'static [&'static str];
+    const RULES: &'static [CommandRule];
+    fn variants(req: &GeneratedRequest) -> Vec<(&'static str, GeneratedRequest, bool)>;
     // The meaning of a payload, independent of the feature's own reading.
     fn sample(id: MessageRef, author: AuthorId, payload: Payload) -> Sample;
     // The next command of a device, among the items that it can see.
@@ -77,10 +96,17 @@ impl Sample {
 pub fn selected_value<'a, F: Generate>(
     group: impl IntoIterator<Item = &'a Sample>,
 ) -> Option<Payload> {
+    selected_in::<F>(group, Order::Signed)
+}
+
+fn selected_in<'a, F: Generate>(
+    group: impl IntoIterator<Item = &'a Sample>,
+    order: Order,
+) -> Option<Payload> {
     let selected: Vec<_> = saved::ordered(
         group
             .into_iter()
-            .map(|e| ((e.stamp, e.id), (e.aim.clone(), e.author, e)))
+            .map(|e| ((e.stamp, order.rank(e.id)), (e.aim.clone(), e.author, e)))
             .collect(),
         F::SHOWS_WITHOUT_CREATE,
     )
@@ -112,15 +138,12 @@ pub struct Proposal {
     pub write_error: Option<saved::Refusal>,
 }
 
-pub trait DecodeRow: FeatureDef<Command: Send> {
-    type Row: Eq + std::fmt::Debug;
+pub trait EncodeRequest: FeatureDef<Command: Send> {
     type Request: Clone;
-    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64>;
     fn action(request: &Self::Request) -> Action;
     fn request(request: &Self::Request) -> CommandRequest<Self::Command>;
     fn base_mut(request: &mut Self::Request) -> &mut Option<saved::Base>;
     fn refusal(reason: Self::Refuse) -> saved::Refusal;
-    fn row(row: &sql::Item, members: &[(Id, Key, Membership)]) -> Self::Row;
 }
 
 #[derive(Clone)]
@@ -153,12 +176,8 @@ pub fn fingerprint<F: FeatureDef>(stamp: i64, data: Vec<u8>) -> [u8; 32] {
     })
 }
 
-impl<F: Generate> DecodeRow for F {
-    type Row = Payload;
+impl<F: Generate> EncodeRequest for F {
     type Request = GeneratedRequest;
-    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
-        Some(F::sample(id, fixture_author(id.device), payload.to_vec()).stamp)
-    }
     fn action(req: &Self::Request) -> Action {
         let (chat, id) = req.fact.id;
         (
@@ -186,11 +205,6 @@ impl<F: Generate> DecodeRow for F {
     }
     fn refusal(reason: Self::Refuse) -> saved::Refusal {
         match reason {}
-    }
-    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Payload {
-        assert_eq!(r.status, ItemStatus::Shown);
-        assert_eq!([r.place, r.stamp, r.time], [F::place(&r.data); 3]);
-        r.data.clone()
     }
 }
 
@@ -243,8 +257,98 @@ macro_rules! names {
 }
 use names;
 
-/// What a feature supplies to take part in a history over several devices.
-pub trait Exchange: DecodeRow {
+/// A new item and a slot have no Create to refer to. A reply need not
+/// name another message. A change always names the item it changes.
+pub enum Reference {
+    New,
+    Slot,
+    Reply,
+    Change(Writers, Deleted),
+}
+
+#[derive(PartialEq)]
+pub enum Writers {
+    Anyone,
+    Author,
+    Device,
+}
+
+pub enum Deleted {
+    Allow,
+    Refuse,
+    RefuseIf(fn(&Fact<Payload>) -> bool),
+    Impossible(&'static str),
+}
+
+pub struct CommandRule {
+    pub command: &'static str,
+    pub reference: Reference,
+    pub fields: &'static [&'static str],
+}
+
+pub const fn rule(
+    command: &'static str,
+    reference: Reference,
+    fields: &'static [&'static str],
+) -> CommandRule {
+    CommandRule {
+        command,
+        reference,
+        fields,
+    }
+}
+
+fn change_target(target: &mut MessageRef) {
+    target.event_id = if target.event_id == seed_event(99) {
+        seed_event(98)
+    } else {
+        seed_event(99)
+    };
+}
+
+/// What a device can learn from entries even if it cannot write any.
+pub trait Reader: FeatureDef {
+    type Row: Eq + std::fmt::Debug;
+    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64>;
+    fn row(row: &sql::Item, members: &[(Id, Key, Membership)]) -> Self::Row;
+    // Personal settings live in a room of their own. All else is shared.
+    fn lives(personal: bool) -> bool {
+        !personal
+    }
+    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row> {
+        Self::project_in(tape, local, Order::Signed)
+    }
+    fn project_in(tape: &Inputs, local: Option<AuthorId>, order: Order) -> Projection<Self::Row>;
+    // An operation on an item that another entry creates.
+    fn changes(fact: &Fact<Payload>) -> bool;
+    // Only the creator of the item may make this change.
+    fn creators_only(_: &Fact<Payload>) -> bool {
+        false
+    }
+    // The Create that this entry needs. It can arrive after the entry.
+    fn refers(fact: &Fact<Payload>) -> Option<Id> {
+        if !Self::changes(fact) {
+            return None;
+        }
+        let key = fact.item.as_ref()?;
+        Some((key.0, personal::message(&key.2).unwrap()))
+    }
+    // The files that each shown item names, in their order.
+    fn names(_: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        BTreeMap::new()
+    }
+    // Why an entry has a row of its own instead of an item, and its place.
+    fn own_row(_: &[u8]) -> Option<(NotShown, i64)> {
+        None
+    }
+    // Only a later version of the app can write it.
+    fn later(_: &[u8]) -> bool {
+        false
+    }
+}
+
+/// What a writer additionally supplies to histories over several devices.
+pub trait Exchange: Reader + EncodeRequest {
     // Parts of the common coverage that this feature cannot reach: a name or
     // the start of one, and the reason. For a transition it is the start of
     // either state. All else must be reached.
@@ -253,11 +357,8 @@ pub trait Exchange: DecodeRow {
     const NAMES_VERSION: bool = false;
     // Every kind of command. The history must send and deliver each one.
     const COMMANDS: &'static [&'static str];
+    const RULES: &'static [CommandRule];
     fn command(command: &Self::Command) -> &'static str;
-    // Personal settings live in a room of their own. All else is shared.
-    fn lives(personal: bool) -> bool {
-        !personal
-    }
     // Whether devices of these two authors can ever change one item together.
     fn has_item_for(_authors: [AuthorId; 2]) -> bool {
         true
@@ -278,15 +379,10 @@ pub trait Exchange: DecodeRow {
     // The request that wrote this entry. With `changed` it may ask for
     // something else under the same name.
     fn again(fact: &Fact<Payload>, changed: bool) -> Self::Request;
-    /// Every part of each command. The histories must repeat a command with
-    /// another value in each. None: this feature leaves it out.
-    const PARTS: &'static [(&'static str, &'static [&'static str])] = &[];
-    /// The same command with other content, once for each of these parts. A
+    /// The same command with other content, once for each declared field. A
     /// repeat must notice every one, except those that are marked as still the
     /// same command.
-    fn others(_: &Self::Request) -> Vec<(&'static str, Self::Request, bool)> {
-        Vec::new()
-    }
+    fn others(req: &Self::Request) -> Vec<(&'static str, Self::Request, bool)>;
     fn propose_by(tape: &Inputs, request: &Self::Request, by: Writer) -> Proposal;
     // The cases of this write that the histories must reach, by their names.
     fn cases(_: &Inputs, _: &Fact<Payload>) -> Vec<&'static str> {
@@ -298,37 +394,10 @@ pub trait Exchange: DecodeRow {
     fn refused_as(_: &Inputs, _: &Self::Request) -> Option<&'static str> {
         None
     }
-    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row>;
-    // An operation on an item that another entry creates.
-    fn changes(fact: &Fact<Payload>) -> bool;
-    // Only the creator of the item may make this change.
-    fn creators_only(_: &Fact<Payload>) -> bool {
-        false
-    }
-    // The Create that this entry needs. It can arrive after the entry.
-    fn refers(fact: &Fact<Payload>) -> Option<Id> {
-        if !Self::changes(fact) {
-            return None;
-        }
-        let key = fact.item.as_ref()?;
-        Some((key.0, personal::message(&key.2).unwrap()))
-    }
     // The files that an item names with this for the first time. The device
     // must have them.
     fn brings(_: &Inputs, _: &Self::Request) -> Vec<AttachmentRef> {
         Vec::new()
-    }
-    // The files that each shown item names, in their order.
-    fn names(_: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
-        BTreeMap::new()
-    }
-    // Why an entry has a row of its own instead of an item, and its place.
-    fn own_row(_: &[u8]) -> Option<(NotShown, i64)> {
-        None
-    }
-    // Only a later version of the app can write it.
-    fn later(_: &[u8]) -> bool {
-        false
     }
 }
 
@@ -346,7 +415,7 @@ pub fn of_feature(
 // The entry that the row of an item names, if these entries make a row. A
 // Create stands for its item. Without it, the first change does if the
 // feature shows such an item. In a Slot, the last entry does.
-pub fn primary<'a, F: Exchange>(
+pub fn primary<'a, F: Reader>(
     entries: impl Iterator<Item = (i64, &'a Fact<Payload>)>,
 ) -> Option<MessageRef> {
     let mut entries: Vec<_> = entries.collect();
@@ -382,18 +451,9 @@ fn samples<F: Generate>(tape: &Inputs) -> BTreeMap<Key, Vec<Sample>> {
 impl<F: Generate> Exchange for F {
     const NEVER: &'static [(&'static str, &'static str)] = F::NEVER;
     const COMMANDS: &'static [&'static str] = F::OPERATIONS;
-    fn changes(fact: &Fact<Payload>) -> bool {
-        let id = fact.id.1;
-        if F::damaged_at(&fact.value).is_some() {
-            return false;
-        }
-        let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
-        matches!(sample.aim, saved::Aim::On(..))
-    }
-    fn creators_only(fact: &Fact<Payload>) -> bool {
-        let id = fact.id.1;
-        let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
-        matches!(sample.aim, saved::Aim::On(_, saved::Who::Creator))
+    const RULES: &'static [CommandRule] = F::RULES;
+    fn others(req: &GeneratedRequest) -> Vec<(&'static str, GeneratedRequest, bool)> {
+        F::variants(req)
     }
     fn command(command: &Payload) -> &'static str {
         F::command_op(command)
@@ -442,9 +502,6 @@ impl<F: Generate> Exchange for F {
             },
             base: None,
         }
-    }
-    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
-        F::damaged_at(payload).map(|at| (NotShown::Damaged, at))
     }
     fn propose_by(tape: &Inputs, req: &GeneratedRequest, by: Writer) -> Proposal {
         use saved::{Aim, Target, Who};
@@ -533,10 +590,38 @@ impl<F: Generate> Exchange for F {
             write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
-    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
+}
+
+impl<F: Generate> Reader for F {
+    type Row = Payload;
+    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
+        Some(F::sample(id, fixture_author(id.device), payload.to_vec()).stamp)
+    }
+    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Payload {
+        assert_eq!(r.status, ItemStatus::Shown);
+        assert_eq!([r.place, r.stamp, r.time], [F::place(&r.data); 3]);
+        r.data.clone()
+    }
+    fn changes(fact: &Fact<Payload>) -> bool {
+        let id = fact.id.1;
+        if F::damaged_at(&fact.value).is_some() {
+            return false;
+        }
+        let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
+        matches!(sample.aim, saved::Aim::On(..))
+    }
+    fn creators_only(fact: &Fact<Payload>) -> bool {
+        let id = fact.id.1;
+        let sample = F::sample(id, fixture_author(id.device), fact.value.clone());
+        matches!(sample.aim, saved::Aim::On(_, saved::Who::Creator))
+    }
+    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
+        F::damaged_at(payload).map(|at| (NotShown::Damaged, at))
+    }
+    fn project_in(tape: &Inputs, _: Option<AuthorId>, order: Order) -> Projection<Payload> {
         let mut rows = Items::new();
         for (key, group) in samples::<F>(tape) {
-            if let Some(value) = selected_value::<F>(&group) {
+            if let Some(value) = selected_in::<F>(&group, order) {
                 rows.entry(key.0).or_default().push((key, value));
             }
         }

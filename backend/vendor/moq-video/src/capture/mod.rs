@@ -591,8 +591,11 @@ pub async fn open(config: &Config) -> Result<Stream, Error> {
 /// Call WGC directly so the screen helper does not link the Media Foundation
 /// camera path (mf.dll and mfreadwrite.dll are absent on Windows N).
 #[cfg(target_os = "windows")]
-pub async fn open_picked(framerate: FrameRate) -> Result<Option<Stream>, Error> {
-	let Some(item) = wgc::pick().await? else {
+pub async fn open_picked(framerate: FrameRate, owner: Option<(u32, usize)>) -> Result<Option<Stream>, Error> {
+	let picked = wgc::pick(owner).await.map_err(|_| {
+		Error::Codec("Windows did not open the dialog for choosing a screen or window. Try again".into())
+	})?;
+	let Some(item) = picked else {
 		return Ok(None);
 	};
 	wgc::open(&Config {

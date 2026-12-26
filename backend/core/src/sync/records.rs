@@ -296,7 +296,14 @@ impl Record {
             (Some(proof), Some(body)) => {
                 match record.made(db, r.get(16)?, &proof, &body) {
                     Ok(raw) => raw,
-                    Err(e) if e.is::<crate::Unreadable>() => return Err(e),
+                    // A failed lookup of the audience or stream says
+                    // nothing about the bytes that were saved.
+                    Err(e)
+                        if e.is::<crate::Unreadable>()
+                            || crate::unreadable::failure(&e).is_some() =>
+                    {
+                        return Err(e);
+                    }
                     // Nothing comes out of parts that are damaged. The report
                     // names these bytes, whose id is another one.
                     Err(_) => [proof, body].concat(),

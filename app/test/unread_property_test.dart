@@ -24,6 +24,8 @@ final _channels = _chats.take(2);
 typedef _Post = ({String id, int place, int nr, bool mine});
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   property('every chat shows what the core counts, open or not', (tc) {
     late UiState s;
     var rev = 0, nr = 0;

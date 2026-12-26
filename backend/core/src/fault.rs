@@ -152,6 +152,25 @@ impl Commit {
     }
 }
 
+/// A single failed lookup on one connection, while making an original.
+#[derive(Default)]
+pub(crate) struct NameRead {
+    #[cfg(test)]
+    pub(crate) fail: std::cell::Cell<Option<crate::names::Short>>,
+}
+
+impl NameRead {
+    pub(crate) fn check(&self, _name: crate::names::Short) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        if self.fail.get() == Some(_name) {
+            self.fail.set(None);
+            let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_READ);
+            return Err(rusqlite::Error::SqliteFailure(code, None));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl CoreStore {
     /// Install a typed `StoreFault` (fails real SQLite transactions, never skips them).

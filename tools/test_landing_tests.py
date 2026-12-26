@@ -1,5 +1,7 @@
 """A new test is noticed, and so are a test fewer, a silent skip and a line that fits nothing."""
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
@@ -89,6 +91,36 @@ class LandingTests(unittest.TestCase):
     def test_a_skip_without_a_reason_is_red(self):
         output = "test a ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n"
         self.assertEqual(verdict({"passed": 0, "skipped": 1}, 0, output, {}), ["skipped tests without a reason"])
+
+    def test_sound_needs_every_case_and_a_successful_command(self):
+        suite = tomllib.loads(LIST.read_text())["suite"]["sound"]
+        files = [f"file {name}" for name in suite["files"]]
+        apm = "file backend/voice/apm_test.cc"
+        self.assertEqual(problems(set(files) - {apm}, files), [f"fits nothing: {apm}"])
+        # A build can fail even after printing every pass. Exercise the command
+        # in the list so a shell command that hides that exit fails here too.
+        with TemporaryDirectory() as folder:
+            cmake = Path(folder, "cmake")
+            cmake.write_text("""#!/bin/sh
+[ "$*" = "--build app/build/linux/x64/release --target check_voice" ] || exit 2
+printf '%s' "$OUTPUT"
+exit "$STATUS"
+""")
+            cmake.chmod(0o755)
+
+            def result(output, code=0):
+                env = dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}", OUTPUT=output, STATUS=str(code))
+                run = subprocess.run(["bash", "-c", suite["command"]], cwd=folder, env=env, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                return verdict(suite, run.returncode, run.stdout, {})
+
+            passed = "# pass 1\n"
+            whole = passed * (19 + 6)
+            self.assertEqual(result(whole), [])
+            self.assertEqual(result(whole.removeprefix(passed)), ["24 passed, the list says 25"])
+            self.assertEqual(result(whole, 1), ["exit 1"])
+            unchecked = "apm_test: 1 case NOT CHECKED: strong_noise_suppression\n"
+            self.assertEqual(result(whole + unchecked), ["output contains 'NOT CHECKED'"])
 
     def test_numbers_are_written_for_one_suite_only(self):
         text = LIST.read_text()

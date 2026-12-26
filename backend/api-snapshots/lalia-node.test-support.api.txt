@@ -869,6 +869,7 @@ pub lalia_node::sync::Node::fn device_id(self: &Self) -> DeviceId
 pub lalia_node::sync::Node::fn device_registered(self: &Self)
 pub lalia_node::sync::Node::fn directory(self: &Self) -> Result<Directory, Ended>
 pub lalia_node::sync::Node::fn disk_holds(self: &Self) -> Arc<std::sync::Mutex<()>>
+pub lalia_node::sync::Node::fn disk_of(path: &std::path::Path) -> Option<std::path::PathBuf>
 pub lalia_node::sync::Node::fn end_folder_minute(self: &Self)
 pub lalia_node::sync::Node::fn ended(self: &Self) -> Option<Ended>
 pub lalia_node::sync::Node::fn endpoint(self: &Self) -> iroh::Endpoint

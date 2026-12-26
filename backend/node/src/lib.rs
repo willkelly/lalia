@@ -95,8 +95,6 @@ pub use lalia_proto::signer::good_channel_name;
 pub use lalia_proto::sync_gate::FeatureLabel;
 pub use lalia_proto::trust::{Change, DmBody, TrustError};
 pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};
-#[cfg(feature = "test-support")]
-pub use own_folder::disk_of_folder;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::Arc;
 

@@ -312,6 +312,22 @@ struct Trial {
     if (window) DestroyWindow(window);
   }
 
+  void CheckSetting() {
+    NotificationSetting setting;
+    try {
+      setting = notifier.Setting();
+    } catch (const winrt::hresult_error& error) {
+      if (error.code() != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        Log("FAIL-setting", error.code());
+        throw;
+      }
+      Log("setting-unknown", error.code());
+      return;
+    }
+    Log("setting", static_cast<DWORD>(setting));
+    Require(setting == NotificationSetting::Enabled);
+  }
+
   void Show(std::wstring_view owner, bool banner) {
     Withdraw();
     ++number;
@@ -343,8 +359,14 @@ struct Trial {
     ShowWindow(window, SW_MINIMIZE);
     Require(IsIconic(window));
     live = true;
-    notifier.Show(toast);
+    try {
+      notifier.Show(toast);
+    } catch (...) {
+      Log("FAIL-show", winrt::to_hresult());
+      throw;
+    }
     Log(banner ? "banner" : "history", number);
+    CheckSetting();
   }
 
   bool Claim(const std::wstring& candidate) {
@@ -396,10 +418,14 @@ struct Trial {
                                         CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE,
                                         &cookie));
     Log("registered");
-    notifier = ToastNotificationManager::CreateToastNotifier(kApp);
-    auto setting = notifier.Setting();
-    Log("setting", static_cast<DWORD>(setting));
-    Require(setting == NotificationSetting::Enabled);
+    try {
+      notifier = ToastNotificationManager::CreateToastNotifier(kApp);
+    } catch (...) {
+      Log("FAIL-create", winrt::to_hresult());
+      throw;
+    }
+    Log("notifier");
+    CheckSetting();
     ShowWindow(window, SW_SHOW);
     Log(owner == L"A" ? "ready-A" : "ready-B");
     MSG msg;

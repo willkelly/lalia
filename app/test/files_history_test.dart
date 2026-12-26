@@ -12,7 +12,7 @@ import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
-    show HegelStopTest, TestCase, booleans, integers, sampled;
+    show HegelStopTest, HegelTestFailure, TestCase, booleans, integers, sampled;
 import 'package:lalia/core/frb/api.dart' show FileStateDto;
 import 'package:lalia/core/frb/api/folders.dart';
 import 'package:lalia/core/protocol.dart' show Command;
@@ -88,15 +88,84 @@ typedef _Built = ({
   List<String> buttons,
 });
 
+/// A fixed beginning for each case that a free walk seldom reaches.
+class _Opening {
+  const _Opening(this.key, this.steps, {this.look, this.tiny});
+
+  final String? key;
+  final List<String> steps;
+  final LookDto? look;
+  final bool? tiny; // Null for a wide window.
+}
+
+const _rare = [
+  _Opening('files:new', [
+    'a file is added',
+    'the core is slow',
+    'a file is added',
+    'mark as seen',
+    'an old answer comes',
+    'the core answers',
+  ]),
+  _Opening('files:s0', [
+    'scroll',
+    'a file is added',
+    'a file is added',
+    'the next 500',
+    'Enter or Space',
+  ]),
+  _Opening('files:s0', [
+    'tick',
+    'get the ticked, refused',
+    'get the ticked',
+    'the next 500',
+  ]),
+  _Opening('files:s0', [
+    'scroll',
+    'tick',
+    'a line while the ticked are out',
+    'a file goes on',
+    'a button of a line',
+  ]),
+  _Opening('files:s0', [
+    'the framed file leaves the list',
+    'a line beside a tick that waits',
+    'clear',
+    'tick with Shift',
+    'follow',
+  ]),
+  _Opening('files:own', [
+    'look again',
+    'the own folder tells more',
+    'stop sharing',
+  ], look: LookDto.quiet),
+  _Opening('files:own', [
+    'the own folder tells more',
+    'look again',
+  ], look: LookDto.reading),
+  _Opening('files:own/In', []),
+  _Opening(null, [
+    'open beside',
+    'the other pane',
+    'type in the message box',
+    'the other pane',
+    'close',
+  ]),
+  _Opening('files:all', ['share a folder', 'a late answer of a dialog']),
+  _Opening('files:all', [], tiny: false),
+  _Opening('files:all', [], tiny: true),
+];
+
 class _World {
-  _World(this.tc, this.tester, this.seen);
+  _World(this.tc, this.tester, this.before, this.count);
   final TestCase tc;
   final WidgetTester tester;
 
-  /// How often each deed was done, over all histories.
-  final Seen seen;
+  final Seen before;
+  final void Function(String) count;
   final core = _Core();
-  late final Store store;
+  Store? _store;
+  Store get store => _store!;
   late final FilesModel m = FilesModel(
     core,
     bytes: byteSize,
@@ -126,14 +195,15 @@ class _World {
     change: chance(0.3) ? FileChangeDto.added : null,
   );
 
-  OwnFolderDto _own() => OwnFolderDto(
+  OwnFolderDto _own({LookDto? look, bool writing = false}) => OwnFolderDto(
     place: '/files/Mine',
     lookedMs: _now,
-    look: pick(LookDto.values),
+    look: look ?? pick(LookDto.values),
     found: BigInt.from(pick(const [0, 1, 1200])),
     unread: BigInt.from(pick(const [0, 1, 2])),
     written: [
-      for (var n = pick(const [0, 1, 3, 5]); n > 0; n--) 'In/log $n.txt',
+      for (var n = writing ? 1 : pick(const [0, 1, 3, 5]); n > 0; n--)
+        'In/log $n.txt',
     ],
     problem: chance(0.3) ? 'The folder is not there' : null,
     silent: chance(0.5),
@@ -172,10 +242,12 @@ class _World {
     ];
   }
 
-  Future<void> start() async {
-    isWide = chance(0.7);
-    final isMany = isWide && chance(0.15);
-    isLong = isWide && !isMany && chance(0.3);
+  Future<void> start(_Opening? opening) async {
+    isWide = opening == null ? chance(0.7) : opening.tiny == null;
+    final isMany = opening == null && isWide && chance(0.15);
+    isLong = opening == null
+        ? isWide && !isMany && chance(0.3)
+        : opening.key == 'files:s0';
     for (var i = 0; i < (isMany ? 11 : 3); i++) {
       core.shares.add(
         StagedFolder(
@@ -202,7 +274,8 @@ class _World {
         ),
       );
     }
-    if (chance(0.5)) {
+    final writing = opening?.key == 'files:own/In';
+    if (writing || opening?.key == 'files:own' || chance(0.5)) {
       core.shares.add(
         StagedFolder(
           'own',
@@ -214,16 +287,16 @@ class _World {
             StagedFile('mine 2.md', ready: false),
             StagedFile('In/log 1.txt', ready: false),
           ],
-          own: _own(),
+          own: _own(look: opening?.look, writing: writing),
         ),
       );
     }
     if (isMany) {
       await core.followFolder(pick(const ['s1', 's6']), '', onlyLater: true);
     }
-    isTiny = !isWide && chance(0.4);
+    isTiny = opening?.tiny ?? (!isWide && chance(0.4));
     tester.platformDispatcher.textScaleFactorTestValue = isTiny ? 3 : 1;
-    store = await pumpApp(
+    _store = await pumpApp(
       tester,
       core: core,
       disposeAtEnd: false,
@@ -239,9 +312,8 @@ class _World {
     await settle();
   }
 
-  /// Most begin in a view with files. In some a list comes while the core is
-  /// slow, which hardly ever happens freely.
-  Future<List<String>> begin() async {
+  /// Most begin in a view with files.
+  Future<void> begin(_Opening? opening) async {
     if (!isWide) {
       history.add('review a folder');
       store.dispatch(const OpenShareFolder());
@@ -261,30 +333,18 @@ class _World {
       await happens(() => core.chosen = null);
       count(isTiny ? 'review at 3x' : 'narrow review');
     }
-    const rare = {
-      'files:new': [
-        [
-          'a file is added',
-          'the core is slow',
-          'a file is added',
-          'mark as seen',
-        ],
-      ],
-      'files:s0': [
-        ['scroll', 'a file is added', 'a file is added', 'the next 500'],
-        ['tick', 'get the ticked, refused', 'get the ticked', 'the next 500'],
-        ['scroll', 'tick', 'a line while the ticked are out'],
-        ['the framed file leaves the list', 'a line beside a tick that waits'],
-      ],
-      'files:own': [
-        ['look again', 'the own folder tells more', 'stop sharing'],
-        ['the own folder tells more', 'look again'],
-      ],
-    };
-    // Files beside the chat, and the files in use.
-    if (isWide && !isLong && chance(0.2)) {
-      return const ['open beside', 'the other pane', 'type in the message box'];
+    final key = opening == null ? _firstView() : opening.key;
+    if (key != null) {
+      history.add('begin');
+      await openView(beside: false, given: key);
+      compare();
     }
+    for (final deed in opening?.steps ?? const <String>[]) {
+      await step(given: deed);
+    }
+  }
+
+  String? _firstView() {
     final given = isLong && chance(0.9)
         ? 'files:s0'
         : isWide && chance(0.3)
@@ -293,21 +353,10 @@ class _World {
             if (core.shares.any((folder) => folder.mine)) 'files:own',
           ])
         : null;
-    if (given == null && chance(0.15)) return const [];
-    history.add('begin');
-    await openView(
-      beside: false,
-      given:
-          given ??
-          (chance(0.3)
-              ? 'files:all'
-              : 'files:s${tc.draw(integers(min: 0, max: 2))}'),
-    );
-    compare();
-    return switch (rare[given]) {
-      final ways? => pick(ways),
-      null => const [],
-    };
+    if (given != null || chance(0.15)) return given;
+    return chance(0.3)
+        ? 'files:all'
+        : 'files:s${tc.draw(integers(min: 0, max: 2))}';
   }
 
   Future<void> settle() async {
@@ -890,17 +939,17 @@ class _World {
           await settle();
         },
         'scroll': () async {
-          await tester.drag(
-            row(at, list.first.spot),
-            Offset(0, pick(const [-300, 200, -4000])),
-          );
+          // Start the directed changes away from the top of the list.
+          final by = pick<double>([-300, if (given == null) 200, -4000]);
+          await tester.drag(row(at, list.first.spot), Offset(0, by));
           await settle();
         },
       },
       if (ticked.isNotEmpty && !core.holds)
         for (final range in [false, true])
           range ? 'tick with Shift' : 'tick': () async {
-            final spot = pick(ticked).spot;
+            // The directed openings get the ticked file immediately.
+            final spot = pick(given == 'tick' ? gettable : ticked).spot;
             final target = find.descendant(
               of: row(at, spot),
               matching: byId(ident('files-tick', '${spot.$1}/${spot.$2}')),
@@ -1311,7 +1360,9 @@ class _World {
       if (core.shares.any((folder) => folder.own != null))
         'the own folder tells more': () async {
           final own = core.shares.firstWhere((folder) => folder.own != null);
-          await happens(() => own.own = _own());
+          await happens(
+            () => own.own = _own(look: given == null ? null : LookDto.quiet),
+          );
         },
       if (works &&
           !isTiny &&
@@ -1444,7 +1495,10 @@ class _World {
     };
     // Use the first missing act offered after the opening, in table order.
     final String name;
-    if (wanted != null) {
+    if (given != null) {
+      expect(deeds, contains(given), reason: history.join('; '));
+      name = given;
+    } else if (wanted != null) {
       final first = wanted.where(deeds.containsKey).firstOrNull;
       if (first == null) return;
       name = first;
@@ -1456,10 +1510,8 @@ class _World {
           if (!others.contains(name)) name,
       ];
       final from = chance(0.33) ? others : own;
-      final rare = seen.missing({for (final name in from) name: 25}).toList();
-      name = given != null && deeds.containsKey(given)
-          ? given
-          : pick<String>(rare.isNotEmpty && chance(0.6) ? rare : from);
+      final rare = before.missing({for (final name in from) name: 25}).toList();
+      name = pick(rare.isNotEmpty && chance(0.6) ? rare : from);
     }
     history.add('$name in $at');
     await deeds[name]!();
@@ -1468,8 +1520,6 @@ class _World {
   }
 
   static final _byOthers = RegExp('^a (file|folder) (is|goes|changes)');
-
-  void count(String name) => seen.count(name);
 
   Future<void> openView({required bool beside, String? given}) async {
     final key =
@@ -1511,30 +1561,41 @@ void main() {
       final required = {for (final deed in _required) deed: 1};
       final took = Stopwatch()..start();
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      var runs = 0, shortest = 1 << 30;
-      await checkProperty(
-        (tc) async {
+      var runs = 0, seed = 77;
+
+      Future<void> histories(int cases, [_Opening? opening]) async {
+        // Hegel replays indices into the lists we offer. Keep both the
+        // missing step and the preferred lists fixed until this run ends.
+        final before = seen.snapshot();
+        final wanted = before.missing(required);
+        final later = <String, int>{};
+        String? original;
+        var shortest = 1 << 30;
+
+        Future<void> play(TestCase tc) async {
           if (++runs % 50 == 0 && runs <= 300) {
             debugPrint('$runs after ${took.elapsed}');
           }
-          final world = _World(tc, tester, seen);
+          final world = _World(tc, tester, before, seen.count);
+          final afterFailure = original != null;
           try {
-            await world.start();
+            await world.start(opening);
             world.compare();
-            for (final deed in await world.begin()) {
-              await world.step(given: deed);
-            }
-            await world.step(wanted: seen.missing(required));
+            await world.begin(opening);
+            await world.step(wanted: wanted);
             for (var n = tc.draw(integers(min: 1, max: 16)); n > 0; n--) {
               await world.step();
             }
           } on HegelStopTest {
             rethrow;
           } on Object catch (e, stack) {
+            original ??= world.history.join('; ');
             // Each shorter one as it is found, should the run be ended.
             if (world.history.length < shortest) {
               shortest = world.history.length;
-              debugPrint('RED $e\nafter ${world.history.join('; ')}');
+              debugPrint(
+                'RED seed $seed: $e\nafter ${world.history.join('; ')}',
+              );
               debugPrint(
                 '$stack'
                     .split('\n')
@@ -1549,13 +1610,39 @@ void main() {
             }
             rethrow;
           } finally {
+            if (afterFailure) {
+              final actions = world.history.join('; ');
+              later[actions] = (later[actions] ?? 0) + 1;
+            }
             await tester.pumpWidget(const SizedBox());
-            world.store.dispose();
+            // Exhausting the draws in start can precede the first window.
+            world._store?.dispose();
           }
-        },
-        testCases: 100,
-        seed: 77,
-      );
+        }
+
+        try {
+          await checkProperty(play, testCases: cases, seed: seed);
+        } on HegelTestFailure catch (e) {
+          // Hegel does not say which calls are replays. Include every
+          // distinct list after the failure, even one cut short by a draw.
+          if (e.message.contains('unconfirmed failure')) {
+            debugPrint('Original (seed $seed): $original');
+            for (final MapEntry(key: actions, value: n) in later.entries) {
+              debugPrint('Afterwards, including replays ($n): $actions');
+            }
+          }
+          rethrow;
+        }
+        seed += cases;
+      }
+
+      const directed = 3;
+      for (final opening in _rare) {
+        await histories(directed, opening);
+      }
+      for (var left = 100 - directed * _rare.length; left > 0; left -= 4) {
+        await histories(left.clamp(1, 4));
+      }
       seen.check(required, all: true);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),

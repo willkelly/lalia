@@ -25,6 +25,9 @@ use crate::{Captured, Decoded, Demand, Feed, MAX_PICTURE, Picture, Screen};
 /// Pictures between the encoder and the pipe.
 const WAITING: usize = 4;
 
+#[cfg(windows)]
+pub(super) const PICKER_OWNER: &str = "LALIA_PICKER_OWNER";
+
 const NO_PROGRAM: &str = "this copy of Lalia came without lalia-share, which sharing needs";
 
 const NO_PIPEWIRE: &str =
@@ -54,6 +57,14 @@ impl Screen for Program {
     fn share(&self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>) {
         let mut command = Command::new(&self.path);
         command.args(&self.args);
+        #[cfg(windows)]
+        {
+            // Always replace an inherited value, even when focus has left us.
+            let owner = moq_video::picker_owner()
+                .map(|(pid, window)| format!("{pid}:{window}"))
+                .unwrap_or_default();
+            command.env(PICKER_OWNER, owner);
+        }
         let known = self.path.is_absolute();
         self.runtime.spawn(async move {
             if !known {
@@ -138,6 +149,11 @@ async fn share(
     program.start_kill()?;
     let status = program.wait().await?;
     if done {
+        // The last picker result can arrive just before Cancel on stdout.
+        #[cfg(windows)]
+        if said.is_none() {
+            drop(words.await);
+        }
         return Ok(());
     }
     tracing::warn!(%status, "lalia-share ended by itself");
@@ -148,10 +164,28 @@ async fn share(
     Err(io::Error::other(reason(&said)))
 }
 
+#[cfg(any(windows, test))]
+fn picker_result(line: &str) -> Option<(u32, u64, bool)> {
+    let mut fields = line.strip_prefix("picker ")?.split(' ');
+    let hr = fields.next()?.parse().ok()?;
+    let ms = fields.next()?.parse().ok()?;
+    let item = match fields.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    fields.next().is_none().then_some((hr, ms, item))
+}
+
 async fn last_words(errors: ChildStderr) -> String {
     let mut lines = BufReader::new(errors).lines();
     let mut last = String::new();
     while let Ok(Some(line)) = lines.next_line().await {
+        #[cfg(windows)]
+        if let Some((picker_hr, picker_ms, picker_item)) = picker_result(&line) {
+            tracing::warn!(picker_hr, picker_ms, picker_item, "Windows picker");
+            continue;
+        }
         tracing::info!(line, "lalia-share");
         last = line;
     }
@@ -283,6 +317,19 @@ mod tests {
     use super::*;
     use crate::{Capture, Codec, Desk, IoFuture, Refused, Source};
     use tokio::sync::oneshot;
+
+    #[test]
+    fn picker_reports_only_the_result_time_and_presence_of_an_item() {
+        assert_eq!(picker_result("picker 0 12547 0"), Some((0, 12547, false)));
+        assert_eq!(picker_result("picker 0 24172 1"), Some((0, 24172, true)));
+        assert_eq!(
+            picker_result("picker 2147942487 0 0"),
+            Some((0x80070057, 0, false))
+        );
+        for line in ["picker 0 1", "picker 0 0 2", "picker 0 1 1 title", "a name"] {
+            assert_eq!(picker_result(line), None);
+        }
+    }
 
     struct Picker {
         asked: mpsc::UnboundedSender<oneshot::Sender<Refused>>,

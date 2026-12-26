@@ -5,7 +5,8 @@ library;
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, ValueNotifier;
 import 'package:flutter/material.dart'
     show Icons, IconButton, PopupMenuButton, PopupMenuItem;
 import 'package:flutter/services.dart' show HardwareKeyboard;
@@ -23,6 +24,14 @@ import 'package:lalia/ui/watch.dart' show rateLabel;
 
 import 'app.dart' show byId;
 import 'profiles.dart' show takeFilm;
+
+const windowsFilms =
+    bool.fromEnvironment('LALIA_WINDOWS_VOICE') &&
+    bool.fromEnvironment('LALIA_WINDOWS_FILMS');
+final filmPlatforms = TargetPlatformVariant({
+  TargetPlatform.linux,
+  if (windowsFilms) TargetPlatform.windows,
+});
 
 /// Windows for a film, each with its size of text. The short one is a tile
 /// of a desktop that lays its windows side by side.

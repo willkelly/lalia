@@ -18,10 +18,6 @@ on:
         description: The first one is Windows, then a Mac with an Apple processor and one with an Intel processor. macos-26 is not in "all"
         type: choice
         options: [all, windows-2025, macos-15, macos-15-intel, macos-26]
-      upgrade_only:
-        description: Run only the profile upgrade tests (core, windows-2025)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -51,11 +47,6 @@ jobs:
     env:
       LIBS: ${{ github.workspace }}/target/libs/${{ inputs.part }}
     steps:
-      - name: Check the upgrade selection
-        if: inputs.upgrade_only && (inputs.part != 'core' || inputs.system != 'windows-2025')
-        run: |
-          echo '::error::Select core and windows-2025 for upgrade only.'
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -113,21 +104,8 @@ jobs:
             target/sound
           key: ${{ steps.made.outputs.cargo }}
           restore-keys: cargo-${{ inputs.part }}-${{ matrix.runner }}-
-      - name: Compile Windows profile upgrades
-        if: inputs.part == 'core' && runner.os == 'Windows'
-        run: tool/parts/core.sh "$LIBS" compile-upgrade
-      - name: Open and use profiles from earlier versions on Windows
-        if: inputs.part == 'core' && runner.os == 'Windows'
-        timeout-minutes: 10
-        run: tool/parts/core.sh "$LIBS" upgrade
       - name: Build and test this part
-        if: ${{ !inputs.upgrade_only && !cancelled() && steps.cargo.outcome == 'success' }}
-        run: |
-          if [[ $PART == core && $RUNNER_OS == Windows ]]; then
-            tool/parts/core.sh "$LIBS" except-upgrade
-          else
-            tool/parts/$PART.sh "$LIBS"
-          fi
+        run: tool/parts/$PART.sh "$LIBS"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Also after a red test: the next try is then as fast.
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}

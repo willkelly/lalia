@@ -650,12 +650,7 @@ impl Node {
                 return Err(NoWalk::Moved);
             }
             let mut watch = folders.watch(&key, &root, &own, clock);
-            let enter = |folder: &Path| {
-                if let Some(watch) = &mut watch {
-                    watch.enter(folder, folder == root);
-                }
-            };
-            let walked = walk::walk_entering(&root, &own, enter, |files_so_far| {
+            let walked = walk::walk_watching(&root, &own, watch.as_mut(), |files_so_far| {
                 let mut view = folders.view();
                 let Some(own) = view.own.get_mut(&key).filter(|own| own.nr == nr) else {
                     return false;

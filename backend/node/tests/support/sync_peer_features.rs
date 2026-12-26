@@ -344,6 +344,14 @@ struct Device {
 }
 
 impl Device {
+    fn members(&self) -> Vec<(Id, Key, model::Membership)> {
+        self.tape
+            .memberships()
+            .into_iter()
+            .map(|((id, key), m)| (*id, key.clone(), m))
+            .collect()
+    }
+
     /// The highest count that this device has used in a chat.
     fn last(&self, a: AudienceId) -> i64 {
         self.saved
@@ -540,6 +548,7 @@ struct Place<'a> {
 /// A command that a device has committed, and the number of its entry then.
 #[derive(Clone)]
 struct Given {
+    feature: &'static str,
     id: MessageRef,
     nr: u64,
     // The device had forgotten an earlier entry of this command.
@@ -589,8 +598,10 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Repeat for Command<F> {
     fn differ<'a>(&'a self, node: &'a Node, id: MessageRef) -> Later<'a, Differed> {
         Box::pin(async move {
             let name = F::command(&self.request().command);
+            let rule = F::RULES.iter().find(|r| r.command == name).unwrap();
             let mut parts = Vec::new();
             for (part, other, same) in F::others(&self.0) {
+                assert!(rule.fields.contains(&part), "{name}: undeclared {part}");
                 parts.push(part);
                 let other = Self(other, self.1, self.2);
                 if same {
@@ -631,13 +642,12 @@ impl Copied {
 trait Feature {
     fn name(&self) -> &'static str;
     fn commands(&self) -> &'static [&'static str];
+    fn rules(&self) -> &'static [CommandRule];
     fn lives(&self, personal: bool) -> bool;
     fn names_version(&self) -> bool;
     fn has_item_for(&self, authors: [AuthorId; 2]) -> bool;
     fn primary(&self, entries: &[(i64, &Fact<Payload>)]) -> Option<MessageRef>;
     fn refers(&self, fact: &Fact<Payload>) -> Option<Id>;
-    /// The parts of each command that must also be given with other content.
-    fn parts(&self) -> &'static [(&'static str, &'static [&'static str])];
     fn ops(&self) -> FeatureOps;
     /// If this cell is not one that the feature can never reach.
     fn reaches(&self, cell: &str) -> bool;
@@ -653,9 +663,15 @@ trait Feature {
     fn reasons(&self) -> Vec<&'static str>;
     /// `other` is a device that writes after this one.
     fn share<'a>(&'a self, pick: Pick, other: Writer, place: Place<'a>) -> Later<'a, Saved>;
-    /// The stamps that this device and another one can both give to their
-    /// next change of the item.
-    fn both(&self, item: &Key, other: Writer, place: Place<'_>) -> BTreeSet<i64>;
+    /// Prefer two changes whose order the row can show.
+    fn both(
+        &self,
+        item: &Key,
+        other: Writer,
+        place: Place<'_>,
+        pick: Pick,
+    ) -> (i64, Option<[Pick; 2]>);
+    fn tied(&self, device: &Device, item: &Key, pair: [MessageRef; 2]) -> bool;
     fn change<'a>(
         &'a self,
         pick: Pick,
@@ -707,7 +723,7 @@ pub enum Ask<'a> {
     /// then change as well, so that both changes can get the same stamp.
     Shared(FeatureLabel, (DeviceId, i64)),
     /// A drawn change of this item that gets this stamp.
-    Change(&'a Key, i64),
+    Change(&'a Key, i64, Option<Pick>),
     /// An entry of a later version of the app, or its known text for a message.
     Later(Pick, Option<MessageRef>),
 }
@@ -733,21 +749,24 @@ fn orphan(name: &str, cell: &str) -> String {
 }
 
 /// The cell of a command that the device knew, with another value in this part.
-fn differed(command: &str, part: &str) -> String {
-    format!("{command} with other {part}")
+fn differed(feature: &str, command: &str, part: &str) -> String {
+    format!("{feature} {command} with other {part}")
 }
 
 // Each row that can be unread, with its count, from what was written.
 pub type Unread = BTreeMap<Key, personal::Counted>;
 
-struct Of<F: DecodeRow> {
+type Choice<R> = (Pick, R, i64, Fact<Payload>);
+type Candidates = BTreeMap<i64, [Vec<(Pick, Fact<Payload>)>; 2]>;
+
+struct Of<F: EncodeRequest> {
     name: &'static str,
     // The commands of the entries whose event id the core made, by that id,
     // with the names of their actions.
     made: RefCell<BTreeMap<Id, (EventId, F::Request)>>,
 }
 
-impl<F: DecodeRow> Of<F> {
+impl<F: EncodeRequest> Of<F> {
     fn new(name: &'static str) -> Self {
         Self {
             name,
@@ -757,12 +776,28 @@ impl<F: DecodeRow> Of<F> {
 }
 
 impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
+    // Keep every winning entry of the item, even one that masks both changes.
+    fn on_item(tape: &Inputs, item: &Key) -> Inputs {
+        let winners = tape.winners();
+        tape.excluding(|id| winners[id].item.as_ref() != Some(item))
+    }
+
+    fn orders(tape: &Inputs, item: &Key, pair: [MessageRef; 2]) -> [Option<F::Row>; 2] {
+        [Order::Signed, Order::Swap(pair)].map(|order| {
+            F::project_in(tape, None, order)
+                .rows
+                .into_values()
+                .flatten()
+                .find_map(|(key, row)| (key == *item).then_some(row))
+        })
+    }
+
     fn decide(
         tape: &Inputs,
         req: &F::Request,
         by: Writer,
         (readable, ready): (bool, bool),
-    ) -> (model::Answer, (i64, Fact<Payload>)) {
+    ) -> (model::Answer, (i64, Fact<Payload>), model::Target) {
         let p = F::propose_by(tape, req, by);
         let answer = model::Actions::default().command(
             p.key,
@@ -780,7 +815,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 write_error: p.write_error,
             },
         );
-        (answer, (p.stamp, p.write))
+        (answer, (p.stamp, p.write), p.target)
     }
 
     // The next drawn commands that the device may give, with what they write.
@@ -790,13 +825,14 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         tape: &'a Inputs,
         (a, rooms): (AudienceId, &'a [AudienceId]),
         by: Writer,
-    ) -> impl Iterator<Item = (F::Request, i64, Fact<Payload>)> + 'a {
+    ) -> impl Iterator<Item = Choice<F::Request>> + 'a {
         (0..128).filter_map(move |n| {
-            let req = F::choose(Pick(pick.0.wrapping_add(n)), a, rooms, seen, by);
-            let (answer, (stamp, write)) = Self::decide(tape, &req, by, (true, true));
+            let pick = Pick(pick.0.wrapping_add(n));
+            let req = F::choose(pick, a, rooms, seen, by);
+            let (answer, (stamp, write), _) = Self::decide(tape, &req, by, (true, true));
             // What nobody can read is in no item.
             let read = F::own_row(&write.value).is_none();
-            (answer == model::Answer::Write && read).then_some((req, stamp, write))
+            (answer == model::Answer::Write && read).then_some((pick, req, stamp, write))
         })
     }
 
@@ -808,7 +844,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         tape: &Inputs,
         at: (AudienceId, &[AudienceId]),
         by: Writer,
-    ) -> Vec<(F::Request, i64)> {
+    ) -> Vec<Choice<F::Request>> {
         let others: BTreeSet<_> = of_feature(tape, F::LABEL)
             .filter(|(_, key, _)| *key != item)
             .map(|(id, ..)| id)
@@ -816,22 +852,27 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         let seen = tape.excluding(|id| others.contains(id));
         Self::allowed(pick, &seen, tape, at, by)
             .filter(|(.., w)| w.item.as_ref() == Some(item))
-            .map(|(req, stamp, _)| (req, stamp))
             .collect()
     }
 
-    // The stamps that a change of this item by either device can get.
+    // Keep the first choice for each distinct change, grouped by common stamp.
     fn common(
         item: &Key,
         tape: &Inputs,
         at: (AudienceId, &[AudienceId]),
         writers: [Writer; 2],
-    ) -> BTreeSet<i64> {
-        let [one, other] = writers.map(|by| {
-            let changes = Self::changes(Pick(0), item, tape, at, by);
-            changes.into_iter().map(|(_, stamp)| stamp).collect()
-        });
-        BTreeSet::intersection(&one, &other).copied().collect()
+    ) -> Candidates {
+        let mut common = Candidates::new();
+        for (i, by) in writers.into_iter().enumerate() {
+            let mut seen = BTreeSet::new();
+            for (pick, _, stamp, fact) in Self::changes(Pick(0), item, tape, at, by) {
+                if seen.insert(fact.value.clone()) {
+                    common.entry(stamp).or_default()[i].push((pick, fact));
+                }
+            }
+        }
+        common.retain(|_, pair| pair.iter().all(|changes| !changes.is_empty()));
+        common
     }
 
     /// Has this device an entry with the event of the message that another
@@ -906,7 +947,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
             }
             for req in asked {
                 let req = F::named(req, by);
-                let (answer, _) = Self::decide(tape, &req, by, (true, true));
+                let (answer, ..) = Self::decide(tape, &req, by, (true, true));
                 let model::Answer::Refuse(why) = answer else {
                     continue;
                 };
@@ -914,7 +955,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 // Each command checks these two for itself.
                 if matches!(why, model::Refusal::NotCreator | model::Refusal::Deleted) {
                     let command = F::command(&F::request(&req).command);
-                    names = vec![format!("{why:?} {command}")];
+                    names = vec![refusal(why, command)];
                 }
                 if why == model::Refusal::NotCreator {
                     let item = F::propose_by(tape, &req, by).key;
@@ -969,6 +1010,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
             "device {}: {} {command} chat={a:?} event={event_id:?} base={:?}",
             peer.seed, self.name, request.base_nr
         ));
+        let rule = F::RULES.iter().find(|r| r.command == command).unwrap();
         let files = F::brings(&before.tape, &req);
         let (drafts, _left) = files::choose(peer, kit.keeps, &kit.ways, a, F::LABEL, &files).await;
         // A reply targets an existing message but writes a new one. Only
@@ -1024,17 +1066,17 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     }
                     return Err(None);
                 }
-                let (_, (all, _)) = answer(&then(nr - 1));
+                let (_, (all, _), _) = answer(&then(nr - 1));
                 let seen = after.seen(a, then(nr - 1));
-                let (answer, fact) = answer(&seen);
+                let (answer, (stamp, fact), target) = answer(&seen);
                 if answer != model::Answer::Write {
                     first::difference("command", answer, model::Answer::Write);
                 }
+                rule.check::<F>(target, &fact, model::Answer::Write);
                 assert_eq!(answer, model::Answer::Write);
                 let mut entries = after.saved.entries.iter();
                 let entry = entries.find(|e| (e.chat, e.id) == id).unwrap();
                 let saved = after.tape.winner(&id).unwrap();
-                let (stamp, fact) = fact;
                 let overtaken = entry.nr != nr;
                 if !overtaken {
                     assert!(
@@ -1095,6 +1137,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     files,
                 };
                 let given = Given {
+                    feature: self.name,
                     id: id.1,
                     nr,
                     twice: false,
@@ -1156,6 +1199,9 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                     kit.seen.count(orphan(self.name, cell));
                 }
                 let p = F::propose_by(&held, &req, by);
+                if matches!(why, model::Refusal::NotCreator | model::Refusal::Deleted) {
+                    rule.check::<F>(p.target, &p.write, model::Answer::Refuse(why));
+                }
                 if let Some((n, _)) = p.base
                     && why == model::Refusal::BaseGone
                 {
@@ -1184,6 +1230,9 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
     fn commands(&self) -> &'static [&'static str] {
         F::COMMANDS
     }
+    fn rules(&self) -> &'static [CommandRule] {
+        F::RULES
+    }
     fn lives(&self, personal: bool) -> bool {
         F::lives(personal)
     }
@@ -1199,9 +1248,6 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
     }
     fn refers(&self, fact: &Fact<Payload>) -> Option<Id> {
         F::refers(fact)
-    }
-    fn parts(&self) -> &'static [(&'static str, &'static [&'static str])] {
-        F::PARTS
     }
     fn ops(&self) -> FeatureOps {
         FeatureOps::of::<F>()
@@ -1251,23 +1297,26 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
                 Some(rare) => rare,
                 None => pick.of(&wrong.into_iter().collect::<Vec<_>>())?,
             };
+            let command = F::command(&F::request(&req).command);
             let saved = self.send(req, &mut before, Place { a, ..place }).await;
             let Err(said) = saved else {
                 panic!("{}: wrote in spite of {cell}", self.name)
             };
             // What came meanwhile can give another reason.
-            let said = said.map(|why| format!("{why:?}"))?;
+            let why = said?;
+            if matches!(why, model::Refusal::NotCreator | model::Refusal::Deleted)
+                && !(why == model::Refusal::NotCreator && cell == SAME_EVENT)
+            {
+                return Some(refusal(why, command));
+            }
+            let said = format!("{why:?}");
             Some(if cell.starts_with(&said) { cell } else { said })
         })
     }
     fn reasons(&self) -> Vec<&'static str> {
         let all = [
             ("command:access", "Denied"),
-            ("command:creator", "NotCreator edit"),
-            ("command:creator", "NotCreator delete"),
             ("command:creator", SAME_EVENT),
-            ("command:deleted", "Deleted edit"),
-            ("command:deleted", "Deleted react"),
             ("command:missing", "Missing"),
             ("command:base", "BaseGone"),
             ("command:fingerprint", "Fingerprint"),
@@ -1327,6 +1376,14 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             let found = starts.find_map(|start| {
                 let mut writes = Self::allowed(Pick(start), tape, tape, (a, rooms), by);
                 writes.find(|(.., write)| {
+                    // Two devices of one person can replace the same Slot.
+                    // Increments of a counter would add up in either order.
+                    if by.author == other.author
+                        && self.reaches("fold:slot")
+                        && (makes_item(write) || F::changes(write))
+                    {
+                        return false;
+                    }
                     let mut then = tape.prefix(tape.nr());
                     then.accept(write.clone());
                     let next = [by, other].map(|by| Writer {
@@ -1340,15 +1397,79 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
                     !Self::common(item, &then, (a, rooms), next).is_empty()
                 })
             });
-            let (req, ..) =
+            let (_, req, ..) =
                 found.unwrap_or_else(|| panic!("{}: no item for two devices", self.name));
             self.send(req, &mut before, place).await.unwrap()
         })
     }
-    fn both(&self, item: &Key, other: Writer, place: Place<'_>) -> BTreeSet<i64> {
-        let Place { a, rooms, by, .. } = place;
+    fn both(
+        &self,
+        item: &Key,
+        other: Writer,
+        place: Place<'_>,
+        mut pick: Pick,
+    ) -> (i64, Option<[Pick; 2]>) {
+        let Place {
+            a, rooms, by, kit, ..
+        } = place;
         let device = Device::read(place.node, place.version, place.kit, None);
-        Self::common(item, &device.tape, (a, rooms), [by, other])
+        let mut common = Self::common(item, &device.tape, (a, rooms), [by, other]);
+        let mut stamps: Vec<_> = common.keys().copied().collect();
+        let start = pick.next(stamps.len());
+        stamps.rotate_left(start);
+        if self.reaches("tie:order") {
+            let tape = Self::on_item(&device.tape, item);
+            for &stamp in &stamps {
+                let [mut one, mut two] = common.remove(&stamp).unwrap();
+                for (i, choices) in [&mut one, &mut two].into_iter().enumerate() {
+                    let start = kit.pick(i).next(choices.len());
+                    choices.rotate_left(start);
+                }
+                for (x, left) in one.iter().take(8) {
+                    for (y, right) in two.iter().take(8) {
+                        let mut then = tape.prefix(tape.nr());
+                        then.accept(left.clone());
+                        then.accept(right.clone());
+                        let pair = [left.id.1, right.id.1];
+                        let [signed, swapped] = Self::orders(&then, item, pair);
+                        if signed != swapped {
+                            return (stamp, Some([*x, *y]));
+                        }
+                    }
+                }
+            }
+        }
+        (stamps[0], None)
+    }
+    fn tied(&self, device: &Device, item: &Key, pair: [MessageRef; 2]) -> bool {
+        let tape = Self::on_item(&device.tape, item);
+        let [Some(signed), Some(swapped)] = Self::orders(&tape, item, pair) else {
+            return false;
+        };
+        let sensitive = self.reaches("tie:order");
+        if sensitive && signed == swapped {
+            return false;
+        }
+        let stored = device.saved.items.iter().find(|r| {
+            r.chat == item.0 && r.feature == item.1 && r.key == item.2 && r.own_row().is_none()
+        });
+        let stored = stored.expect("tied item missing from the store");
+        let actual = F::row(stored, &device.members());
+        assert_eq!(actual, signed, "{} tie: signed order {pair:?}", self.name);
+        if sensitive {
+            assert_ne!(
+                actual, swapped,
+                "{} tie: reversed order {pair:?}",
+                self.name
+            );
+        } else {
+            assert_eq!(
+                actual, swapped,
+                "{} tie: order mattered {pair:?}",
+                self.name
+            );
+        }
+        true
     }
     fn change<'a>(
         &'a self,
@@ -1364,9 +1485,10 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             // from `pick` on need not have it, such as one certain reaction.
             let found = [pick, Pick(0)].into_iter().find_map(|pick| {
                 let changes = Self::changes(pick, item, &before.tape, (a, rooms), by);
-                changes.into_iter().find(|(_, at)| *at == stamp)
+                changes.into_iter().find(|(_, _, at, _)| *at == stamp)
             });
-            let (req, _) = found.unwrap_or_else(|| panic!("{}: no change of {item:?}", self.name));
+            let (_, req, ..) =
+                found.unwrap_or_else(|| panic!("{}: no change of {item:?}", self.name));
             self.send(req, &mut before, place).await.unwrap()
         })
     }
@@ -1434,11 +1556,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             failed,
             ..
         } = device;
-        let members: Vec<_> = tape
-            .memberships()
-            .into_iter()
-            .map(|((id, key), m)| (*id, key.clone(), m))
-            .collect();
+        let members = device.members();
         let numbers = tape.live_numbers();
         let mut own = BTreeMap::<AudienceId, Vec<(u64, i64, NotShown)>>::new();
         for (id, _, payload) in of_feature(tape, F::LABEL) {
@@ -1681,12 +1799,16 @@ impl Kit {
 
 /// What only a bridge can do. Nothing of it is left to chance.
 pub fn from_outside() -> Vec<String> {
-    let parts = ChatFeature::PARTS
+    let mirror = ChatFeature::RULES
         .iter()
-        .filter(|(name, _)| *name == "mirror");
-    let parts = parts.flat_map(|(name, parts)| parts.iter().map(|part| differed(name, part)));
-    let ways = ["written", "received", "foreign", "early"];
-    let ways = ways.map(|way| format!("Chat mirror {way}"));
+        .find(|r| r.command == "mirror")
+        .unwrap();
+    let parts = mirror
+        .fields
+        .iter()
+        .map(|part| differed("Chat", "mirror", part));
+    let mut ways = vec!["Chat mirror written".into(), "Chat mirror received".into()];
+    reference_cells("Chat", mirror, &mut ways);
     let cells = [chat::QUIET, chat::GIVEN, UNEDITED, TAKEN_AWAY].map(str::to_owned);
     parts.chain(ways).chain(cells).collect()
 }
@@ -1695,8 +1817,152 @@ const REPLACED: &str = "edit of a replaced version";
 const OLDER: &str = "edit that means an older version";
 const LOST: &str = "edit after lost words";
 
+fn refusal(why: model::Refusal, command: &str) -> String {
+    format!("{why:?} {command}")
+}
+
+impl CommandRule {
+    fn refusals(&self) -> impl Iterator<Item = model::Refusal> {
+        use Reference::Change;
+        let limited = matches!(self.reference, Change(Writers::Device | Writers::Author, _));
+        let deleted = matches!(
+            self.reference,
+            Change(_, Deleted::Refuse | Deleted::RefuseIf(_))
+        );
+        [
+            limited.then_some(model::Refusal::NotCreator),
+            deleted.then_some(model::Refusal::Deleted),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    // Use the target at commit, not the one the writer saw when it chose.
+    fn check<F: Exchange>(
+        &self,
+        target: model::Target,
+        fact: &Fact<Payload>,
+        actual: model::Answer,
+    ) {
+        use model::Answer::{Refuse, Write};
+        use model::Target::{Item, New, Slot};
+        let reference = F::refers(fact);
+        let expected = match (&self.reference, target, reference) {
+            (Reference::New, New, None) | (Reference::Slot, Slot, None) => Write,
+            // A bridge copies a reply without looking up the parent.
+            (Reference::Reply, New, _) | (Reference::Reply, Item { .. }, Some(_)) => Write,
+            (Reference::Change(who, after), Item { deleted, .. }, Some((_, on))) => {
+                let writer = fact.id.1.device;
+                let allowed = match who {
+                    Writers::Anyone => true,
+                    Writers::Author => fixture_author(writer) == fixture_author(on.device),
+                    Writers::Device => writer == on.device,
+                };
+                let gone = deleted
+                    && match after {
+                        Deleted::Allow => false,
+                        Deleted::Refuse => true,
+                        Deleted::RefuseIf(test) => test(fact),
+                        Deleted::Impossible(reason) => panic!("{}: {reason}", self.command),
+                    };
+                if gone {
+                    Refuse(model::Refusal::Deleted)
+                } else if !allowed {
+                    Refuse(model::Refusal::NotCreator)
+                } else {
+                    Write
+                }
+            }
+            _ => panic!(
+                "{}: unexpected target {target:?}, reference {reference:?}",
+                self.command
+            ),
+        };
+        assert_eq!(
+            actual, expected,
+            "{} on {target:?}: {reference:?}",
+            self.command
+        );
+    }
+
+    fn references(&self) -> bool {
+        matches!(self.reference, Reference::Reply | Reference::Change(..))
+    }
+
+    fn foreign(&self) -> bool {
+        self.references() && !matches!(self.reference, Reference::Change(Writers::Device, _))
+    }
+}
+
+fn reference_cells(name: &str, rule: &CommandRule, cells: &mut Vec<String>) {
+    let command = rule.command;
+    if rule.references() {
+        cells.extend(["refers", "early"].map(|way| format!("{name} {command} {way}")));
+        let way = if rule.foreign() {
+            "foreign"
+        } else {
+            "same device"
+        };
+        cells.push(format!("{name} {command} {way}"));
+    }
+}
+
+/// Reject impossible requirements before running any histories.
+pub fn check_commands() {
+    for f in registered() {
+        let name = f.name();
+        let commands = f.commands();
+        assert!(!commands.is_empty(), "{name}: no command producer");
+        for rule in f.rules() {
+            let command = rule.command;
+            assert!(commands.contains(&command), "{name}: no command {command}");
+            assert!(
+                !rule.fields.is_empty(),
+                "{name} {command}: no replay fields"
+            );
+            let mut fields = BTreeSet::new();
+            for field in rule.fields {
+                assert!(
+                    !field.is_empty() && fields.insert(field),
+                    "{name} {command}: bad field {field}"
+                );
+            }
+            if let Reference::Change(_, Deleted::Impossible(reason)) = rule.reference {
+                assert!(!reason.is_empty(), "{name} {command}: missing reason");
+            }
+        }
+        let declared = f.rules().iter().map(|r| r.command);
+        assert!(
+            declared.eq(commands.iter().copied()),
+            "{name}: missing rule"
+        );
+        assert_eq!(
+            commands.iter().collect::<BTreeSet<_>>().len(),
+            commands.len()
+        );
+        let requires = |why| {
+            f.rules()
+                .iter()
+                .flat_map(CommandRule::refusals)
+                .any(|r| r == why)
+        };
+        for (cell, why) in [
+            ("command:creator", model::Refusal::NotCreator),
+            ("command:deleted", model::Refusal::Deleted),
+        ] {
+            assert_eq!(requires(why), f.reaches(cell), "{name}: {cell}");
+        }
+        for why in f.reasons() {
+            assert!(
+                !why.starts_with("NotCreator ") && !why.starts_with("Deleted "),
+                "{name}: declare {why} in RULES"
+            );
+        }
+    }
+}
+
 /// Nothing that a feature can write may be missing from the histories.
-pub fn required(seen: &Seen) -> Vec<String> {
+pub fn required() -> Vec<String> {
     let mut cells: Vec<String> = [
         // Entries kept by a running device without the feature, and those
         // which came from one device and went on to another.
@@ -1773,16 +2039,13 @@ pub fn required(seen: &Seen) -> Vec<String> {
         }
         cells.extend((f.reaches("fold:slot")).then(|| format!("{name} unread")));
         cells.extend((f.reasons().iter()).map(|why| format!("{name} refused {why}")));
-        let (parts, commands) = (f.parts(), f.commands());
-        let named = parts.iter().map(|(command, _)| command);
-        assert!(parts.is_empty() || named.eq(commands), "{name}: whole list");
-        for (command, parts) in parts {
-            cells.extend(parts.iter().map(|part| differed(command, part)));
-        }
-        for command in commands {
+        for rule in f.rules() {
+            let command = rule.command;
+            cells.extend(rule.fields.iter().map(|part| differed(name, command, part)));
             cells.push(format!("{name} {command} received"));
-            if seen.of(&format!("{name} {command} refers")) > 0 {
-                cells.extend(["foreign", "early"].map(|cell| format!("{name} {command} {cell}")));
+            reference_cells(name, rule, &mut cells);
+            for why in rule.refusals() {
+                cells.push(format!("{name} refused {}", refusal(why, command)));
             }
         }
     }
@@ -1863,6 +2126,10 @@ impl Default for Kit {
 }
 
 impl Kit {
+    fn pick(&self, ahead: usize) -> Pick {
+        self.picks[(self.facts.len() + ahead) % self.picks.len()]
+    }
+
     pub fn draw(&mut self, tc: &TestCase) {
         self.older = Pick(tc.draw(gs::integers()));
         self.refused = Pick(tc.draw(gs::integers()));
@@ -2033,15 +2300,15 @@ impl Kit {
         all.map(|f| f.ops().label).filter(|l| known(*l)).collect()
     }
 
-    /// A stamp that both devices can give to their next change of this item.
+    /// A common stamp and, when possible, changes whose order matters.
     pub fn tie(
         &self,
         [p, q]: [&Peer; 2],
         rooms: &[AudienceId],
         item: &Key,
         event_id: EventId,
-        mut pick: Pick,
-    ) -> i64 {
+        pick: Pick,
+    ) -> (i64, Option<[Pick; 2]>) {
         let [by, other] = [p, q].map(|p| {
             let device = p.node.device_id();
             Writer {
@@ -2064,8 +2331,7 @@ impl Kit {
             by,
         };
         let feature = self.features.iter().find(|f| f.ops().label == item.1);
-        let stamps = feature.unwrap().both(item, other, place);
-        pick.of(&stamps.into_iter().collect::<Vec<_>>()).unwrap()
+        feature.unwrap().both(item, other, place, pick)
     }
 
     /// Let one device write one entry in `a`. It can refuse only what it is
@@ -2080,7 +2346,7 @@ impl Kit {
         ask: Ask<'_>,
         made: bool,
     ) -> Option<Written> {
-        let mut pick = self.picks[self.facts.len() % self.picks.len()];
+        let mut pick = self.pick(0);
         let waiting = || {
             let rows = p.node.file_table().unwrap().into_iter();
             rows.filter(|row| row.bytes == lalia_core::Bytes::Wanted)
@@ -2165,8 +2431,9 @@ impl Kit {
                 let other = writer(device, now);
                 of(label).unwrap().share(pick, other, place).await
             }
-            Ask::Change(item, stamp) => {
+            Ask::Change(item, stamp, preferred) => {
                 let feature = of(item.1).unwrap();
+                let pick = preferred.unwrap_or(pick);
                 feature.change(pick, item, stamp, place).await
             }
             Ask::Later(..) => unreachable!("written above"),
@@ -2362,7 +2629,7 @@ impl Kit {
         for one in given {
             let (command, parts) = one.command.differ(&p.node, one.id).await;
             for part in parts {
-                self.seen.count(differed(command, part));
+                self.seen.count(differed(one.feature, command, part));
             }
         }
     }
@@ -2853,6 +3120,7 @@ impl Kit {
     pub fn count<'a>(&mut self, p: &Peer, posts: impl Iterator<Item = &'a Written>) {
         let device = Device::read(&p.node, &Version::of(p), self, None);
         let numbers = device.tape.live_numbers();
+        let winners = device.tape.winners();
         for w in posts {
             let Some(nr) = numbers.get(&w.fact.id) else {
                 continue;
@@ -2878,12 +3146,21 @@ impl Kit {
             let Some(item) = w.fact.item.as_ref() else {
                 continue;
             };
-            // What nobody can read is in no item.
-            let read = !item.2.is_empty();
-            let same = (self.facts.values()).filter(|f| read && f.item.as_ref() == Some(item));
-            let tied = same
-                .filter(|f| f.id.1.device != w.fact.id.1.device)
-                .any(|f| numbers.contains_key(&f.id) && self.stamps[&f.id] == w.stamp);
+            let feature = self.features.iter().find(|f| f.name() == w.feature);
+            let feature = feature.unwrap();
+            // A Create always comes first. A replaced or unread change cannot count.
+            let change = |f: &Fact<Payload>| winners.get(&f.id) == Some(&f) && !makes_item(f);
+            let tied = !item.2.is_empty()
+                && device.ready(item.0)
+                && !device.failed.contains_key(item)
+                && change(&w.fact)
+                && self.facts.values().any(|f| {
+                    f.item.as_ref() == Some(item)
+                        && f.id.1.device != w.fact.id.1.device
+                        && self.stamps[&f.id] == w.stamp
+                        && change(f)
+                        && feature.tied(&device, item, [w.fact.id.1, f.id.1])
+                });
             if tied {
                 self.seen.count(format!("{} tie", w.feature));
             }
@@ -2901,8 +3178,6 @@ impl Kit {
             if let Some(what) = after.filter(|_| self.facts.values().any(close)) {
                 self.seen.count(what);
             }
-            let feature = self.features.iter().find(|f| f.name() == w.feature);
-            let feature = feature.unwrap();
             if let Some((NotShown::Damaged, place)) = feature.own_row(&w.fact.value) {
                 let timed = place == w.stamp;
                 let what = if timed { "with a time" } else { "only an hour" };
@@ -2911,16 +3186,20 @@ impl Kit {
             let Some(target) = feature.refers(&w.fact) else {
                 continue;
             };
+            let foreign = target.1.device != w.fact.id.1.device;
+            // Entries of a later version have no command in this one.
+            if let Some(rule) = feature.rules().iter().find(|r| r.command == w.command) {
+                assert!(rule.references(), "{} cannot refer", cell("received"));
+                assert!(!foreign || rule.foreign(), "{} forbidden", cell("foreign"));
+            }
             // A restored device can lose a post after its edit went out.
             let Some(target_nr) = numbers.get(&target) else {
                 assert!(!self.facts.contains_key(&target));
                 continue;
             };
             self.seen.count(cell("refers"));
-            self.seen.many(
-                cell("foreign"),
-                usize::from(target.1.device != w.fact.id.1.device),
-            );
+            self.seen.many(cell("foreign"), usize::from(foreign));
+            self.seen.many(cell("same device"), usize::from(!foreign));
             self.seen.many(cell("early"), usize::from(target_nr > nr));
         }
     }

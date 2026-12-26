@@ -24,10 +24,11 @@ Old messages come from Discord with the word `history`, or with `saved FILE`
 from a file in which they were saved earlier (`saved.py`, only read). A trial
 that begins with `saved FILE` needs no bot and never asks Discord.
 
-The files of old messages come with `files FOLDER` from the folder in which
-they were saved (`files.py`, only read). They stay there, so Lalia can give
-them only while that folder is there. `bridge-import.md` has the rules.
-`lines` also names each file that was not taken, with the reason.
+With `files FOLDER` the bridge gives the files in place. A trial without
+Discord only reads them. With Discord it also saves new attachments and
+fills gaps in the dated lists (`live_files.py`, `attachments.py`). Finished
+files and lists stay unchanged. `bridge-import.md` has the rules. `lines`
+names each file that was not taken, with the reason.
 
 `lalia-bridge` also holds the founder's key and signs the channels. That is
 only for throw-away networks: whoever holds it can remove people.
@@ -36,9 +37,10 @@ The app and the program must come from versions of the core that understand
 each other. If they do not, the app stays "Offline" and shows no message. A
 message shows who wrote it on Discord, and a reply names its original.
 
-**The bridge only reads.** `request` in `rights.py` is its one way to Discord's
-commands, and that knows only GET. On the live connection it says who it is and
-that it is still there. Tests in `test_gateway.py` refuse everything else.
+**The bridge only reads Discord.** `request` in `rights.py` is its one way
+to Discord's commands. Attachments use a separate GET without credentials
+to `cdn.discordapp.com`. On the live connection it says who it is and that
+it is still there. Tests in `test_gateway.py` refuse everything else.
 
 | Right of the bot on Discord | |
 |---|---|
@@ -107,12 +109,30 @@ from the newer tree with both trees and both built programs available:
 LALIA_OLD_TREE=/path/to/older/tree \
 LALIA_OLD_BRIDGE=/path/to/older/lalia-bridge \
 LALIA_BRIDGE=/path/to/newer/lalia-bridge \
-python3 -B -m unittest -v bridge.test_mirror.Mirror.test_a_new_bridge_continues_a_folder_stopped_among_the_files
+python3 -B -m unittest -v \
+  bridge.test_mirror.Mirror.test_a_new_bridge_continues_a_folder_stopped_among_the_files \
+  bridge.test_mirror.Mirror.test_39_given_files_survive_the_upgrade_to_42
 ```
+
+For the owner's version, both `LALIA_OLD_TREE` and `LALIA_OLD_BRIDGE` must
+be from `de91e6c25`. The second test lets the old program give 39 files and
+refuse a short one. It checks that the current program on the same synthetic
+spool reads and gives only the three outstanding files, including the one
+previously refused. Its API and file host are both made up. The second
+restart must leave the store mark alone.
 
 The test prints the SHA-256 of each `mirror.py` and program in order. It
 accepts no existing import folder. As for the other file tests, keep the
 tree outside system temporary folders: Lalia refuses to give files from them.
+
+For the cost of opening 5,000 dated lists, set `TMPDIR` to an empty scratch
+directory on local disk. This times `SavedFiles.read()` once after creating
+5,000 synthetic single-file lists. The filesystem cache can be warm.
+
+```
+LALIA_TIME_LISTS=1 LALIA_BRIDGE=/path/to/lalia-bridge \
+python3 -B -m unittest -v bridge.test_mirror.Mirror.test_read_5000_dated_lists
+```
 
 Everything below belongs to the old network layer, except `gateway.py`,
 `channels.py` and `spool.py`, which the new one uses too.

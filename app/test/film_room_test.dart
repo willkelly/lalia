@@ -191,6 +191,9 @@ const _rows = {
   'waited for the last part',
   'loaded at the pause of the room',
   'ran dry while playing with the room',
+  'the film was cut short',
+  'ran dry in the last half second',
+  'the player ended ahead of the others',
 };
 
 typedef _Pressed = ({bool playing, int positionMs, int speed});
@@ -287,6 +290,7 @@ class _History {
       problem == null &&
       pausedAt == null &&
       runs &&
+      !deck!.ended &&
       runner.now >= core.step.atMs &&
       // Waiting for data it stands too, and may have to move on after that.
       (!deck!.moves || deck!.stalled);
@@ -582,6 +586,85 @@ class _History {
     'all goes well',
   ]);
 
+  Future<void> endsEarly() async {
+    await _steps(['the core gives the film', 'opened']);
+    final deck = this.deck!;
+
+    // Leave this much film after the half second it takes to start.
+    Future<void> play(int left, int speed) async {
+      tc.note('$left ms left at $speed');
+      turned = null;
+      core
+        ..waits = null
+        ..step = (
+          count: max(2, core.step.count + 1),
+          by: 'me',
+          playing: true,
+          positionMs: lengthMs - left - speed ~/ 2,
+          atMs: runner.now,
+          speed: speed,
+        )
+        ..tell();
+      await tester.pump();
+      _arrive();
+      await pass(500);
+      _arrive();
+      await tester.pump();
+      expect(deck.moves, isTrue);
+      expect(deck.target!.rateMilli, speed);
+      expect((deck.positionMs, line), (lengthMs - left, lengthMs - left));
+      expect(core.sign, (null, 0));
+      await check('playing at $speed');
+    }
+
+    // The runner says the stated duration even when the data ends here.
+    for (final speed in [1000, 1750]) {
+      await play(40000, speed);
+      final target = deck.target, sign = core.sign;
+      deck.positionMs = lengthMs;
+      _report();
+      await tester.pump();
+      expect(deck.ended, isTrue, reason: 'no new move at $speed');
+      expect(core.sign, sign);
+      await check('the film was cut short at $speed');
+      await step('a while goes by');
+      expect((deck.target, deck.ended, core.sign), (target, true, sign));
+      expect(core.presses, isEmpty);
+    }
+    reached.add('the film was cut short');
+
+    // At 1.75x these 700 ms of film take only 400 ms on the clock.
+    await play(700, 1750);
+    final target = deck.target;
+    deck.positionMs = lengthMs;
+    _report();
+    await step('the film runs dry');
+    expect(starved, isTrue);
+    expect((deck.target, deck.ended), (target, true));
+    await pass(400);
+    await check('the others reached the end');
+    expect(atEnd, isTrue);
+    expect((deck.target, deck.ended), (target, true));
+    reached.add('ran dry in the last half second');
+    await step('enough is here');
+
+    // A slow player ran nine seconds ahead. Its last word was a second ago,
+    // so it too is within 400 ms of the end on the clock.
+    await play(11450, 1750);
+    runner.say(deck, PlayerSlow.new);
+    deck.positionMs += 9000;
+    _report();
+    await pass(1000);
+    expect(deck.positionMs, lengthMs - 700);
+    final before = deck.target;
+    deck.positionMs = lengthMs;
+    _report();
+    expect(deck.target, isNot(before), reason: 'back to the others');
+    await step('the film runs dry');
+    expect(starved, isTrue);
+    reached.add('the player ended ahead of the others');
+  }
+
   Future<void> _steps(List<String> names) async {
     for (final name in names) {
       await step(name);
@@ -592,7 +675,7 @@ class _History {
   Future<void> step([String? only]) async {
     final inRoom = core.isIn, deck = this.deck;
     final steps = <String, FutureOr<void> Function()>{
-      if (!inRoom) 'join': join,
+      if (!inRoom) 'join': () => store.watchPosted(_film),
       'time goes by': () => pass(tc.draw(integers(min: 1, max: 3000))),
       // Those are mostly short.
       'a while goes by': () => pass(1500),
@@ -607,6 +690,11 @@ class _History {
           deck.positionMs = _cut(
             deck.positionMs + tc.draw(sampled([-9000, 9000])),
           );
+          // Say where it drifted before saying it ended. Otherwise a jump
+          // over the end looks exactly like a film that was cut short.
+          if (inRoom && runs && deck.positionMs == lengthMs) {
+            runner.say(deck, PlayerPosition.new);
+          }
           _report();
           if (inRoom && before != deck.target) {
             reached.add('moved again after a drift');
@@ -1227,13 +1315,66 @@ Future<_History> _join(
   final history = _History(tc, tester, store, core, runner, reached)
     ..small = size.height < 800 || scale > 1;
   core.onJoin = history.join;
-  history.join();
+  core.tell();
+  store.watchPosted(_film);
   await tester.pump();
   await history.check('the first join');
   return history;
 }
 
 void main() {
+  testWidgets('only a requested room takes the keys', (tester) async {
+    await loadFontsForPictures();
+    final runner = FilmRunner();
+    final core = _Core(runner.wrong);
+    final store = await pumpApp(tester, core: core, player: runner);
+    final chat = generalChannel.id;
+    core.out.add(network({chat: 'General'}));
+    core.tell();
+    await tester.pumpAndSettle();
+    final field = composer(chat);
+    await tester.enterText(field, 'draft');
+    void joined() {
+      core
+        ..joins += 1
+        ..isIn = true
+        ..tell();
+    }
+
+    core.onJoin = joined;
+    store.watchPosted(_film);
+    await tester.pumpAndSettle();
+    expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    core.there.add('Bo');
+    core.tell();
+    await tester.pumpAndSettle();
+    expect(typingGoesTo(tester, chat), isTrue);
+    expect(store.state.conv(chat).draft, 'draft');
+
+    store.closeFilm();
+    await tester.pumpAndSettle();
+    core.onJoin = () {};
+    store.watchPosted(_film);
+    await tester.enterText(field, 'draft edited before the answer');
+    joined();
+    await tester.pumpAndSettle();
+    expect(store.film, isA<RoomFilm>());
+    expect(typingGoesTo(tester, chat), isTrue);
+    expect(store.state.conv(chat).draft, 'draft edited before the answer');
+
+    // A room I did not request must not displace the only visible pane.
+    store.closeFilm();
+    tester.view.physicalSize = const Size(420, 800);
+    await tester.pumpAndSettle();
+    joined();
+    await tester.pumpAndSettle();
+    expect(store.state.filmHidden, isTrue);
+    expect(typingGoesTo(tester, chat), isTrue);
+    expect(runner.wrong.all, isEmpty);
+  }, variant: filmPlatforms);
+
   testWidgets(
     'the film of a room follows the others',
     (tester) async {
@@ -1266,6 +1407,7 @@ void main() {
           if (start == 0) await history.rare();
           if (start == 1) await history.lastPart();
           if (start == 2) await history.runDry();
+          if (start == 4) await history.endsEarly();
           for (var n = tc.draw(integers(min: 1, max: 40)); n > 0; n--) {
             await history.step();
           }

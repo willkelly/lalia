@@ -460,8 +460,7 @@ fn put_files_back(dir: &Path) {
         // Record the path as when posting. On Windows even TEMP can have
         // a short name that differs from the path of the opened file.
         let path = new.canonicalize().unwrap();
-        let disk = lalia_node::disk_of_folder(path.parent().unwrap()).unwrap();
-        let disk = disk.unwrap();
+        let disk = lalia_node::sync::Node::disk_of(&path).unwrap();
         let sql = "UPDATE own_paths SET path=?1, disk=?2, time=?3 WHERE path=?4";
         let row = (path.to_str().unwrap(), disk.to_str().unwrap(), time, &old);
         let changed = db.execute(sql, row).unwrap();
@@ -477,18 +476,14 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
     let dir = tempfile::tempdir().unwrap();
     let folder = |name: &str| dir.path().join(name);
     let mut people = PEOPLE.map(|name| {
-        eprintln!("upgrade: {name} copy");
         copy(&from.join(name), &folder(name));
         if from.ends_with(BEFORE_COPY_PARTS) {
             assert!(!has_copy_parts(&folder(name)), "{name} is already upgraded");
         }
-        eprintln!("upgrade: {name} prepare");
         prepare(&folder(name));
         #[cfg(unix)]
         said_good(&folder(name));
-        eprintln!("upgrade: {name} open");
         let mut person = Person::open(&folder(name));
-        eprintln!("upgrade: {name} try second open");
         let second = start_session(folder(name).to_str().unwrap().into(), true);
         assert!(matches!(second, Err(ApiError::ProfileInUse)));
         #[cfg(unix)]
@@ -496,7 +491,6 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
             let open = checked(&folder(name), false);
             assert_eq!(open, Err(ApiError::ProfileInUse.to_string()));
         }
-        eprintln!("upgrade: {name} compare first frame");
         let frame = person.watch();
         let before = std::fs::read_to_string(from.join(format!("{name}.txt"))).unwrap();
         assert_eq!(shown(&frame, person.id), before, "{name} in {from:?}");
@@ -506,7 +500,6 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
     let with_files = std::fs::read_to_string(from.join("bo.txt")).unwrap();
     let with_files = with_files.contains(&text_with_file(PEOPLE[0]));
     let saves = |person: &mut Person, name: &str| {
-        eprintln!("upgrade: save file from {name}");
         let path = person.get(name, Some(&folder("downloads"))).unwrap();
         assert!(std::fs::read(path).unwrap() == file_of(name));
     };
@@ -515,10 +508,8 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
         saves(ada, PEOPLE[1]);
     }
     // The app may ask again for what the version before it has saved.
-    eprintln!("upgrade: repeat post");
     let again = ada.post(&frame.channels.default_chat_id_hex, "Hello Bo", None);
     assert_eq!(again, ada.sees("Hello Bo", |_| true));
-    eprintln!("upgrade: connect");
     connect_sessions(ada.id, bo.id).unwrap();
     if with_files {
         // Her own one is still given, and he never had it.
@@ -528,7 +519,6 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
     let chats: Vec<_> = chats.cloned().collect();
     assert_eq!(chats.len(), 2);
     for (n, chat) in chats.iter().enumerate() {
-        eprintln!("upgrade: chat {n} post and receive");
         let new = [format!("new from ada {n}"), format!("new from bo {n}")];
         ada.post(chat, &new[0], None);
         bo.post(chat, &new[1], None);
@@ -540,23 +530,19 @@ fn goes_on(from: &Path, prepare: impl Fn(&Path)) -> bool {
     }
     // What is confirmed after the last look would be new at the next start.
     for (person, _) in &mut people {
-        eprintln!("upgrade: session {} delivery", person.id);
         person.delivered();
     }
     let last = people.map(|(mut person, _)| {
-        eprintln!("upgrade: session {} last frame and close", person.id);
         let shown = shown(&person.watch(), person.id);
         close_session(person.id).unwrap();
         shown
     });
     for (name, last) in PEOPLE.iter().zip(last) {
-        eprintln!("upgrade: {name} reopen");
         let mut person = Person::open(&folder(name));
         assert_eq!(shown(&person.watch(), person.id), last, "{name} again");
         close_session(person.id).unwrap();
     }
     // However the store came to its form, it is made as a new one is.
-    eprintln!("upgrade: compare schema");
     let new = create_profile(folder("new").to_str().unwrap().into(), "new".into(), true);
     close_session(new.unwrap().session_id).unwrap();
     let fresh = made_of(&folder("new").join("lalia.sqlite3"));
@@ -599,7 +585,6 @@ fn profiles_of_earlier_versions_open_and_go_on() {
     for version in versions {
         let version = version.unwrap().path();
         let old = form(&version.join("ada/lalia.sqlite3"));
-        eprintln!("upgrade: form {old} {:?}", version.file_name().unwrap());
         assert_eq!(form(&version.join("bo/lalia.sqlite3")), old);
         if old < FIRST_FORM {
             // Even without the converter a start must leave this pair intact.
@@ -623,7 +608,6 @@ fn profiles_of_earlier_versions_open_and_go_on() {
             .unwrap();
         } else {
             let had_files = goes_on(&version, put_files_back);
-            eprintln!("upgrade: form {old} interrupted");
             let interrupted = goes_on(&version, |dir| {
                 put_files_back(dir);
                 interrupt(dir);
@@ -645,7 +629,6 @@ fn profiles_of_earlier_versions_open_and_go_on() {
 /// So that the next version whose profiles matter can be written down too.
 #[test]
 fn profiles_of_this_version_open_and_go_on() {
-    eprintln!("upgrade: write current pair");
     let dir = tempfile::tempdir().unwrap();
     profile::write(dir.path());
     assert!(goes_on(dir.path(), |_| {}));
@@ -712,7 +695,6 @@ fn a_profile_that_cannot_come_back_stays_as_it_is() {
 /// file is moved while that is open, also if another search began after it.
 #[test]
 fn damage_that_a_search_finds_leads_to_the_question() {
-    eprintln!("upgrade: write pair for search");
     let dir = tempfile::tempdir().unwrap();
     profile::write(dir.path());
     let ada = dir.path().join("ada");
@@ -743,7 +725,6 @@ fn damage_that_a_search_finds_leads_to_the_question() {
     assert!(run.block_on(ask(2)).is_none());
     // The app hears it with its next frame, and closes the session. Until then
     // the person can type on, so another search begins.
-    eprintln!("upgrade: wait for unreadable database");
     let end = loop {
         match run.block_on(next_frame(id, 0)) {
             Ok(frame) => assert!(frame.is_some(), "closed"),
@@ -886,9 +867,6 @@ fn no_changed_byte_of_the_first_page_is_a_dead_end() {
     let header = (0..100).flat_map(|at| (0..8).map(move |bit| (at, bit)));
     let (mut opened, mut asked) = (0, 0);
     for (at, bit) in header.chain((100..4096).step_by(5).map(|at| (at, at % 8))) {
-        if (opened + asked) % 200 == 0 {
-            eprintln!("upgrade: first page, opened {opened}, asked {asked}");
-        }
         for entry in std::fs::read_dir(&path).unwrap() {
             let entry = entry.unwrap().path();
             if entry.is_file() {

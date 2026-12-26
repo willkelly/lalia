@@ -271,7 +271,9 @@ class VoiceScreen {
   bool get _holds => told?.way == Way.hold;
 
   /// What the next join does with my microphone.
-  String get joining => _holds
+  String get joining => worker?.microphones == false
+      ? 'You join without a microphone. $_notHeard'
+      : _holds
       ? 'Your microphone is on only while you hold F9.'
       : told!.muted
       ? 'You join muted.'

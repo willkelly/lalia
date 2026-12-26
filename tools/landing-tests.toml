@@ -19,12 +19,12 @@
 
 # Features that are off by default and that a suite turns on.
 # The tests of lalia-screen turn on its invented pictures themselves.
-features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-voice/opus", "lalia-screen/codec", "lalia-screen/drawn"]
+features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn"]
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 371
+passed = 380
 skipped = 1
 
 # Alone, because a call with any other package would turn on test-support.
@@ -36,7 +36,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 196
+passed = 203
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -66,7 +66,24 @@ skipped = 0
 # Needs libopus: the shell of desktop.scm has it.
 [suite.voice]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-voice --features opus"
-passed = 80
+passed = 87
+skipped = 0
+
+# The Linux pack's check_voice, after its release build or `tool/linux-build flutter release`
+# in the desktop.scm shell. Each of the 19 APM cases counts, then the engine, runner,
+# delay, worker (--handoff), rules and tempo. As in native.yml, even a successful exit can
+# leave a case unchecked. sound_check is only built here; linux-sound.py runs it.
+[suite.sound]
+command = """
+if [ -n "${GUIX_ENVIRONMENT:-}" ]; then export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"; fi
+cmake --build app/build/linux/x64/release --target check_voice
+"""
+files = ["backend/voice/apm_test.cc", "backend/voice/engine_test.cc",
+         "app/linux/runner/voice_runner_test.cc", "app/linux/runner/voice_delay_test.cc",
+         "app/linux/runner/voice_worker_test.cc", "app/linux/runner/voice_rules_test.cc",
+         "app/player/tempo_test.cc"]
+reject = ["NOT CHECKED"]
+passed = 25
 skipped = 0
 
 # The shell of desktop.scm too: its libraries are compared with those of the download.
@@ -86,21 +103,21 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded test
 """
 files = ["app/test/*_test.dart"]
-passed = 1654
+passed = 1660
 skipped = 1
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
 command = "cargo build --offline --locked --release -p lalia-api --bin lalia-bridge && LALIA_BRIDGE=${CARGO_TARGET_DIR:-$PWD/target}/release/lalia-bridge ${PYTHON:-python3} -B -m unittest discover -v -s bridge"
 files = ["bridge/test_*.py"]
-passed = 211
-skipped = 3
+passed = 228
+skipped = 4
 
 # test_planted.py builds a small crate, so it needs cargo, git and patch. The start program needs a static C library.
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
-passed = 50
+passed = 56
 skipped = 1
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
@@ -135,7 +152,7 @@ skipped = 0
 # In the shell of desktop.scm. The stretcher of the film's sound, and the lock that holds
 # sleep back, against an invented logind on a message bus of its own. Neither plays sound.
 [suite.playback]
-command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && export CPLUS_INCLUDE_PATH=\"$GUIX_ENVIRONMENT/include\" && cd app/linux/runner && g++ -std=c++17 -O2 -Wall -Werror ../../player/tempo.cc ../../player/tempo_test.cc -o $t/tempo $(pkg-config --cflags --libs gstreamer-audio-1.0 rubberband) && g++ -std=c++17 -Wall -Werror sleep_lock.cc sleep_lock_test.cc -o $t/sleep $(pkg-config --cflags --libs gio-unix-2.0) && $t/tempo && echo '# pass 1' && $t/sleep && echo '# pass 1'"
+command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && export CPLUS_INCLUDE_PATH=\"$GUIX_ENVIRONMENT/include\" && cd app/linux/runner && g++ -std=c++17 -O2 -Wall -Werror ../../player/tempo.cc ../../player/tempo_test.cc -o $t/tempo $(pkg-config --cflags --libs gstreamer-audio-1.0 rubberband) && g++ -std=c++17 -Wall -Werror sleep_lock.cc sleep_lock_test.cc -o $t/sleep $(pkg-config --cflags --libs gio-unix-2.0) && $t/tempo && $t/sleep && echo '# pass 1'"
 files = ["app/player/tempo_test.cc", "app/linux/runner/sleep_lock_test.cc"]
 passed = 2
 skipped = 0
@@ -153,10 +170,11 @@ skipped = 0
 "skip started by the histories" = "every_history_can_still_join runs it, as a process to cut off"
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
+"skip opt-in measurement on local disk" = "the 5,000-list timing needs local disk; see bridge/README.md"
 "skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
 "skip needs the compiler of macOS" = "the macOS job of .github/workflows/native.yml runs it by its name"
 "skip needs Windows profile permissions" = "the Windows job runs the profile rights test"
-"feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
+"feature lalia-api/mac-films" = "the macOS film trial takes in-memory endpoints instead of Unix sockets"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
 "feature lalia-screen/capture" = "OPEN: needs PipeWire and Docker, see README.md: tool/screen-trial/run.sh"
 "file backend/vendor/moq-video/*" = "the library's own tests, outside the workspace; most need a graphics card"
@@ -173,8 +191,7 @@ skipped = 0
 "file app/windows/runner/voice_settings_test.cpp" = "voice_channel_check in the Windows voice trial of .github/workflows/native.yml"
 "file app/windows/runner/wasapi_test.cpp" = "wasapi_check in tool/parts/sound.sh and the Windows voice trial of .github/workflows/native.yml"
 "file app/linux/runner/app_sound_test.cc" = "OPEN: tool/linux-sound.py runs it in the shell of desktop.scm, no landing does"
-"file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
-"file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
+"file app/linux/runner/voice_settings_test.cc" = "settings_check in tool/parts/sound.sh"
 "file tool/start/*-test.py" = "need a static C library and the packed app: .github/workflows/native.yml runs both"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"
 "file tool/film-socket-test.cc" = "OPEN: built by tool/linux-player-test.py"

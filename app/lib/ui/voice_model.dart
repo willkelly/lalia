@@ -179,7 +179,7 @@ String? voiceListWords(UiState s) {
   return voice != null &&
           voice.mine == null &&
           voice.places.keys.any(s.canJoinVoice)
-      ? joinWords(voice)
+      ? joinWords(s)
       : null;
 }
 
@@ -224,7 +224,7 @@ extension FilmRooms on UiState {
   String joinFilmLabel(PostedFilm film) =>
       watchWords(film) == null ? 'Watch together' : 'Join';
 
-  String get joinFilmWords => [?leaveWords, joinWords(voice!)].join(' ');
+  String get joinFilmWords => [?leaveWords, joinWords(this)].join(' ');
 
   String filmName(PostedFilm film) =>
       voice?.filmNames[film] ?? 'A video that has not arrived yet';
@@ -254,10 +254,13 @@ bool joinOpens(VoiceView voice) =>
     !voice.muted && voice.way != VoiceWayDto.hold;
 
 /// Joining can open the microphone, so it is said before the click.
-String joinWords(VoiceView voice) => switch (voice.way) {
+String joinWords(UiState s) => switch (s.voice!.way) {
+  _ when s._microphones == false =>
+    'You join without a microphone. '
+        'You hear the others, but they cannot hear you.',
   VoiceWayDto.hold =>
     'Your microphone is on only while you hold ${talkKey.keyLabel}.',
-  _ when voice.muted => 'You join muted.',
+  _ when s.voice!.muted => 'You join muted.',
   VoiceWayDto.speak =>
     'You join with your microphone on. It sends when you speak.',
   VoiceWayDto.always =>
@@ -408,6 +411,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       }
     case VoiceEnded(:final error):
       s.voice = s._voiceTold = null;
+      s._microphones = null;
       s._tuning = const _Tuning();
       s.speaking = const {};
       s.noiseGaveUp = null;

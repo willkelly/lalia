@@ -267,8 +267,7 @@ class RoomFilm extends MyFilm {
   /// Whether my player is where the others are, or will be at the step.
   bool _isNear(int now) {
     final at = max(now, _sinceMs);
-    final mine = _positionMs + mediaAdvance(at - _heardMs, _speed);
-    return (mine - _placeAt(at)).abs() <= mediaAdvance(_nearMs, speed);
+    return (_playerAt(at) - _placeAt(at)).abs() <= mediaAdvance(_nearMs, speed);
   }
 
   void _stand(int ms) {
@@ -294,9 +293,12 @@ class RoomFilm extends MyFilm {
     _send(playing: false);
   }
 
-  /// At the end the others need nothing of me any more.
+  /// A read can wait even in the last half second, after my player stopped.
+  /// Tell the others until they reach the end, without moving the player.
   @override
-  bool get starved => super.starved && runs;
+  bool get starved =>
+      (super.starved || _phase == FilmPhase.end && !pausedForMe && reads) &&
+      runs;
 
   /// The others go on meanwhile, so what I wait for is ahead of them. Before it
   /// plays, my player is there already.
@@ -354,7 +356,6 @@ class RoomFilm extends MyFilm {
           ? _prepare()
           : _playFrom(_startMs, () => _sentMs);
     }
-    if (next == FilmPhase.end) _plays = _starved = false;
     // It never played for the person if it has to move on at once.
     if (next == FilmPhase.playing &&
         _start == null &&
@@ -363,6 +364,22 @@ class RoomFilm extends MyFilm {
       return _prepare();
     }
     _enter(next);
+  }
+
+  @override
+  void _ended(PlayerReport event) {
+    _start?.cancel();
+    _start = null;
+    // The player says the full length even if the film was cut short.
+    // Only go back to the others if my last report puts me near the end.
+    if (_sentPlaying &&
+        _plays &&
+        _phase == FilmPhase.playing &&
+        _playerAt(event.atMs) + mediaAdvance(_nearMs, _speed) >= _lengthMs! &&
+        _placeAt(_now() + _nearMs) < _lengthMs!) {
+      return _prepare();
+    }
+    super._ended(event);
   }
 
   /// The speed belongs to all, so it stays.
@@ -405,7 +422,7 @@ class RoomFilm extends MyFilm {
   void notifyListeners() {
     _clock?.cancel();
     _clock = null;
-    final lags = runs && _isOpen && !pausedForMe && _phase != FilmPhase.playing;
+    final lags = runs && _isOpen && _plays && _phase != FilmPhase.playing;
     final now = _now();
     // After a press the film goes on for nobody until it begins there.
     _lagsSince = lags ? (_sinceMs > now ? _sinceMs : _lagsSince ?? now) : null;

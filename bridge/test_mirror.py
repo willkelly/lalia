@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, closing, nullcontext, redirect_stdou
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
+import errno
 from hashlib import file_digest, sha256
 import io
 import json
@@ -17,6 +18,7 @@ from pathlib import Path
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -38,6 +40,8 @@ if __package__:
     from .places import Places
     from .saved import Alone, Saved
     from .test_gateway import BOT, dispatch
+    from .test_attachments import Host, attachment
+    from . import attachments as cdn, live_files
 else:
     import files as files_module
     import gateway
@@ -48,6 +52,9 @@ else:
     from places import Places
     from saved import Alone, Saved
     from test_gateway import BOT, dispatch
+    from test_attachments import Host, attachment
+    import attachments as cdn
+    import live_files
 
 
 BINARIES = [os.environ.get("LALIA_BRIDGE")]
@@ -719,6 +726,381 @@ NAMES = ("not \u202e taken", "\u200b", "\u3164", "🎉", "general", "General", "
          "", " \u2060 ", "\x00\x7f", "two\nlines\x85", "x" * 400, "\u2067turned\u2069")
 
 
+class Attachments(unittest.TestCase):
+    """One spool across the history. The API, file host and signing device are synthetic."""
+
+    def places(self, tell):
+        places = Places(self.home / "spool", "1", tell=tell)
+        places.listed([{"guild_id": "1", "id": CHANNEL, "type": 0, "name": "general"}], [])
+        places.has(CHANNEL, "general")
+        return places
+
+    def setup_archive(self, home):
+        self.home = Path(home)
+        self.folder = self.home / "archive"
+        self.folder.mkdir()
+        (self.folder / "manifest-2026-01-01.jsonl").write_bytes(
+            b'{"channel_id":"2","message_id":"1","attachment_id":"5","status":"failed"}\n')
+
+    @hegel.test(test_cases=35, database=False, suppress_health_check=[HealthCheck.too_slow])
+    def history(self, tc):
+        kinds = ("plain", "expired", "gone", "refused", "redirect", "broken", "large")
+        faults = ("none", "away", "full", "reading", "linked", "listed", "given", "marked")
+        steps = [(tc.draw(gs.sampled_from(("arrive", "edit", "delete", "move"))),
+                  tc.draw(gs.lists(gs.sampled_from(kinds), min_size=1, max_size=3)),
+                  tc.draw(gs.sampled_from(faults))) for _ in range(tc.draw(gs.integers(1, 7)))]
+        with TemporaryDirectory() as home:
+            self.setup_archive(home)
+            asyncio.run(self.play(steps))
+
+    def test_file_history(self):
+        self.history()
+
+    def test_refused_is_tried_again_only_at_the_next_start(self):
+        with TemporaryDirectory() as home:
+            self.setup_archive(home)
+            lookups = asyncio.run(self.play([
+                ("arrive", ["refused"], "repeat"),
+                ("restart", [], "repeat"),
+                ("allow", [], "none")]))
+            self.assertEqual(lookups, [(0, "1000"), (1, "1000"), (2, "1000")])
+
+    def test_too_large_is_counted_once_and_never_retried(self):
+        async def run():
+            host = Host(b"12345")
+            driver = Mock(files=AsyncMock())
+            for first in (True, False):
+                done, told = asyncio.Event(), []
+
+                def tell(text):
+                    told.append(text)
+                    if "cannot come" in text:
+                        done.set()
+
+                with closing(self.places(tell)) as places:
+                    live = live_files.LiveFiles(places, files_module.SavedFiles(self.folder),
+                                                self.home / "spool", connection=host)
+                    live.connected(self.fail)
+                    if first:
+                        items = [attachment("7", 5), attachment("8", 1)]
+                        places.ingest(CHANNEL, dict(Discord().raw("111", "plain", "x"), attachments=items))
+                        places.ack(places.pending())
+                    async with patiently(self, lambda: told), asyncio.TaskGroup() as group:
+                        task = group.create_task(live.run(driver, AsyncMock()))
+                        await done.wait()
+                        task.cancel()
+                    self.assertIn("0 still to do, 2 cannot come; 2: too large", told[-1])
+                    self.assertEqual(host.calls, [
+                        ("cdn.discordapp.com", "GET", "/attachments/2/8/original?signature=abc",
+                         {"User-Agent": gateway.rights.USER_AGENT})])
+                    driver.files.assert_not_called()
+                    self.assertFalse(list((self.folder / cdn.PARTS).iterdir()))
+                    self.assertFalse(list((self.home / "spool").glob("attachments-*")))
+
+        with TemporaryDirectory() as home, patch.object(cdn, "LIMIT", 4):
+            self.setup_archive(home)
+            asyncio.run(run())
+
+    def test_the_disk_returns_on_a_quiet_server(self):
+        async def run():
+            done, told = asyncio.Event(), []
+            archive = self.folder
+            away = archive.rename(self.home / "away")
+
+            def tell(text):
+                told.append(text)
+                if text == live_files.DISK:
+                    away.rename(archive)  # No message, restart or call to heard.
+                if "1 in Lalia" in text:
+                    done.set()
+
+            host = Host(b"x")
+            with closing(self.places(tell)) as places:
+                live = live_files.LiveFiles(places, files_module.SavedFiles(archive),
+                                            self.home / "spool", connection=host)
+                live.connected(self.fail)  # The live link is enough.
+                places.ingest(CHANNEL, dict(Discord().raw("111", "plain", "x"), attachments=[attachment()]))
+                places.ack(places.pending())
+                driver = Mock(files=AsyncMock(return_value=["here 7"]))
+                async with patiently(self, lambda: told), asyncio.TaskGroup() as group:
+                    task = group.create_task(live.run(driver, AsyncMock()))
+                    await done.wait()
+                    task.cancel()
+                self.assertEqual(told.count(live_files.DISK), 1)
+                self.assertEqual(len(host.calls), 1)
+                self.assertEqual(places.file_notes()["7"][1], None)
+
+        with TemporaryDirectory() as home:
+            self.setup_archive(home)
+            asyncio.run(run())
+
+    def test_live_messages_and_pictures_pass_a_held_backlog(self):
+        async def run():
+            held, release, picture = asyncio.Event(), threading.Event(), asyncio.Event()
+            withdrawn = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            calls, writes = [], []
+
+            class CDN:
+                def __init__(inner, host, timeout):
+                    self.assertEqual(host, "cdn.discordapp.com")
+
+                def request(inner, method, path, *, headers):
+                    self.assertEqual(method, "GET")
+                    self.assertEqual(headers, {"User-Agent": gateway.rights.USER_AGENT})
+                    calls.append(path.split("/")[3])
+                    if calls[-1] == "7":
+                        loop.call_soon_threadsafe(held.set)
+                        if not release.wait(PATIENCE):
+                            self.fail("the live picture waited behind the old transfer")
+
+                def getresponse(inner):
+                    return Host(b"x")("", 0).getresponse()
+
+                def close(inner):
+                    pass
+
+            class Lalia:
+                async def ended(inner):
+                    await asyncio.Future()
+
+                async def ask(inner, text, *why):
+                    if text.startswith("put "):
+                        writes.append(text.split()[2])
+                    if text == "gone 2 2":
+                        withdrawn.set()
+                    return []
+
+                async def files(inner, text, why):
+                    file = text.split()[3]
+                    if file == "8":
+                        picture.set()
+                    return [f"here {file}"]
+
+            async def collect(notify):
+                await held.wait()
+                for mid, entries in (("3", [attachment("8")]), ("4", [])):
+                    places.ingest(CHANNEL, dict(discord.raw(mid, "plain", "new"), attachments=entries))
+                notify()
+
+            async def fresh(channel, mid):
+                self.assertEqual((channel, mid), (CHANNEL, "2"))
+                return {"7": attachment()}
+
+            finished = asyncio.Event()
+
+            def tell(text):
+                if "1 in Lalia" in text:
+                    finished.set()
+
+            with closing(self.places(tell)) as places:
+                discord = Discord()
+                places.ingest(CHANNEL, dict(discord.raw("2", "plain", "old"), attachments=[attachment()]))
+                places.ack(places.pending())
+                live = live_files.LiveFiles(places, files_module.SavedFiles(self.folder),
+                                            self.home / "spool", connection=CDN)
+                live.connected(fresh)
+                async with patiently(self, lambda: (writes, calls)), asyncio.TaskGroup() as group:
+                    task = group.create_task(mirror.mirror(places, Lalia(), collect, files=live))
+                    try:
+                        await picture.wait()
+                        self.assertEqual(writes, ["3", "4"])
+                        self.assertEqual(calls, ["7", "8"])
+                        places.delete(CHANNEL, ["2"])
+                        places.wake()
+                        await withdrawn.wait()
+                    finally:
+                        release.set()
+                    await finished.wait()
+                    task.cancel()
+                self.assertEqual(set(places.file_notes()), {"8"})
+                self.assertEqual([mid for mid, _ in live.saved.read()], ["3", "1"])
+                self.assertFalse(list((self.folder / cdn.PARTS).iterdir()))
+
+        with TemporaryDirectory() as home:
+            self.setup_archive(home)
+            asyncio.run(run())
+
+    def test_each_break_and_the_last_list(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.setup_archive(tmp.name)
+        asyncio.run(self.play([
+            ("arrive", ["expired", "plain"], "reading"),
+            ("arrive", ["plain", "plain"], "linked"),
+            ("arrive", ["broken", "plain"], "listed"),
+            ("arrive", ["plain"], "given"),
+            ("arrive", ["expired"], "marked"),
+            ("edit", ["gone", "refused", "large"], "away"),
+            ("arrive", ["plain"], "full"),
+            ("move", [], "none"), ("delete", [], "none")]))
+
+    async def play(self, steps):
+        discord, current, kinds, signed, original = Discord(), {}, {}, {}, {}
+        lookups = []
+        expected_ends = {"gone": cdn.GONE, "refused": cdn.REFUSED, "redirect": cdn.UNSAFE,
+                         "large": cdn.LARGE, "broken": live_files.FRESH_BAD}
+        publish = cdn._publish
+
+        def checkpoint(where):
+            nonlocal fault
+            if fault == where:
+                fault = None
+                raise Broken
+
+        def link(parts, private, dest, final):
+            nonlocal fault
+            if fault == "full":
+                fault = None
+                raise OSError("synthetic full disk")
+            publish(parts, private, dest, final)
+            checkpoint("listed" if final.startswith("manifest-") else "linked")
+
+        def ask(token, path):
+            self.assertEqual(token, "fake")
+            mid = path.removeprefix("/channels/2/messages/")
+            lookups.append((n, mid))
+            response = [dict(item, url=item["url"] + "&fresh=1") for item in current[mid].values()]
+            return 200, {}, json.dumps({"id": mid, "channel_id": "2", "attachments": response}).encode()
+
+        class CDN:
+            def __init__(inner, host, timeout):
+                self.assertEqual(host, "cdn.discordapp.com")
+
+            def request(inner, method, path, *, headers):
+                self.assertEqual(method, "GET")
+                self.assertEqual(headers, {"User-Agent": gateway.rights.USER_AGENT})
+                file = path.split("/")[3]
+                kind = kinds[file]
+                self.assertNotEqual(kind, "large")
+                expired = kind == "expired" and "&fresh=1" not in path
+                status = {"gone": 404, "refused": 403, "redirect": 302}.get(kind, 403 if expired else 200)
+                data = b"broken" if kind == "broken" else b"x"
+                inner.reply = Host(data, status, **{"Content-Length": str(len(data))})("", 0)
+
+            def getresponse(inner):
+                checkpoint("reading")
+                return inner.reply.getresponse()
+
+            def close(inner):
+                pass
+
+        class Lalia:
+            async def files(inner, text, why):
+                _, channel, mid, *pairs = text.split()
+                self.assertEqual(channel, "2")
+                answers = []
+                for file, path in zip(pairs[::2], pairs[1::2]):
+                    self.assertIn(file, current[mid])
+                    data = Path(bytes.fromhex(path).decode()).read_bytes()
+                    if data == b"broken":
+                        answers.append(f"no {file} {live_files.OTHER}")
+                    else:
+                        self.assertEqual(data, b"x")
+                        self.assertEqual(signed.setdefault(file, (mid, data)), (mid, data))
+                        answers.append(f"here {file}")
+                checkpoint("given")
+                return answers
+
+        async def noted():
+            checkpoint("marked")
+
+        def tell(text):
+            told.append(text)
+            if text == live_files.DISK:
+                if away.exists():
+                    away.rename(self.folder)
+                asyncio.get_running_loop().call_soon(places.heard)
+            if "cannot come" in text:
+                done.set()
+
+        mirror.setup(self.home, "1")
+        with redirect_stdout(io.StringIO()):
+            mirror.files(self.home, self.folder)
+        away = self.home / "away"
+        stopped = False
+        for n, (action, files, fault) in enumerate([*steps, ("finish", [], "none")]):
+            if action == "allow":
+                for file, kind in kinds.items():
+                    if kind == "refused":
+                        kinds[file] = "plain"
+            if action == "move":
+                self.folder = self.folder.rename(self.home / f"moved-{n}")
+                with redirect_stdout(io.StringIO()):
+                    mirror.files(self.home, self.folder)
+            told, done, restart, stopped = [], asyncio.Event(), stopped, False
+            with closing(self.places(tell)) as places, patch.object(cdn, "_publish", link):
+                def start():
+                    return live_files.LiveFiles(places, files_module.SavedFiles(self.folder),
+                                                self.home / "spool", connection=CDN)
+
+                # After a stop, the next change too may have been received by
+                # an older bridge. Otherwise use the live event and its link.
+                live = None if restart else start()
+                rest = gateway._Rest("fake", ask, AsyncMock())
+                client = gateway._Gateway("fake", "1", {}, rest)
+                if action in ("arrive", "edit", "delete"):
+                    mid = str(1000 + n) if action == "arrive" or not current else max(current)
+                    if action == "delete" and mid in current:
+                        places.delete(CHANNEL, [mid])
+                        del current[mid]
+                    else:
+                        current[mid] = {}
+                        for kind in files:
+                            file = str(100 + len(kinds))
+                            kinds[file] = kind
+                            current[mid][file] = attachment(file, cdn.LIMIT + 1 if kind == "large" else 1)
+                        raw = dict(discord.raw(mid, "plain", str(n)), attachments=list(current[mid].values()),
+                                   edited_timestamp=f"2026-01-02T00:00:{n:02}+00:00")
+                        self.assertTrue(places.ingest(CHANNEL, raw))
+                    places.ack(places.pending())
+                live = live or start()
+                lookup = gateway._Collector(client, None, self.fail, asyncio.get_running_loop()).attachments
+
+                async def repeat(channel, message):
+                    # Queue the same message while its first attempt is in flight.
+                    live.connected(lookup)
+                    live.changed(channel, message, False)
+                    return await lookup(channel, message)
+
+                live.connected(repeat if fault == "repeat" else lookup)
+                if fault == "away":
+                    self.folder.rename(away)
+                try:
+                    async with patiently(self, lambda: told), asyncio.TaskGroup() as group:
+                        task = group.create_task(live.run(Lalia(), noted))
+                        await done.wait()
+                        task.cancel()
+                except* Broken:
+                    stopped = True
+                if away.exists():
+                    away.rename(self.folder)
+                self.assertLessEqual(told.count(live_files.DISK), 1)
+                if not stopped:
+                    expected = {file: expected_ends.get(kinds[file]) for msg in current.values() for file in msg}
+                    notes = places.file_notes()
+                    self.assertEqual({file: notes[file][1] for file in expected}, expected)
+                    given = sum(reason is None for reason in expected.values())
+                    self.assertIn(f"{given} in Lalia, 0 still to do, {len(expected)-given} cannot come", told[-1])
+                    for mid, msg in current.items():
+                        for file in msg:
+                            self.assertEqual(file in signed, expected[file] is None)
+            # All previously published names, including the lists, survive every step.
+            for name, data in original.items():
+                self.assertEqual((self.folder / name).read_bytes(), data)
+            for path in self.folder.rglob("*"):
+                if path.is_file() and cdn.PARTS not in path.parts:
+                    original[path.relative_to(self.folder)] = path.read_bytes()
+            saved = files_module.SavedFiles(self.folder)
+            for mid, (_, by_id) in saved.read():
+                if mid == "1":
+                    continue
+                for file, copies in by_id.items():
+                    self.assertEqual(len(copies), 1)
+                    self.assertIsNotNone(saved.whole(copies[0]))
+        return lookups
+
+
 @unittest.skipUnless(all(BINARIES), "LALIA_BRIDGE is needed")
 class Mirror(unittest.TestCase):
     before = frozenset()  # Channels that Lalia had when the spool was lost.
@@ -734,10 +1116,18 @@ class Mirror(unittest.TestCase):
             discord = Discord()
             for _ in range(tc.draw(gs.integers(0, 4))):
                 self.act_on_place(tc, discord, ("open", "open", "thread"))
-            if tc.draw(gs.booleans()):  # An undisturbed start, so that there is something to lose.
+            start = tc.draw(gs.sampled_from(("cold", "clean", "rollback")))
+            if start != "cold":  # An undisturbed start, so that there is something to lose.
                 discord.post("plain", "one", None)
                 asyncio.run(self.session(None, discord, home, [
                     lambda discord: discord.post("plain", "two", None)]))
+                if start == "rollback":
+                    self.snapshot(home, "copy 1")
+                    fresh = []
+                    asyncio.run(self.session(None, discord, home, [
+                        lambda discord: fresh.append(discord.post("plain", "three", None))]))
+                    self.assertIs(self.saved.get(time_of(fresh[0])), True)
+                    asyncio.run(self.lose("store", discord, home, "copy 1"))
             for _ in range(tc.draw(gs.integers(2, 5))):
                 self.act(tc, discord)  # While the bridge is off.
                 asyncio.run(self.session(tc, discord, home))
@@ -751,9 +1141,7 @@ class Mirror(unittest.TestCase):
                     asyncio.run(self.lose(loss, discord, home, copy))
                 # So much comes back, should the store be lost. A newer copy can come after an older.
                 if copy := tc.draw(gs.sampled_from((None, "copy 1", "copy 2"))):
-                    shutil.rmtree(home / copy, ignore_errors=True)
-                    shutil.copytree(home / "bridge", home / copy)
-                    self.copies[copy] = deepcopy((self.links, self.saved, self.fixed, self.ages))
+                    self.snapshot(home, copy)
             # The last start has no fault, and meets Discord as it is.
             discord.glances.clear()
             discord.see(True)
@@ -764,6 +1152,11 @@ class Mirror(unittest.TestCase):
         self.history()
         self.assertEqual(self.reached, {
             "left out", "refused", "notes", "store", "counted", "deleted", "missing"}, "not drawn")
+
+    def snapshot(self, home, copy):
+        shutil.rmtree(home / copy, ignore_errors=True)
+        shutil.copytree(home / "bridge", home / copy)
+        self.copies[copy] = deepcopy((self.links, self.saved, self.fixed, self.ages))
 
     async def lose(self, loss, discord, home, copy):
         """bridge-import.md, "The spool": the notes are lost, or the store is an older one. The
@@ -2148,6 +2541,14 @@ class Mirror(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "Messages and changes written to Lalia: 1" + between +
                                  "Messages and changes written to Lalia: 3\nA notice.\n" +
                                  "Files: 10 % read" + between + "Files: 20 %" + ("     " if tty else "") + "\n")
+            # EIO on a log file and other errors on a terminal are real failures.
+            for tty, code in ((False, errno.EIO), (True, errno.ENOSPC)):
+                with redirect_stdout(Mock()) as out:
+                    out.isatty.return_value = tty
+                    out.write.side_effect = OSError(code, "write failed")
+                    with self.assertRaises(OSError) as error:
+                        mirror._Terminal().progress("Files: 10 % read")
+                    self.assertEqual(error.exception.errno, code)
 
     def test_only_a_trial_with_a_copy_may_lack_the_token(self):
         async def only(places, driver, collect, wrote, files):
@@ -2593,7 +2994,22 @@ class Mirror(unittest.TestCase):
         (folder / f"manifest-{stamp}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         return lines
 
-    def given(self, home, folder, answer=None, store=None, progress=lambda text: None):
+    @unittest.skipUnless(os.environ.get("LALIA_TIME_LISTS"), "opt-in measurement on local disk")
+    def test_read_5000_dated_lists(self):
+        """Only the first reading of the lists is timed. No saved file is opened."""
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            for n in range(5000):
+                stamp = (DAY_ONE + timedelta(seconds=n)).strftime("%Y-%m-%dT%H%M%SZ")
+                self.grab(folder, stamp, [(str(10000 + n), str(n + 1), CHANNEL, b"one")])
+            files = files_module.SavedFiles(folder)
+            start = time.perf_counter()
+            listed = files.read()
+            elapsed = time.perf_counter() - start
+            self.assertEqual([int(mid) for mid, _ in listed], list(range(5000, 0, -1)))
+            print(f"First read of 5,000 synthetic dated lists: {elapsed:.3f} s", flush=True)
+
+    def given(self, home, folder, answer=None, store=None, progress=lambda text: None, waiting=None):
         """One start in which all old messages are there already. What Lalia was asked, and the end."""
         asked, said = [], []
 
@@ -2613,9 +3029,11 @@ class Mirror(unittest.TestCase):
             if store:
                 places.meet(*store)
             places.old_written.set()
+            places.waiting = waiting
             lalia = Lalia()
             asyncio.run(files_module.give(places, lalia, files_module.SavedFiles(folder),
                                           lambda: mirror.noted(places, lalia)))
+            places.written()
         finally:
             places.close()
         return asked, said
@@ -2645,13 +3063,13 @@ class Mirror(unittest.TestCase):
                     return ["wait"]
                 return [f"here {file}" for file, _ in pairs]
 
-            self.given(home, folder, answer, progress=show)
+            self.given(home, folder, answer, progress=show, waiting=self.fail)
             self.assertEqual(progress, [
                 ("Files: 0 % read, 0 of 6, 0 not saved", 0),
                 ("Files: 58 % read, 2 of 6, 0 not saved", 2),
                 ("Files: 70 % read, 4 of 6, 1 not saved", 4)])
             progress.clear()
-            self.given(home, folder, lambda pairs: [], progress=show)
+            self.given(home, folder, lambda pairs: [], progress=show, waiting=self.fail)
             self.assertEqual(progress, [("Files: 70 % read, 5 of 6, 2 not saved", 5)])
             # A later list changes the weights. Only the refusal and the wait need a look.
             self.grab(folder, "2026-01-02", [
@@ -2671,13 +3089,13 @@ class Mirror(unittest.TestCase):
             self.grab(folder, "2026-01-01", [
                 ("50", old[1], CHANNEL, b""), ("51", old[0], CHANNEL, None),
                 ("52", str(AFTER), CHANNEL, b"")])
-            self.given(home, folder, progress=progress.append)
+            self.given(home, folder, progress=progress.append, waiting=self.fail)
             self.assertEqual(progress, ["Files: 0 % read, 0 of 3, 0 not saved",
                                         "Files: 33 % read, 1 of 3, 0 not saved",
                                         "Files: 66 % read, 2 of 3, 1 not saved"])
             self.grab(folder, "2026-01-02", [("50", old[1], CHANNEL, b"new")])
             progress.clear()
-            self.given(home, folder, progress=progress.append)
+            self.given(home, folder, progress=progress.append, waiting=self.fail)
             self.assertEqual(progress, ["Files: 99 % read, 2 of 3, 1 not saved"])
 
     def test_saved_files_come_once_and_a_later_list_gives_what_was_missing(self):
@@ -2898,8 +3316,7 @@ class Mirror(unittest.TestCase):
             self.assertEqual(late, [])
             os.close(held.pop())
 
-    def test_a_new_bridge_continues_a_folder_stopped_among_the_files(self):
-        """Both programs run as shipped. For two versions see README.md."""
+    def versions(self):
         here = Path(__file__).resolve().parent
         old = new = here / "mirror.py"
         first = current = BINARIES[0]
@@ -2912,21 +3329,241 @@ class Mirror(unittest.TestCase):
                 with open(binary, "rb") as program:
                     print("mirror.py", sha256(script.read_bytes()).hexdigest(),
                           "lalia-bridge", file_digest(program, "sha256").hexdigest(), flush=True)
+        return old, first, new, current
 
-        async def stop_during_read(child):
+    def test_39_given_files_survive_the_upgrade_to_42(self):
+        """Only the old program writes the initial spool. No bot or network.
+        The new one must give exactly the three gaps in one edit."""
+        old, first, new, current = self.versions()
+
+        class Archive(files_module.SavedFiles):
+            def whole(inner, copy):
+                read.append(copy.path)
+                return super().whole(copy)
+
+        class Driver(mirror.Driver):
+            async def files(inner, text, why):
+                offers.append(text.split()[3::2])
+                return await super().files(text, why)
+
+        async def start():
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-E", "-s", "-B", old, "run", first, home,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            said = []
+            try:
+                async with patiently(self, lambda: said):
+                    async for line in process.stdout:
+                        said.append(line.decode().rstrip())
+                        if "files on Discord" in said[-1]:
+                            process.send_signal(signal.SIGINT)
+                    self.assertEqual(await process.wait(), 0, said)
+            finally:
+                if process.returncode is None:
+                    process.terminate()
+                    await process.wait()
+            self.assertTrue(any("39 are in Lalia" in line for line in said), said)
+
+        async def resume():
+            finished, told = asyncio.Event(), []
+
+            def tell(text):
+                told.append(text)
+                if "cannot come" in text:
+                    finished.set()
+
+            def api(token, path):
+                self.assertEqual((token, path), ("fake", f"/channels/2/messages/{last}"))
+                return 200, {}, json.dumps(discord.messages[last]).encode()
+
+            rest = gateway._Rest("fake", api, AsyncMock())
+            client = gateway._Gateway("fake", "1", {}, rest)
+            collector = gateway._Collector(client, None, self.fail, asyncio.get_running_loop())
+            places = Places(home / "spool", "1", tell=tell)
+            driver = await Driver.start(current, "run", home)
+            try:
+                await mirror.meet(places, driver)
+                files = live_files.LiveFiles(places, Archive(folder), home / "spool", connection=host)
+                files.connected(collector.attachments)
+                async with patiently(self, lambda: told), asyncio.TaskGroup() as group:
+                    work = group.create_task(files.run(driver, lambda: mirror.noted(places, driver)))
+                    await finished.wait()
+                    work.cancel()
+                self.assertEqual(told[-1], "Files: 42 in Lalia, 0 still to do, 0 cannot come.")
+                self.assertEqual({file: why for file, (_, why) in places.file_notes().items()},
+                                 dict.fromkeys(ids))
+                rows = await driver.ask(f"show {CHANNEL}")
+                copies = [file for row in rows for file in uncbor(bytes.fromhex(row.split()[-1])).get(36, [])]
+                self.assertCountEqual([(str(file[0]), file[2]) for file in copies],
+                                      [(file, 1 if file in ids[:39] else len(picture)) for file in ids])
+                return await driver.ask("store")
+            finally:
+                await driver.close()
+                places.close()
+
+        async def upgrade():
+            await start()
+            with closing(sqlite3.connect((home / "spool/spool.sqlite3").as_uri() + "?mode=ro",
+                                         uri=True)) as db:
+                self.assertEqual(dict(db.execute("SELECT id, why FROM filed")),
+                                 {**dict.fromkeys(ids[:39]), ids[39]: live_files.OTHER})
+            mark = await resume()
+            self.assertEqual(await resume(), mark)
+            self.assertEqual(offers, [ids[39:]])
+            self.assertEqual(len(host.calls), 3)
+            self.assertEqual(len(read), 3)
+            self.assertTrue(set(read).isdisjoint(line["path"] for line in lines))
+            self.assertEqual(len(Archive(folder).lists()), 2)
+            for path, data in before.items():
+                self.assertEqual(path.read_bytes(), data)
+
+        # A complete one-pixel WebP as in api/tests/bridge.rs. All three new
+        # responses differ from the size in key 8. One repairs an old refusal.
+        picture = b"RIFF\x1a\0\0\0WEBPVP8L\x0d\0\0\0\x2f\0\0\0\x10\x07\x10\x11\x11\x88\x88\xfe\x07\0"
+        host = Host(picture, **{"Content-Length": str(len(picture))})
+        ids = [str(100 + n) for n in range(42)]
+        read, offers, batch = [], [], []
+        with TemporaryDirectory() as home, TemporaryDirectory(dir=new.parent) as folder:
+            home, folder = Path(home), Path(folder)
+            discord = Discord()
+            for file in ids[:39]:
+                mid = discord.post("plain", "saved", None)
+                discord.messages[mid]["attachments"] = [attachment(file)]
+                batch.append((file, mid, CHANNEL, b"x"))
+            last = discord.post("plain", "after the grab", None)
+            discord.messages[last]["attachments"] = [attachment(file) for file in ids[39:]]
+            lines = self.grab(folder, "2026-01-01", batch + [(ids[39], last, CHANNEL, b"cut")])
+            before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            subprocess.run([first, "found", home, "Person"], check=True, capture_output=True)
+            for word, source in (("saved", self.copy(discord, home)), ("files", folder)):
+                subprocess.run([sys.executable, "-E", "-s", "-B", old, word, home, source],
+                               check=True, capture_output=True)
+            asyncio.run(upgrade())
+
+    def test_a_new_bridge_continues_a_folder_stopped_among_the_files(self):
+        """Both programs run as shipped. For two versions see README.md."""
+        old, first, _, _ = self.versions()
+        self.continue_files(old, first, "interrupt")
+
+    def test_losing_the_terminal_among_the_files(self):
+        for stop in ("printing", "hangup", "nohup"):
+            with self.subTest(stop=stop):
+                self.continue_files(Path(mirror.__file__), BINARIES[0], stop)
+
+    def test_only_the_owner_leaves_a_note_and_only_after_a_break(self):
+        self.continue_files(Path(mirror.__file__), BINARIES[0], "kill")
+
+    def continue_files(self, old, first, stop):
+        new, current = Path(mirror.__file__), BINARIES[0]
+        warning = "The last run did not end in order"
+
+        @asynccontextmanager
+        async def reading(child, path):
             # The reader cannot finish while the writer holds the pipe open.
-            writer = asyncio.create_task(asyncio.to_thread(os.open, pipe, os.O_WRONLY))
+            writer = asyncio.create_task(asyncio.to_thread(os.open, path, os.O_WRONLY))
             ended = asyncio.create_task(child.wait())
             try:
                 await asyncio.wait([writer, ended], return_when=asyncio.FIRST_COMPLETED)
-                if not ended.done():
-                    writer.result()
-                    child.send_signal(signal.SIGINT)
-                    await ended
+                if ended.done():
+                    errors = await child.stderr.read() if child.stderr else b""
+                    self.fail(f"bridge exited before reading {path.name}: {child.returncode} {errors!r}")
+                writer.result()
+                yield
             finally:
+                ended.cancel()
                 # Also free the writer if the bridge failed before the read.
-                with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb"):
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb"):
                     os.close(await writer)
+
+        async def compete(command):
+            # Even a second start in the same second must leave this exact file alone.
+            before = marker.stat()
+            other = await asyncio.create_subprocess_exec(
+                *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            try:
+                out, _ = await other.communicate()
+                self.assertEqual(other.returncode, 1, out)
+                self.assertIn(b"already open in another Lalia", out)
+                self.assertNotIn(warning.encode(), out)
+                self.assertTrue(os.path.samestat(before, marker.stat()))
+            finally:
+                if other.returncode is None:
+                    other.kill()
+                    await other.wait()
+
+        async def lose_terminal():
+            hangup = stop == "hangup"
+            controlling = hangup or stop == "nohup"
+            command = [sys.executable, "-E", "-s", "-B", new, "run", current, home]
+            if controlling:
+                # Make this the controlling terminal, so the kernel sends SIGHUP.
+                # Set the disposition before exec, independently of the test runner.
+                how = "SIG_DFL" if hangup else "SIG_IGN"
+                command = [sys.executable, "-E", "-s", "-B", "-c",
+                           "import os, signal, sys; os.login_tty(os.dup(1)); "
+                           f"signal.signal(signal.SIGHUP, signal.{how}); "
+                           "os.execv(sys.executable, sys.argv[1:])",
+                           *command]
+            if not hangup:
+                os.mkfifo(missing)
+            master, slave = os.openpty()
+            with os.fdopen(master, "rb", buffering=0) as terminal:
+                with os.fdopen(slave, "wb") as output:
+                    child = await asyncio.create_subprocess_exec(
+                        *command, stdin=slave, stdout=output, stderr=asyncio.subprocess.PIPE,
+                        start_new_session=not controlling)
+                driver = None
+                try:
+                    async with patiently(self):
+                        async with reading(child, pipe if hangup else missing):
+                            pid, = Path(f"/proc/{child.pid}/task/{child.pid}/children").read_text().split()
+                            driver = os.pidfd_open(int(pid))
+                            progress = b""
+                            while (b"\rFiles: 70 %" if hangup else b"\rFiles: 58 %") not in progress:
+                                chunk = await asyncio.to_thread(terminal.read, 4096)
+                                self.assertTrue(chunk, progress)
+                                progress += chunk
+                            self.assertNotIn(warning.encode(), progress)
+                            self.assertNotIn(b"SECRET", progress)
+                            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+                            original = marker.read_text()
+                            self.assertRegex(original, r"^running since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\n\Z")
+                            terminal.close()
+                            if hangup:  # Quiet, with a read that cannot end.
+                                self.assertEqual(await child.wait(), 0)
+                        if not hangup:
+                            # EOF made the file too short. Printing the new percentage now
+                            # meets EIO. The bridge must get as far as the next message.
+                            missing.unlink()
+                            async with reading(child, pipe):
+                                self.assertEqual(marker.read_text(), original + "terminal gone\n")
+                                if stop == "kill":
+                                    await compete(command)
+                                    # Its driver sees EOF. Wait for that exact process
+                                    # to release the profile before the next start.
+                                    exited = asyncio.Event()
+                                    loop = asyncio.get_running_loop()
+                                    loop.add_reader(driver, exited.set)
+                                    try:
+                                        child.kill()
+                                        self.assertEqual(await child.wait(), -signal.SIGKILL)
+                                        await exited.wait()
+                                    finally:
+                                        loop.remove_reader(driver)
+                                    self.assertEqual(marker.read_text(), original + "terminal gone\n")
+                                    return original.removeprefix("running since ").strip()
+                                child.send_signal(signal.SIGINT)
+                                self.assertEqual(await child.wait(), 0)
+                        with self.assertRaises(ProcessLookupError):
+                            signal.pidfd_send_signal(driver, 0)
+                finally:
+                    if driver is not None:
+                        with suppress(ProcessLookupError):
+                            signal.pidfd_send_signal(driver, signal.SIGKILL)
+                        os.close(driver)
+                    if child.returncode is None:
+                        child.kill()
+                        await child.wait()
 
         async def start(script, binary, *, interrupt=False):
             child = await asyncio.create_subprocess_exec(
@@ -2936,7 +3573,9 @@ class Mirror(unittest.TestCase):
             try:
                 async with patiently(self, lambda: said):
                     if interrupt:
-                        await stop_during_read(child)
+                        async with reading(child, pipe):
+                            child.send_signal(signal.SIGINT)
+                            await child.wait()
                     async for line in child.stdout:
                         said.append(line.decode().rstrip())
                         if not interrupt and ("files on Discord" in said[-1] or
@@ -2948,6 +3587,8 @@ class Mirror(unittest.TestCase):
                     child.terminate()
                     await child.wait()
             self.assertIn("Stopped. Nothing is lost", said[-1])
+            self.assertFalse(marker.exists())
+            self.assertFalse(any("waiting for new messages" in line for line in said))  # Saved only.
             return said
 
         async def check(binary, expected, notes):
@@ -2974,14 +3615,23 @@ class Mirror(unittest.TestCase):
             return name, mark
 
         async def upgrade():
-            stopped = await start(old, first, interrupt=True)
-            self.assertFalse(any("files on Discord" in line for line in stopped))
+            previous = None
+            if stop == "interrupt":
+                stopped = await start(old, first, interrupt=True)
+                self.assertFalse(any("files on Discord" in line for line in stopped))
+            else:
+                mirror.keep(marker, "running since 2026-01-02 03:04:05 UTC\nSECRET\n")
+                previous = await lose_terminal()
+                self.assertEqual(marker.exists(), stop == "kill")
             notes = {"50": None, "51": files_module.NOT_SAVED, "52": files_module.CHANGED}
             expected = {done: [(50, 58)]}
             name, mark = await check(first, expected, notes)
             # First start of the new program: the disk with the files is away.
             away = folder.rename(folder.with_name("away"))
-            self.assertIn(files_module.AWAY.format(folder), await start(new, current))
+            said = await start(new, current)
+            self.assertIn(files_module.AWAY.format(folder), said)
+            self.assertEqual([line for line in said if line.startswith(warning)],
+                             [f"{warning}. It began at {previous} (terminal gone)."] if previous else [])
             self.assertEqual(await check(current, expected, notes), (name, mark))
             away.rename(folder)
             # A repeat would now lose 50 or take 52. Neither gets a new list.
@@ -2989,7 +3639,11 @@ class Mirror(unittest.TestCase):
             missing.write_bytes(b"b" * 12)
             pipe.unlink()
             pipe.write_bytes(b"d" * 20)
+            if stop == "kill":
+                marker.write_bytes(b"\xffSECRET")
+                marker.chmod(0o600)
             said = await start(new, current)
+            self.assertFalse(any(warning in line or "SECRET" in line for line in said))
             self.assertEqual([line for line in said if line.startswith("Files:")], [
                 "Files: 70 % read, 3 of 5, 2 not saved", "Files: 100 % read, 5 of 5, 2 not saved"])
             self.assertIn("Of 5 files on Discord, 3 are in Lalia and 2 are not", said[-2])
@@ -3002,14 +3656,19 @@ class Mirror(unittest.TestCase):
             self.assertEqual(again, name)
             self.assertGreater(end, mark)
             # Once more with nothing to do: even a repeated write advances the mark.
+            if stop == "kill":
+                mirror.keep(marker, "running since 2026-01-02 03:04:05 UTC\n")
             said = await start(new, current)
+            if stop == "kill":
+                self.assertIn(f"{warning}. It began at 2026-01-02 03:04:05 UTC.", said)
             self.assertEqual([line for line in said if line.startswith("Files:")],
                              ["Files: 100 % read, 5 of 5, 2 not saved"])
             self.assertEqual(await check(current, expected, notes), (name, end))
 
         # As below, files that Lalia gives must lie outside the system temp folder.
-        with TemporaryDirectory() as home, TemporaryDirectory(dir=here) as folder:
+        with TemporaryDirectory() as home, TemporaryDirectory(dir=new.parent) as folder:
             home, folder = Path(home), Path(folder) / "grabs"
+            marker = home / "running"
             discord = Discord()
             pending, absent, done = [discord.post("plain", text, None)
                                      for text in ("last", "missing", "first")]
@@ -3028,6 +3687,62 @@ class Mirror(unittest.TestCase):
                 subprocess.run([sys.executable, "-E", "-s", "-B", old, word, home, source],
                                check=True, capture_output=True)
             asyncio.run(upgrade())
+
+    def test_the_live_bridge_reports_completed_files_once_and_keeps_listening(self):
+        discord = Discord()
+        discord.history = True
+        message = discord.post("plain", "before", None)
+        discord.messages[message]["attachments"] = [dict(FILE, id="6")]
+        discord.sent += 5000
+        later = str(AFTER + 10000 * MS)
+        said = []
+
+        async def collect(token, guild, baselines, spool, notify, *, tell, places, saved, links):
+            rest = gateway._Rest(token, discord.request, discord.patience)
+            client = gateway._Gateway(token, guild, baselines, rest, discord.connect, discord.sleep,
+                                      places=places, saved=saved)
+            await gateway._run(client, spool, notify, links=links)
+
+        async def listen():
+            half, written = asyncio.Event(), asyncio.Event()
+
+            def say(text):
+                said.append(text)
+                if text.startswith("Files: 50 % read"):
+                    half.set()
+                elif "All files done" in text:
+                    with discord.world:
+                        discord.sent += 5000
+                        discord.post("plain", "after", None)
+                elif text.startswith("Messages and changes written") and any(
+                        "All files done" in s for s in said):
+                    written.set()
+
+            with patch.object(gateway, "collect", collect), patch.object(mirror, "say", say):
+                async with patiently(self, lambda: said), asyncio.TaskGroup() as group:
+                    run = group.create_task(mirror.run(BINARIES[0], home))
+                    await half.wait()
+                    self.assertFalse(any("All files done" in line for line in said))
+                    with discord.world:
+                        discord.sent += 5000
+                        discord.post("file", "waiting", None, mid=later)
+                    await written.wait()
+                    run.cancel()
+
+        with TemporaryDirectory() as home, TemporaryDirectory(dir=Path(__file__).resolve().parent) as folder:
+            home, folder = Path(home), Path(folder)
+            network(home)
+            self.grab(folder, "2026-01-01", [("6", message, CHANNEL, b"x"), ("7", later, CHANNEL, b"y")])
+            mirror.setup(home, "1")
+            mirror.keep(home / "token", "fake")
+            with redirect_stdout(io.StringIO()):
+                mirror.history(home)
+                mirror.files(home, folder)
+                asyncio.run(listen())
+            done, = [line for line in said if "All files done" in line]
+            self.assertRegex(done, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC: "
+                                   r"All files done, waiting for new messages\.$")
+            self.assertLess(said.index("Files: 100 % read, 2 of 2, 0 not saved"), said.index(done))
 
     def test_saved_files_reach_the_real_lalia(self):
         # Lalia gives no file from a folder for temporary ones.
@@ -3074,6 +3789,45 @@ class Mirror(unittest.TestCase):
                 said, copies = asyncio.run(start())
             self.assertIn("Of 2 files on Discord, 1 are in Lalia and 1 are not; 1: ", said)
             self.assertEqual([(copy[0], copy[2]) for copy in copies], [(50, 3)])
+
+            # Discord still gives bytes of another size and Rust still refuses
+            # them. The original list and both old files must survive; the new
+            # refusal must end the work even across another start.
+            host = Host(b"broken", **{"Content-Length": "6"})
+            fresh = AsyncMock(return_value={"51": attachment("51", size=3)})
+
+            async def retry():
+                done = asyncio.Event()
+
+                def tell(text):
+                    if "cannot come" in text:
+                        done.set()
+
+                with closing(Places(home / "spool", "1", tell=tell)) as places:
+                    driver = await mirror.Driver.start(BINARIES[0], "run", home)
+                    try:
+                        await mirror.meet(places, driver)
+                        live = live_files.LiveFiles(places, files_module.SavedFiles(folder),
+                                                    home / "spool", connection=host)
+                        live.connected(fresh)
+                        async with patiently(self), asyncio.TaskGroup() as group:
+                            work = group.create_task(live.run(driver, lambda: mirror.noted(places, driver)))
+                            await done.wait()
+                            work.cancel()
+                        self.assertEqual(places.file_notes()["51"][1], live_files.FRESH_BAD)
+                        row, = await driver.ask(f"show {CHANNEL}")
+                        self.assertEqual(uncbor(bytes.fromhex(row.split()[-1]))[36], copies)
+                    finally:
+                        await driver.close()
+
+            before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            asyncio.run(retry())
+            asyncio.run(retry())
+            fresh.assert_awaited_once_with(CHANNEL, message)
+            self.assertEqual(len(host.calls), 1)
+            self.assertEqual(len(files_module.SavedFiles(folder).lists()), 2)
+            for path, data in before.items():
+                self.assertEqual(path.read_bytes(), data)
 
     def test_a_refusal_signs_nothing_and_tells_no_message(self):
         async def check(home):

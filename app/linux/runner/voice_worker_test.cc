@@ -925,6 +925,7 @@ int main(int argc, char** argv) {
     choices();
     gains();
     handoff();
+    std::puts("# pass 1");
     return 0;
   }
   if (argc == 1 || (argc == 3 && std::strcmp(argv[1], "--effects") == 0) ||

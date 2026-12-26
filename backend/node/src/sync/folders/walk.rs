@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lalia_proto::files::{MAX_FOLDER_FILES, is_shareable_path};
 
+use super::notice::Watch;
 use super::observe::wait_if_silent;
 use crate::own_folder::{LOADED, MARK};
 
@@ -391,13 +392,25 @@ pub fn walk(
     own: &[PathBuf],
     progress: impl FnMut(usize) -> bool,
 ) -> std::result::Result<Walked, NoWalk> {
-    walk_entering(root, own, |_| {}, progress)
+    walk_watching(root, own, None, progress)
 }
 
-/// `enter` hears of every folder before it is read.
-pub(super) fn walk_entering(
+/// Watch each folder before reading it. A change before then is seen by
+/// this look, one after it can ask for another.
+pub(super) fn walk_watching(
     root: &Path,
     own: &[PathBuf],
+    watch: Option<&mut Watch>,
+    progress: impl FnMut(usize) -> bool,
+) -> std::result::Result<Walked, NoWalk> {
+    walk_entering(root, own, watch, |_| {}, progress)
+}
+
+/// The Windows tests exchange a folder just before it is listed.
+fn walk_entering(
+    root: &Path,
+    own: &[PathBuf],
+    mut watch: Option<&mut Watch>,
     mut enter: impl FnMut(&Path),
     mut progress: impl FnMut(usize) -> bool,
 ) -> std::result::Result<Walked, NoWalk> {
@@ -425,26 +438,35 @@ pub(super) fn walk_entering(
             let is_loaded = !folder.path.is_empty() && is_marked(at, LOADED)?;
             Ok::<_, Error>(is_loaded || is_marked(at, MARK)?)
         };
-        if !is_marked().unwrap_or_default() {
-            enter(at);
+        if let Some(watch) = &mut watch {
+            watch.enter(at, folder.path.is_empty());
         }
-        let read = look_into(&folder, own, top, &mut found, &mut inside, |files| {
-            goes_on = progress(before + files);
-            goes_on
-        });
+        let read = if is_marked().unwrap_or_default() {
+            Ok(true)
+        } else {
+            if let Some(watch) = &watch {
+                watch.contents(at, true);
+            }
+            enter(at);
+            look_into(&folder, own, top, &mut found, &mut inside, |files| {
+                goes_on = progress(before + files);
+                goes_on
+            })
+            // Lalia marks a folder before it saves there, so ask again last.
+            .and_then(|()| is_marked())
+        };
         if !goes_on {
             return Err(NoWalk::Cancelled);
         }
         // Somebody can have put a link in the place of a folder just before
         // it was read. Then this came from somewhere else.
-        // Lalia marks a folder before it saves there, so this is asked last.
-        let read = read.and_then(|()| {
-            let marked = is_marked()?;
-            same_way(&folder.way).map(|()| marked)
-        });
+        let read = read.and_then(|marked| same_way(&folder.way).map(|()| marked));
         match read {
             Ok(true) if folder.path.is_empty() => return Err(NoWalk::Own),
             Ok(true) => {
+                if let Some(watch) = &watch {
+                    watch.contents(at, false);
+                }
                 walked.left_out.own += 1;
                 continue;
             }

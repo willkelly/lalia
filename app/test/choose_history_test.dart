@@ -422,26 +422,15 @@ void main() {
       'type', 'delete', 'chat', 'search', 'dialog', 'send', 'right', //
       'withdrawn', 'gone', 'twice',
     ];
-    final during = {
-      for (final what in whileOpen) 'choose $what': 0,
-      for (final what in const [
-        'type',
-        'front',
-        'within',
-        'swap',
-        'again',
-        'marked',
-        'delete',
-        'chat',
-        'search',
-        'dialog',
-        'send',
-        'right',
-        'withdrawn',
-        'gone', //
-      ])
-        what: 0,
-    };
+    // Counts can grow during a run, including on replay. Decide every
+    // opening before the first draw, even if nobody chose a file yet.
+    final openings = [
+      for (final what in whileOpen) 'choose $what',
+      'type', 'front', 'within', 'swap', 'again', 'marked', 'delete', //
+      'chat', 'search', 'dialog', 'send', 'right', 'withdrawn', 'gone', //
+      'choose nothing',
+    ];
+    final during = {for (final what in openings) what: 0};
 
     /// [opening] is what the history begins with, if not anything.
     Future<void> history(TestCase tc, {String? opening}) async {
@@ -1144,13 +1133,8 @@ void main() {
 
     await checkProperty(history, testCases: 120);
     // Drawn freely, any of these may be missing in a run.
-    for (final opening in [...during.keys, 'twins', 'outrun', 'leave out']) {
-      if (opening != 'nothing') {
-        await checkProperty(
-          (tc) => history(tc, opening: opening),
-          testCases: 3,
-        );
-      }
+    for (final opening in [...openings, 'twins', 'outrun', 'leave out']) {
+      await checkProperty((tc) => history(tc, opening: opening), testCases: 3);
     }
     expect(readOnTheWay, greaterThan(0));
     expect(cameBack, greaterThan(0));

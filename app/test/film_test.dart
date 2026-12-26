@@ -6,7 +6,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerScrollEvent;
+    show PointerDeviceKind, PointerScrollEvent, kDoubleTapTimeout;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,12 +88,12 @@ const _weights = {
 };
 
 class _History {
-  _History(this.tc, this.tester, this.store, this.runner, this.reached);
+  _History(this.tc, this.tester, this.store, this.runner);
   final TestCase tc;
   final WidgetTester tester;
   final Store store;
   final FilmRunner runner;
-  final Set<(FilmPhase, _Event)> reached;
+  final reached = <(FilmPhase, _Event)>{};
 
   // What is true, kept beside the app.
   bool shown = false;
@@ -343,20 +343,68 @@ class _History {
     ),
   ];
 
-  /// What the draws alone seldom reach, from a film that plays.
-  static const rare = [
-    ['it runs on', 'close'],
-    ['it runs on', 'it breaks'],
-    ['it runs on', 'the message is deleted'],
-    ['it runs on', 'press the button'],
-    ['the menu of speeds', 'in place', 'the computer is too slow'],
-    // Run out, finish pausing, then get the rest while standing still.
-    ['a word about the loading', 'in place', 'a word about the loading'],
+  static const _opening = ['the core gives the film'];
+  static const _moving = [..._opening, 'opened'];
+  static const _playing = [..._moving, 'in place'];
+  static const _standing = [..._moving, 'press the button', 'in place'];
+
+  /// Together these ways from the first press of Play visit every cell.
+  static final rare = [
+    for (final last in ['close', 'it breaks', 'the message is deleted'])
+      [
+        // Playing another itself closes this one.
+        for (final way in [_opening, _moving, _playing, _standing]) ...[
+          ...way,
+          if (last != 'close') last,
+          'play another',
+        ],
+        // The same three ways out of the last picture.
+        ..._playing,
+        'it runs on',
+        last,
+      ],
+    // Pause before the file comes and play again while it opens.
+    [
+      'a click on the picture',
+      ..._opening,
+      'a click on the picture',
+      'opened',
+      'in place',
+      'it runs on',
+      'press the button',
+    ],
+    [
+      'play another',
+      'the core has no film',
+      'play another',
+      ..._opening,
+      'it breaks',
+      'try again',
+      ..._playing,
+      'the menu of speeds',
+      'in place',
+      'the computer is too slow',
+    ],
+    [
+      ..._opening,
+      'it breaks',
+      'the message is deleted',
+      'play another',
+      ..._standing,
+      'press the button',
+      'in place',
+      'data is missing',
+      'data comes',
+      // Run out, finish pausing, then get the rest while standing still.
+      'a word about the loading',
+      'in place',
+      'a word about the loading',
+    ],
   ];
 
   Future<void> begin(List<String> way) async {
-    const open = ['play', 'the core gives the film', 'opened', 'in place'];
-    for (final name in [...open, ...way]) {
+    await step('play');
+    for (final name in way) {
       await step(name);
     }
   }
@@ -518,10 +566,12 @@ class _History {
           deck
             ..there = true
             ..positionMs = target.positionMs;
-          if (target.playing && target.positionMs == filmMs) {
-            deck.ended = true;
+          if (target.positionMs == filmMs) {
+            // A pause for missing data can land on the last picture too.
+            // A paused player says only that it is in place.
+            deck.ended = target.playing;
             runner.say(deck, PlayerAligned.new);
-            runner.say(deck, PlayerEnded.new);
+            if (target.playing) runner.say(deck, PlayerEnded.new);
             plays = starved = false;
           } else {
             runner.say(deck, PlayerAligned.new);
@@ -717,18 +767,11 @@ class _History {
           !hidden &&
           tester.getSize(byId('film-picture')).height > 40) ...{
         'a click on the picture': () async {
-          final typing = typingIn(tester);
-          // Not for a moment: half a character of an input method would be lost.
-          var left = false;
-          void look() => left |= typing.isNotEmpty && typingIn(tester).isEmpty;
-          FocusManager.instance.addListener(look);
           _mark(_Event.wish);
           await _click();
           await _settle();
-          FocusManager.instance.removeListener(look);
           _toggle(before);
-          expect(typingIn(tester), typing, reason: 'the keyboard stays');
-          expect(left, isFalse, reason: 'the keyboard was away for a moment');
+          expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
         },
         'a double click on the picture': () async {
           for (var i = 0; i < 2; i++) {
@@ -1004,9 +1047,6 @@ final _message = Row(
 );
 
 void main() {
-  const windowsFilms =
-      bool.fromEnvironment('LALIA_WINDOWS_VOICE') &&
-      bool.fromEnvironment('LALIA_WINDOWS_FILMS');
   testWidgets(
     'a posted film offers only the players in this build',
     (tester) async {
@@ -1028,6 +1068,67 @@ void main() {
     },
     variant: TargetPlatformVariant.desktop(),
   );
+
+  testWidgets('Play and picture clicks focus the film', (tester) async {
+    await loadFontsForPictures();
+    final core = _Posted(), runner = FilmRunner();
+    final store = await pumpApp(tester, core: core, player: runner);
+    core.showUse(null);
+    await tester.pumpAndSettle();
+    final chat = generalChannel.id, field = composer(chat);
+    await tester.enterText(field, 'draft');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Play Trip.MP4'));
+    await tester.pumpAndSettle();
+    final film = store.film!;
+    expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    expect(film.positionMs, 10000);
+    expect(store.state.conv(chat).draft, 'draft');
+
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    expect(typingGoesTo(tester, chat), isTrue);
+    await tester.enterText(field, 'draft j ');
+    core.films.single.$2.complete((
+      session: 1,
+      id: 1,
+      size: 2048,
+      drop: () {},
+      gone: Completer<void>().future,
+      loads: const Stream<FilmLoad>.empty(),
+    ));
+    await tester.pump();
+    runner.decks.values.single.opening.complete(
+      const PlayerSurface(
+        texture: 7,
+        durationMs: filmMs,
+        width: 640,
+        height: 360,
+        audio: 'available',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(typingGoesTo(tester, chat), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    expect(film.positionMs, 10000);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.down(tester.getCenter(byId('film-picture')));
+    await mouse.up();
+    await tester.pump();
+    expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    expect(film.positionMs, 0);
+    await tester.pump(kDoubleTapTimeout);
+    expect(film.plays, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyEvent(LogicalKeyboardKey.period, character: '>');
+    expect((film.plays, film.speed), (true, 1250));
+    expect(store.state.conv(chat).draft, 'draft j ');
+    expect(tester.widget<TextField>(field).controller!.text, 'draft j ');
+    expect(runner.wrong.all, isEmpty);
+  }, variant: filmPlatforms);
 
   Future<void> playPostedFilm(WidgetTester tester) async {
     await loadFontsForPictures();
@@ -1089,10 +1190,7 @@ void main() {
   testWidgets(
     'a film of a message plays once it is here',
     playPostedFilm,
-    variant: TargetPlatformVariant({
-      TargetPlatform.linux,
-      if (windowsFilms) TargetPlatform.windows,
-    }),
+    variant: filmPlatforms,
   );
 
   testWidgets(
@@ -1121,10 +1219,14 @@ void main() {
             network({generalChannel.id: 'General', 'random': 'Random'}),
           );
           await tester.pump();
-          final history = _History(tc, tester, store, runner, reached);
+          final history = _History(tc, tester, store, runner);
           final steps = tc.draw(integers(min: 1, max: 40));
           try {
-            if (way != null) await history.begin(way);
+            if (way != null) {
+              await history.begin(way);
+              // Count only the prefix, so a lucky draw cannot hide a gap.
+              reached.addAll(history.reached);
+            }
             for (var i = 0; i < steps; i++) {
               await history.step();
             }
@@ -1148,8 +1250,8 @@ void main() {
       for (final way in _History.rare) {
         await histories(10, way);
       }
-      await histories(150);
       expect(_cells.difference(reached), isEmpty, reason: 'cells not reached');
+      await histories(150);
       // Only there does the app hear of a click on an alert.
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),

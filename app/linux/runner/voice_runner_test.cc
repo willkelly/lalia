@@ -165,4 +165,5 @@ int main() {
   stop_reaches_all();
   for (unsigned seed = 0; seed < 3000; ++seed) history(seed);
   std::puts("voice runner: ok");
+  std::puts("# pass 1");
 }

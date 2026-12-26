@@ -617,8 +617,8 @@ class PaneView extends StatelessWidget {
         if (s.canJoinVoice(id))
           _HeaderAction(
             switch (s.voice!.places[id]?.length) {
-              null => 'Join voice. ${joinWords(s.voice!)}',
-              final n => 'Join voice, $n there. ${joinWords(s.voice!)}',
+              null => 'Join voice. ${joinWords(s)}',
+              final n => 'Join voice, $n there. ${joinWords(s)}',
             },
             joinOpens(s.voice!)
                 ? Icons.headset_mic_outlined

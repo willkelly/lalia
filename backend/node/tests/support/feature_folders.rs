@@ -70,6 +70,10 @@ fn stamped(payload: &FoldersPayload, stamp: i64) -> FoldersPayload {
 }
 
 fn folders(tape: &Inputs) -> BTreeMap<Id, Folder> {
+    folders_in(tape, Order::Signed)
+}
+
+fn folders_in(tape: &Inputs, order: Order) -> BTreeMap<Id, Folder> {
     let all = || of_feature(tape, FeatureLabel::Folders);
     let mut entries: Vec<_> = all()
         .filter(|(_, _, bytes)| later(bytes).is_none())
@@ -78,7 +82,7 @@ fn folders(tape: &Inputs) -> BTreeMap<Id, Folder> {
             (payload.stamp_ms(), id, chat, payload)
         })
         .collect();
-    entries.sort_by_key(|(stamp, id, ..)| (*stamp, *id));
+    entries.sort_by_key(|(stamp, id, ..)| (*stamp, order.rank(*id)));
     let mut folders = BTreeMap::new();
     for (stamp, id, chat, payload) in &entries {
         if let Share { name, .. } = payload {
@@ -150,13 +154,8 @@ fn folders(tape: &Inputs) -> BTreeMap<Id, Folder> {
     folders
 }
 
-impl DecodeRow for FoldersFeature {
-    type Row = Row;
+impl EncodeRequest for FoldersFeature {
     type Request = Request;
-    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
-        let known = || decode::<FoldersPayload>(payload).unwrap().stamp_ms();
-        Some(later(payload).map_or_else(known, |(_, at)| at))
-    }
     fn action(req: &Request) -> Action {
         let operation = match req.payload {
             Share { .. } => "share",
@@ -208,16 +207,6 @@ impl DecodeRow for FoldersFeature {
             }
         }
     }
-    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Row {
-        let state: FolderState = decode(&r.data).unwrap();
-        assert_eq!(r.unread, 0);
-        assert!(r.text.is_none() && r.parent.is_none());
-        assert_eq!([r.place, r.stamp, r.time], [state.stamp_ms; 3]);
-        Row {
-            stopped: r.status == ItemStatus::Deleted,
-            state,
-        }
-    }
 }
 
 names!(COMMANDS, name_command, FoldersCommand, {
@@ -226,8 +215,26 @@ names!(COMMANDS, name_command, FoldersCommand, {
     FoldersCommand::Stop { .. } => "stop",
 });
 impl Exchange for FoldersFeature {
-    const NEVER: &'static [(&'static str, &'static str)] = &[("fold:slot", "a folder has no Slot")];
+    const NEVER: &'static [(&'static str, &'static str)] = &[
+        ("fold:slot", "a folder has no Slot"),
+        (
+            "tie:order",
+            "only the sharing device lists; a stop always wins",
+        ),
+    ];
     const COMMANDS: &'static [&'static str] = COMMANDS;
+    const RULES: &'static [CommandRule] = {
+        use Reference::Change;
+        &[
+            rule("share", Reference::New, &["name"]),
+            rule(
+                "list",
+                Change(Writers::Device, Deleted::Refuse),
+                &["hash", "size", "files", "bytes", "share"],
+            ),
+            rule("stop", Change(Writers::Author, Deleted::Allow), &["share"]),
+        ]
+    };
     fn command(command: &FoldersCommand) -> &'static str {
         name_command(command)
     }
@@ -295,16 +302,17 @@ impl Exchange for FoldersFeature {
             base: None,
         }
     }
-    const PARTS: &'static [(&'static str, &'static [&'static str])] = &[
-        ("share", &["name"]),
-        ("list", &["hash", "size", "files", "bytes"]),
-        ("stop", &[]),
-    ];
     fn others(req: &Request) -> Vec<(&'static str, Request, bool)> {
         let with = |part, change: fn(&mut FoldersPayload)| {
             let mut other = req.clone();
             change(&mut other.payload);
             (part, other, false)
+        };
+        let target = || {
+            with("share", |p| match p {
+                List { share, .. } | Stop { share, .. } => change_target(share),
+                Share { .. } => unreachable!(),
+            })
         };
         // The time and the device are not the person's words.
         match req.payload {
@@ -334,8 +342,9 @@ impl Exchange for FoldersFeature {
                         *bytes += 1;
                     }
                 }),
+                target(),
             ],
-            Stop { .. } => Vec::new(),
+            Stop { .. } => vec![target()],
         }
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
@@ -407,9 +416,27 @@ impl Exchange for FoldersFeature {
             write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
-    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Row> {
+}
+
+impl Reader for FoldersFeature {
+    type Row = Row;
+    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
+        let known = || decode::<FoldersPayload>(payload).unwrap().stamp_ms();
+        Some(later(payload).map_or_else(known, |(_, at)| at))
+    }
+    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Row {
+        let state: FolderState = decode(&r.data).unwrap();
+        assert_eq!(r.unread, 0);
+        assert!(r.text.is_none() && r.parent.is_none());
+        assert_eq!([r.place, r.stamp, r.time], [state.stamp_ms; 3]);
+        Row {
+            stopped: r.status == ItemStatus::Deleted,
+            state,
+        }
+    }
+    fn project_in(tape: &Inputs, _: Option<AuthorId>, order: Order) -> Projection<Row> {
         let mut rows = Items::new();
-        for ((chat, id), folder) in folders(tape) {
+        for ((chat, id), folder) in folders_in(tape, order) {
             let key = Key(chat, Self::LABEL, item(id));
             rows.entry(chat).or_default().push((key, folder.row()));
         }

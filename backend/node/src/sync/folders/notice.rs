@@ -120,8 +120,18 @@ pub(super) fn told(files: Vec<SharedFile>, noted: &AllNoted) -> Vec<SharedFile> 
 /// dropped.
 pub(super) struct Watch {
     watcher: Box<dyn Watcher + Send>,
+    /// This walk's decisions, shared with the callback. It must never ask a
+    /// disk, which could be gone.
+    folders: Arc<Mutex<BTreeMap<PathBuf, Scope>>>,
     /// Some folder is not watched, so what changes there is not told.
     failed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    /// A mark may be removed. Nothing saved here is news.
+    Mark,
+    Contents,
 }
 
 /// `None` when something may be lost.
@@ -132,11 +142,11 @@ fn watcher(hears: impl Fn(Option<&Event>) + Send + 'static) -> notify::Result<im
 }
 
 impl Watch {
-    /// The look is about to read this folder. Whatever changes from now on is
-    /// told, and what has changed before is seen by the look.
+    /// Watch even before asking for the mark, lest its removal go unheard.
     pub(super) fn enter(&mut self, folder: &Path, is_root: bool) {
-        // Linux watches each folder by itself, so those that are not shared
-        // cost nothing. The others watch all of it at once.
+        locked(&self.folders).insert(folder.to_owned(), Scope::Mark);
+        // Linux needs one watch per folder, including one for a mark found
+        // only on disk. The others watch all of it at once.
         let mode = if cfg!(target_os = "linux") {
             RecursiveMode::NonRecursive
         } else if is_root {
@@ -156,6 +166,12 @@ impl Watch {
         }
     }
 
+    pub(super) fn contents(&self, folder: &Path, shared: bool) {
+        let mut folders = locked(&self.folders);
+        let scope = folders.get_mut(folder).expect("the folder was entered");
+        *scope = if shared { Scope::Contents } else { Scope::Mark };
+    }
+
     /// None if the system does not tell of everything that changes there.
     pub(super) fn complete(self) -> Option<Self> {
         (!self.failed).then_some(self)
@@ -164,7 +180,12 @@ impl Watch {
 
 /// The changed files, from the shared folder down. Empty if it is not known
 /// which. None if it is about nothing that is shared.
-fn news(event: &Event, root: &Path, own: &[PathBuf]) -> Option<Vec<String>> {
+fn news(
+    event: &Event,
+    root: &Path,
+    own: &[PathBuf],
+    folders: &BTreeMap<PathBuf, Scope>,
+) -> Option<Vec<String>> {
     if event.need_rescan() || event.paths.is_empty() {
         return Some(Vec::new());
     }
@@ -176,14 +197,30 @@ fn news(event: &Event, root: &Path, own: &[PathBuf]) -> Option<Vec<String>> {
     }
     let shared = event.paths.iter().filter_map(|path| {
         let below = path.strip_prefix(root).ok()?;
-        let is_left_out = below
-            .iter()
-            .any(|name| walk::is_private(name) || walk::is_unfinished(name));
-        let is_own = own.iter().any(|own| path.starts_with(own));
-        (!is_left_out && !is_own).then(|| {
-            let parts = below.iter().map(|name| name.to_string_lossy());
-            parts.collect::<Vec<_>>().join("/")
-        })
+        if below.as_os_str().is_empty() {
+            return Some(String::new());
+        }
+        // A recursive watch tells of descendants too. Only the immediate
+        // children of folders the walk reads count. A new or replaced
+        // folder is itself such a child; the next look finds its files.
+        let parent = path.parent()?;
+        let scope = folders.get(parent)?;
+        let name = path.file_name()?;
+        let loaded = parent != root && name == own_folder::LOADED;
+        let below = if name == own_folder::MARK || loaded {
+            // Changing the mark changes the folder itself.
+            below.parent()?
+        } else if matches!(scope, Scope::Mark)
+            || walk::is_private(name)
+            || walk::is_unfinished(name)
+            || own.contains(path)
+        {
+            return None;
+        } else {
+            below
+        };
+        let parts = below.iter().map(|name| name.to_string_lossy());
+        Some(parts.collect::<Vec<_>>().join("/"))
     });
     Some(shared.collect::<Vec<_>>()).filter(|paths| !paths.is_empty())
 }
@@ -330,8 +367,12 @@ impl Folders {
     ) -> Option<Watch> {
         let (folders, key) = (Arc::downgrade(self), key.clone());
         let (root, own) = (root.to_owned(), own.to_vec());
+        let watching = Arc::new(Mutex::new(BTreeMap::new()));
+        let watched = watching.clone();
         let hears = move |event: Option<&Event>| {
-            let paths = event.map_or(Some(Vec::new()), |event| news(event, &root, &own));
+            let paths = event.map_or(Some(Vec::new()), |event| {
+                news(event, &root, &own, &locked(&watched))
+            });
             if let (Some(paths), Some(folders)) = (paths, folders.upgrade()) {
                 folders.hear(&key, &paths, clock.now());
                 folders.has_heard(&paths);
@@ -340,6 +381,7 @@ impl Folders {
         match watcher(hears).and_then(|watcher| self.limited(watcher)) {
             Ok(watcher) => Some(Watch {
                 watcher,
+                folders: watching,
                 failed: false,
             }),
             Err(error) => {
@@ -534,6 +576,43 @@ mod tests {
                 assert_eq!(remote, matches!(kind, 0 | 1 | 4 | 7), "{path} {kind}");
             }
         }
+    }
+
+    /// Give even a non-recursive system the notices of a recursive one.
+    #[test]
+    fn a_folder_is_heard_during_the_walk_until_the_walk_finds_a_mark() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let inside = root.join("inside");
+        fs::create_dir(&inside).unwrap();
+        for name in ["a", "b"] {
+            fs::write(inside.join(name), "").unwrap();
+        }
+        let mut watch = Watch {
+            watcher: Box::new(watcher(|_| {}).unwrap()),
+            folders: Default::default(),
+            failed: false,
+        };
+        let folders = watch.folders.clone();
+        let heard = |event: &Event| news(event, &root, &[], &locked(&folders));
+        let event = Event::new(EventKind::Any).add_path(inside.join("a"));
+        let mut marked = false;
+        let walked = walk::walk_watching(&root, &[], Some(&mut watch), |files| {
+            if files == 1 && !marked {
+                assert_eq!(heard(&event).unwrap(), ["inside/a"]);
+                fs::write(inside.join(own_folder::LOADED), "").unwrap();
+                marked = true;
+            }
+            true
+        })
+        .unwrap();
+        assert!(marked);
+        assert_eq!(walked.left_out.own, 1);
+        assert_eq!(heard(&event), None);
+        let moved = event.add_path(root.join("outside"));
+        assert_eq!(heard(&moved).unwrap(), ["outside"]);
     }
 
     #[tokio::test]

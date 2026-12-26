@@ -287,4 +287,5 @@ int main() {
   lalia_apm_destroy(apm);
   lalia_voice_destroy(sender);
   lalia_voice_destroy(listener);
+  std::puts("# pass 1");
 }

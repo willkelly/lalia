@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 class Seen {
   final _cells = <String, int>{};
 
+  /// What was seen before a property run, unchanged during its replays.
+  Seen snapshot() => Seen().._cells.addAll(_cells);
+
   /// Called once the comparison that proves the effect of [cell] has passed.
   void count(String cell) =>
       _cells.update(cell, (n) => n + 1, ifAbsent: () => 1);

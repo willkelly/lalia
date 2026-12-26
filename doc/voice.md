@@ -262,6 +262,7 @@ chat has them as its tooltip.
 
 | The next join | Words |
 | --- | --- |
+| The current call's device list says there is no microphone, in every way | "You join without a microphone. You hear the others, but they cannot hear you." |
 | When I speak | "You join with your microphone on. It sends when you speak." |
 | Always on | "You join with your microphone on. It sends all the time." |
 | Hold a key | "Your microphone is on only while you hold F9." |
