@@ -5,6 +5,7 @@ enum DesktopMedia {
   none,
   linux(sound: true, films: true, screens: true, appSound: AppCapture.app),
   windows(sound: true, screens: true, appSound: AppCapture.tree),
+  winFilms(sound: true, films: true, screens: true, appSound: AppCapture.tree),
   macVoice(sound: true),
   macFilms(sound: true, films: true, screens: true);
 
@@ -19,12 +20,13 @@ enum DesktopMedia {
   final AppCapture appSound;
 
   bool get filmRooms => sound && films;
-  bool get shareScreen => this == linux || this == windows;
+  bool get shareScreen => this == linux || this == windows || this == winFilms;
 
+  static const _windowsVoice = bool.fromEnvironment('LALIA_WINDOWS_VOICE');
   static DesktopMedia get current => switch (defaultTargetPlatform) {
     TargetPlatform.linux => linux,
-    TargetPlatform.windows =>
-      const bool.fromEnvironment('LALIA_WINDOWS_VOICE') ? windows : none,
+    TargetPlatform.windows when _windowsVoice =>
+      const bool.fromEnvironment('LALIA_WINDOWS_FILMS') ? winFilms : windows,
     TargetPlatform.macOS when const bool.fromEnvironment('LALIA_MAC_VOICE') =>
       const bool.fromEnvironment('LALIA_MAC_FILMS') ? macFilms : macVoice,
     _ => none,

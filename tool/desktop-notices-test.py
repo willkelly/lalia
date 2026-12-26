@@ -11,15 +11,18 @@ import desktop_notices as notices
 
 class Licenses(unittest.TestCase):
     def test_all_three_systems(self):
-        packages = {system: notices.crates(system) for system in ("linux", "windows", "macos", "windows-voice")}
+        packages = {system: notices.crates(system)
+                    for system in ("linux", "windows", "macos", "windows-voice", "windows-films")}
         windows = {p["name"] for p in packages["windows"]}
         trial = {p["name"] for p in packages["windows-voice"]}
         self.assertLess(windows, trial)
         self.assertIn("tract-onnx", trial - windows)
+        revision = "https://example.org/lalia/tree/abc"
+        self.assertEqual(dict(notices.crate_sources(packages["windows-films"], revision)),
+                         dict(notices.crate_sources(packages["windows-voice"], revision)))
         for system, found in packages.items():
             with self.subTest(system):
                 self.assertEqual(notices.unlicensed(found), [])
-                revision = "https://example.org/lalia/tree/abc"
                 places = dict(notices.crate_sources(found, revision))
                 for package in found:
                     address = places[notices.crate(package)]

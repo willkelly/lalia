@@ -201,7 +201,7 @@ pub async fn do_film_load(
     let Ok(rt) = get_session(session_id) else {
         return Ok(None);
     };
-    #[cfg(any(unix, all(windows, feature = "test-support")))]
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
         let Some((mut loaded, size)) = rt.films.loaded(id) else {
             return Ok(None);
@@ -228,7 +228,7 @@ pub async fn do_film_load(
             _ = closed.wait_for(|&closed| closed) => Ok(None),
         }
     }
-    #[cfg(not(any(unix, all(windows, feature = "test-support"))))]
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {
         let _ = (rt, id, known);
         Ok(None)
@@ -238,7 +238,7 @@ pub async fn do_film_load(
 /// Fetches a film if it is not here, and ends with its first bytes. None if the
 /// item is not in the chat, or goes meanwhile, or the session closes.
 pub async fn do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>, ApiError> {
-    #[cfg(any(unix, all(windows, feature = "test-support")))]
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
         use lalia_node::film::FilmSource;
         let (rt, key) = file_key(session_id, key)?;
@@ -253,7 +253,7 @@ pub async fn do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>
         let id = rt.films.add(key, film).map_err(|e| e.to_string())?;
         Ok(Some(FilmDto { id, size }))
     }
-    #[cfg(not(any(unix, all(windows, feature = "test-support"))))]
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {
         let _ = file_key(session_id, key)?;
         Err(String::from("films cannot be played on this system yet").into())
@@ -266,7 +266,7 @@ pub async fn do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError> {
     let Ok(rt) = get_session(session_id) else {
         return Ok(false);
     };
-    #[cfg(any(unix, all(windows, feature = "test-support")))]
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
         let Some((key, read)) = rt.films.read(id) else {
             return Ok(false);
@@ -281,7 +281,7 @@ pub async fn do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError> {
         // A session that closed answers nothing: only the player ended.
         Ok(rt.node.may_play(&key).await.is_ok_and(|may| !may))
     }
-    #[cfg(not(any(unix, all(windows, feature = "test-support"))))]
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {
         let _ = (rt, id);
         Ok(false)
@@ -290,13 +290,13 @@ pub async fn do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError> {
 
 /// Closes a film, unless a player took it. Any number of times.
 pub fn drop_film(session_id: u64, id: u32) {
-    #[cfg(any(unix, all(windows, feature = "test-support")))]
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
     drop(take_film(session_id, id));
-    #[cfg(not(any(unix, all(windows, feature = "test-support"))))]
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     let _ = (session_id, id);
 }
 
-#[cfg(any(unix, all(windows, feature = "test-support")))]
+#[cfg(any(unix, all(windows, feature = "windows-films")))]
 pub(crate) fn take_film(session_id: u64, id: u32) -> Option<crate::film::Endpoint> {
     get_session(session_id).ok()?.films.take(id)
 }

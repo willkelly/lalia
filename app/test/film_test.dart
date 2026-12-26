@@ -1004,6 +1004,9 @@ final _message = Row(
 );
 
 void main() {
+  const windowsFilms =
+      bool.fromEnvironment('LALIA_WINDOWS_VOICE') &&
+      bool.fromEnvironment('LALIA_WINDOWS_FILMS');
   testWidgets(
     'a posted film offers only the players in this build',
     (tester) async {
@@ -1017,6 +1020,7 @@ void main() {
           bool.fromEnvironment('LALIA_MAC_FILMS');
       final films =
           defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.windows && windowsFilms ||
           defaultTargetPlatform == TargetPlatform.macOS && macFilms;
       expect(find.byTooltip('Play Trip.MP4'), films ? findsOne : findsNothing);
       expect(find.text('Watch together'), films ? findsOne : findsNothing);
@@ -1085,7 +1089,10 @@ void main() {
   testWidgets(
     'a film of a message plays once it is here',
     playPostedFilm,
-    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    variant: TargetPlatformVariant({
+      TargetPlatform.linux,
+      if (windowsFilms) TargetPlatform.windows,
+    }),
   );
 
   testWidgets(

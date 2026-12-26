@@ -7,6 +7,7 @@
 #include <variant>
 
 #ifdef LALIA_VOICE
+#include "core_library.h"
 #include "voice_worker.h"
 #include "wasapi_sound.h"
 #endif
@@ -16,26 +17,12 @@ using List = flutter::EncodableList;
 using Value = flutter::EncodableValue;
 
 #ifdef LALIA_VOICE
-// Dart loads the API before the first join. Keep that same module alive
-// for the callbacks on both lines, even during engine shutdown.
 bool TakeVoice(uint64_t session, uint64_t join, VoiceLines& lines) {
   using TakeSound = bool (*)(uint64_t, uint64_t, LaliaLine*);
-  static const auto take = []() -> TakeSound {
-    HMODULE core = nullptr;
-    constexpr auto pin = GET_MODULE_HANDLE_EX_FLAG_PIN;
-    constexpr auto path = L"LALIA_API_LIB";
-    std::wstring name(GetEnvironmentVariableW(path, nullptr, 0), L'\0');
-    if (!name.empty()) {
-      const auto size = GetEnvironmentVariableW(
-          path, name.data(), static_cast<DWORD>(name.size()));
-      if (size && size < name.size())
-        GetModuleHandleExW(pin, name.c_str(), &core);
-    }
-    if (!core && !GetModuleHandleExW(pin, L"lalia_api.dll", &core))
-      return nullptr;
-    return reinterpret_cast<TakeSound>(
-        GetProcAddress(core, "lalia_take_voice"));
-  }();
+  const auto core = PinnedCore();
+  if (!core) return false;
+  static const auto take =
+      reinterpret_cast<TakeSound>(GetProcAddress(core, "lalia_take_voice"));
   return take && take(session, join, lines.data());
 }
 #endif

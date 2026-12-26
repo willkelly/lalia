@@ -31,3 +31,43 @@ if(WIN32)
     target_compile_definitions(${target} PRIVATE NOMINMAX _USE_MATH_DEFINES)
   endforeach()
 endif()
+
+option(LALIA_WINDOWS_FILMS "Build the Windows film player DLL" OFF)
+if(LALIA_WINDOWS_FILMS)
+  if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Windows films need the 64-bit ClangCL toolset")
+  endif()
+  pkg_check_modules(FILM REQUIRED IMPORTED_TARGET
+    gstreamer-1.0=1.28.9 gstreamer-pbutils-1.0=1.28.9)
+
+  # Same files as probe.cc, relative to the directory of the executable.
+  set(runner "${player}/../linux/runner")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${runner}/gst-plugins.txt")
+  file(STRINGS "${runner}/gst-plugins.txt" plugins)
+  list(TRANSFORM plugins REPLACE "^libgst" "gstreamer-1.0/gst")
+  list(TRANSFORM plugins REPLACE "pulseaudio" "wasapi2")
+  list(TRANSFORM plugins REPLACE "\\.so$" ".dll")
+  list(JOIN plugins ":" modules)
+
+  add_library(lalia_player SHARED
+    "${player}/library.cc" "${player}/film_screen.cc"
+    "${player}/player.cc" "${player}/tempo.cc"
+    "${runner}/media_bus.cc" "${runner}/media_sink.cc")
+  set_target_properties(lalia_player PROPERTIES PREFIX "")
+  target_compile_definitions(lalia_player PRIVATE NOMINMAX _USE_MATH_DEFINES
+    LALIA_WINDOWS_FILMS LALIA_GST_PLUGINS="${modules}")
+  target_link_libraries(lalia_player PRIVATE PkgConfig::GST PkgConfig::FILM rubberband)
+
+  # Exercise the exported functions and feed with the bus on the EXE side.
+  add_executable(player_dll_check dll_check.cc "${runner}/media_bus.cc")
+  target_compile_definitions(player_dll_check PRIVATE NOMINMAX)
+  target_include_directories(player_dll_check PRIVATE "${player}" ${GST_INCLUDE_DIRS})
+  target_link_libraries(player_dll_check PRIVATE lalia_player)
+
+  # MediaBus contains MSVC STL objects shared with the runner's voice_worker.
+  # Use the same dynamic CRT and matching configuration on both sides.
+  set_target_properties(lalia_player player_dll_check rubberband PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()

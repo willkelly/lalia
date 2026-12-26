@@ -9,7 +9,7 @@ on:
       release:
         description: Number and version of a release, like "7 0.3.0". Empty for a build without updates.
       windows_voice:
-        description: Build only the experimental Windows x64 voice app. Leave release empty.
+        description: Windows voice and films. Build only this x64 trial and leave release empty.
         type: boolean
         default: false
 
@@ -232,7 +232,7 @@ jobs:
           retention-days: 7
 
   windows-voice:
-    name: Windows 10 and 11 x64 voice trial
+    name: Windows 10 and 11 x64 voice and films trial
     if: inputs.windows_voice
     runs-on: windows-2025
     timeout-minutes: 120
@@ -242,7 +242,7 @@ jobs:
           RELEASE: ${{ inputs.release }}
         run: |
           test "$RUNNER_ARCH" = X64
-          test -z "$RELEASE" || { echo "::error::Leave release empty for the voice trial"; exit 1; }
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the Windows trial"; exit 1; }
       - *checkout
       - name: Check WASAPI with the Windows SDK before fetching dependencies
         run: python3 tool/parts/sound/wasapi-fault.py control
@@ -262,12 +262,18 @@ jobs:
         run: *windows-flutter
       - *check-tools
       - name: Build the Rust library and profile tool
-        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES
+        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
+      - name: Build the player DLL and check all six films with the pinned GStreamer SDK
+        env:
+          LALIA_WINDOWS_FILMS: "ON"
+        run: |
+          tool/parts/player-libs.sh "$PWD/target/libs/player"
+          tool/parts/player.sh "$PWD/target/libs/player"
       - name: Build the static voice libraries and fetch the noise model
         run: |
           tool/voice-libs.sh "$PWD/target/libs/voice"
           tool/noise-model.sh "$PWD/target/libs/noise"
-      - name: Build the voice app and check WASAPI with synthetic packets
+      - name: Build the joint app and check WASAPI, app sound, channels and pictures
         working-directory: app
         run: |
           libs=$(cygpath -m "$PWD/../target/libs")
@@ -276,7 +282,8 @@ jobs:
           export LALIA_NOISE_MODEL="$libs/noise/noise"
           flutter pub get --enforce-lockfile
           flutter build windows --release --no-tree-shake-icons \
-            --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" --dart-define=LALIA_WINDOWS_VOICE=true
+            --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" \
+            --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true
           git diff --exit-code -- pubspec.lock ../Cargo.lock
           cmake --build build/windows/x64 --config Release --target wasapi_check
           build/windows/x64/wasapi_check/Release/wasapi_check.exe
@@ -284,12 +291,16 @@ jobs:
           build/windows/x64/voice_channel_check/Release/voice_channel_check.exe
           cmake --build build/windows/x64 --config Release --target app_sound_check
           build/windows/x64/app_sound_check/Release/app_sound_check.exe
-      - name: Pack and check the trial
-        run: python3 tool/desktop-pack.py windows-voice out
+          cmake --build build/windows/x64 --config Release --target player_channel_check
+          build/windows/x64/player_channel_check/Release/player_channel_check.exe
+          cmake --build build/windows/x64 --config Release --target desktop_data_test
+          build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
+      - name: Pack the trial, check sharing and voice, play six films with the unpacked DLL
+        run: python3 tool/desktop-pack.py windows-films out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lalia-windows-voice
-          path: out/lalia-windows-voice.zip*
+          name: lalia-windows-films
+          path: out/lalia-windows-films.zip*
           if-no-files-found: error
           retention-days: 7
 
@@ -419,6 +430,26 @@ jobs:
             result/*.json
             result/starter/*.png
             result/starter/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  toast-probe:
+    name: Build the separate Windows notification probe
+    if: inputs.windows_voice
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - name: Build without running or installing
+        run: |
+          cmake -S tool/toast-probe -B out/toast -G "Visual Studio 17 2022" -A x64
+          cmake --build out/toast --config Release --target toast-probe
+          cd out/toast/Release
+          sha256sum toast-probe.exe > toast-probe.exe.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-toast-probe
+          path: out/toast/Release/toast-probe.exe*
           if-no-files-found: error
           retention-days: 7
 

@@ -3,6 +3,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <optional>
+#include <variant>
 
 #include "close_question.h"
 #include "flutter/generated_plugin_registrant.h"
@@ -10,6 +11,10 @@
 #ifdef LALIA_VOICE
 #include "media_bus.h"
 #include "voice_channel.h"
+#endif
+
+#ifdef LALIA_WINDOWS_FILMS
+#include "player_library.h"
 #endif
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -43,6 +48,10 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(),
       flutter_controller_->view()->GetNativeWindow());
   pictures_ = std::make_unique<Pictures>(flutter_controller_->engine());
+#ifdef LALIA_WINDOWS_FILMS
+  player_ = RegisterPlayer(flutter_controller_->engine()->messenger(),
+                           GetHandle(), *pictures_, bus);
+#endif
 #ifdef LALIA_APP_SOUND
   app_sound_ = std::make_unique<AppSound>(
       flutter_controller_->engine()->messenger());
@@ -52,6 +61,9 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "drain") {
+#ifdef LALIA_WINDOWS_FILMS
+      KeepAwake(false);
+#endif
 #ifdef LALIA_VOICE
       voice_->Drain();
 #endif
@@ -64,6 +76,19 @@ bool FlutterWindow::OnCreate() {
       ShowWindow(GetHandle(), SW_SHOW);
       SetForegroundWindow(GetHandle());
       result->Success();
+#ifdef LALIA_WINDOWS_FILMS
+    } else if (call.method_name() == "awake") {
+      const auto* wanted = std::get_if<bool>(call.arguments());
+      if (!wanted) return result->NotImplemented();
+      if (!KeepAwake(*wanted)) return result->Error("awake");
+      result->Success();
+    } else if (call.method_name() == "fullscreen") {
+      const auto* wanted = std::get_if<bool>(call.arguments());
+      if (!wanted) return result->NotImplemented();
+      const auto before = full_screen_.Set(GetHandle(), *wanted);
+      if (!before) return result->Error("fullscreen");
+      result->Success(flutter::EncodableValue(*before));
+#endif
     } else {
       result->NotImplemented();
     }
@@ -85,6 +110,10 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   if (window_channel_) window_channel_->SetMethodCallHandler(nullptr);
+#ifdef LALIA_WINDOWS_FILMS
+  KeepAwake(false);
+  player_.reset();
+#endif
 #ifdef LALIA_APP_SOUND
   app_sound_.reset();
 #endif
@@ -100,6 +129,22 @@ void FlutterWindow::OnDestroy() {
 
   Win32Window::OnDestroy();
 }
+
+#ifdef LALIA_WINDOWS_FILMS
+// Execution state belongs to the calling thread. Keep both operations on
+// the window thread and restore its prior requirements when playback stops.
+bool FlutterWindow::KeepAwake(bool on) {
+  if (on == (previous_state_ != 0)) return true;
+  if (on) {
+    previous_state_ = SetThreadExecutionState(
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    return previous_state_ != 0;
+  }
+  if (!SetThreadExecutionState(ES_CONTINUOUS | previous_state_)) return false;
+  previous_state_ = 0;
+  return true;
+}
+#endif
 
 // Flutter asks by itself only if this is the only window of the process. But
 // input methods, graphics drivers and other programs open hidden ones in it,
@@ -121,6 +166,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+#ifdef LALIA_WINDOWS_FILMS
+  if (message == kPlayerMessage) {
+    if (player_) player_->Receive();
+    return 0;
+  }
+  if (message == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND) {
+    KeepAwake(false);
+    if (player_) player_->Sleep();
+  }
+#endif
 #ifdef LALIA_VOICE
   if (message == VoiceChannel::kChanged) {
     if (voice_) voice_->Changed();
@@ -154,6 +209,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+#ifdef LALIA_WINDOWS_FILMS
+  if (full_screen_.Resized(hwnd, message, lparam)) return 0;
+#endif
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();

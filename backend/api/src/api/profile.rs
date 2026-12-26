@@ -864,7 +864,7 @@ impl Profile {
             calls: tokio::sync::watch::Sender::default(),
             searches: tokio::sync::watch::Sender::default(),
             asked: Mutex::default(),
-            #[cfg(any(unix, all(windows, feature = "test-support")))]
+            #[cfg(any(unix, all(windows, feature = "windows-films")))]
             films: Default::default(),
         });
         // Its worker is at work already, and can have met damage.

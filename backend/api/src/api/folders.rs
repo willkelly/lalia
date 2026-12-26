@@ -373,7 +373,7 @@ pub(super) fn view(node: &Node) -> FoldersDto {
             load: true,
             follow: true,
             // Where the player is.
-            watch: cfg!(unix),
+            watch: cfg!(any(unix, all(windows, feature = "windows-films"))),
         },
         new_files: (shared.iter().flatten()).fold(0, |sum, f| sum.saturating_add(f.new_files)),
         shared: shared.unwrap_or_default(),

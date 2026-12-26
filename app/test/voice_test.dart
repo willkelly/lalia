@@ -1670,8 +1670,9 @@ void main() {
     muted: false,
   );
   testWidgets(
-    'only the Windows voice trial offers a call without the Linux player',
+    'only the Windows voice trial offers a call, with rooms if films ship',
     (tester) async {
+      const films = windowsVoice && bool.fromEnvironment('LALIA_WINDOWS_FILMS');
       final core = StagedVoice();
       final store = await pumpApp(tester, core: core);
       core.out.add(network(_chats));
@@ -1679,7 +1680,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.state.hasSound, windowsVoice);
       expect(store.state.canJoinVoice(_general), windowsVoice);
-      expect(store.state.canStartFilmIn(_general), isFalse);
+      expect(store.state.canStartFilmIn(_general), films);
       if (windowsVoice) {
         store.dispatch(_audio(1, Mic.off));
         await tester.pumpAndSettle();
@@ -1690,6 +1691,7 @@ void main() {
       core.told.add(viewOf(withMira, hasWorker: false));
       await tester.pumpAndSettle();
       expect(store.state.canJoinVoice(_general), isFalse);
+      expect(store.state.canStartFilmIn(_general), isFalse);
       expect(find.byType(VoiceAudio), findsNothing);
       expect(find.textContaining('cannot do voice yet'), findsOneWidget);
     },

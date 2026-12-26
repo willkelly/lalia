@@ -2,6 +2,7 @@
 """Pack a finished desktop app for download, or unpack one to test it.
 
     python3 tool/desktop-pack.py linux|windows|windows-voice|macos OUT
+    python3 tool/desktop-pack.py windows-films OUT [SDK]
     python3 tool/desktop-pack.py --unpack FOLDER OUT
 
 OUT gets the archive, its .sha256 and, in OUT/tools, lalia-profile.
@@ -22,6 +23,8 @@ import hook_check
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+PLAYER = ROOT / "target/player/bin"
+PLUGINS = ROOT / "app/linux/runner/gst-plugins.txt"
 # What a Linux desktop with GTK 3 and sound has. Everything else must be in the bundle.
 SYSTEM = re.compile(r"(ld-linux-x86-64|lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|gtk-3|gdk-3|gdk_pixbuf-2\.0"
                     r"|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|cairo|cairo-gobject|pango-1\.0"
@@ -51,6 +54,10 @@ WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|she
 # Loaded only at its first use, and our Rust library asks before that whether it
 # is there: see ComGuard in backend/vendor/moq-video/src/mf.rs.
 LATER = {("lalia_api.dll", "mfplat.dll"), ("lalia-share.exe", "mfplat.dll")}
+# Additional Windows components used by the MSVC build of GStreamer and GLib.
+# Keep the ordinary app's checks separate, including the Windows N rule above.
+PLAYER_SYSTEM = re.compile(r"(avrt|cfgmgr32|dnsapi|msvcrt|ucrtbase|normaliz|shcore|winhttp|wininet"
+                           r"|wsock32|wtsapi32|netapi32|mswsock|wintrust|cryptbase|mmdevapi)\.dll", re.I)
 
 
 def number(text):
@@ -121,7 +128,7 @@ def check_linux(app):
     return startup_libraries(needs)
 
 
-def imports(path):
+def imports(path, *, x64=False):
     """The names of the libraries that a 64-bit Windows program loads, and whether only at their first use."""
     data = path.read_bytes()
 
@@ -130,6 +137,8 @@ def imports(path):
     header = number(0x3C)
     if data[header:header + 4] != b"PE\0\0" or number(header + 24, 2) != 0x20B:
         refuse(f"{path.name} is not a 64-bit Windows program")
+    if x64 and number(header + 4, 2) != 0x8664:
+        refuse(f"{path.name} is not for x64")
     first = header + 24 + number(header + 20, 2)
     sections = [first + 40 * i for i in range(number(header + 6, 2))]
 
@@ -149,7 +158,84 @@ def imports(path):
             at += size
 
 
-def check_windows(app):
+def player_plugins():
+    """The same list and Windows names as tool/parts/player/probe.cc."""
+    names = []
+    for line in PLUGINS.read_text().splitlines():
+        if not re.fullmatch(r"libgst[a-z0-9]+\.so", line):
+            refuse(f"unexpected plug-in name: {line}")
+        name = "gstwasapi2.dll" if line == "libgstpulseaudio.so" else line[3:-3] + ".dll"
+        if name in names:
+            refuse(f"duplicate plug-in: {name}")
+        names.append(name)
+    if not names:
+        refuse("empty player plug-in list")
+    return names
+
+
+def dlls(paths):
+    found = {}
+    for path in paths:
+        if path.suffix.lower() == ".dll" and path.is_file():
+            name = path.name.lower()
+            if name in found:
+                refuse(f"duplicate DLL: {found[name]} and {path}")
+            found[name] = path
+    return found
+
+
+def stage_player(app, sdk, player=PLAYER):
+    """Resolve both regular and delayed imports without loading any DLL."""
+    pc = sdk / "lib/pkgconfig/gstreamer-1.0.pc"
+    if not re.search(r"(?m)^Version:\s*1\.28\.9\s*$", pc.read_text("utf-8")):
+        refuse(f"{sdk}: expected GStreamer 1.28.9 from tool/parts/player-libs.sh")
+    existing = dlls(app.rglob("*"))
+    libraries = dlls((sdk / "bin").iterdir())
+    plugins = dlls((sdk / "lib/gstreamer-1.0").iterdir())
+    files = {"lalia_player.dll": player / "lalia_player.dll"}
+    if not files["lalia_player.dll"].is_file():
+        refuse(f"{player}: missing lalia_player.dll")
+    for name in player_plugins():
+        if name not in plugins:
+            refuse(f"{sdk}: missing plug-in {name}")
+        files[f"gstreamer-1.0/{name}"] = plugins[name]
+    todo = list(files.values())
+    while todo:
+        path = todo.pop()
+        for name, _ in imports(path, x64=True):
+            if name in files or WINDOWS.fullmatch(name) or PLAYER_SYSTEM.fullmatch(name):
+                continue
+            # CMake already supplied the app's Visual C++ runtime.
+            if name in existing and existing[name].parent == app and (
+                    name == "lalia_api.dll" or re.fullmatch(r"(msvcp140|vcruntime140|concrt140)\w*\.dll", name)):
+                continue
+            if name not in libraries:
+                refuse(f"{path.name} needs {name}, missing from {sdk / 'bin'}")
+            files[name] = libraries[name]
+            todo.append(libraries[name])
+    dlls([*existing.values(), *files.values()])
+    if (app / "gstreamer-1.0").exists():
+        refuse(f"{app}: player plug-in folder already exists")
+    (app / "gstreamer-1.0").mkdir()
+    for name, source in files.items():
+        shutil.copyfile(source, app / name)
+    return files
+
+
+def check_player(app, files):
+    """Require the same DLLs at the same paths after unpacking."""
+    dlls(app.rglob("*"))
+    for name, source in files.items():
+        if not (app / name).is_file() or digest(app / name) != digest(source):
+            refuse(f"missing or changed player file: {name}")
+    if {p.name for p in (app / "gstreamer-1.0").iterdir()} != set(player_plugins()):
+        refuse("unexpected player plug-ins")
+    runner = (app / "lalia.exe").read_bytes().lower()
+    if b"lalia_player.dll" not in runner and "lalia_player.dll".encode("utf-16-le") not in runner:
+        refuse("lalia.exe does not name lalia_player.dll")
+
+
+def check_windows(app, player=()):
     files = [path for path in app.rglob("*") if path.suffix.lower() in (".exe", ".dll")]
     # Windows looks beside the program, not in the folders below it.
     shipped = {path.name.lower() for path in files if path.parent == app and path.suffix.lower() == ".dll"}
@@ -157,16 +243,20 @@ def check_windows(app):
         refuse("the Rust library or the Visual C++ runtime is missing")
     if not (app / "lalia-share.exe").is_file():
         refuse("lalia-share.exe is missing beside the app")
-    foreign = [(path.relative_to(app).as_posix(), name, later) for path in files for name, later in imports(path)
-               if name not in shipped and not WINDOWS.fullmatch(name)]
+    foreign = [(path.relative_to(app).as_posix(), name, later) for path in files
+               for name, later in imports(path, x64=bool(player))
+               if name not in shipped and not WINDOWS.fullmatch(name)
+               and not (path.relative_to(app).as_posix() in player and PLAYER_SYSTEM.fullmatch(name))]
     for path, name, later in foreign:
         print(f"Not in every Windows: {path} loads {name}{' at its first use' if later else ''}")
     if missing := [f"{path}: {name}" for path, name, later in foreign if not (later and (path.lower(), name) in LATER)]:
         refuse("libraries that are neither in the app nor in every Windows: " + ", ".join(missing))
 
 
-def check_windows_voice(app, model):
+def check_windows_voice(app, model, edition="windows-voice"):
     """Check the unpacked runner, not just the existence of a CMake target."""
+    if not desktop_notices.windows_has_voice(edition):
+        return
     runner = (app / "lalia.exe").read_bytes()
     # imports() already checked PE32+. That includes ARM64 as well as x64.
     header = int.from_bytes(runner[0x3C:0x40], "little")
@@ -281,8 +371,8 @@ def write_sum(archive):
     print(line, end="")
 
 
-def pack(edition, out):
-    system = "windows" if edition == "windows-voice" else edition
+def pack(edition, out, sdk=ROOT / "target/libs/player"):
+    system = "windows" if desktop_notices.windows_has_voice(edition) else edition
     build, check, suffix = {
         "linux": ("app/build/linux/x64/release/bundle", check_linux, ".tar.gz"),
         "windows": ("app/build/windows/x64/runner/Release", check_windows, ".zip"),
@@ -306,8 +396,9 @@ def pack(edition, out):
         shutil.copy(TARGET / "release" / name, tools / name)
     if system == "windows":
         add_windows_share(inner)
+    player = stage_player(inner, sdk) if edition == "windows-films" else {}
     check_hooks(app, tools)
-    startup = check(inner)
+    startup = check(inner, player) if system == "windows" else check(inner)
     if system == "windows":
         subprocess.run([sys.executable, "-B", ROOT / "tool/share-check.py", inner], check=True)
     if system == "linux":
@@ -316,7 +407,8 @@ def pack(edition, out):
     beside = stage if system == "macos" else inner
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
     shutil.copy(desktop_notices.rust_notices() / "COPYRIGHT-library.html", beside / "RUST-LIBRARY.html")
-    (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(edition, app)), "utf-8")
+    notices = desktop_notices.third_party(edition, app, player=player, sdk=sdk)
+    (beside / "THIRD-PARTY.txt").write_text("".join(notices), "utf-8")
     (beside / "SOURCES.txt").write_text(
         "".join(f"{part}: {address}\n" for part, address in desktop_notices.sources(edition)), "utf-8")
     archive = out / f"lalia-{edition}{suffix}"
@@ -333,9 +425,13 @@ def pack(edition, out):
     with tempfile.TemporaryDirectory() as folder:
         unpacked = Path(folder) / "unpacked"
         unpack(out, unpacked)
-        if edition == "windows-voice":
-            check_windows_voice(unpacked / "lalia", ROOT / "target/libs/noise/noise")
-        desktop_notices.check(edition, unpacked)
+        if system == "windows":
+            check_windows_voice(unpacked / "lalia", ROOT / "target/libs/noise/noise", edition)
+        if edition == "windows-films":
+            check_player(unpacked / "lalia", player)
+            check_windows(unpacked / "lalia", player)
+            subprocess.run([sys.executable, "-B", ROOT / "tool/windows-player.py", unpacked / "lalia"], check=True)
+        desktop_notices.check(edition, unpacked, player=player, sdk=sdk)
 
 
 def unpack(folder, out):
@@ -359,7 +455,9 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--unpack", folder, out]:
             unpack(Path(folder), Path(out))
-        case [system, out] if system in ("linux", "windows", "windows-voice", "macos"):
+        case ["windows-films", out, sdk]:
+            pack("windows-films", Path(out).resolve(), Path(sdk).resolve())
+        case [system, out] if system in ("linux", "windows", "macos") or desktop_notices.windows_has_voice(system):
             pack(system, Path(out).resolve())
         case _:
             sys.exit(__doc__)

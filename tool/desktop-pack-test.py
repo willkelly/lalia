@@ -112,7 +112,7 @@ class Libraries(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "linux.txt differ: Library rubberband-4.0.0"):
                 notices.libraries(root)
 
-    def test_windows_voice_requires_just_the_voice_and_model_notices(self):
+    def test_both_windows_trials_require_the_voice_and_model_notices(self):
         notices = packing.desktop_notices
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -131,6 +131,20 @@ class Libraries(unittest.TestCase):
             reviewed = notices.linux_licenses()
             with self.assertRaisesRegex(SystemExit, "changed upstream notices"):
                 notices.check_libraries(root, "", entries, {name: reviewed[name] for name in notices.VOICE})
+            voice = {f"Library {name}": f"https://example.org/{name}" for name in names}
+            self.assertEqual(dict(notices.library_sources("windows", root)), {})
+            self.assertEqual(dict(notices.library_sources("windows-voice", root)), voice)
+            self.assertEqual(dict(notices.library_sources("windows-films", root)), voice | notices.FILM_SOURCES)
+            app = root / "unpacked/lalia"
+            app.mkdir(parents=True)
+            (app / "LICENSE.txt").write_text("Lalia")
+            (app / "RUST-LIBRARY.html").write_text("Rust")
+            missing = notices.VOICE[0]
+            (app / "THIRD-PARTY.txt").write_text("".join(
+                notices.section(part) + entry for part, entry in entries.items() if part != missing))
+            for edition in ("windows-voice", "windows-films"):
+                with self.subTest(edition), self.assertRaisesRegex(SystemExit, f"{missing}: missing or wrong license"):
+                    notices.texts_in(app.parent, edition)
             (root / "noise").rename(root / "voice/omitted")
             with self.assertRaisesRegex(SystemExit, "DeepFilterNet3-model"):
                 notices.libraries(root, voice_only=True)
@@ -293,6 +307,71 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_windows_films_ship_only_the_listed_plugins_and_their_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, sdk, player = (Path(tmp, name) for name in ("lalia", "sdk", "player"))
+            plugins = sdk / "lib/gstreamer-1.0"
+            for folder in (app, player, plugins, sdk / "bin", sdk / "lib/pkgconfig"):
+                folder.mkdir(parents=True)
+            (sdk / "lib/pkgconfig/gstreamer-1.0.pc").write_text("Version: 1.28.9\n")
+            (app / "lalia.exe").write_bytes(windows_program(["lalia_player.dll"], []))
+            for name in ("lalia_api.dll", "lalia-share.exe", "vcruntime140.dll"):
+                (app / name).write_bytes(windows_program([], []))
+            (player / "lalia_player.dll").write_bytes(windows_program(["GST.dll", "vcruntime140.dll"], []))
+            (sdk / "bin/gst.dll").write_bytes(windows_program(["kernel32.dll"], []))
+            (sdk / "bin/unused.dll").write_bytes(b"unused")
+            (plugins / "gstother.dll").write_bytes(b"unlisted")
+            names = {line[3:-3] + ".dll" for line in packing.PLUGINS.read_text().splitlines()}
+            names.remove("gstpulseaudio.dll")
+            names.add("gstwasapi2.dll")
+            for name in names - {"gstlibav.dll"}:
+                (plugins / name).write_bytes(windows_program([], []))
+            with self.assertRaisesRegex(SystemExit, "missing plug-in gstlibav"):
+                packing.stage_player(app, sdk, player)
+            (plugins / "gstlibav.dll").write_bytes(windows_program([], ["codec.dll"]))
+            (sdk / "bin/codec.dll").write_bytes(windows_program(["helper.dll"], []))
+            with self.assertRaisesRegex(SystemExit, "codec.dll needs helper.dll"):
+                packing.stage_player(app, sdk, player)
+            helper = sdk / "bin/helper.dll"
+            helper.write_bytes(windows_program([], ["mfplat.dll"]))
+            with self.assertRaisesRegex(SystemExit, "mfplat.dll"):
+                packing.stage_player(app, sdk, player)
+            helper.write_bytes(windows_program(["codec.dll"], []))
+            duplicate = app / "GsT.dll"
+            duplicate.write_bytes(b"other")
+            with self.assertRaisesRegex(SystemExit, "duplicate DLL"):
+                packing.stage_player(app, sdk, player)
+            duplicate.unlink()
+            files = packing.stage_player(app, sdk, player)
+            self.assertEqual(set(files), {"lalia_player.dll", "gst.dll", "codec.dll", "helper.dll"} |
+                             {"gstreamer-1.0/" + name for name in names})
+            self.assertFalse((app / "unused.dll").exists())
+            packing.check_windows(app, files)
+            packing.check_player(app, files)
+            (app / "helper.dll").write_bytes(b"changed")
+            with self.assertRaisesRegex(SystemExit, "changed player file: helper"):
+                packing.check_player(app, files)
+
+    def test_windows_film_notices_are_from_the_kit(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            (sdk / "rubberband").mkdir()
+            (sdk / "rubberband/COPYING").write_text("Rubber Band terms")
+            licenses = sdk / "share/licenses"
+            licenses.mkdir(parents=True)
+            (licenses / "gstreamer").write_text("GNU Lesser General Public License")
+            for component in ("glib", "opus", "ogg", "vorbis", "theora", "vpx"):
+                (licenses / component).write_text(f"Terms of {component}")
+            with self.assertRaisesRegex(SystemExit, "missing GStreamer SDK notices"):
+                notices.sdk_notices(sdk)
+            (licenses / "ffmpeg").write_text("Windows FFmpeg terms")
+            text = "".join(notices.film_notices(sdk))
+            self.assertIn("Rubber Band terms", text)
+            self.assertIn("Version 3, 29 June 2007", text)
+            self.assertIn("Windows FFmpeg terms", text)
+            self.assertNotIn("Decoders:", text)
+
     def test_windows_voice_requires_the_linked_runner_and_all_three_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp, "lalia")
@@ -321,14 +400,17 @@ class Archive(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, error):
                     packing.check_windows_voice(app, model)
             runner.write_bytes(program + channel + access)
-            packing.check_windows_voice(app, model)
+            for edition in ("windows-voice", "windows-films"):
+                packing.check_windows_voice(app, model, edition)
             for part in list(bundled.iterdir()):
                 part.write_bytes(b"changed")
                 with self.assertRaisesRegex(SystemExit, part.name):
                     packing.check_windows_voice(app, model)
                 part.unlink()
-                with self.assertRaisesRegex(SystemExit, part.name):
-                    packing.check_windows_voice(app, model)
+                packing.check_windows_voice(app, model, "windows")
+                for edition in ("windows-voice", "windows-films"):
+                    with self.subTest(edition, weight=part.name), self.assertRaisesRegex(SystemExit, part.name):
+                        packing.check_windows_voice(app, model, edition)
                 part.write_text(part.name)
 
     @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")

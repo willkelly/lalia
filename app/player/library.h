@@ -12,8 +12,12 @@ class PlayerScreen;
 // Internal to the DLL. The renderer supplies one screen per playable film.
 std::unique_ptr<PlayerScreen> make_film_screen();
 
-#ifdef _WIN32
+#if defined(_WIN32) && defined(lalia_player_EXPORTS)
 #define LALIA_PLAYER_EXPORT extern "C" __declspec(dllexport)
+#elif defined(_WIN32) && defined(LALIA_PLAYER_LIBRARY_CHECK)
+#define LALIA_PLAYER_EXPORT extern "C"
+#elif defined(_WIN32)
+#define LALIA_PLAYER_EXPORT extern "C" __declspec(dllimport)
 #else
 #define LALIA_PLAYER_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
@@ -22,8 +26,9 @@ std::unique_ptr<PlayerScreen> make_film_screen();
 // before returning, even if the window has closed and post returns false.
 using LaliaPlayerPost = bool (*)(const uint8_t* bytes, size_t size);
 
-// Once, on the window thread. Copies folder. On success the runner keeps
-// both modules, the callbacks and its voice worker's bus alive until exit.
+// Once, on the window thread. Copies the absolute UTF-8 EXE directory.
+// Use the same MSVC STL and dynamic runtime configuration as voice_worker.
+// On success keep both modules, the callbacks and the bus alive until exit.
 // No callback can follow a failed start.
 LALIA_PLAYER_EXPORT bool lalia_player_start_windows(
     LaliaPlayerPost post, LaliaTakeFilmStream take, const char* folder,

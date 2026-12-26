@@ -44,6 +44,7 @@ LEFT_OUT = {
     "bridge/IMPORT.md": "only for the owner's own import",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
+    "tool/toast-probe/README.md": "private desktop trial instructions",
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
     "tool/private-linux.py": "only for the private build",

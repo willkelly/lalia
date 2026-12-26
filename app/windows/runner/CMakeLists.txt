@@ -59,6 +59,16 @@ if(TARGET voice_worker)
   target_link_libraries(${BINARY_NAME} PRIVATE voice_worker)
 endif()
 
+# The player DLL is optional at run time. Its control loop borrows the same
+# bus as the voice worker, even when no call is in progress.
+if(LALIA_WINDOWS_FILMS)
+  if(NOT TARGET voice_worker)
+    message(FATAL_ERROR "LALIA_WINDOWS_FILMS requires LALIA_WINDOWS_VOICE")
+  endif()
+  target_sources(${BINARY_NAME} PRIVATE player_channel.cpp player_library.cpp)
+  target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WINDOWS_FILMS)
+endif()
+
 # Exercise Flutter's codec, the panel and the queue runner without an engine,
 # a core DLL or any device code.
 if(EXISTS "${voice_headers}/line.h")
@@ -76,6 +86,18 @@ if(EXISTS "${voice_headers}/line.h")
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
             "$<TARGET_FILE_DIR:voice_channel_check>" VERBATIM)
 endif()
+
+# Synthetic library replies and Flutter messages. No engine, player or core.
+add_executable(player_channel_check EXCLUDE_FROM_ALL
+  "player_channel.cpp" "player_channel_test.cpp")
+apply_standard_settings(player_channel_check)
+target_compile_definitions(player_channel_check PRIVATE NOMINMAX)
+target_link_libraries(player_channel_check PRIVATE flutter_wrapper_app)
+set_target_properties(player_channel_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/player_channel_check")
+add_custom_command(TARGET player_channel_check POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
+          "$<TARGET_FILE_DIR:player_channel_check>" VERBATIM)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

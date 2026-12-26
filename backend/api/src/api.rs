@@ -244,7 +244,7 @@ struct SessionRuntime {
     /// The highest number of a search. Only that one is answered.
     searches: tokio::sync::watch::Sender<u64>,
     asked: Mutex<Option<search::Asked>>,
-    #[cfg(any(unix, all(windows, feature = "test-support")))]
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
     films: crate::film::Films,
 }
 

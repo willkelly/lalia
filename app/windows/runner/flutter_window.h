@@ -15,6 +15,11 @@
 #include "pictures.h"
 #include "win32_window.h"
 
+#ifdef LALIA_WINDOWS_FILMS
+#include "full_screen.h"
+class PlayerChannel;
+#endif
+
 #ifdef LALIA_VOICE
 class VoiceChannel;
 #endif
@@ -53,6 +58,13 @@ class FlutterWindow : public Win32Window {
 
   // Shows what others share.
   std::unique_ptr<Pictures> pictures_;
+
+#ifdef LALIA_WINDOWS_FILMS
+  std::unique_ptr<PlayerChannel> player_;
+  FullScreen full_screen_;
+  bool KeepAwake(bool on);
+  EXECUTION_STATE previous_state_ = 0;
+#endif
 
 #ifdef LALIA_APP_SOUND
   std::unique_ptr<AppSound> app_sound_;
