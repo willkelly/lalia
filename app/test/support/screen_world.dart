@@ -612,6 +612,7 @@ class World {
 
   /// The order of [from] must hang on nothing but the draws before.
   T pick<T>(List<T> from) {
+    expect(from, isNotEmpty, reason: '$_doing has nothing to choose from');
     final names = from.map(
       (one) => switch (one) {
         Deed(:final by, :final at) => '$by at $at',

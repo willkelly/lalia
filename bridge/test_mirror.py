@@ -2704,8 +2704,8 @@ class Mirror(unittest.TestCase):
                 return [f"here {pairs[0][0]}"]
 
             asked, said = self.given(home, folder, leaves)
-            self.assertEqual(([message for _, message, _ in asked], said), ([old[2]], [files_module.AWAY]))
-            self.assertEqual(self.given(home, folder), ([], [files_module.AWAY]))
+            self.assertEqual(([message for _, message, _ in asked], said), ([old[2]], [files_module.AWAY.format(folder)]))
+            self.assertEqual(self.given(home, folder), ([], [files_module.AWAY.format(folder)]))
             away.rename(folder)
             # Lalia itself could not read one: that decides nothing either.
             asked, said = self.given(home, folder, lambda pairs: ["wait"])
@@ -2779,7 +2779,7 @@ class Mirror(unittest.TestCase):
 
                 def say(what):
                     said.append(what)
-                    if "files on Discord" in what or what == files_module.AWAY:
+                    if "files on Discord" in what or what == files_module.AWAY.format(folder):
                         end.set()
 
                 with patch.object(mirror, "say", say):

@@ -193,7 +193,7 @@ async fn a_start_finds_what_no_commit_can_write() {
 /// wrap for this device itself, which would bring it back, is damaged too.
 fn unlist(path: &Path, chat: AudienceId) {
     let db = rusqlite::Connection::open(path).unwrap();
-    let mut book = key_book(&db);
+    let mut book = key_book(&db).unwrap();
     let at = book.keys.iter().rposition(|k| k.audience_id == chat);
     let key = book.keys.remove(at.unwrap());
     let sql = "DELETE FROM sync_installed WHERE key_id=?";
@@ -347,7 +347,7 @@ async fn own_numbers_go_on_above_those_of_a_lost_store() {
     for (own_after, clock) in [
         (None, NOW),
         (Some(service), NOW + 86_400_000_000),
-        (Some(service + 60_000), 0),
+        (Some(service + 1_000), 0),
     ] {
         for end in ["", "-wal", "-shm"] {
             let file = beside(&path, end);

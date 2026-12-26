@@ -41,12 +41,16 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    r"|lalia_take_film")
 GLIBC = (2, 35)
 MACOS = (14, 0)
-# Part of every Windows 10 and 11.
+# Part of every Windows 10 and 11, also of Windows N, which has no Media
+# Foundation: mf, mfplat, mfreadwrite, evr and the like must not come in here.
 WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|shell32|ole32|oleaut32"
                      r"|advapi32|ws2_32|iphlpapi|crypt32|bcrypt|bcryptprimitives|dwmapi|dwrite|d3d9|d3d11"
                      r"|d3d12|dxgi|dxva2|d3dcompiler_47|imm32|psapi|rpcrt4|secur32|setupapi|shlwapi|winmm|version"
                      r"|uiautomationcore|propsys|powrprof|userenv|ncrypt|comctl32|dbghelp|oleacc"
                      r"|uxtheme|usp10|opengl32|combase|ktmw32)\.dll", re.I)
+# Loaded only at its first use, and our Rust library asks before that whether it
+# is there: see ComGuard in backend/vendor/moq-video/src/mf.rs.
+LATER = {("lalia_api.dll", "mfplat.dll")}
 
 
 def number(text):
@@ -97,7 +101,7 @@ def check_linux(app):
 
 
 def imports(path):
-    """The names of the libraries that a 64-bit Windows program loads."""
+    """The names of the libraries that a 64-bit Windows program loads, and whether only at their first use."""
     data = path.read_bytes()
 
     def number(at, size=4):
@@ -120,19 +124,22 @@ def imports(path):
         at = offset(table) if table else None
         while at is not None and number(at + name):
             text = offset(number(at + name))
-            yield data[text:data.index(b"\0", text)].decode("ascii")
+            yield data[text:data.index(b"\0", text)].decode("ascii").lower(), directory == 13
             at += size
 
 
 def check_windows(app):
-    files = [*app.glob("*.exe"), *app.glob("*.dll")]
-    shipped = {path.name.lower() for path in files}
+    files = [path for path in app.rglob("*") if path.suffix.lower() in (".exe", ".dll")]
+    # Windows looks beside the program, not in the folders below it.
+    shipped = {path.name.lower() for path in files if path.parent == app}
     if "lalia_api.dll" not in shipped or "vcruntime140.dll" not in shipped:
         refuse("the Rust library or the Visual C++ runtime is missing")
-    missing = [f"{path.name}: {name}" for path in files for name in imports(path)
-               if name.lower() not in shipped and not WINDOWS.fullmatch(name)]
-    if missing:
-        refuse("libraries that are neither in the app nor in the system: " + ", ".join(missing))
+    foreign = [(path.name, name, later) for path in files for name, later in imports(path)
+               if name not in shipped and not WINDOWS.fullmatch(name)]
+    for path, name, later in foreign:
+        print(f"Not in every Windows: {path} loads {name}{' at its first use' if later else ''}")
+    if missing := [f"{path}: {name}" for path, name, later in foreign if not (later and (path.lower(), name) in LATER)]:
+        refuse("libraries that are neither in the app nor in every Windows: " + ", ".join(missing))
 
 
 def oldest_macos(path):

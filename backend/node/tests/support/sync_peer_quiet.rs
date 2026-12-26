@@ -423,7 +423,7 @@ impl History {
         *self.quiet.holes.entry((d, r)).or_default() += 1 + usize::from(relisted);
     }
 
-    async fn damage(
+    pub(super) async fn damage(
         &mut self,
         i: usize,
         r: Room,

@@ -145,7 +145,15 @@ test("without a copy that can be read back there are no keys", async () => {
     const { worked, said } = await run();
     assert.equal(worked, false, fault);
     assert.match(said, /Nothing uses it/);
-    assert.equal(said.includes("pass rm"), existsSync(file));
+    assert.ok(!said.includes("pass rm"));
+    assert.match(said, { insert: /Try again once pass works/, show: /too late, run the same command again/, cut: /ask for help/ }[fault]);
+    if (fault !== "show") continue;
+    // The touch came too late. The same command is enough, and takes the keys that were saved.
+    const saved = readFileSync(file, "utf8");
+    assert.match((await run()).said, /could not be read\. If the PIN .* run the same command again/);
+    process.env.FAULT = "";
+    assert.ok((await run()).worked);
+    assert.equal(readFileSync(file, "utf8"), saved);
   }
 });
 

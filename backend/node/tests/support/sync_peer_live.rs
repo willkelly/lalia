@@ -678,7 +678,7 @@ fn post_request(
     }
 }
 
-pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
+pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
     let chats: Vec<_> = SHARED
         .into_iter()
         .map(|r| Chat {
@@ -703,6 +703,11 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
     };
     live.settle().await;
     live.check();
+    live
+}
+
+pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
+    let mut live = begin(h, first).await;
     for &(step, settle) in &plan.steps {
         eprintln!("peer-live-step {step:?} settle={settle}");
         let done = live.step(step).await;

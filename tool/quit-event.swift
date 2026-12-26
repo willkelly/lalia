@@ -1,6 +1,8 @@
-// Sends a program the quit event of Cmd+Q, or with a reason the one of a log
-// off, and says what it answers. For tool/two-copies.py. The same from the
-// JavaScript of osascript ended with a crash of osascript.
+// With a reason, sends a program the quit event of a log off and says what it
+// answers. Without one, sends that of Cmd+Q again and again, as an impatient
+// person would, until the program no longer refuses, and says how often it did.
+// For tool/two-copies.py. The same from the JavaScript of osascript ended with
+// a crash of osascript.
 // quit-event PROCESS [REASON]
 import Foundation
 
@@ -16,8 +18,21 @@ let quit = NSAppleEventDescriptor(
 if words.count > 2 {
   quit.setAttribute(NSAppleEventDescriptor(typeCode: code(words[2])), forKeyword: code("why?"))
 }
-do {
-  print("reply", try quit.sendEvent(options: .waitForReply, timeout: 5))
-} catch {
-  print("error", (error as NSError).code)
+let refusal = -128
+var refused = 0
+while true {
+  var answer = "yes"
+  do {
+    _ = try quit.sendEvent(options: .waitForReply, timeout: 5)
+  } catch {
+    let number = (error as NSError).code
+    if number == refusal && words.count == 2 {
+      refused += 1
+      Thread.sleep(forTimeInterval: 0.02)
+      continue
+    }
+    answer = "error \(number)"
+  }
+  print("refused \(refused), then \(answer)")
+  break
 }

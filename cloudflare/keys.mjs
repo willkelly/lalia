@@ -45,6 +45,7 @@ export function parse(text) {
   }
 }
 
+const late = "If the PIN or the touch came too late, run the same command again.";
 const show = what => {
   const { status, stdout } = pass(["show", what]);
   return status === 0 ? stdout : null;
@@ -59,7 +60,7 @@ export const readRelay = () => existsSync(file(relayEntry)) ? parseRelay(show(re
 // What to say without one of them. Neither a PIN that came too late nor another
 // machine is a reason for new keys.
 export const absent = (value, entry) => value === null
-  ? `${entry} is in pass, but could not be read, or holds something else. If the PIN or the touch came too late, run the same command again.
+  ? `${entry} is in pass, but could not be read, or holds something else. ${late}
 Otherwise bring it back from the second copy. Do not make a new one.`
   : `This machine does not have ${entry}. It is in pass on the machine that set up the network, and in the encrypted second copy: bring it from there.
 New ones are only for a network that does not exist yet, see cloudflare/README.md.`;
@@ -140,16 +141,19 @@ function copyFiles(entries, folder, print, on) {
 // Saves `text` once, and reads it back. True if a good entry is there.
 function keep(entry, what, text, good, print) {
   if (existsSync(file(entry))) {
-    const there = Boolean(good(show(entry)));
+    const held = show(entry);
+    const there = Boolean(good(held));
     print(there ? `${what} there already, in pass as ${entry}. It can be read and has the right form. Nothing was changed.`
-      : `There is an entry ${entry} in pass, but it could not be read, or holds something else. Nothing was changed.`);
+      : `There is an entry ${entry} in pass, but it ${held === null ? `could not be read. ${late}` : "holds something else."} Nothing was changed.`);
     return there;
   }
   const saved = pass(["insert", "--multiline", entry], `${text}\n`).status === 0;
   const back = saved ? show(entry) : null;
   if (back?.trim() !== text || !good(back)) {
     print(`${entry} could not be saved in pass and read back. Nothing uses it, so nothing is lost.`);
-    print(existsSync(file(entry)) ? `Remove the entry before you try again: pass rm ${entry}` : "Try again once pass works.");
+    // Nobody is told to remove anything from pass: the keys of the network lie there.
+    print(!existsSync(file(entry)) ? "Try again once pass works."
+      : back === null ? late : "What pass gave back is not what was saved. Leave it as it is, and ask for help.");
     return false;
   }
   print(`${what} now in pass as ${entry}, and could be read back from there.`);

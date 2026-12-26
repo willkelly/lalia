@@ -577,7 +577,8 @@ fn is_stored(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
     )?)
 }
 
-/// Drop the rows of files that this item no longer names.
+/// Drop the rows of files that this item no longer names. The same content can
+/// have another name now, as when the first of two equal files goes.
 pub(crate) fn correct(
     db: &Connection,
     chat: AudienceId,
@@ -588,18 +589,35 @@ pub(crate) fn correct(
     let mut stmt =
         db.prepare("SELECT part,hash,size FROM files WHERE chat=?1 AND feature=?2 AND item=?3")?;
     let mut rows = stmt.query(params![chat.as_bytes(), feature.to_tag(), item])?;
-    let mut gone = Vec::new();
+    let (mut gone, mut stay) = (Vec::new(), Vec::new());
     while let Some(r) = rows.next()? {
         let (part, hash, size) = (r.get::<_, u32>(0)?, r.get(1)?, read_u64(r, 2)?);
-        let same = usize::try_from(part)
-            .ok()
-            .and_then(|part| named.get(part))
-            .is_some_and(|f| f.hash == BlobHash::from_bytes(hash) && f.size == size);
-        if !same {
-            gone.push(part);
+        let file = named.get(usize::try_from(part)?);
+        let same = |f: &&FileRef| f.hash == BlobHash::from_bytes(hash) && f.size == size;
+        match file.filter(same) {
+            Some(file) => stay.push((part, file)),
+            None => gone.push(part),
         }
     }
     drop(rows);
+    let mut changed = !gone.is_empty();
+    for (part, file) in stay {
+        let (width, height) = file.shape.unzip();
+        changed |= db.execute(
+            "UPDATE files SET name=?5,width=?6,height=?7
+             WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4
+                AND (name,width,height) IS NOT (?5,?6,?7)",
+            params![
+                chat.as_bytes(),
+                feature.to_tag(),
+                item,
+                part,
+                file.name,
+                width,
+                height
+            ],
+        )? > 0;
+    }
     for &part in &gone {
         let item = item.to_vec();
         remove(
@@ -612,7 +630,7 @@ pub(crate) fn correct(
             },
         )?;
     }
-    Ok(!gone.is_empty())
+    Ok(changed)
 }
 
 /// A rebuild has understood an entry of this device that no version here could

@@ -881,6 +881,51 @@ fn an_edit_registers_only_the_files_that_it_brings() {
     assert!(store.file(&field).unwrap().is_none());
 }
 
+/// On Discord the first of two equal files is taken out of the message. The
+/// other one moves to its place and keeps its own name and shape, and what the
+/// person did with the content there stays.
+#[test]
+fn an_equal_file_that_moves_up_brings_its_own_name() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let file = |name: &str, shape| FileRef {
+        hash: BlobHash::from_bytes([1; 32]),
+        size: 8,
+        name: name.into(),
+        shape,
+    };
+    let [first, second] = [file("a.png", None), file("b.png", Some((3, 4)))];
+    let key = |part| FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![1],
+        part,
+    };
+    for (part, file) in [(0, &first), (1, &second)] {
+        put(&store.conn, &key(part), file).unwrap();
+    }
+    ask_save(&store.conn, &key(0), "/a").unwrap();
+    let named = |store: &mut CoreStore, now: &[FileRef]| {
+        let told = store.files_tx(|db| {
+            let told = correct(db, chat, FeatureLabel::Chat, &[1], now)?;
+            Ok((told, told))
+        });
+        let rows = store.files().unwrap().into_iter();
+        let rows: Vec<_> = rows.map(|r| (r.key.part, r.file, r.save)).collect();
+        (told.unwrap(), rows)
+    };
+    let (told, before) = named(&mut store, &[first, second.clone()]);
+    assert!(!told, "nothing has changed");
+    let asked = before.into_iter().find(|row| row.0 == 0).unwrap().2;
+    assert_ne!(asked, Save::No);
+    let after = vec![(0, second.clone(), asked)];
+    assert_eq!(
+        named(&mut store, std::slice::from_ref(&second)),
+        (true, after.clone())
+    );
+    assert_eq!(named(&mut store, &[second]), (false, after));
+}
+
 /// Whoever may read of an empty file has it, and there is nothing to fetch.
 #[test]
 fn an_empty_file_is_here_wherever_it_may_be_read() {

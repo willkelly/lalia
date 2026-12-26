@@ -16,7 +16,8 @@ import re
 import threading
 
 
-AWAY = "The folder with the saved files cannot be read now. The next start goes on."
+AWAY = ("The saved files in {} cannot be read now. Put the folder back or mount its disk, then start "
+        "again. Nothing is lost, and new messages come meanwhile.")
 CHANGED = "it is not there, or not as it was saved"
 NOT_SAVED = "the list says that it was not saved"
 READING = "A saved file is still being read. New messages come meanwhile, and this goes on by itself."
@@ -26,10 +27,7 @@ Copy = namedtuple("Copy", "stamp path size sha256", defaults=[None] * 3)  # Only
 
 
 class Away(Exception):
-    """Nobody can say now whether a file is there. Its text is for the owner."""
-
-    def __init__(self, text=AWAY):
-        super().__init__(text)
+    """Nobody can say now whether a file is there. A text, if there is one, is for the owner."""
 
 
 def _line(stamp, line):
@@ -147,7 +145,7 @@ async def give(places, driver, files, noted):
                     if not await apart(files.lists):
                         raise
     except Away as away:
-        places.tell(str(away))
+        places.tell(str(away) or AWAY.format(files.folder))
     else:
         places.tell(places.files({file for _, (_, saved) in listed for file in saved}))
 

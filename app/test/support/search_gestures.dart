@@ -65,19 +65,22 @@ List<FoundMessage> _hits(Device d) => d.store.state.search!.hits;
 String _id(FoundMessage hit) =>
     ident('picker-message', hit.row.chat, hit.row.eventId!);
 
+/// What a person would look for in a line. That can be an emoji, and some lines
+/// have nothing else. A mark of a spoiler is no word.
+List<String> _wordsIn(String text) => [
+  for (final m in RegExp(r'[A-Za-z0-9]+|[^\x00-\x7F]+').allMatches(text)) m[0]!,
+];
+
 /// One or two words of a line, as a part of a word and in capitals too.
 String _question(World w, Device d) {
-  // A mark of a spoiler is no word.
-  final words = [
-    for (final m in RegExp(
-      '[A-Za-z0-9]+',
-    ).allMatches(d.held.text(w.pick(d.held.found(const [])))!))
-      m[0]!,
-  ];
+  final words = _wordsIn(d.held.text(w.pick(d.held.found(const [])))!);
   String one() {
     final word = w.pick(words);
     return switch (w.tc.draw(sampled(const ['whole', 'part', 'capitals']))) {
-      'part' when word.length > 2 => word.substring(1),
+      // No emoji is cut in two.
+      'part' when word.runes.length > 2 => String.fromCharCodes(
+        word.runes.skip(1),
+      ),
       'capitals' => word.toUpperCase(),
       _ => word,
     };
@@ -265,7 +268,7 @@ final _deleted = Gesture<void>(
         if (d.held.onScreen.contains(l.chat)) l,
     ]);
     final text = d.held.text(line)!;
-    final word = RegExp('[A-Za-z0-9]+').firstMatch(text)![0]!;
+    final word = _wordsIn(text).first;
     await _palette(d);
     w.note('${d.name}: search "$word"');
     await _type(d, word);

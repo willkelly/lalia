@@ -3,7 +3,7 @@
 //! trusted"). The change stays in the WAL, so a checkpoint shows as well.
 use lalia_node::encode_cbor;
 use lalia_proto::sender_keys::{PersistedKeyBook, SymmetricKey};
-use rusqlite::{Connection, config::DbConfig};
+use rusqlite::{Connection, OptionalExtension, config::DbConfig};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +38,9 @@ impl Damage {
         let db = Connection::open(path).unwrap();
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .unwrap();
-        let mut book = key_book(&db);
         let sql = match self {
             Self::Roster => "UPDATE meta SET v=x'ff' WHERE k='latest_roster_env'",
+            Self::Book if key_book(&db).is_none() => return false,
             Self::Book => "UPDATE sender_keys_store SET payload=x'ff'",
             Self::Pages => {
                 db.execute_batch(
@@ -52,6 +52,9 @@ impl Damage {
                 return true;
             }
             Self::Byte | Self::Missing | Self::Twice | Self::Sending => {
+                let Some(mut book) = key_book(&db) else {
+                    return false;
+                };
                 let listed = |k: &lalia_proto::sender_keys::PersistedSenderKey| {
                     db.query_row(
                         "SELECT count(*) FROM sync_installed WHERE key_id=?",
@@ -93,11 +96,18 @@ impl Damage {
     }
 }
 
-pub fn key_book(db: &Connection) -> PersistedKeyBook {
+/// None before the first key. A helper that cannot read never gets one.
+pub fn key_book(db: &Connection) -> Option<PersistedKeyBook> {
     let raw = db.query_row("SELECT payload FROM sender_keys_store", [], |r| {
         r.get::<_, Vec<u8>>(0)
     });
-    lalia_node::decode_cbor(&raw.unwrap()).unwrap()
+    let Some(raw) = raw.optional().unwrap() else {
+        let listed = "SELECT count(*) FROM sync_installed";
+        let listed = db.query_row(listed, [], |r| r.get::<_, i64>(0));
+        assert_eq!(listed.unwrap(), 0, "a store lost its key book");
+        return None;
+    };
+    Some(lalia_node::decode_cbor(&raw).unwrap())
 }
 
 pub fn save(db: &Connection, book: &PersistedKeyBook) {

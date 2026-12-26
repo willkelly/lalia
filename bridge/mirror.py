@@ -344,7 +344,13 @@ async def run(binary, directory):
     """directory holds server, token and the profiles of the trial. With a saved
     copy it may have no token: then Discord is asked nothing."""
     guild = discord_id(private(directory / "server"))
-    known = Saved(private(directory / "saved")) if (directory / "saved").exists() else None
+    known = None
+    if (directory / "saved").exists():
+        copy = Path(private(directory / "saved"))
+        if not copy.is_file():
+            raise MirrorError(f"The saved history is not at {copy}. Put it back or mount its disk, "
+                              "then start again. Nothing is lost.")
+        known = Saved(copy)
     files = SavedFiles(private(directory / "files")) if (directory / "files").exists() else None
     token = None
     if known is None or (directory / "token").exists():
@@ -408,7 +414,8 @@ def saved(directory, path):
         keep(directory / "saved", str(path.resolve()))
     elif private(directory / "saved") != str(path.resolve()):
         # What an older one lacks would count as deleted.
-        raise MirrorError("This trial has another saved copy already")
+        raise MirrorError("This bridge has another saved copy already, and stays with it: "
+                          f"{private(directory / 'saved')}")
     history(directory)
 
 

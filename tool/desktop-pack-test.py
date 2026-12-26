@@ -72,6 +72,32 @@ class Names(unittest.TestCase):
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 
 
+def windows_program(at_start, later):
+    """As much of a program for Windows as says which libraries it loads."""
+    start = 0x1000  # Where its one section lies, in the file and in memory.
+    data = bytearray(0x2000)
+
+    def put(at, value, size=4):
+        data[at:at + size] = value if isinstance(value, bytes) else value.to_bytes(size, "little")
+    put(0x3C, 0x40)
+    put(0x40, b"PE\0\0")
+    put(0x46, 1, 2)
+    put(0x54, 240, 2)
+    put(0x58, 0x20B, 2)
+    section = 0x58 + 240
+    for field in (8, 12, 16, 20):  # The sizes and the places.
+        put(section + field, start)
+    text = start + 0x800
+    for directory, size, name, libraries in ((1, 20, 12, at_start), (13, 32, 4, later)):
+        table = start + 0x40 * directory
+        put(0x58 + 112 + 8 * directory, table)
+        for i, library in enumerate(libraries):
+            put(table + i * size + name, text)
+            put(text, library.encode() + b"\0", len(library) + 1)
+            text += 0x40
+    return bytes(data)
+
+
 class Archive(unittest.TestCase):
     def test_rights(self):
         wanted = {"lalia": 0o755, "lalia/lalia": 0o755, "lalia/versions": 0o755, "lalia/versions/7": 0o755,
@@ -100,6 +126,24 @@ class Archive(unittest.TestCase):
                     self.assertEqual(rights(archive), wanted | {"lalia/typefaces.pack": 0o644})
                 finally:
                     os.umask(before)
+
+    def test_a_library_that_not_every_windows_has_is_refused(self):
+        ours, other, below = "lalia_api.dll", "lalia.exe", "plugins/plugin.dll"
+        for name, at_start, later, fits in [
+                (other, ["KERNEL32.dll", "lalia_api.dll"], [], True), (other, ["plugin.dll"], [], False),
+                (ours, [], ["mfplat.dll"], True), (ours, ["mfplat.dll"], [], False), (ours, [], ["mf.dll"], False),
+                (other, [], ["mfplat.dll"], False), (below, ["KERNEL32.dll"], [], True), (below, [], ["mfplat.dll"], False)]:
+            with self.subTest(name=name, at_start=at_start, later=later), tempfile.TemporaryDirectory() as folder:
+                app = Path(folder)
+                (app / "plugins").mkdir()
+                for file in (ours, other, below, "vcruntime140.dll"):
+                    (app / file).write_bytes(windows_program([], []))
+                (app / name).write_bytes(windows_program(at_start, later))
+                if fits:
+                    packing.check_windows(app)
+                else:
+                    with self.assertRaisesRegex(SystemExit, "nor in every Windows"):
+                        packing.check_windows(app)
 
     @unittest.skipUnless(sys.platform == "darwin", "needs the compiler of macOS")
     def test_a_library_for_a_newer_macos_is_refused(self):

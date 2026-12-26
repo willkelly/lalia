@@ -1,10 +1,11 @@
 //! Films that a person opens while the history goes on. A film can be read
 //! exactly as long as its row can, and whoever waits for one hears the end.
-use super::features::{Pick, content};
-use super::files::{NO_ROOM, key};
+use super::features::Pick;
+use super::files::{NO_ROOM, content_of, key};
 use super::*;
 use lalia_core::{Bytes, FileKey, FileRow};
 use lalia_node::film::serve;
+use lalia_proto::ids::BlobHash;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -21,7 +22,7 @@ type Task<T> = AbortOnDropHandle<T>;
 struct Film {
     seed: u8,
     key: FileKey,
-    name: String,
+    file: BlobHash,
     /// Until the core has answered.
     waits: Option<Task<Answer>>,
     player: Option<UnixStream>,
@@ -308,7 +309,7 @@ impl History {
         self.features.films.open.push(Film {
             seed: p.seed,
             key: key.clone(),
-            name: file.name,
+            file: file.blob_hash,
             waits: Some(film),
             player: None,
             gone: None,
@@ -378,7 +379,7 @@ impl History {
             let mut rooms = ROOMS.into_iter();
             let reads = rooms.any(|r| r.a() == film.key.chat && p.model.reads(r, p.seed));
             assert!(reads || !plays(&before), "plays a lost chat: {before:?}");
-            let all = content(&film.name);
+            let all = content_of(film.file);
             let bytes = read(film.player.as_mut().unwrap(), all.len()).await;
             let row = row(&p.node, &film.key);
             if bytes.is_some() {

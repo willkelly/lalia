@@ -285,9 +285,9 @@ class Mac:
         self.quit(window, "rlgo")
 
     def quit(self, window, *reason):
-        """Sends the quit event of Cmd+Q, or with a reason the one of a log off."""
+        """Sends the quit event of Cmd+Q until the app is gone, or with a reason once the one of a log off."""
         done = subprocess.run([Path(self.folder.name, "quit-event"), str(window.pid), *reason],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         print(f"The quit event {reason}: {done.stdout.strip()}, its sender ended with {done.returncode}", flush=True)
         if done.returncode or not done.stdout.strip() or "-1743" in done.stdout:
             raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
@@ -398,13 +398,15 @@ class Copy:
         if process.returncode:
             raise SystemExit(f"FAILED: {self.name} closed with {process.returncode}")
 
-    def stop(self, twice=False):
-        process = self.leave()
-        if twice:
-            answer = self.desk.quit(process)
-            # -128 is the "cancel" of a living app.
-            if "-128" not in answer or "app closed" in self.log()[self.seen:]:
-                raise SystemExit("FAILED: it did not refuse a second Cmd+Q during its goodbye, or that was over before")
+    def stop(self, impatient=False):
+        if impatient:
+            # The first Cmd+Q asks it to close. How long the goodbye takes differs, so the
+            # others come until the app is gone. None may cut it short, see below.
+            process = self.process
+            if int(self.desk.quit(process).split(",")[0].split()[1]) < 2:
+                raise SystemExit("FAILED: it did not refuse a second Cmd+Q")
+        else:
+            process = self.leave()
         self.end(process)
         self.process = None
         # Without a new start nothing may cut the goodbye short.
@@ -624,10 +626,10 @@ def main():
             for copy in pair:
                 copy.logged("connected 1 direct 1")
             if sys.platform == "darwin":
-                # A frozen copy does not answer the goodbye, so that takes seconds.
+                # A frozen copy does not answer, so the goodbye takes longer.
                 stays.process.send_signal(signal.SIGSTOP)
                 try:
-                    vanishes.stop(twice=True)
+                    vanishes.stop(impatient=True)
                 finally:
                     stays.process.send_signal(signal.SIGCONT)
                 vanishes.start()

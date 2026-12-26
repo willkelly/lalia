@@ -915,8 +915,7 @@ impl History {
         for i in [0, leaf] {
             self.peers[i].see_head(&head);
         }
-        let fresh = |r| !self.learned(&self.peers[leaf], r);
-        if self.learning() && !self.early && PRIVATE.into_iter().any(fresh) {
+        if !self.early && self.has_to_learn(&self.peers[leaf]) {
             // No session can wake a device now. A new private chat alone
             // must make it attest, also when its disk fails.
             self.finish(&[0, leaf]).await;
@@ -1530,7 +1529,7 @@ impl History {
                 "{failures} failures, {stalled:?}"
             );
             assert!(!settled || stalled.is_empty(), "at the end {stalled:?}");
-            if self.learning() && PRIVATE.into_iter().any(|r| !self.learned(p, r)) {
+            if self.has_to_learn(p) {
                 assert!(!settled);
                 continue;
             }

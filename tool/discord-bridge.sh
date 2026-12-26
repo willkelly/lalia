@@ -69,7 +69,7 @@ if [ ! -e "$dir/joined" ]; then
     fi
     [ -e "$dir/server" ] || echo "$guild" | run setup "$dir"
     (cd "$here/cloudflare" && node keys.mjs --bridge-back "$dir" "$programs/lalia-bridge") ||
-        stop "A new key would mean a second bridge, and there can be only one."
+        stop "If the PIN or the touch came too late, start again. A new key would mean a second bridge, and there can be only one."
     line=$("$programs/lalia-bridge" prepare "$dir")
     # Before anybody can let it in: a bridge whose key is lost can't be replaced.
     echo "The key of the bridge goes into pass now, and is read back. Touch your key if it blinks."

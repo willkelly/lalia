@@ -3,9 +3,11 @@
 //! each command and one line for each frame of the app's update stream.
 //! Closing stdin ends it, so losing the driver never leaves a process.
 use lalia_api::api::files::*;
+use lalia_api::api::folders::*;
 use lalia_api::api::*;
 use lalia_node::{
-    ChatCommand, FeatureLabel, NoteCommand, PersonalCommand, builtin_features, service,
+    ChatCommand, FeatureLabel, FoldersCommand, NoteCommand, PersonalCommand, builtin_features,
+    service,
 };
 use lalia_proto::trust::Control;
 use std::collections::HashMap;
@@ -35,14 +37,14 @@ macro_rules! kinds {
 }
 
 const UNUSED: &str = "no command of the app writes it";
-const FILES: &str = "post-files writes them, but the trial has no step for files yet";
+const LISTS: &str = "Lalia writes it by itself after share-folder";
 const ONE_DEVICE: &str = "only for a member's other devices, and each has one here";
 const SERVICE: &str = "goes through the service; signer_props.rs tries the rosters";
 const BRIDGE: &str = "goes through the service; service_props.rs tries the rosters";
 
 kinds! {
     CHAT: ChatCommand {
-        ChatCommand::Post { attachments: Some(_), .. } => Not("files at a post", FILES),
+        ChatCommand::Post { attachments: Some(_), .. } => Written("post-files"),
         ChatCommand::Post { link_preview: Some(_), .. }
         | ChatCommand::Edit { link_preview: Some(_), .. } => Not("link previews", UNUSED),
         ChatCommand::Post { requested_ms: Some(_), .. } => Not("posts with an old time", UNUSED),
@@ -77,6 +79,11 @@ kinds! {
         NoteCommand::Delete { note: _ } => Written("delete-note"),
         NoteCommand::Restore { note: _ } => Written("restore-note"),
     }
+    FOLDERS: FoldersCommand {
+        FoldersCommand::Share { .. } => Written("share-folder"),
+        FoldersCommand::List { .. } => Not("the list of a shared folder", LISTS),
+        FoldersCommand::Stop { .. } => Written("stop-folder"),
+    }
     NETWORK: service::Change {
         service::Change::Create { .. } => Written("create-channel"),
         service::Change::Rename { .. } => Written("rename-channel"),
@@ -101,8 +108,8 @@ fn feature(label: FeatureLabel) -> Option<&'static [Kind]> {
         FeatureLabel::Chat => Some(CHAT),
         FeatureLabel::Personal => Some(PERSONAL),
         FeatureLabel::Notes => Some(NOTES),
+        FeatureLabel::Folders => Some(FOLDERS),
         FeatureLabel::Calendar
-        | FeatureLabel::Folders
         | FeatureLabel::Bridge
         | FeatureLabel::Page
         | FeatureLabel::Unknown(_) => None,
@@ -208,6 +215,20 @@ fn file(f: &FileDto) -> String {
         opt(f.reason.as_deref().map(text)),
         opt(f.saved_path.as_deref().map(text)),
     )
+}
+
+/// What the driver waits for: the look at a chosen folder, and of each shared
+/// one how many files came here by following it.
+fn folders(f: &FoldersDto) -> String {
+    let chosen = f.chosen.as_ref().map(|c| {
+        let reason = c.reason.as_deref().unwrap_or_default();
+        text(&format!("{:?} {reason}", c.state))
+    });
+    let shared = list(f.shared.iter().map(|s| {
+        let saved: u32 = s.follows.iter().map(|follow| follow.saved).sum();
+        format!("[{},{saved}]", text(&s.share))
+    }));
+    format!("{{\"chosen\":{},\"shared\":{shared}}}", opt(chosen))
 }
 
 /// A damaged row has only its place.
@@ -341,7 +362,7 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
     };
     format!(
         "{{\"t\":{},\"rev\":{},\"show\":{},\"online\":{},\"routes\":{},\"problem\":{},\
-         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"people\":{people},\"windows\":{windows}{}}}",
+         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"people\":{people},\"windows\":{windows}{}{}}}",
         now_ms(),
         f.state_rev,
         f.show_number,
@@ -357,6 +378,9 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
         // Absent if they are as in the frame before.
         f.files.as_ref().map_or_else(String::new, |files| {
             format!(",\"files\":{}", list(files.iter().map(file)))
+        }),
+        f.folders.as_ref().map_or_else(String::new, |shared| {
+            format!(",\"folders\":{}", folders(shared))
         }),
     )
 }
@@ -542,6 +566,22 @@ impl Peer {
             ["get", chat, item, part] => self.want(chat, item, part, None),
             // Into a folder, under the file's name, or with a number after it.
             ["save", chat, item, part, folder] => self.want(chat, item, part, Some(folder)),
+            // As the app does after each opening. Loaded files go there.
+            ["start-folders", downloads] => do_start_folders(id, own(downloads))
+                .map(|()| "null".to_owned())
+                .map_err(err),
+            // It can be shared once the frames say `Reviewed`.
+            ["choose-folder", chat, folder] => {
+                match do_choose_folder(id, own(chat), own(folder)).map_err(err)? {
+                    true => Ok("null".to_owned()),
+                    false => Err("another folder is being chosen".to_owned()),
+                }
+            }
+            ["share-folder", op] => Self::committed(do_share_folder(id, own(op))),
+            ["stop-folder", share, op] => Self::committed(do_stop_folder(id, own(share), own(op))),
+            ["follow-folder", share] => do_follow_folder(id, own(share), String::new(), false)
+                .map(|()| "null".to_owned())
+                .map_err(err),
             ["files", chat] => Ok(list(read_files(id, chat)?.iter().map(file))),
             ["bulk", chat, prefix, count] => {
                 let mut last = None;

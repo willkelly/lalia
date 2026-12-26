@@ -24,7 +24,7 @@ features = ["*/test-support", "*/convert", "lalia-voice/opus", "lalia-screen/cod
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 354
+passed = 355
 skipped = 1
 
 # Alone, because a call with any other package would turn on test-support.
@@ -49,7 +49,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 135
+passed = 147
 skipped = 0
 
 # Needs libopus: the shell of desktop.scm has it.
@@ -77,7 +77,7 @@ skipped = 0
 [suite.bridge]
 command = "cargo build --offline --locked --release -p lalia-api --bin lalia-bridge && LALIA_BRIDGE=${CARGO_TARGET_DIR:-$PWD/target}/release/lalia-bridge ${PYTHON:-python3} -B -m unittest discover -v -s bridge"
 files = ["bridge/test_*.py"]
-passed = 203
+passed = 204
 skipped = 3
 
 # test_planted.py builds a small crate, so it needs cargo, git and patch. The start program needs a static C library.
@@ -88,11 +88,11 @@ passed = 36
 skipped = 0
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
-# Every step of both ways round counts.
+# Every step of both ways round counts. 0264c7482 does not know polls, notes and files at a post: skipped before its update.
 [suite.versions]
 command = "cargo build --offline --locked --release -p lalia-api --features convert --example trial_peer --example convert_profile && python3 -B tool/two-computer-trial.py --programs ${LALIA_OLD_PROGRAM:?the kept trial_peer of the first version} ${CARGO_TARGET_DIR:-$PWD/target}/release/examples/trial_peer --seed 145"
-passed = 20
-skipped = 0
+passed = 18
+skipped = 6
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.
 [suite.cloudflare]
@@ -137,6 +137,7 @@ skipped = 0
 "skip started by the histories" = "every_history_can_still_join runs it, as a process to cut off"
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
+"skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
 "feature */bundled-sqlite" = "chooses the SQLite of the phone and desktop builds, hides no test"
 "feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"

@@ -174,6 +174,13 @@ impl Taken {
         follows.any(|(folder, skip)| is_inside(path, folder) && !skip.contains(path))
     }
 
+    /// Whether a click finds this content here or on its way. What has not come
+    /// yet follows its path to another content.
+    fn has(&self, path: &str, hash: Option<Hash>) -> bool {
+        let of = self.uses.get(path);
+        of.is_some_and(|of| !of.saved || Some(of.hash) == hash)
+    }
+
     /// It is no longer wanted, but it can just have been saved.
     fn drop_use(&mut self, path: &str) {
         if let Some(gone) = self.uses.remove(path) {
@@ -250,7 +257,6 @@ impl Folders {
                 share.dates.remove(path);
                 continue;
             }
-            self.written += 1;
             let is_sent = pick.next(3) == 0;
             let bytes = if let Some(name) = pick.of(sent).filter(|_| is_sent) {
                 self.count("a file of the chat lies there too");
@@ -260,17 +266,57 @@ impl Folders {
                 let content = u8::try_from(pick.next(3)).unwrap();
                 vec![content; SIZES[pick.next(SIZES.len())]]
             };
-            let share = &mut self.shares[s];
-            let size = bytes.len();
-            let hash = write(&place, &bytes, self.written);
-            let is_closed = act == 1 && size > 0;
-            close(&place, is_closed);
-            if !path.contains("/.") {
-                let file = (size as u64, (!is_closed).then_some(hash));
-                share.files.insert(path.to_owned(), file);
-                share.dates.insert(path.to_owned(), self.written);
-            }
+            let is_closed = act == 1 && !bytes.is_empty();
+            self.put(s, path, &bytes, is_closed);
         }
+    }
+
+    /// As `change`, but the others hear of it. A hidden file is never told, and
+    /// one that is not there cannot go.
+    fn change_told(&mut self, s: usize, sent: &[String], pick: &mut Pick) {
+        let before = self.shares[s].dates.clone();
+        self.change(s, sent, pick);
+        if self.shares[s].dates == before {
+            self.put(s, PATHS[0], &[0; 3], false);
+        }
+    }
+
+    fn put(&mut self, s: usize, path: &str, bytes: &[u8], is_closed: bool) {
+        self.written += 1;
+        let share = &mut self.shares[s];
+        let place = share.root.join(path);
+        let hash = write(&place, bytes, self.written);
+        close(&place, is_closed);
+        if !path.contains("/.") {
+            let file = (bytes.len() as u64, (!is_closed).then_some(hash));
+            share.files.insert(path.to_owned(), file);
+            share.dates.insert(path.to_owned(), self.written);
+        }
+    }
+}
+
+/// The step that waits for a newer list waited without end when the drawn
+/// change was a hidden file (HEGEL_SEED=582087437073, batch 18).
+#[test]
+fn a_change_that_is_told_is_in_the_list() {
+    let mut folders = Folders::new();
+    let root = folders.base().join("root");
+    folders.shares.push(Share {
+        key: (AudienceId::from_bytes([1; 32]), vec![0]),
+        chat: 0,
+        by: 0,
+        root,
+        files: Files::new(),
+        dates: BTreeMap::new(),
+        told: BTreeMap::new(),
+        away: false,
+        lists: Vec::new(),
+        ended: false,
+    });
+    for n in 0..300 {
+        let before = folders.shares[0].dates.clone();
+        folders.change_told(0, &[], &mut Pick(n));
+        assert_ne!(folders.shares[0].dates, before, "change {n}");
     }
 }
 
@@ -1049,6 +1095,40 @@ impl Live<'_> {
         let newer: Vec<_> = newer.cloned().collect();
         let first = pick.of(&newer).or_else(|| pick.of(&all)).unwrap();
         ticked.extend([first, pick.of(&all).unwrap()]);
+        self.click(i, s, ticked).await;
+        Ok(())
+    }
+
+    /// Until this device shows what lies there now, and wants that too.
+    async fn newest_list(&mut self, i: usize, s: usize) {
+        let mut changes = Changes::new(&self.h.peers);
+        loop {
+            changes.seen();
+            in_time("all is quiet", self.settle()).await;
+            all_read(&self.h.peers[i]).await;
+            let share = &self.folders.as_ref().unwrap().shares[s];
+            let known = known(&self.h.peers[i], &share.key);
+            let shows = known.is_some_and(|known| files_of(&known) == share.files);
+            let rows = rows(&self.h.peers[i], &share.key);
+            let wants = rows.iter().all(|(path, (row, _))| {
+                let (size, hash) = content(row);
+                share.files.get(path) == Some(&(size, Some(hash)))
+            });
+            if shows && wants {
+                return;
+            }
+            for p in &self.h.peers {
+                if let Some(due) = p.node.files_due() {
+                    p.route.reach(due);
+                }
+            }
+            in_time("the newest list is there", changes.next()).await;
+        }
+    }
+
+    /// The person gets these files, as the list shows them.
+    async fn click(&mut self, i: usize, s: usize, ticked: Files) {
+        let p = &self.h.peers[i];
         let key = self.folders.as_ref().unwrap().shares[s].key.clone();
         let clicks = ticked.iter().map(|(path, &(size, hash))| Click {
             key: key.clone(),
@@ -1076,8 +1156,8 @@ impl Live<'_> {
                     continue;
                 }
                 PickState::Taken => {
-                    let same = old.is_some_and(|old| Some(old.hash) == hash);
-                    assert!(same || taken.follows(&path), "{path} was never taken");
+                    let taken = taken.has(&path, hash) || taken.follows(&path);
+                    assert!(taken, "{path} was never taken");
                     continue;
                 }
                 PickState::Good => {}
@@ -1108,7 +1188,6 @@ impl Live<'_> {
             };
             taken.uses.insert(path, of);
         }
-        Ok(())
     }
 
     /// The folder for the copies, as the app shows it.
@@ -1276,7 +1355,7 @@ impl Live<'_> {
         let folders = self.folders.as_mut().unwrap();
         let aside = folders.base().join(format!("aside {seed} {s}"));
         fs::rename(&folder, &aside).unwrap();
-        folders.change(s, &sent, &mut pick);
+        folders.change_told(s, &sent, &mut pick);
         let node = self.h.peers[owner].node.clone();
         node.look_again(key.clone());
         self.looked(owner).await;
@@ -1317,4 +1396,57 @@ impl Live<'_> {
         in_time("a device opens again", self.reopen_simply(i)).await;
         Ok(())
     }
+}
+
+/// A file whose owner is not there stays on its way, and follows its path to
+/// what lies there later. A click on that is no second one (HEGEL_SEED=145,
+/// LALIA_BATCH=2).
+#[test]
+fn a_click_on_what_has_followed_its_owner() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut t = Trace::default();
+            h.connect().await;
+            h.drain(0).await;
+            let mut live = live::begin(&mut h, 0).await;
+            live.act_folder(0, Act::Share, Pick(0)).await.unwrap();
+            live.settle_folders().await;
+            let mut clicked = Vec::new();
+            // An empty file would need nobody, and be there at once.
+            for (place, bytes) in [("disk 1 0/Films", &[7; 9][..]), ("unplugged 0", &[1; 3])] {
+                let folders = live.folders.as_mut().unwrap();
+                folders.written += 1;
+                let nr = folders.written;
+                let hash = write(&folders.base().join(place).join("a.txt"), bytes, nr);
+                let share = &mut folders.shares[0];
+                let file = (bytes.len() as u64, Some(hash));
+                share.files.insert("a.txt".into(), file);
+                share.dates.insert("a.txt".into(), nr);
+                let (key, away) = (share.key.clone(), share.away);
+                if !away {
+                    live.h.peers[0].node.look_again(key);
+                    live.looked(0).await;
+                    live.newest_list(1, 0).await;
+                }
+                live.act_folder(0, Act::Plug, Pick(0)).await.unwrap();
+                live.newest_list(1, 0).await;
+                let shown = Files::from([("a.txt".to_owned(), file)]);
+                clicked.push(shown.clone());
+                live.click(1, 0, shown).await;
+                let key = &live.folders.as_ref().unwrap().shares[0].key;
+                let row = &rows(&live.h.peers[1], key)["a.txt"].0;
+                assert!(away || !is_saved(row), "it came without its owner");
+            }
+            assert_ne!(clicked[0], clicked[1]);
+            live.settle_folders().await;
+            let of = &live.folders.as_ref().unwrap().taken[&(2, 0)].uses["a.txt"];
+            assert!(of.saved && Some(of.hash) == clicked[1]["a.txt"].1, "{of:?}");
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
 }

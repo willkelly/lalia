@@ -300,6 +300,14 @@ impl History {
         !r.dm() || (p.model.established(r) && !p.model.dormant.contains(&r))
     }
 
+    /// Whether a private chat is still to come to this device. A bridge has
+    /// none that it could learn of.
+    pub(super) fn has_to_learn(&self, p: &Peer) -> bool {
+        self.learning()
+            && p.seed != profile::BRIDGE
+            && PRIVATE.into_iter().any(|r| !self.learned(p, r))
+    }
+
     /// Settle everything before a script that checks exact states.
     pub(super) async fn begin(&mut self, step: usize, change: Change) -> bool {
         self.run.step = step;

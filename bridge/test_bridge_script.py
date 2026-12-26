@@ -103,7 +103,7 @@ class BridgeScript(unittest.TestCase):
             capture_output=True, timeout=60, start_new_session=True,
             env={**os.environ, "XDG_DATA_HOME": str(self.data), "ASKED": str(self.asked),
                  "XDG_RUNTIME_DIR": str(self.root / "memory"), "FAULT": fault, "BREAK": broken,
-                 "PASSWORD_STORE_DIR": str(self.root / "store"),
+                 "PASSWORD_STORE_DIR": str(self.root / "store"), "GNUPGHOME": str(self.root / "gpg"),
                  "PATH": f"{self.programs}:{os.environ['PATH']}"})
         said = done.stdout + done.stderr
         self.assertNotIn("synthetic", said.replace(NETWORK, ""))
@@ -159,6 +159,10 @@ class BridgeScript(unittest.TestCase):
                     self.assertFalse(kept.exists())
                 if "fault" in trouble:
                     self.assertIn("The bridge can't be let in without that copy", said)
+                    self.assertNotIn("pass rm", said)
+                    # As when the touch came too late: the start below is enough.
+                    self.assertEqual("touch came too late, run the same command again" in said,
+                                     trouble["fault"] == "show")
                 # Again: the server and the token are there already.
                 code, said = self.script(answers=f"{NETWORK}\n")
                 self.assertEqual(code, 0, said)
@@ -220,6 +224,7 @@ class BridgeScript(unittest.TestCase):
         self.folder.rename(self.root / "lost")
         code, said = self.script(answers=f"123\nsynthetic-token\n{NETWORK}\n", fault="yes")
         self.assertNotEqual(code, 0)
+        self.assertIn("touch came too late, start again", said)
         self.assertIn("there can be only one", said)
         self.assertFalse((self.folder / "bridge").exists())
         self.assertIn("came back from", self.script(answers=f"{NETWORK}\n")[1])
@@ -231,17 +236,44 @@ class BridgeScript(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("do not come without that copy", said)
 
-    def test_the_bridge_stops_in_order_and_goes_on(self):
-        directory = self.root / "bridge"
-        directory.mkdir(mode=0o700)
-        copy = self.root / "copy.sqlite3"
-        with closing(sqlite3.connect(copy)) as db, db:
+    def test_a_missing_saved_history_is_named_and_starts_nothing(self):
+        self.begin()
+        python = self.folder / "python" / "bin" / "python"
+        python.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+        copy, other = self.root / "copy.sqlite3", self.root / "other.sqlite3"
+        for name in (copy, other):
+            self.history(name, guild="123")
+        copy.rename(self.root / "away")
+        (self.folder / "saved").write_text(str(copy))
+        (self.folder / "saved").chmod(0o600)
+        self.asked.unlink()
+        code, said = self.script()
+        self.assertEqual(code, 1)
+        self.assertEqual(said.splitlines()[-1], f"The saved history is not at {copy}. Put it back or "
+                         "mount its disk, then start again. Nothing is lost.")
+        self.assertNotIn("Error", said)
+        self.assertFalse(self.asked.exists())
+        self.assertFalse((self.folder / "spool").exists())
+        code, said = self.script("saved", other, answers="yes\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(said.splitlines()[-1],
+                         f"This bridge has another saved copy already, and stays with it: {copy}")
+
+    def history(self, path, guild):
+        """A saved history with one empty channel."""
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE channels(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE messages(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE histories(id TEXT PRIMARY KEY, status TEXT NOT NULL)")
             db.execute("INSERT INTO channels VALUES ('5', ?)", (json.dumps({
-                "id": "5", "guild_id": "1", "type": 0, "name": "general", "parent_id": None,
+                "id": "5", "guild_id": guild, "type": 0, "name": "general", "parent_id": None,
                 "flags": 0, "last_message_id": None, "permission_overwrites": []}),))
+
+    def test_the_bridge_stops_in_order_and_goes_on(self):
+        directory = self.root / "bridge"
+        directory.mkdir(mode=0o700)
+        copy = self.root / "copy.sqlite3"
+        self.history(copy, guild="1")
         # Without a token it never asks Discord.
         for name, text in (("server", "1"), ("saved", str(copy))):
             (directory / name).write_text(text)

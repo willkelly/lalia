@@ -837,6 +837,15 @@ async fn take(conn: &iroh::endpoint::Connection, name: &str) -> Option<Vec<u8>> 
     Some(bytes.to_vec())
 }
 
+/// What a file with this hash holds. Its name does not say that: an edit from
+/// outside can give the same content another name.
+pub fn content_of(file: BlobHash) -> Vec<u8> {
+    let own = ROOMS.map(|r| own_file(r.a()));
+    let mut names = FILES.into_iter().chain(own.iter().map(String::as_str));
+    let name = names.find(|&name| hash(name).as_bytes() == file.as_bytes());
+    content(name.unwrap_or_else(|| panic!("no step sends {file:?}")))
+}
+
 /// Ask for a file in the list, naming only the list.
 async fn take_child(conn: &iroh::endpoint::Connection, child: u64) -> Option<Vec<u8>> {
     let request = GetRequest::builder()
@@ -1837,7 +1846,7 @@ impl History {
         for (row, state) in p.node.files(&ROOMS.map(Room::a)) {
             if let FileState::Saved(path) = state {
                 let bytes = std::fs::read(&path).unwrap();
-                assert_eq!(bytes, content(&row.file.name));
+                assert_eq!(bytes, content_of(row.file.hash));
                 assert!(saved.insert(path), "two files in one place");
             }
         }

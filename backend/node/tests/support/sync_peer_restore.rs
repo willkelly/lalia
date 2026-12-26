@@ -157,6 +157,10 @@ pub(super) const OWNED: [[&str; 5]; 3] = [
 
 /// Far above every number that a history reaches by counting.
 const SERVICE_TIME: u64 = 1_798_070_400_000;
+/// The service says whole seconds, and every loss needs a new sign-in. Nothing
+/// enforces that a device writes fewer entries in between than this has
+/// milliseconds. The histories are short enough (the limit: `sync-3h.md`).
+const SIGN_IN_AGAIN: u64 = 1_000;
 
 pub(super) const LOST: &str = "store given up";
 
@@ -429,6 +433,9 @@ impl History {
         .await;
         eprintln!("peer-lost seed={} {damage:?} {struck}", self.peers[i].seed);
         totals.many(LOST, usize::from(struck));
+        if struck {
+            totals.count(format!("{LOST}: {damage:?}"));
+        }
         *self.restored.losses.entry(self.peers[i].seed).or_default() += 1;
         let newest = self.head.clone();
         let nothing = Saved {
@@ -462,7 +469,7 @@ impl History {
         self.put_back(i, nothing, t, totals).await;
         // The service has the newest head, and says what time it is.
         self.head = newest;
-        let after = SERVICE_TIME + self.restored.losses.values().sum::<u64>();
+        let after = SERVICE_TIME + SIGN_IN_AGAIN * self.restored.losses.values().sum::<u64>();
         let p = &mut self.peers[i];
         p.node
             .apply_offer(self.head.signed(), Some(after))
@@ -1161,4 +1168,29 @@ impl History {
 
 fn message(&(_, device, event_id): &Event) -> MessageRef {
     MessageRef { device, event_id }
+}
+
+/// Between two sign-ins the time of the service has moved on by more than a
+/// device writes, so its numbers do too (HEGEL_SEED=145, LALIA_BATCH=1).
+#[test]
+fn a_store_given_up_twice() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            for _ in 0..2 {
+                let lose = Step::Lose(0, broken::Damage::Book);
+                h.restore(lose, &mut t, &mut totals).await;
+                for _ in 0..4 {
+                    let post = Step::Post(0, Room::Channel);
+                    h.restore(post, &mut t, &mut totals).await;
+                }
+            }
+            assert_eq!(totals.of(LOST), 2);
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
 }

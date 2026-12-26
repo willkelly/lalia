@@ -229,3 +229,34 @@ impl History {
         }
     }
 }
+
+/// A bridge has no private chats. So it has none to learn again either after a
+/// member had to go on without its store (HEGEL_SEED=145, LALIA_BATCH=2). Its
+/// new Link does no work for it, so a damaged wrap stays unnoticed until then
+/// (HEGEL_SEED=1093, LALIA_BATCH=17).
+#[test]
+fn a_store_given_up_beside_a_bridge() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let (mut t, mut totals) = (Trace::default(), Seen::default());
+            h.bridge = true;
+            h.connect().await;
+            h.add_peer(0, 3_600_000).await;
+            h.post(0, Bridged, &mut totals).await;
+            h.drain(0).await;
+            let lose = Step::Lose(1, broken::Damage::Book);
+            h.restore(lose, &mut t, &mut totals).await;
+            assert_eq!(totals.of(restore::LOST), 1);
+            h.drain(0).await;
+            let wrap = quiet::Part::Wrap;
+            let damaged = h.damage(2, Bridged, wrap, 0, &mut t, &mut totals).await;
+            assert!(damaged.is_some());
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
