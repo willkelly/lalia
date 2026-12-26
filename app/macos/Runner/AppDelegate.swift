@@ -31,9 +31,21 @@ class AppDelegate: FlutterAppDelegate {
     let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue
     let ends = [OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShutDown)]
     // What counts is on the disk by then.
-    if let reason, ends.contains(reason) { return .terminateNow }
+    if let reason, ends.contains(reason) {
+      #if LALIA_MAC_VOICE
+        // Stop both lines, but never hold up a log off.
+        (mainFlutterWindow as? MainFlutterWindow)?.voice?.drain()
+      #endif
+      return .terminateNow
+    }
     guard !mayEnd, let view = mainFlutterWindow?.contentViewController as? FlutterViewController
-    else { return .terminateNow }
+    else {
+      #if LALIA_MAC_VOICE
+        // The hidden window can outlive the engine.
+        (mainFlutterWindow as? MainFlutterWindow)?.finishMedia()
+      #endif
+      return .terminateNow
+    }
     let question = #"{"method":"System.requestAppExit","args":[{"type":"cancelable"}]}"#
     view.engine.binaryMessenger.send(
       onChannel: "flutter/platform", message: Data(question.utf8)

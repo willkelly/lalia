@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart' hide Row;
@@ -1003,7 +1004,28 @@ final _message = Row(
 );
 
 void main() {
-  testWidgets('a film of a message plays once it is here', (tester) async {
+  testWidgets(
+    'a posted film offers only the players in this build',
+    (tester) async {
+      final core = _Posted();
+      await pumpApp(tester, core: core, player: FilmRunner());
+      core.showUse(null);
+      core.told.add(inVoice(generalChannel.id));
+      await tester.pumpAndSettle();
+      const macFilms =
+          bool.fromEnvironment('LALIA_MAC_VOICE') &&
+          bool.fromEnvironment('LALIA_MAC_FILMS');
+      final films =
+          defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.macOS && macFilms;
+      expect(find.byTooltip('Play Trip.MP4'), films ? findsOne : findsNothing);
+      expect(find.text('Watch together'), films ? findsOne : findsNothing);
+      expect(core.films, isEmpty);
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  Future<void> playPostedFilm(WidgetTester tester) async {
     await loadFontsForPictures();
     final core = _Posted(), runner = FilmRunner();
     final store = await pumpApp(tester, core: core, player: runner);
@@ -1058,7 +1080,13 @@ void main() {
     expect(find.text('This video is no longer in the chat.'), findsOneWidget);
     expect(find.text('Try again'), findsNothing);
     expect((runner.decks.length, dropped), (0, 1));
-  });
+  }
+
+  testWidgets(
+    'a film of a message plays once it is here',
+    playPostedFilm,
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets(
     'a film follows my wishes and tells the truth',

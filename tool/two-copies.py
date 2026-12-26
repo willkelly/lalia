@@ -344,7 +344,9 @@ class Mac:
         self._do(window, "set frontmost to true")
 
     def end_session(self, window, ends):
-        self.quit(window, "rlgo")
+        reply = self.quit(window, "rlgo")
+        if reply != "reply errn 0":
+            raise SystemExit(f"FAILED: expected reply errn 0 to the log off, got {reply!r}")
 
     def quit(self, window, *reason):
         """Send Cmd+Q, or with a reason the quit event of a log off."""
@@ -414,16 +416,18 @@ class Mac:
 
 
 def check_quits(quit_app, log, more):
-    # userCanceledErr, whether in the reply or reported by sendEvent itself.
-    cancelled = ("reply errn -128", "error -128")
-    if quit_app() not in cancelled:
-        raise SystemExit("FAILED: the app did not cancel the first Cmd+Q")
+    # Lalia cancels Cmd+Q and ends itself once Dart has saved and said goodbye.
+    user_canceled_err = ("reply errn -128", "error -128")
+    if quit_app() not in user_canceled_err:
+        raise SystemExit("FAILED: expected userCanceledErr (-128) for the first Cmd+Q")
     while b" app closing\n" not in (lines := log.read()):
         if b" app closed\n" in lines or not more():
             raise SystemExit("FAILED: no start of the goodbye after Cmd+Q")
     if b" app closed\n" in lines:
         raise SystemExit("FAILED: goodbye already over before the second Cmd+Q")
-    if quit_app() not in cancelled or b" app closed\n" in log.read():
+    if quit_app() not in user_canceled_err:
+        raise SystemExit("FAILED: no second Cmd+Q cancellation (expected userCanceledErr, -128)")
+    if b" app closed\n" in log.read():
         raise SystemExit("FAILED: no second Cmd+Q refused during the goodbye")
 
 
@@ -553,6 +557,9 @@ def log_off(copy, peer):
         until(lambda: f"{sorted(WRITTEN)} at {copy.name}, only {copy.texts()}", lambda: copy.texts() == sorted(WRITTEN))
 
     def ends():
+        if not windows:
+            # The previous copy can log its goodbye after this one starts.
+            before = len(copy.log())
         asked = time.monotonic()
         copy.desk.end_session(copy.window, 1)
         copy.end(copy.process)  # A crash would show in the exit code.
@@ -560,9 +567,8 @@ def log_off(copy, peer):
             return
         if (took := time.monotonic() - asked) > 5:
             raise SystemExit(f"FAILED: Lalia held up the log off for {took:.1f} s")
-        # Flutter's "cancel" stops the log off and closes the app only then, with a goodbye.
-        if "app closed" in copy.log()[copy.seen:]:
-            raise SystemExit("FAILED: Lalia stopped the log off and closed after it")
+        if re.search(r"^\d+ app (closing|closed)\n", copy.log()[before:], re.MULTILINE):
+            raise SystemExit("FAILED: Lalia said goodbye during the log off")
 
     if windows:
         copy.desk.end_session(copy.window, 0)

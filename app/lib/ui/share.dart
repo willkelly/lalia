@@ -1,12 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
 
 import '../core/share.dart';
 import '../core/voice.dart';
+import 'desktop_media.dart';
 import 'ident.dart';
 import 'media_controls.dart';
 import 'model.dart';
@@ -63,11 +62,13 @@ class VolumeSlider extends StatelessWidget {
 /// The app that is heard with my screen.
 class _ShareSound extends StatefulWidget {
   const _ShareSound({
+    required this.capture,
     required this.store,
     required this.sound,
     required this.window,
     required this.menu,
   });
+  final AppCapture capture;
   final Store store;
   final MySoundDto? sound;
   final MenuController menu;
@@ -81,7 +82,7 @@ class _ShareSound extends StatefulWidget {
 
 class _ShareSoundState extends State<_ShareSound> {
   MenuController get _menu => widget.menu;
-  bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
+  bool get _includesChildren => widget.capture == AppCapture.tree;
   String _tree(String name) => 'Sound of $name and programs it starts';
 
   /// When the menu was opened. Null: this version cannot record them.
@@ -133,8 +134,7 @@ class _ShareSoundState extends State<_ShareSound> {
       for (final it in apps)
         if (it.window) it.app,
     ];
-    // Windows includes programs started by the app. Ask before sharing it.
-    if (!_windows && own.length == 1) return _choose(own.single);
+    if (!_includesChildren && own.length == 1) return _choose(own.single);
     if (!apps.any((it) => it.plays)) return _choose(null);
     if (widget.store.state.narrow) return setState(() => _asks = true);
     setState(() => _byItself = true);
@@ -168,7 +168,7 @@ class _ShareSoundState extends State<_ShareSound> {
           : null;
       if (mounted) {
         setState(() {
-          _apps = _windows && apps != null
+          _apps = _includesChildren && apps != null
               ? [
                   ...apps.where((it) => it.window),
                   ...apps.where((it) => !it.window),
@@ -199,7 +199,9 @@ class _ShareSoundState extends State<_ShareSound> {
         Text(text, style: const TextStyle(color: Lalia.textDim, fontSize: 13)),
       ),
     );
-    final overflow = _windows ? TextOverflow.visible : TextOverflow.ellipsis;
+    final overflow = _includesChildren
+        ? TextOverflow.visible
+        : TextOverflow.ellipsis;
     Widget choice(SoundAppDto? app, {bool plays = false}) => MenuItemButton(
       // The choice leaves before the list closes, which would be one too.
       closeOnActivate: false,
@@ -220,7 +222,7 @@ class _ShareSoundState extends State<_ShareSound> {
               child: Text(switch (app) {
                 null => 'No sound',
                 allApps => 'All apps',
-                _ when _windows => _tree(app.name),
+                _ when _includesChildren => _tree(app.name),
                 _ => app.name,
               }, overflow: overflow),
             ),
@@ -242,12 +244,12 @@ class _ShareSoundState extends State<_ShareSound> {
             if (_looking == null && !_failed && _apps != null) choice(allApps),
             for (final it in _apps ?? const <ListedApp>[])
               choice(it.app, plays: it.plays),
-            if (_windows && _apps?.isNotEmpty == true)
+            if (_includesChildren && _apps?.isNotEmpty == true)
               line('This includes its other windows and programs it starts.'),
             line(switch (_apps) {
               _ when _looking != null => 'Looking for apps that play a sound…',
               _ when _failed => "Lalia can't reach the sound of this computer.",
-              null when _windows =>
+              null when _includesChildren =>
                 "Windows can't share app sound on this computer.",
               null => "This version of Lalia can't share the sound of an app.",
               [] =>
@@ -279,7 +281,7 @@ class _ShareSoundState extends State<_ShareSound> {
             (true, true) =>
               'Viewers hear everything this computer plays, except Lalia',
             (true, false) => 'No other app plays now',
-            (_, true) when _windows => _tree(sound.app.name),
+            (_, true) when _includesChildren => _tree(sound.app.name),
             (_, true) => 'Viewers hear all that ${sound.app.name} plays',
             (_, false) => '${sound.app.name} plays nothing now',
           }),
@@ -294,11 +296,13 @@ class ScreenTiles extends StatelessWidget {
     super.key,
     required this.store,
     required this.pictures,
+    required this.appSound,
     required this.height,
     required this.soundMenu,
   });
   final Store store;
   final PictureDevice? pictures;
+  final AppCapture appSound;
 
   /// Of the list of apps beside my own share.
   final MenuController soundMenu;
@@ -397,8 +401,11 @@ class ScreenTiles extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (share != null && !share.picking)
+                  if (share != null &&
+                      !share.picking &&
+                      appSound != AppCapture.none)
                     _ShareSound(
+                      capture: appSound,
                       store: store,
                       sound: share.sound,
                       window: share.window,

@@ -15,6 +15,9 @@ use lalia_proto::chat::{AuthorId, ChatPayload, MessageRef, Poll, PollChoice};
 use lalia_proto::ids::{DeviceId, EventId, MemberId};
 use lalia_proto::wire::{decode, encode};
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 fn device(n: u8) -> DeviceId {
     DeviceId::from_bytes([n; 32])
 }
@@ -58,6 +61,7 @@ impl Entry {
     }
     fn bytes(&self) -> Vec<u8> {
         let mut bytes = encode(&self.payload()).unwrap();
+        test_payload::written::<ChatPayload>(&bytes);
         if self.half {
             // One more field in the map of `[kind, {...}]`.
             bytes[2] += 1;

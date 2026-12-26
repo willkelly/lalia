@@ -145,6 +145,11 @@ impl From<&Message> for super::sql::Visible {
 /// One more field at the end of a payload map, from a later version. A key
 /// below 32 must be understood.
 pub const MUST_KNOW: &[u8] = &[0x18, 31, 0xf5];
+pub const MUST_KNOW_NULL: &[u8] = &[0x18, 31, 0xf6];
+
+pub fn half_edit(payload: &[u8]) -> bool {
+    payload.ends_with(MUST_KNOW) || payload.ends_with(MUST_KNOW_NULL)
+}
 
 // No entry = no visible post. An entry with no message = it cannot be shown.
 pub type View = BTreeMap<ScopedKey, Option<Message>>;
@@ -404,7 +409,7 @@ pub fn view(facts: &Facts) -> View {
                 m.chain = m.chain.max(f.stamp_ms);
                 if !m.withdrawn {
                     m.text = text;
-                    m.newer[1] = link_preview.is_some() || f.payload_cbor.ends_with(MUST_KNOW);
+                    m.newer[1] = link_preview.is_some() || half_edit(&f.payload_cbor);
                     match &mut m.origin {
                         None => {
                             m.edited = true;

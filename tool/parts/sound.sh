@@ -11,7 +11,14 @@ if [ -x "$libs/bin/pkgconf.exe" ]; then export PKG_CONFIG=$libs/bin/pkgconf.exe;
 status=0
 cmake -S tool/parts/sound -B target/sound -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$PWD/target/sound/bin"
-if [[ ${RUNNER_OS:-} == Windows || $(uname -s) == MINGW* ]]; then
+if [[ $(uname -s) == Darwin ]]; then
+    echo "== coreaudio_check (synthetic)"
+    if cmake --build target/sound --config Release --target coreaudio_check; then
+        target/sound/bin/coreaudio_check || status=1
+    else
+        status=1
+    fi
+elif [[ ${RUNNER_OS:-} == Windows || $(uname -s) == MINGW* ]]; then
     echo "== wasapi_check (synthetic)"
     if cmake --build target/sound --config Release --target wasapi_check; then
         target/sound/bin/wasapi_check.exe || status=1

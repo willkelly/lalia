@@ -18,6 +18,23 @@ class StreamInput {
       : stream(std::move(stream)), size(size) {}
   void interrupt() { stream->interrupt(); }
 
+#ifdef LALIA_MAC_FILMS
+  // A decoder failed during opening. Drain a pending answer and prevent
+  // further questions, even if the old demuxer flushes again on its way out.
+  void retire() {
+    std::lock_guard<std::mutex> lock(turn);
+    retired = true;
+    if (!flushing && waits && !stream->request(0, 0)) stream->interrupt();
+    flushing = true;
+  }
+
+  // Only after the old pipeline has stopped, on the player's thread.
+  std::unique_ptr<StreamInput> reopen() {
+    return std::make_unique<StreamInput>(std::move(stream), size);
+  }
+  const guint8* header() const { return stream->header; }
+#endif
+
   void attach(GstAppSrc* src) {
     gst_app_src_set_stream_type(src, GST_APP_STREAM_TYPE_RANDOM_ACCESS);
     gst_app_src_set_size(src, size);
@@ -49,7 +66,7 @@ class StreamInput {
   }
 
  private:
-  const std::unique_ptr<FilmStream> stream;
+  std::unique_ptr<FilmStream> stream;
   const guint64 size;
   guint64 position = 0;
   static constexpr guint max_request = 1024 * 1024;
@@ -57,9 +74,15 @@ class StreamInput {
   // Both under `turn`.
   bool waits = false;
   bool flushing = false;
+#ifdef LALIA_MAC_FILMS
+  bool retired = false;
+#endif
 
   void flush(bool starts) {
     std::lock_guard<std::mutex> lock(turn);
+#ifdef LALIA_MAC_FILMS
+    if (retired) return;
+#endif
     if (starts && !flushing && waits && !stream->request(0, 0))
       stream->interrupt();
     flushing = starts;

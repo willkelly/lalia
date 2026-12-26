@@ -1,4 +1,4 @@
-//! The Windows player can give up a question while its streaming thread
+//! The player can give up a question while its streaming thread
 //! waits for the answer. Only that thread (or the header probe) may block.
 use std::ffi::c_void;
 use std::pin::Pin;
@@ -131,7 +131,7 @@ unsafe extern "C" fn release(state: *mut c_void) {
     drop(unsafe { Box::from_raw(state.cast::<Endpoint>()) });
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]
 #[unsafe(no_mangle)]
 pub extern "C" fn lalia_take_film_stream(session: u64, film: u32) -> RawFilmStream {
     RawFilmStream::new(crate::api::files::take_film(session, film))

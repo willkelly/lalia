@@ -408,6 +408,17 @@ pub enum DiskCorruption {
         id: EntryHash,
         part: SyncPart,
     },
+    /// Lose the hour of a held entry, leaving its signed original intact.
+    LoseHeldHour {
+        audience_id: AudienceId,
+        id: EntryHash,
+    },
+    /// Change a held entry's saved hour without changing its signed original.
+    SetHeldHour {
+        audience_id: AudienceId,
+        id: EntryHash,
+        hour: i64,
+    },
     /// Lose the inclusion sequence of a record, leaving its comparison key.
     LoseSyncSequence {
         audience_id: AudienceId,
@@ -483,6 +494,8 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
             audience_id: None, ..
         } => count(&conn, "chats", [])?,
         DiskCorruption::CorruptSyncRecord { .. }
+        | DiskCorruption::LoseHeldHour { .. }
+        | DiskCorruption::SetHeldHour { .. }
         | DiskCorruption::CorruptSyncPart { .. }
         | DiskCorruption::LoseSyncSequence { .. }
         | DiskCorruption::LoseSyncRecord { .. }
@@ -516,6 +529,14 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
     let empty = matches!(fault, DiskCorruption::WipeViews { .. });
     ensure!(expected > 0 || empty, "empty fixture selection");
     let changed = match fault {
+        DiskCorruption::LoseHeldHour { audience_id, id } => conn.execute(
+            "UPDATE sync_records SET hour=NULL WHERE a=(SELECT short FROM names WHERE id=?1) AND id=?2 AND status>1 AND hour IS NOT NULL",
+            params![audience_id.as_bytes(), id.as_bytes()],
+        )?,
+        DiskCorruption::SetHeldHour { audience_id, id, hour } => conn.execute(
+            "UPDATE sync_records SET hour=?3 WHERE a=(SELECT short FROM names WHERE id=?1) AND id=?2 AND status>1 AND hour IS NOT ?3",
+            params![audience_id.as_bytes(), id.as_bytes(), hour],
+        )?,
         DiskCorruption::CorruptSyncRecord { audience_id, id, bytes } => conn.execute(
             "UPDATE sync_records SET raw=?3,proof=NULL,body=NULL WHERE a=(SELECT short FROM names WHERE id=?1) AND id=?2 AND raw IS NOT ?3",
             params![audience_id.as_bytes(), id.as_bytes(), bytes],

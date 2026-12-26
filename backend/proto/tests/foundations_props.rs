@@ -1943,18 +1943,38 @@ fn the_number_of_an_unknown_key_says_whether_it_may_be_ignored() {
     let understands = |hex: &str| {
         let digits = hex.as_bytes().chunks(2).map(|b| str::from_utf8(b).unwrap());
         let sent: Vec<_> = digits.map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
-        understood(&decode::<ChatPayload>(&sent).unwrap(), &sent)
+        let domain = "lalia/test/chat";
+        let signed = SignedEnvelope::from_fields(EnvelopeFields {
+            domain: domain.into(),
+            signer: dev_id(11),
+            payload: ByteVec::from(sent.clone()),
+            signature: lalia_proto::wire::sign_domain(&sk(11), domain, &sent).into(),
+        })
+        .unwrap();
+        let bytes = signed.as_bytes();
+        let received = SignedEnvelope::from_bytes(bytes).unwrap();
+        let post: ChatPayload = received.verify_and_decode(domain).unwrap();
+        let known = understood(&post, &received.payload);
+        assert_eq!(encode(&received).unwrap(), bytes);
+        assert_eq!(received.payload.as_slice(), sent);
+        known
     };
     // [0, {0: 1000, 1: "a"}], then the same with one more field.
     assert!(understands("8200a2001903e8016161"));
     assert!(!understands("8200a3001903e8016161181ff5"), "key 31");
     assert!(understands("8200a3001903e80161611820f5"), "key 32");
     assert!(!understands("8200a4001903e80161611820f5181ff5"), "both");
-    // Another way to write the same is no difference: a map without a
-    // length, a long number, and a known field (2) that is empty.
+    // A map without a length and a long number have the same keys.
     assert!(understands("8200bf001a000003e8016161ff"));
     assert!(!understands("8200bf001a000003e8016161181ff5ff"));
-    assert!(understands("8200a3001903e801616102f6"));
+    assert!(!understands("8200a3001903e8016161181ff6"), "null at 31");
+    assert!(understands("8200a3001903e80161611820f6"));
+    assert!(!understands("8200bf0001016161181ff6ff"));
+    // A writer with no reply omits key 2. An explicit null loses a key.
+    assert!(!understands("8200a3001903e801616102f6"));
+    // Inside a link preview.
+    assert!(!understands("8200a3000101616104a3006161016162181ff6"));
+    assert!(understands("8200a3000101616104a30061610161621820f6"));
     // The same inside a payload: field 3 is a list of attachments.
     let file = |fields: &str, more: &str| {
         let hash = "07".repeat(32);
@@ -1963,6 +1983,9 @@ fn the_number_of_an_unknown_key_says_whether_it_may_be_ignored() {
     assert!(understands(&file("a3", "")));
     assert!(!understands(&file("a4", "181ff5")));
     assert!(understands(&file("a4", "1822f5")));
+    assert!(!understands(&file("a4", "181ff6")));
+    assert!(understands(&file("a4", "1822f6")));
+    assert!(understands(&file("a4", "1822a105f6")));
 }
 
 #[test]

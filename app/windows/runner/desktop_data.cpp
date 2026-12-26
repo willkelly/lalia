@@ -1,11 +1,13 @@
 #include "desktop_data.h"
 
 #include <ole2.h>
-#include <shellapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
+#include <string_view>
+#include <type_traits>
 
 namespace {
 
@@ -29,6 +31,51 @@ FORMATETC Bitmap() { return Format(CF_DIB, TYMED_HGLOBAL); }
 
 bool Has(IDataObject* data, FORMATETC format) {
   return data->QueryGetData(&format) == S_OK;
+}
+
+// Walk the one block we were given. A complete first name is no evidence
+// that the rest fit. The list needs a second zero, within the block.
+template <typename Char>
+FileReadStatus Names(std::basic_string_view<Char> names,
+                     std::vector<std::wstring>* paths) {
+  while (!names.empty() && names.front()) {
+    const size_t end = names.find(Char{});
+    if (end == names.npos || end > INT_MAX)
+      return {"missing or overlong DROPFILES name"};
+    if constexpr (std::is_same_v<Char, wchar_t>) {
+      paths->emplace_back(names.data(), end);
+    } else {
+      // An ANSI name takes at most one UTF-16 unit per byte.
+      std::wstring path(end, L'\0');
+      const int length = static_cast<int>(end);
+      const int written = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS,
+                                              names.data(), length,
+                                              path.data(), length);
+      if (!written) return {"MultiByteToWideChar", GetLastError()};
+      path.resize(written);
+      paths->push_back(std::move(path));
+    }
+    names.remove_prefix(end + 1);
+  }
+  if (paths->empty() || names.empty())
+    return {"empty or unterminated DROPFILES list"};
+  return {};
+}
+
+FileReadStatus DropFiles(const char* bytes, size_t room,
+                         std::vector<std::wstring>* paths) {
+  DROPFILES header;
+  if (room < sizeof(header)) return {"short DROPFILES header"};
+  memcpy(&header, bytes, sizeof(header));
+  if (header.pFiles < sizeof(header) || header.pFiles >= room ||
+      (header.fWide && header.pFiles % sizeof(wchar_t)))
+    return {"invalid DROPFILES offset"};
+  bytes += header.pFiles;
+  room -= header.pFiles;
+  if (!header.fWide) return Names(std::string_view(bytes, room), paths);
+  return Names(std::wstring_view(reinterpret_cast<const wchar_t*>(bytes),
+                                 room / sizeof(wchar_t)),
+               paths);
 }
 
 // The memory that |data| holds in |format|, at most |limit| bytes of it.
@@ -124,21 +171,31 @@ bool HasPicture(IDataObject* data) {
   return Has(data, Descriptor()) || Has(data, Png()) || Has(data, Bitmap());
 }
 
-std::vector<std::wstring> ReadFiles(IDataObject* data) {
+std::vector<std::wstring> ReadFiles(IDataObject* data, FileReadStatus* status) {
   std::vector<std::wstring> paths;
   auto format = Files();
   STGMEDIUM medium = {};
-  if (data->GetData(&format, &medium) != S_OK) return paths;
-  auto drop = static_cast<HDROP>(medium.hGlobal);
-  const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-  for (UINT i = 0; i < count; ++i) {
-    // Without the end sign, which needs room of its own.
-    const UINT length = DragQueryFileW(drop, i, nullptr, 0);
-    std::wstring path(length + 1, L'\0');
-    path.resize(DragQueryFileW(drop, i, path.data(), length + 1));
-    paths.push_back(std::move(path));
+  const HRESULT result = data->GetData(&format, &medium);
+  FileReadStatus read;
+  if (result != S_OK) {
+    read = {"IDataObject::GetData", ERROR_SUCCESS, result};
+  } else if (medium.tymed != TYMED_HGLOBAL || !medium.hGlobal) {
+    read = {"invalid CF_HDROP medium"};
+  } else if (const auto* bytes =
+                 static_cast<const char*>(GlobalLock(medium.hGlobal))) {
+    const size_t room = GlobalSize(medium.hGlobal);
+    read = room ? DropFiles(bytes, room, &paths)
+                : FileReadStatus{"GlobalSize", GetLastError()};
+    GlobalUnlock(medium.hGlobal);
+  } else {
+    read = {"GlobalLock", GetLastError()};
   }
-  ReleaseStgMedium(&medium);
+  if (status) {
+    *status = read;
+    status->sequence = GetClipboardSequenceNumber();
+  }
+  if (result == S_OK) ReleaseStgMedium(&medium);
+  if (read.problem) return {};
   return paths;
 }
 

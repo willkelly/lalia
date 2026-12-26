@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/voice.dart';
+import 'desktop_media.dart';
 import 'film_view.dart';
 import 'ident.dart';
 import 'keys.dart' show talkKey;
@@ -526,7 +527,9 @@ class VoiceBar extends StatelessWidget {
                     _people(store, people),
                     MicButtons(store),
                     // A film is what this room looks at.
-                    if (mine.share == null && voice.film == null)
+                    if (DesktopMedia.current.shareScreen &&
+                        mine.share == null &&
+                        voice.film == null)
                       _button(
                         store,
                         'Share a screen or window',

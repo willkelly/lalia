@@ -11,13 +11,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data' show Uint8List;
 
-import 'package:flutter/foundation.dart'
-    show
-        TargetPlatform,
-        defaultTargetPlatform,
-        listEquals,
-        mapEquals,
-        setEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:crypto/crypto.dart';
 
 import '../core/devices.dart' show NetworkDevice;
@@ -32,9 +26,9 @@ import '../core/spoilers.dart';
 import '../core/voice.dart';
 import 'calendar_time.dart';
 import 'commands.dart';
+import 'desktop_media.dart';
 import 'file_card.dart';
 import 'general_watch.dart';
-import 'key_fence.dart' show usesGtk;
 import 'keys.dart' show talkKey;
 import 'path.dart';
 

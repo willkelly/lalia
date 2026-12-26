@@ -145,6 +145,7 @@ pub(super) fn on_purpose(
         history.run(&changes, &plan, first, t, totals).await;
         totals.add(&history.features.seen);
     });
+    first::step("overtake", 0, None, format_args!("check {row:?}"));
     assert!(t.rows().any(|&seen| seen == row), "never reached {row:?}");
     totals.count(row.join(" "));
 }

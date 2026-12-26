@@ -71,7 +71,13 @@ pub fn serve(source: impl FilmSource) -> io::Result<(tokio::io::DuplexStream, Jo
     Ok(in_memory(source))
 }
 
-#[cfg(any(windows, test))]
+/// In-memory endpoint for the macOS player. Other Unix clients keep `serve`.
+#[cfg(target_os = "macos")]
+pub fn serve_in_memory(source: impl FilmSource) -> (tokio::io::DuplexStream, JoinHandle<()>) {
+    in_memory(source)
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 fn in_memory(source: impl FilmSource) -> (tokio::io::DuplexStream, JoinHandle<()>) {
     // One buffer in each direction. A large answer can wait for the
     // player to drain it without holding up a 12-byte cancellation.

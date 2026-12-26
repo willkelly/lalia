@@ -1015,11 +1015,11 @@ impl Crossings {
                 && (*a, *d) == writer
                 && !old.damaged
                 && old.status != Status::Admitted
-                && before.jobs[due].position.cursor.as_slice() < id.as_bytes().as_slice()
+                && before.jobs[due].position.cursor < m.recheck_key(id)
                 && after
                     .jobs
                     .get(due)
-                    .is_none_or(|j| id.as_bytes().as_slice() <= j.position.cursor.as_slice())
+                    .is_none_or(|j| m.recheck_key(id) <= j.position.cursor)
             {
                 let state = cells::candidate(Some(old));
                 let access = before.full.contains(a);

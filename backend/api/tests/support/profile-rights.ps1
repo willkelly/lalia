@@ -31,21 +31,35 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
     if (Test-Path -LiteralPath $local) { throw 'Local already exists' }
     [void][IO.Directory]::CreateDirectory($local, $acl)
 } elseif ($env:LALIA_TEST_ENTRIES -match '^block:(blocked-[ab])$') {
-    # Deny WRITE_DAC even to the owner; leave deletion and normal use alone.
     $blocked = Get-Item -LiteralPath (Join-Path $local "lalia-profiles/$($Matches[1])")
-    $acl = $blocked.GetAccessControl($access)
-    $acl.SetSecurityDescriptorSddlForm("D:P(D;;WD;;;OW)(D;;WD;;;$user)(A;;FA;;;$user)", $access)
-    $blocked.SetAccessControl($acl)
-    # Check the refusal itself. A successful second write would mean the
-    # fixture let this account repair the file, so no warning was due.
-    $again = $blocked.GetAccessControl($access)
-    $again.SetSecurityDescriptorSddlForm($acl.GetSecurityDescriptorSddlForm($access), $access)
+    if ($blocked.PSIsContainer -or $blocked.Length -ne 0 -or $blocked.LinkType) {
+        throw 'Expected an empty, ordinary test file'
+    }
+    function OpenForRules {
+        # The managed setter can also need to read the existing DACL.
+        # Both ACLs grant READ_CONTROL; only the first grants WRITE_DAC.
+        $rights = [Security.AccessControl.FileSystemRights]'ReadAttributes, ReadPermissions, ChangePermissions'
+        return [IO.FileStream]::new($blocked.FullName, [IO.FileMode]::Open,
+            $rights, [IO.FileShare]::ReadWrite, 4096, [IO.FileOptions]::None)
+    }
+    # An explicit OWNER RIGHTS grant replaces the owner's implicit
+    # READ_CONTROL and WRITE_DAC. Keep read, write and DELETE for cleanup.
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm("D:P(A;;RC;;;S-1-3-4)(A;;FRFWSD;;;$user)", $access)
+    $file = OpenForRules
+    try { $file.SetAccessControl($acl) } finally { $file.Dispose() }
+
+    # Check the file remains readable. Like repair_child, request WRITE_DAC
+    # on a fresh handle. Only refusal to open that handle proves the block.
+    [void]$blocked.GetAccessControl($access)
     try {
-        $blocked.SetAccessControl($again)
+        $again = OpenForRules
     } catch [UnauthorizedAccessException] {
+        if ($_.Exception.GetBaseException().HResult -ne 0x80070005) { throw }
         return
     }
-    throw 'The blocked file allowed a second change of its access rules'
+    $again.Dispose()
+    throw 'The blocked file still grants permission to change its access rules'
 } else {
     if (!$env:LALIA_TEST_ENTRIES) { throw 'No access rules checked' }
     foreach ($name in $env:LALIA_TEST_ENTRIES.Split(';')) {

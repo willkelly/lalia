@@ -60,6 +60,19 @@ impl Record {
         id: EntryHash,
         body: Option<&trust::DmBody>,
     ) -> Result<(SignedEnvelope, Facts)> {
+        self.check_original(trust, a, id, body, false)
+    }
+
+    // Only the id recheck can proceed without a saved hour. The intact
+    // original supplies it; a present hour must always agree.
+    pub(super) fn check_original(
+        &self,
+        trust: &Trust,
+        a: AudienceId,
+        id: EntryHash,
+        body: Option<&trust::DmBody>,
+        allow_missing_hour: bool,
+    ) -> Result<(SignedEnvelope, Facts)> {
         let env = SignedEnvelope::from_bytes(&self.raw).map_err(|_| self.report(a, id))?;
         if entry_envelope_hash(&env) != id {
             return Err(self.report(a, id).into());
@@ -73,7 +86,7 @@ impl Record {
                 .map_err(|e| anyhow::anyhow!("invalid saved entry: {e:?}"))?;
             ensure!(
                 self.event == Some(e.event())
-                    && self.hour == Some(e.hour())
+                    && (self.hour == Some(e.hour()) || allow_missing_hour && self.hour.is_none())
                     && self.author_seq == Some(e.sequence())
                     && self.key_id == Some(e.key_id())
                     && self.sender == Some(e.signer()),

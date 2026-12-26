@@ -707,12 +707,20 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
 }
 
 pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
+    first::step("live setup", 0, None, format_args!("settle"));
     let mut live = begin(h, first).await;
-    for &(step, settle) in &plan.steps {
+    for (index, &(step, settle)) in plan.steps.iter().enumerate() {
+        first::step(
+            "live",
+            index,
+            None,
+            format_args!("{step:?} settle={settle}"),
+        );
         eprintln!("peer-live-step {step:?} settle={settle}");
         let done = live.step(step).await;
         eprintln!("peer-live-step ends");
         if let Err(why) = done {
+            first::note(format_args!("skipped: {why}"));
             eprintln!("peer-live-skipped {}: {why}", step.kind());
         }
         count(totals, step.kind(), done.is_ok());
@@ -723,10 +731,12 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
             live.check();
         }
     }
+    first::step("live", plan.steps.len(), None, format_args!("final settle"));
     live.settle().await;
     live.settle_folders().await;
     live.check();
     if let Some(removal) = plan.removal {
+        first::step("remove", 0, None, format_args!("{removal:?}"));
         live.remove(removal).await;
         live.folders_without_a_device().await;
         count(totals, "remove", true);
@@ -734,8 +744,14 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
     if let Some(folders) = &live.folders {
         totals.add(&folders.seen);
     }
-    for i in (0..live.h.peers.len()).rev() {
+    for (index, i) in (0..live.h.peers.len()).rev().enumerate() {
         let quiet = plan.removal.is_none() && i + 1 == live.h.peers.len();
+        first::step(
+            "stop",
+            index,
+            Some(i),
+            format_args!("{:?} quiet={quiet}", plan.stops[i]),
+        );
         live.stop(i, plan.stops[i], quiet).await;
     }
     for [saved, refused] in live.crossed {
@@ -854,6 +870,10 @@ impl Live<'_> {
     }
 
     async fn make(&mut self, i: usize, three: bool, both: bool) -> usize {
+        first::target(
+            i,
+            format_args!("make chat {} three={three} both={both}", self.chats.len()),
+        );
         let people: BTreeSet<u8> = if three {
             [1, 2, 3].into()
         } else {
@@ -898,6 +918,7 @@ impl Live<'_> {
     }
 
     async fn post(&mut self, i: usize, c: usize, again: bool) -> Option<EventId> {
+        first::target(i, format_args!("post chat {c} again={again}"));
         if !self.reads(i, c) || !self.knows(i, c) {
             return None;
         }
@@ -988,6 +1009,7 @@ impl Live<'_> {
             Some(&c) => c,
             None => self.make(i, true, false).await,
         };
+        first::target(i, format_args!("leave chat {c}"));
         let event = self.event();
         let request = Leave {
             operation: "leave".into(),
@@ -1064,6 +1086,7 @@ impl Live<'_> {
         self.settle().await;
         let c = self.shared(leaf, pick).unwrap();
         let by = [0, leaf][by % 2];
+        first::target(by, format_args!("lose leaf {leaf} chat {c}"));
         if silent {
             self.drop_stream(leaf, self.chats[c].a).await;
         } else {
@@ -1159,6 +1182,7 @@ impl Live<'_> {
             .into_iter()
             .flatten()
             .collect();
+        first::target(high, format_args!("choke leaf {leaf} chats {asks:?}"));
         for c in asks {
             self.ask(leaf, high, c).await;
         }
@@ -1217,6 +1241,7 @@ impl Live<'_> {
         self.settle().await;
         let node = self.node(i).clone();
         let mut chosen: Vec<_> = picks.map(|p| self.chats[p % self.chats.len()].a).into();
+        first::target(i, format_args!("rebuild {chosen:?} and personal"));
         // Its settings decide what the other chats show, so they go first.
         chosen.push(Personal.a());
         for a in chosen {
@@ -1400,6 +1425,7 @@ impl Live<'_> {
             return Err("has no post of its own");
         }
         let (c, post) = own[pick % own.len()];
+        first::target(i, format_args!("replay chat {c} event {:?}", post.event));
         let a = self.chats[c].a;
         let request = post_request(a, post.event, &post.text, post.stamp);
         let event = post.event;
@@ -1451,6 +1477,10 @@ impl Live<'_> {
             return Err("shares no private chat");
         }
         let a = self.chats[private[pick % private.len()]].a;
+        first::target(
+            i,
+            format_args!("lose body of chat {}", private[pick % private.len()]),
+        );
         let fault = DiskCorruption::CorruptDmBody {
             audience_id: a,
             bytes: vec![0xff],
@@ -1495,6 +1525,10 @@ impl Live<'_> {
     }
 
     async fn reopen(&mut self, i: usize, stop: Stop, fault: Option<DiskCorruption>) {
+        first::target(
+            i,
+            format_args!("reopen {stop:?} damaged={}", fault.is_some()),
+        );
         let core = self.h.peers[i].core.clone();
         let (seed, now, limits, model) = {
             let p = &self.h.peers[i];
@@ -1685,6 +1719,10 @@ impl Live<'_> {
         .await;
         for (turn, ok) in results.into_iter().enumerate() {
             let expected = c.is_none() || turn <= before;
+            if ok != Some(expected) {
+                first::note(format_args!("command {turn} around shutdown {before}"));
+                first::difference("command saved", Some(expected), ok);
+            }
             assert_eq!(
                 ok,
                 Some(expected),
@@ -1757,6 +1795,7 @@ impl Live<'_> {
             by = 0;
         }
         let gone = self.device(leaf);
+        first::target(by, format_args!("remove leaf {leaf}"));
         self.h.head = self.h.head.next().with(self.h.peers[leaf].seed, Missing);
         let version = self.h.head.version;
         let signed = self.h.head.signed();
@@ -1928,6 +1967,7 @@ impl Live<'_> {
                 continue;
             }
             let Some(waits) = waits else { break };
+            let _pending = first::waiting(|| waits.clone());
             eprintln!("peer-live-wait {waits}");
             assert!(!cuts.iter().any(|cut| cut.is_cancelled()), "lost a Link");
             worker::waits(&waits, progress.changed()).await;
@@ -2011,6 +2051,7 @@ impl Live<'_> {
 
     /// Whatever looks different now must have woken the app.
     fn look(&mut self, i: usize) {
+        let _peer = first::checking(i);
         let node = self.node(i).clone();
         let revision = *node.watch_state().borrow();
         let mut looks = BTreeMap::new();
@@ -2077,6 +2118,7 @@ impl Live<'_> {
             .map(|s| s.seen.as_ref().unwrap().1.clone())
             .collect();
         for (i, looks) in looks.iter().enumerate() {
+            let _peer = first::checking(i);
             let node = self.node(i);
             assert!(node.stalled_work().is_empty());
             assert!(node.jobs(0).unwrap().is_empty());

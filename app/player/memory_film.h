@@ -9,17 +9,17 @@
 
 // The owner interrupts before dropping the stream. A header read can still
 // be returning on another thread. It keeps the endpoint, never the player.
-class WindowsFilm final : public FilmStream {
+class MemoryFilm final : public FilmStream {
  public:
   static std::unique_ptr<FilmStream> take(LaliaTakeFilmStream take,
                                           int64_t session, int64_t film) {
     if (!take || film < 0 || film > UINT32_MAX) return nullptr;
     auto stream = take(session, static_cast<uint32_t>(film));
     if (!stream.state) return nullptr;
-    return std::unique_ptr<FilmStream>(new WindowsFilm(stream));
+    return std::unique_ptr<FilmStream>(new MemoryFilm(stream));
   }
 
-  ~WindowsFilm() override { interrupt(); }
+  ~MemoryFilm() override { interrupt(); }
 
   bool request(guint64 offset, guint32 length) override {
     const auto& api = endpoint_->api;
@@ -49,7 +49,7 @@ class WindowsFilm final : public FilmStream {
     g_source_set_callback(
         source,
         [](gpointer data) -> gboolean {
-          auto& film = *static_cast<WindowsFilm*>(data);
+          auto& film = *static_cast<MemoryFilm*>(data);
           auto done = std::move(film.done_);
           const bool ok = film.endpoint_->received.load();
           if (ok)
@@ -93,7 +93,7 @@ class WindowsFilm final : public FilmStream {
     guint8 bytes[sizeof(FilmStream::header)];
     std::atomic<bool> received{false};
   };
-  explicit WindowsFilm(LaliaFilmStream stream)
+  explicit MemoryFilm(LaliaFilmStream stream)
       : endpoint_(std::make_shared<Endpoint>(stream)) {}
   const std::shared_ptr<Endpoint> endpoint_;
   std::atomic<bool> interrupted_{false};

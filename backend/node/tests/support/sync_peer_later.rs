@@ -318,7 +318,7 @@ impl Kit {
             let posts: Vec<_> = posts.map(|((_, r), _)| *r).collect();
             // Posts that had a text which this version only half understands.
             let half_text = self.facts.iter().filter_map(|((_, r), f)| {
-                let half = f.value.ends_with(plain::MUST_KNOW);
+                let half = plain::half_edit(&f.value);
                 match decode(&f.value).ok()? {
                     ChatPayload::Edit {
                         target,
@@ -415,8 +415,13 @@ impl Kit {
                         link_preview: None,
                         origin: None,
                     };
-                    let must = command == HALF_EDIT;
-                    let field = [chat::MAY_IGNORE, plain::MUST_KNOW][usize::from(must)];
+                    let field = if command == EDIT {
+                        chat::MAY_IGNORE
+                    } else if pick.next(2) == 0 {
+                        plain::MUST_KNOW_NULL
+                    } else {
+                        plain::MUST_KNOW
+                    };
                     with_field(encode(&edit).unwrap(), 2, field)
                 }
                 HALF_VOTE | WRONG_VOTE => {
@@ -461,6 +466,9 @@ impl Kit {
             "Personal" => send::<PersonalFeature>(&p.node, &w).await,
             "Notes" => send::<NotesFeature>(&p.node, &w).await,
             _ => send::<ChatFeature>(&p.node, &w).await,
+        }
+        if command == HALF_EDIT && w.fact.value.ends_with(plain::MUST_KNOW_NULL) {
+            self.seen.count("Chat edit with an unknown null written");
         }
         self.record(&w);
         w

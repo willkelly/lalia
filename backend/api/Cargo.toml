@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 default = ["libfido2"]
 libfido2 = ["lalia-node/libfido2"]
 bundled-sqlite = ["lalia-node/bundled-sqlite"]
+# The optional macOS player takes film.h endpoints instead of Unix fds.
+mac-films = []
 # The commands that convert a profile of the form before, and that say whether
 # this version opens one. Never in an app.
 convert = ["dep:rustix", "lalia-node/convert"]

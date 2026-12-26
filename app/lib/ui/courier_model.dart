@@ -23,7 +23,8 @@ class CourierDialog extends Dialog {
     String destination,
     int? nowMs,
     Set<int> warned,
-  })? post;
+  })?
+  post;
   String? get destination => post?.destination ?? retry?.chat ?? offer?.chat;
 
   @override

@@ -239,6 +239,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
         }));
     }
     eprintln!("peer-workers auto={:?} learner={}", run.auto, run.learner);
+    first::note(format_args!("auto={:?} learner={}", run.auto, run.learner));
     run
 }
 
@@ -353,6 +354,10 @@ impl History {
     /// Set the next drawn fault of a later phase.
     pub(super) fn next_fault(&mut self) {
         if let Some(Some(f)) = self.run.late.pop() {
+            first::note(format_args!(
+                "late fault {f:?} at {}",
+                f.peer.min(self.peers.len() - 1)
+            ));
             eprintln!("peer-late {f:?}");
             self.peers[f.peer.min(self.peers.len() - 1)].fail(f.after, f.n);
         }

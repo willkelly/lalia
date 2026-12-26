@@ -1,4 +1,4 @@
-// Windows film stream from the core to the player. See src/film/stream.rs.
+// In-memory film stream from the core to the player. See src/film/stream.rs.
 #pragma once
 
 #include <stdbool.h>

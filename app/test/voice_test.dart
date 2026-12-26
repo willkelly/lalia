@@ -1683,6 +1683,7 @@ void main() {
       if (windowsVoice) {
         store.dispatch(_audio(1, Mic.off));
         await tester.pumpAndSettle();
+        expect(byId('voice:share a screen or window'), findsOneWidget);
         expect(byId('voice:leave'), findsOneWidget);
         expect(find.byType(VoiceAudio), findsOneWidget);
       }
@@ -1696,14 +1697,44 @@ void main() {
   );
 
   testWidgets(
-    'without a sound worker joining is not offered',
+    'only the Mac voice trial offers a call, and only with a sound worker',
     (tester) async {
+      const macVoice = bool.fromEnvironment('LALIA_MAC_VOICE');
+      const films = macVoice && bool.fromEnvironment('LALIA_MAC_FILMS');
       final core = StagedVoice();
-      await pumpApp(tester, core: core);
+      final store = await pumpApp(tester, core: core);
       core.out.add(network(_chats));
       core.told.add(viewOf(withMira));
       await tester.pumpAndSettle();
       expect(find.text('Mira'), findsWidgets);
+      expect(store.state.hasSound, macVoice);
+      expect(store.state.canJoinVoice(_general), macVoice);
+      expect(store.state.canStartFilmIn(_general), films);
+      if (macVoice) {
+        final jo = Person('Jo', member: _jo, shares: Shares.offered);
+        store.dispatch(_audio(1, Mic.off, there: [jo]));
+        await tester.pumpAndSettle();
+        expect(byId('voice:leave'), findsOneWidget);
+        expect(find.byType(VoiceAudio), findsOneWidget);
+        expect(byId('voice:share a screen or window'), findsNothing);
+        expect(find.text('Watch'), films ? findsOneWidget : findsNothing);
+        if (films) {
+          await tester.tap(find.text('Watch'));
+          expect(core.done.last, isA<WatchStream>());
+          store.dispatch(
+            _audio(1, Mic.off, there: [jo.sharing(Shares.playing, 85)]),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Stop watching'), findsOneWidget);
+          expect(find.text('85 %'), findsOneWidget);
+          expect(find.text('Add sound'), findsNothing);
+        }
+        core.told.add(viewOf(withMira, hasWorker: false));
+        await tester.pumpAndSettle();
+      }
+      expect(store.state.canJoinVoice(_general), isFalse);
+      expect(store.state.canStartFilmIn(_general), isFalse);
+      expect(find.byType(VoiceAudio), findsNothing);
       expect(find.textContaining('cannot do voice yet'), findsOneWidget);
       expect(find.text('Join'), findsNothing);
       expect(byId(ident('voice-join', _general)), findsNothing);

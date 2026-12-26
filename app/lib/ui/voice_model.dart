@@ -102,12 +102,8 @@ class SendVoice extends Effect {
 }
 
 extension VoiceControls on UiState {
-  /// The separate Windows voice trial also builds the native sound worker.
-  bool get hasSound =>
-      (usesGtk ||
-          defaultTargetPlatform == TargetPlatform.windows &&
-              const bool.fromEnvironment('LALIA_WINDOWS_VOICE')) &&
-      (voice?.hasWorker ?? true);
+  /// Each desktop trial builds its own native sound worker.
+  bool get hasSound => DesktopMedia.current.sound && (voice?.hasWorker ?? true);
 
   /// Never less than the truth: when sound leaves, this says so.
   MicShown get mic {
@@ -199,7 +195,10 @@ extension FilmRooms on UiState {
       !isUnreadFilm(film) && !inFilm(film) && canStartFilmIn(film.$1);
 
   bool canStartFilmIn(String chat) =>
-      usesGtk && hasSound && voice != null && _open(chat);
+      DesktopMedia.current.filmRooms &&
+      hasSound &&
+      voice != null &&
+      _open(chat);
 
   /// Null as long as nobody else is there and I am not.
   String? watchWords(PostedFilm film) {

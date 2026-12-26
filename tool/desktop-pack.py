@@ -69,17 +69,37 @@ def output(*command):
     return done.stdout
 
 
+def linux_libraries(app):
+    return sorted(path for path in app.rglob("*.so*") if path.is_file())
+
+
+def startup_libraries(needs):
+    """Shipped libraries reached by the starter, excluding later dlopen calls."""
+    seen = set()
+    todo = ["lalia", "liblalia_api.so"]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(n for n in needs[name] if n in needs)
+    return sorted(seen - {"lalia"})
+
+
 def check_linux(app):
-    libraries = [path for path in app.rglob("*.so*") if path.is_file()]
+    libraries = linux_libraries(app)
     shipped = {path.name for path in libraries}
     if "liblalia_api.so" not in shipped:
         refuse("the Rust library is missing")
     if not (share := app / "lalia-share").is_file():
         refuse("lalia-share is missing, the program that shares a screen")
     newest, missing = (0,), []
+    needs = {}
     for path in [app / "lalia", share, *libraries]:
         about = output("readelf", "--wide", "--dynamic", "--version-info", path)
         needed = re.findall(r"\(NEEDED\).*\[(.+)\]", about)
+        if path.name in needs:
+            refuse(f"ambiguous library name: {path.name}")
+        needs[path.name] = needed
         missing += [f"{path.name}: {n}" for n in needed if n not in shipped and not SYSTEM.fullmatch(n)
                     and not (path == share and SHARING.fullmatch(n))]
         for version in re.findall(r"\bGLIBC_([0-9.]+)", about):
@@ -98,6 +118,7 @@ def check_linux(app):
     print("Needs glibc", ".".join(map(str, newest)))
     if newest > GLIBC:
         refuse("that is newer than promised")
+    return startup_libraries(needs)
 
 
 def imports(path):
@@ -214,10 +235,22 @@ def check_hooks(app, tools):
         refuse(f"built with the feature test-support: {', '.join(found)}")
 
 
-def add_start(app, version):
+def linux_start(version, startup):
+    """Keep the names in the script itself: a separate list could go missing too."""
+    paths = [p.relative_to(version).as_posix() for p in linux_libraries(version)]
+    for path in paths:
+        if not re.fullmatch(r"lib/[\w.+/-]+", path, re.ASCII):
+            refuse(f"unexpected library path: {path}")
+    script = (ROOT / "tool/start/linux.sh").read_text()
+    if script.count("@LIBRARIES@") != 1 or script.count("@STARTUP@") != 1:
+        refuse("no single place for the library list in start.sh")
+    return script.replace("@LIBRARIES@", " ".join(paths)).replace("@STARTUP@", " ".join(startup))
+
+
+def add_start(app, version, startup):
     """`lalia` in APP starts the finished VERSION, see doc/design/releases.md."""
     (version / "lalia").rename(version / "lalia-app")
-    shutil.copy(ROOT / "tool/start/linux.sh", version / "start.sh")
+    (version / "start.sh").write_text(linux_start(version, startup))
     # Whoever unpacks a download wants it.
     version.with_name(version.name + ".chosen").touch()
     subprocess.run(["cc", "-static", "-Os", "-s", "-Wall", "-Wextra", "-Werror", "-o", app / "lalia",
@@ -274,11 +307,11 @@ def pack(edition, out):
     if system == "windows":
         add_windows_share(inner)
     check_hooks(app, tools)
-    check(inner)
+    startup = check(inner)
     if system == "windows":
         subprocess.run([sys.executable, "-B", ROOT / "tool/share-check.py", inner], check=True)
     if system == "linux":
-        add_start(app, inner)
+        add_start(app, inner, startup)
     shutil.copy(ROOT / f"tool/start/{system}.txt", (stage if system == "macos" else app) / "READ ME.txt")
     beside = stage if system == "macos" else inner
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")

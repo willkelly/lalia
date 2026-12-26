@@ -1205,25 +1205,24 @@ Future<void> _history(
 }
 
 /// The two copies have the same bytes, however many files went before them.
-FileDto _draft(
-  String chat,
-  int number,
-  String name,
-  PlaceDataDto? place,
-) => FileDto(
-  key: FileKeyDto(
-    chatIdHex: chat,
-    feature: FeatureDto.chat,
-    item: '',
-    part_: number,
-  ),
-  file: FileRefDto(
-    hashHex: '${name.startsWith('copy') ? 0 : number % 3 ~/ 2}'.padLeft(64, '0'),
-    size: BigInt.from(5),
-    name: name,
-  ),
-  state: FileStateDto.draft,
-  placeData: place,
-  done: BigInt.zero,
-  originalKnown: false,
-);
+FileDto _draft(String chat, int number, String name, PlaceDataDto? place) =>
+    FileDto(
+      key: FileKeyDto(
+        chatIdHex: chat,
+        feature: FeatureDto.chat,
+        item: '',
+        part_: number,
+      ),
+      file: FileRefDto(
+        hashHex: '${name.startsWith('copy') ? 0 : number % 3 ~/ 2}'.padLeft(
+          64,
+          '0',
+        ),
+        size: BigInt.from(5),
+        name: name,
+      ),
+      state: FileStateDto.draft,
+      placeData: place,
+      done: BigInt.zero,
+      originalKnown: false,
+    );

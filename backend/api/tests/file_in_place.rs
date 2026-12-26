@@ -7,18 +7,14 @@ use lalia_api::api::*;
 use lalia_node::link_io::Transport;
 use lalia_node::sync::files::FileState;
 use std::fs;
-use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 
-// As the player in the app calls it.
-unsafe extern "C" {
-    safe fn lalia_take_film(session: u64, film: u32) -> RawFd;
-}
+#[path = "support/player.rs"]
+mod player;
 
 /// Only a broken build takes this long.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -125,21 +121,8 @@ impl Two {
         let film = async { tokio::time::timeout(LIMIT, do_film(self.a, key.clone())).await };
         let film = self.run.block_on(film).expect("a click on Play ends");
         let film = film.unwrap().expect("it is here");
-        let socket = lalia_take_film(self.a, film.id);
-        assert!(socket >= 0);
-        // SAFETY: a socket is given to its first caller only, which is this one.
-        let mut player = UnixStream::from(unsafe { OwnedFd::from_raw_fd(socket) });
-        player.set_nonblocking(false).unwrap();
-        move |offset, len| {
-            let ask = [
-                (offset as u64).to_le_bytes().as_slice(),
-                &(len as u32).to_le_bytes(),
-            ]
-            .concat();
-            player.write_all(&ask)?;
-            let mut piece = vec![0; len];
-            player.read_exact(&mut piece).map(|()| piece)
-        }
+        let mut player = player::take(self.a, film.id).unwrap();
+        move |offset, len| player::read(&mut player, offset as u64, len as u32)
     }
 
     /// The next frame of this session in which this holds for its files.

@@ -323,12 +323,28 @@ fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
             .to_str()
             .unwrap()
             .to_owned();
+        let size = || match entry.metadata() {
+            Ok(meta) => meta.len(),
+            Err(e) => panic!("{entry:?}: {e}"),
+        };
         if name == LOCK {
             // Windows refuses reads through a writer's lock.
-            assert_eq!(std::fs::metadata(entry).unwrap().len(), 0);
+            assert_eq!(size(), 0, "{entry:?}");
             continue;
         }
-        let bytes = std::fs::read(entry).unwrap();
+        let bytes = match std::fs::read(&entry) {
+            Ok(bytes) => bytes,
+            // Windows enforces SQLite's byte locks on the open WAL index,
+            // which has at least one 32 KiB page.
+            // A readable -shm can hold the remains planted by leave_beside.
+            #[cfg(windows)]
+            Err(e) if name == "lalia.sqlite3-shm" && e.raw_os_error() == Some(33) => {
+                let len = size();
+                assert!(len >= 32_768, "{entry:?}: only {len} bytes: {e}");
+                continue;
+            }
+            Err(e) => panic!("{entry:?}: {e}"),
+        };
         if bytes.starts_with(b"remains")
             || !name.ends_with("-shm") && !(name.ends_with("-wal") && bytes.is_empty())
         {
@@ -338,7 +354,7 @@ fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
     Some(found)
 }
 
-/// Every byte in the folder, also what SQLite keeps beside its database.
+/// The profile is closed. Compare every byte, including SQLite's side files.
 fn everything(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -346,7 +362,7 @@ fn everything(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         if path.is_dir() {
             found.extend(everything(&path));
         } else {
-            let bytes = std::fs::read(&path).unwrap();
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
             found.insert(path, bytes);
         }
     }

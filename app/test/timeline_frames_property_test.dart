@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -10,6 +11,7 @@ import 'package:lalia/core/frb/api/folders.dart';
 import 'package:lalia/core/frb_core.dart';
 
 import 'support/hegel.dart';
+import 'support/profiles.dart' show admitNew, connectSessions;
 import 'support/timeline_fixture.dart';
 
 // Append-only per chat, one writer per chat, increasing timestamps. Thus a
@@ -26,23 +28,25 @@ typedef Commit = ({
 
 int clockNow() => DateTime.now().millisecondsSinceEpoch;
 
-final _lists = <List<Object?>>[];
+/// Generated equality compares lists by identity. Give each side its own
+/// lists with value equality, starting at the leaves of the frame.
+class _Values<T> extends UnmodifiableListView<T> {
+  _Values(super.source);
 
-/// `==` of the generated classes asks whether two lists are one object. So this
-/// gives the same object for equal lists.
-List<T> _one<T>(List<T> list) =>
-    _lists.whereType<List<T>>().where((l) => listEquals(l, list)).firstOrNull ??
-    (_lists..add(list)).last as List<T>;
+  @override
+  bool operator ==(Object other) =>
+      other is _Values<T> && listEquals(this, other);
 
-/// The folders of a frame, so that `==` compares what they say.
-/// Every field of the three classes must be copied here: one that is not would
-/// never be compared.
+  @override
+  int get hashCode => Object.hashAll(this);
+}
+
 FoldersDto _comparable(FoldersDto folders) => FoldersDto(
   known: folders.known,
   can: folders.can,
   newFiles: folders.newFiles,
-  asked: _one(folders.asked),
-  waited: _one(folders.waited),
+  asked: _Values(folders.asked),
+  waited: _Values(folders.waited),
   chosen: switch (folders.chosen) {
     null => null,
     final c => ChosenFolderDto(
@@ -53,10 +57,10 @@ FoldersDto _comparable(FoldersDto folders) => FoldersDto(
       leftOut: c.leftOut,
       wide: c.wide,
       reason: c.reason,
-      warnings: _one(c.warnings),
+      warnings: _Values(c.warnings),
     ),
   },
-  shared: _one([
+  shared: _Values([
     for (final f in folders.shared)
       SharedFolderDto(
         share: f.share,
@@ -80,15 +84,135 @@ FoldersDto _comparable(FoldersDto folders) => FoldersDto(
             look: own.look,
             found: own.found,
             unread: own.unread,
-            written: _one(own.written),
+            written: _Values(own.written),
             problem: own.problem,
             silent: own.silent,
           ),
         },
-        follows: _one(f.follows),
+        follows: _Values(f.follows),
       ),
   ]),
 );
+
+FolderViewDto _view(FolderViewDto view) {
+  final a = view.answer!;
+  return FolderViewDto(
+    key: view.key,
+    answer: FolderAnswerDto(
+      question: a.question,
+      gone: a.gone,
+      files: a.files,
+      bytes: a.bytes,
+      canGet: a.canGet,
+      kinds: _Values(a.kinds),
+      folders: _Values(a.folders),
+      rows: _Values(a.rows),
+      missing: _Values(a.missing),
+      lists: _Values(a.lists),
+    ),
+  );
+}
+
+// These histories open only chat windows and write plain messages.
+ItemRowDto _row(ItemRowDto r) {
+  final c = r.body.chat!;
+  return ItemRowDto(
+    id: r.id,
+    status: r.status,
+    place: r.place,
+    at: r.at,
+    changed: r.changed,
+    unread: r.unread,
+    author: r.author,
+    authorDeviceHex: r.authorDeviceHex,
+    mine: r.mine,
+    delivered: r.delivered,
+    clientId: r.clientId,
+    reason: r.reason,
+    body: BodyDto(
+      note: r.body.note,
+      setting: r.body.setting,
+      chat: ChatBodyDto(
+        text: c.text,
+        channels: _Values(c.channels),
+        postedMs: c.postedMs,
+        edited: c.edited,
+        newer: c.newer,
+        textNewer: c.textNewer,
+        replyTo: c.replyTo,
+        reactions: _Values(c.reactions),
+        files: _Values(c.files),
+        poll: c.poll,
+        outside: c.outside,
+      ),
+    ),
+  );
+}
+
+List<ItemRowDto> _rows(WindowDto w) => _Values(w.rows!.map(_row).toList());
+
+WindowDto _window(WindowDto w) => WindowDto(
+  chatIdHex: w.chatIdHex,
+  feature: w.feature,
+  item: w.item,
+  limit: w.limit,
+  status: w.status,
+  rows: _rows(w),
+  at: w.at,
+  older: w.older,
+  hasOlder: w.hasOlder,
+  hasNewer: w.hasNewer,
+  arrival: w.arrival,
+);
+
+SessionFrameDto _values(SessionFrameDto f) {
+  final c = f.channels;
+  return SessionFrameDto(
+    number: f.number,
+    showNumber: f.showNumber,
+    stateRev: f.stateRev,
+    channels: ChannelsViewDto(
+      online: c.online,
+      relayRefusals: c.relayRefusals,
+      localEndpoint: c.localEndpoint,
+      networkIdHex: c.networkIdHex,
+      defaultChatIdHex: c.defaultChatIdHex,
+      personalChatIdHex: c.personalChatIdHex,
+      channels: _Values(c.channels),
+      channelAlert: c.channelAlert,
+      canManageChannels: c.canManageChannels,
+      canRenameChannels: c.canRenameChannels,
+      pendingReaders: _Values(c.pendingReaders),
+      waiting: _Values(c.waiting),
+      damagedChats: c.damagedChats,
+      networkNames: _Values(c.networkNames),
+      routes: _Values(c.routes),
+      lastError: c.lastError,
+    ),
+    windows: _Values(f.windows.map(_window).toList()),
+    files: _Values(f.files!),
+    reading: _Values(f.reading),
+    alerts: AlertsDto(
+      rings: f.alerts.rings,
+      chats: _Values([
+        for (final a in f.alerts.chats)
+          AlertDto(
+            chatIdHex: a.chatIdHex,
+            number: a.number,
+            count: a.count,
+            item: a.item,
+            authorDeviceHex: a.authorDeviceHex,
+            outsideName: a.outsideName,
+            text: a.text,
+            channels: _Values(a.channels),
+          ),
+      ]),
+    ),
+    writerNames: _Values(f.writerNames!),
+    folders: _comparable(f.folders!),
+    folderViews: _Values(f.folderViews.map(_view).toList()),
+  );
+}
 
 /// The app's reading loop: it keeps what it is not sent again, and shows what
 /// no newer view has overtaken.
@@ -108,36 +232,49 @@ class Reader {
   var overtaken = 0;
 
   final frames = <SessionFrameReceived>[];
+  var _number = BigInt.zero;
 
   Future<SessionFrameReceived?> next() async {
     final last = frames.lastOrNull;
-    final frame = await nextFrame(
-      sessionId: sid,
-      lastNumber: last?.frame.number ?? BigInt.zero,
-    );
+    final frame = await nextFrame(sessionId: sid, lastNumber: _number);
     if (frame == null) return null;
-    // Files, folders and writer names can change without either number moving.
+    expect(frame.number, _number + BigInt.one);
+    _number = frame.number;
+    final taken = SessionFrameReceived(frame, last);
+    // Files, folder answers and writer names have their own wakes.
     final had = last?.frame;
-    if ((frame.writerNames == null ||
-            listEquals(frame.writerNames, had?.writerNames)) &&
-        (frame.files == null || listEquals(frame.files, had?.files)) &&
+    if (had != null &&
+        listEquals(frame.reading, had.reading) &&
+        listEquals(
+          taken.frame.folderViews.map(_view).toList(),
+          had.folderViews.map(_view).toList(),
+        ) &&
+        (frame.writerNames == null ||
+            listEquals(frame.writerNames, had.writerNames)) &&
+        (frame.files == null || listEquals(frame.files, had.files)) &&
         (frame.folders == null ||
-            (had != null &&
-                _comparable(frame.folders!) == _comparable(had.folders!)))) {
+            _comparable(frame.folders!) == _comparable(had.folders!))) {
       expect(
         (frame.showNumber, frame.stateRev),
-        isNot((had?.showNumber, had?.stateRev)),
+        isNot((had.showNumber, had.stateRev)),
         reason: 'a frame without news',
       );
     }
-    final taken = SessionFrameReceived(frame, last);
     for (final (i, sent) in frame.windows.indexed) {
       final held = last?.frame.windows
-          .where((w) => w.chatIdHex == sent.chatIdHex)
-          .firstOrNull
-          ?.rows;
-      final now = taken.frame.windows[i].rows;
-      expect(sent.rows == null, held != null && listEquals(held, now));
+          .where(
+            (w) =>
+                w.chatIdHex == sent.chatIdHex &&
+                w.feature == sent.feature &&
+                w.item == sent.item,
+          )
+          .singleOrNull;
+      final now = taken.frame.windows[i];
+      expect(
+        sent.rows == null,
+        held != null &&
+            (identical(held.rows, now.rows) || _rows(held) == _rows(now)),
+      );
     }
     frames.add(taken);
     files = frame.files ?? files;
@@ -154,56 +291,24 @@ class Reader {
     return taken;
   }
 
-  /// What the app has put together is what a new program would be told now.
-  /// Whoever lets Rust leave out one more field finds this red: `==` sees the
-  /// field, and neither this test nor the app knows it yet.
-  Future<void> missesNothing() async {
+  /// The full read takes a number but never replaces the app's delta base.
+  Future<SessionFrameDto> missesNothing() async {
+    final seen = _values(frames.last.frame);
     final full = (await nextFrame(sessionId: sid, lastNumber: BigInt.zero))!;
-    final seen = frames.last.frame;
-    expect(
-      SessionFrameDto(
-        writerNames: full.writerNames,
-        reading: full.reading,
-        alerts: full.alerts,
-        number: full.number,
-        showNumber: seen.showNumber,
-        stateRev: full.stateRev,
-        channels: full.channels,
-        windows: full.windows,
-        files: full.files,
-        folders: full.folders,
-        folderViews: full.folderViews,
-      ),
-      full,
-    );
-    expect(
-      seen.files!.map((f) => (f.key.part_, f.file.name, f.state)),
-      full.files!.map((f) => (f.key.part_, f.file.name, f.state)),
-    );
+    final fresh = _values(full);
+    expect(seen.number + BigInt.one, fresh.number);
+    expect(seen.showNumber, fresh.showNumber);
+    expect(seen.stateRev, fresh.stateRev);
+    expect(seen.channels, fresh.channels, reason: 'channels after deltas');
+    expect(seen.alerts, fresh.alerts, reason: 'alerts after deltas');
+    expect(seen.reading, fresh.reading, reason: 'progress after deltas');
+    expect(seen.files, fresh.files, reason: 'files after deltas');
     expect(seen.writerNames, full.writerNames);
-    expect(_comparable(seen.folders!), _comparable(full.folders!));
-    expect(seen.folderViews, full.folderViews);
-    for (final (i, now) in full.windows.indexed) {
-      final had = seen.windows[i];
-      expect(
-        WindowDto(
-          chatIdHex: had.chatIdHex,
-          feature: had.feature,
-          item: had.item,
-          limit: had.limit,
-          status: had.status,
-          rows: now.rows,
-          at: had.at,
-          older: had.older,
-          hasOlder: had.hasOlder,
-          hasNewer: had.hasNewer,
-          arrival: had.arrival,
-        ),
-        now,
-      );
-      expect(had.rows!.map((r) => r.id), now.rows!.map((r) => r.id));
-    }
-    frames.add(SessionFrameReceived(full));
+    expect(seen.folders, fresh.folders, reason: 'folders after deltas');
+    expect(seen.folderViews, fresh.folderViews, reason: 'views after deltas');
+    expect(seen.windows, fresh.windows, reason: 'windows after deltas');
+    _number = full.number;
+    return full;
   }
 }
 
@@ -339,10 +444,11 @@ Future<void> exercise(
   await show(0);
   await receiveThrough(requests.keys.last);
   // The answer to a new file can come before the frame that has it.
-  while (frames.last.frame.files!.length < added) {
+  while (frames.last.frame.files!.length < added ||
+      frames.last.frame.reading.isNotEmpty) {
     await reader.next();
   }
-  await reader.missesNothing();
+  final full = await reader.missesNothing();
   counts.update(
     'overtaken files',
     (n) => n + reader.overtaken,
@@ -353,7 +459,7 @@ Future<void> exercise(
     var alreadySeen = 0;
     var lastShow = BigInt.zero;
     var lastRev = BigInt.zero;
-    for (final SessionFrameReceived(:frame) in frames) {
+    for (final frame in [...frames.map((event) => event.frame), full]) {
       expect(frame.showNumber >= lastShow, isTrue);
       expect(frame.stateRev >= lastRev, isTrue);
       lastShow = frame.showNumber;
@@ -408,7 +514,7 @@ void main() {
     await ensureFrbInitialized();
     final dir = await Directory.systemTemp.createTemp('first-frame-');
     final session = await createProfile(
-      dataDir: dir.path,
+      dataDir: '${dir.path}/first',
       memberName: 'first',
       localOnly: true,
     );
@@ -433,10 +539,97 @@ void main() {
         ],
         lookingAt: const [],
       );
-      final first = (await nextFrame(sessionId: sid, lastNumber: BigInt.zero))!;
+      final reader = Reader(session);
+      final first = (await reader.next())!.frame;
       expect(first.showNumber, BigInt.one);
       expect(first.windows.single.rows!.single.id, saved.item);
       expect(first.stateRev, greaterThanOrEqualTo(saved.stateRev));
+
+      // The same row and channel IDs now stand for different values. Let
+      // the next pull cover all three writes, with no intervening show.
+      final chat = session.defaultChatIdHex;
+      ChannelViewDto channel(SessionFrameDto f) =>
+          f.channels.channels.singleWhere((c) => c.idHex == chat);
+      final edit = await doEditPost(
+        sessionId: sid,
+        chatIdHex: chat,
+        opId: 'edit',
+        targetUiIdHex: saved.item!,
+        text: 'after',
+      );
+      expect(edit.refusal, isNull);
+      final rename = await doRenameChannel(
+        sessionId: sid,
+        chatIdHex: chat,
+        from: channel(first).name,
+        to: 'tea',
+      );
+      expect(rename.request, isNull);
+      expect(rename.answer.refusal, isNull);
+      final level = await doSetAlert(
+        sessionId: sid,
+        personalChatIdHex: first.channels.personalChatIdHex,
+        chatIdHex: chat,
+        opId: 'alert',
+        level: AlertLevelDto.everything,
+      );
+      expect(level.refusal, isNull);
+      final changed = (await reader.next())!.frame;
+      expect(changed.stateRev, greaterThanOrEqualTo(level.stateRev));
+      await reader.missesNothing();
+      final row = changed.windows.single.rows!.single;
+      expect((row.id, row.body.chat!.text), (saved.item, 'after'));
+      expect(channel(changed).name, 'tea');
+      expect(channel(changed).ownAlert, AlertLevelDto.everything);
+
+      // Only somebody else's post can ring. The window is open but this
+      // person is not looking at it. Wait on the message, not on the alert.
+      final other = '${dir.path}/second';
+      final (_, join) = await admitNew(session, other, memberName: 'second');
+      final sender = await openJoinedSession(
+        dataDir: other,
+        join: join,
+        localOnly: true,
+      );
+      final String item;
+      try {
+        connectSessions(session, sender);
+        final incoming = await doSendPost(
+          sessionId: sender.sessionId,
+          chatIdHex: chat,
+          clientMsgId: 'incoming',
+          text: 'hello',
+          files: const [],
+        );
+        expect(incoming.refusal, isNull);
+        item = incoming.item!;
+        while (channel(reader.frames.last.frame).unreadCount != 1) {
+          expect(await reader.next(), isNotNull);
+        }
+      } finally {
+        await closeSession(sessionId: sender.sessionId);
+      }
+      while (reader.frames.last.frame.channels.online) {
+        expect(await reader.next(), isNotNull);
+      }
+      await reader.missesNothing();
+      final announced = reader.frames.last.frame.alerts;
+      expect(announced.chats.single.item, item);
+      expect(announced.rings, BigInt.one);
+
+      await showWindows(
+        sessionId: sid,
+        showNumber: BigInt.two,
+        windows: [
+          WindowRequestDto(chatIdHex: chat, feature: FeatureDto.chat, limit: 1),
+        ],
+        lookingAt: [chat],
+      );
+      final focused = (await reader.next())!.frame;
+      expect(focused.showNumber, BigInt.two);
+      await reader.missesNothing();
+      expect(focused.alerts.chats, isEmpty);
+      expect(focused.alerts.rings, announced.rings);
     } finally {
       await closeSession(sessionId: sid);
       await dir.delete(recursive: true);
@@ -537,10 +730,12 @@ void main() {
       // Something else changes too, so that some frames leave the folders out.
       var posts = 0;
       var leftOut = 0;
-      Future<void> until(bool Function(SessionFrameDto) done) async {
-        while (reader.frames.isEmpty || !done(reader.frames.last.frame)) {
-          await reader.next();
+      Future<void> until([bool Function(SessionFrameDto)? done]) async {
+        while (done != null &&
+            (reader.frames.isEmpty || !done(reader.frames.last.frame))) {
+          expect(await reader.next(), isNotNull);
         }
+        final open = reader.frames.last.frame.folderViews.singleOrNull;
         final post = await doSendPost(
           sessionId: sid,
           chatIdHex: general,
@@ -548,12 +743,21 @@ void main() {
           text: 'post',
           files: const [],
         );
+        expect(post.refusal, isNull);
         while (reader.frames.last.frame.stateRev < post.stateRev) {
           final last = reader.frames.last.frame;
           final now = (await reader.next())!.frame;
           if (identical(now.folders, last.folders)) leftOut++;
         }
         await reader.missesNothing();
+        if (open != null && open.answer!.rows.isNotEmpty) {
+          final kept = reader.frames.last.frame.folderViews.single;
+          expect(
+            kept.answer,
+            same(open.answer),
+            reason: 'post omitted the view',
+          );
+        }
       }
 
       try {
@@ -587,22 +791,73 @@ void main() {
 
         final shared = await doShareFolder(sessionId: sid, actionId: 'share');
         final share = shared.item!;
-        await until((f) => f.folders!.shared.singleOrNull?.files != null);
+        bool listed(SessionFrameDto f) {
+          final entry = f.folders!.shared.singleOrNull;
+          // The look sends names before the files are ready to be read.
+          return entry != null &&
+              entry.files != null &&
+              entry.list == FolderListDto.here &&
+              entry.own!.look != LookDto.looking;
+        }
+
+        await until(listed);
         final folder = reader.frames.last.frame.folders!.shared.single;
         expect(folder.share, '$general$share');
         expect((folder.name, folder.mine), ('Films', true));
         expect((folder.files!.toInt(), folder.own!.problem), (1, null));
 
+        // Search below the root so both the old and new files have rows.
+        final question = FolderQuestionDto(
+          place: FolderPlaceDto.all,
+          share: folder.share,
+          path: '',
+          words: 'txt',
+          notHere: false,
+          order: FolderOrderDto.size,
+          descending: false,
+        );
+        await doShowFolderViews(
+          sessionId: sid,
+          views: [FolderViewAskDto(key: 'films', question: question, limit: 2)],
+        );
+        Future<void> checkView(List<String> paths) async {
+          await until(
+            (f) =>
+                listed(f) &&
+                f.folders!.shared.single.files == BigInt.from(paths.length) &&
+                f.folderViews.singleOrNull?.answer?.files == paths.length,
+          );
+          final view = reader.frames.last.frame.folderViews.single;
+          expect((view.key, view.answer!.question), ('films', question));
+          expect(view.answer!.gone, isFalse);
+          expect(view.answer!.rows.map((row) => row.path), paths);
+        }
+
+        await checkView(['old/é.txt']);
         await File('${films.path}/a.txt').writeAsString('new');
         await doLookAgain(sessionId: sid, share: folder.share);
-        await until((f) => f.folders!.shared.single.files == BigInt.two);
+        await checkView(['a.txt', 'old/é.txt']);
 
-        await doStopFolder(
+        final stopped = await doStopFolder(
           sessionId: sid,
           share: folder.share,
           actionId: 'stop',
         );
-        await until((f) => f.folders!.known && f.folders!.shared.isEmpty);
+        expect(stopped.refusal, isNull);
+        await until(
+          (f) =>
+              f.folders!.known &&
+              f.folders!.shared.isEmpty &&
+              f.folderViews.single.answer!.gone,
+        );
+        expect(
+          reader.frames.last.frame.folderViews.single.answer!.rows,
+          isEmpty,
+        );
+        // Closing removes the key immediately. The post supplies the wake.
+        await doShowFolderViews(sessionId: sid, views: const []);
+        await until();
+        expect(reader.frames.last.frame.folderViews, isEmpty);
         expect(leftOut, greaterThan(0));
       } finally {
         await closeSession(sessionId: sid);

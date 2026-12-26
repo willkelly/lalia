@@ -18,6 +18,9 @@ use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
 use sha2::{Digest, Sha256};
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 #[test]
 fn command_event_id_and_fingerprint_format_pinned() {
     let key = EventKey::of(&[9; 32]);
@@ -508,22 +511,16 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
         writer: Some(9),
         ..Fixed::default()
     };
-    let post = encode(&ChatPayload::Post {
-        posted_time_ms: 1_000,
+    let mirror = ChatCommand::Mirror {
+        requested_ms: 1_000,
         text: "a".into(),
         reply_to: None,
-        attachments: None,
-        link_preview: None,
-        mentioned_member_ids: None,
-        origin: Some(Box::new(Origin {
+        origin: Box::new(Origin {
             fixed: fixed.clone(),
             now: Changing::default(),
-        })),
-        sent_ms: None,
-        count: None,
-        poll: None,
-    })
-    .unwrap();
+        }),
+        quiet: true,
+    };
     let now = Changing {
         fixed: Some(fixed.clone()),
         ..Changing::default()
@@ -558,6 +555,15 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
         sent_ms: 3_000,
         count: None,
     };
+    let first = lalia_contract::CommandContext {
+        stamp_ms: 1_000,
+        sent_ms: 1_000,
+        ..context
+    };
+    let DecideResult::Write(post) = ChatFeature::decide(None, None, &first, &mirror) else {
+        panic!("the bridge could not post");
+    };
+    test_payload::written::<ChatPayload>(&post);
     let next = |last: Option<Vec<u8>>| {
         let mut state = ChatFeature::start(Some(&entry(device, 0, &post))).unwrap();
         if let Some(last) = &last {
@@ -574,7 +580,7 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
             DecideResult::Write(payload) => payload,
             DecideResult::Refuse(why) => return Err(why),
         };
-        let ChatPayload::Edit { origin, .. } = decode(&payload).unwrap() else {
+        let ChatPayload::Edit { origin, .. } = test_payload::written(&payload) else {
             panic!("an edit became something else");
         };
         Ok(origin.unwrap().later)
@@ -582,6 +588,9 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
     assert_eq!(next(None), Ok(BTreeMap::new()));
     assert_eq!(next(Some(edit.clone())), Ok(BTreeMap::new()));
     assert_eq!(next(Some(inside(31))), Err(ChatRefuse::Newer));
+    let mut null = inside(31);
+    *null.last_mut().unwrap() = 0xf6;
+    assert_eq!(next(Some(null)), Err(ChatRefuse::Newer));
     // By its number it says that nobody needs it, inside another key.
     assert_eq!(next(Some(inside(32))), Ok(BTreeMap::new()));
     // A key of its own is repeated.
@@ -678,6 +687,23 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     assert!(!says_newer(&[plain.clone(), edit(None)]));
     assert!(says_newer(&[plain.clone(), edit(Some(preview))]));
     assert!(says_newer(&[plain.clone(), later(edit(None), 31)]));
+    let null = |payload, key| {
+        let mut bytes = later(payload, key);
+        *bytes.last_mut().unwrap() = 0xf6;
+        bytes
+    };
+    let flags = |entries: &[Vec<u8>]| {
+        let shown = message(entries).1;
+        (shown.newer, shown.text_newer)
+    };
+    let newer = null(edit(None), 31);
+    assert_eq!(flags(&[plain.clone(), newer.clone()]), (true, true));
+    assert_eq!(flags(&[plain.clone(), newer, edit(None)]), (false, false));
+    assert_eq!(flags(&[null(plain.clone(), 31), edit(None)]), (true, false));
+    assert_eq!(
+        flags(&[plain.clone(), null(edit(None), 32)]),
+        (false, false)
+    );
     assert!(!says_newer(&[later(plain, 32), later(edit(None), 32)]));
 }
 

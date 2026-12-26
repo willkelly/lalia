@@ -6,6 +6,9 @@ use lalia_proto::notes::{
 };
 use lalia_proto::wire::{decode, encode};
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 fn entry(n: u8) -> MessageRef {
     MessageRef {
         device: DeviceId::from_bytes([n; 32]),
@@ -25,7 +28,9 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 fn known(payload: NotePayload, hex: &str) {
-    assert_eq!(encode(&payload).unwrap(), bytes(hex));
+    let sent = encode(&payload).unwrap();
+    assert_eq!(sent, bytes(hex));
+    assert_eq!(test_payload::written::<NotePayload>(&sent), payload);
     assert_eq!(read(&bytes(hex)).unwrap(), Read::Known(payload));
 }
 
@@ -82,8 +87,19 @@ fn every_kind_has_its_bytes() {
         check,
         ranges: vec![(0, 1), (1, u32::MAX)],
     };
-    let after = change(Place::After(beside), Some(vec![out]));
     let ranges = "0282820001 8201 1affffffff".replace(' ', "");
+    let take = NotePayload::Change(Change {
+        stamp_ms,
+        note,
+        sent_ms,
+        put: None,
+        out: Some(vec![out.clone()]),
+    });
+    known(
+        take,
+        &format!("8201a4{head}0481a300{n2}0148{CHECK}{ranges}"),
+    );
+    let after = change(Place::After(beside), Some(vec![out]));
     known(
         after,
         &format!("8201a5{head}03a300{c2}0101{text}0481a300{n2}0148{CHECK}{ranges}"),
@@ -118,6 +134,8 @@ fn what_a_version_does_not_know_and_what_is_damaged() {
     ignores(format!("8202a4{head}1820f5"));
     newer(&format!("8201a4{head}03a2{text}181ff5"), stamp, note);
     ignores(format!("8201a4{head}03a2{text}1820f5"));
+    newer(&format!("8201a4{head}03a2{text}181ff6"), stamp, note);
+    ignores(format!("8201a4{head}03a2{text}1820f6"));
     let beside = |fields: &str, more: &str| {
         let c = format!("{fields}00{n2}0148{CHECK}0200{more}");
         format!("8201a4{head}03a300{c}0101{text}")

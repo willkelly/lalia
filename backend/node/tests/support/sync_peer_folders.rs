@@ -171,11 +171,42 @@ impl Taken {
         follows.any(|(folder, skip)| is_inside(path, folder) && !skip.contains(path))
     }
 
-    /// Whether a click finds this content here or on its way. What has not come
-    /// yet follows its path to another content.
-    fn has(&self, path: &str, hash: Option<Hash>) -> bool {
-        let of = self.uses.get(path);
-        of.is_some_and(|of| !of.saved || Some(of.hash) == hash)
+    /// One list must explain the whole answer, in the order of the ticks
+    /// (folders.md 11.8). A pending use follows its path to new content;
+    /// neither it nor a follow need have caught up with this list yet.
+    fn at_click<'a>(
+        &self,
+        ticked: &Files,
+        lists: [&'a Files; 2],
+        answers: &[PickState],
+    ) -> Option<&'a Files> {
+        if answers.len() != ticked.len() {
+            return None;
+        }
+        lists.into_iter().find(|list| {
+            ticked.iter().enumerate().all(|(n, (path, &(size, hash)))| {
+                let answer = answers[n];
+                let Some(&(now, ready)) = list.get(path) else {
+                    return answer == PickState::Gone;
+                };
+                let Some(content) = ready else {
+                    return answer == PickState::NotReady;
+                };
+                let old = self.uses.get(path);
+                let saved = old.filter(|of| of.saved);
+                if saved.is_some_and(|of| of.hash == content) {
+                    return answer == PickState::Taken;
+                }
+                if answer == PickState::Taken {
+                    return saved.is_none() && (old.is_some() || self.follows(path));
+                }
+                if hash.is_none() || (size, hash) == (now, ready) {
+                    answer == PickState::Good
+                } else {
+                    answer == PickState::Changed
+                }
+            })
+        })
     }
 
     /// Nobody shares it any more, and what was wanted can have come just before
@@ -311,10 +342,47 @@ impl Folders {
 /// LALIA_BATCH=19).
 #[test]
 fn what_was_clicked_can_come_in_a_newer_content() {
+    use PickState::{Changed, Gone, Good, NotReady, Taken as Already};
+
     let list = |content: u8| {
         let file = |n| (1, Some([n; 32]));
         Files::from([("a".to_owned(), file(content)), ("b".to_owned(), file(9))])
     };
+    // The owner reads a and replaces b. Get can see either list, never
+    // the ready a of the second with the unchanged b of the first.
+    let mut ticks = list(1);
+    ticks.insert("a".into(), (7, None));
+    let mut ready = list(1);
+    ready.insert("b".into(), (1, Some([8; 32])));
+    let none = Taken::default();
+    let check = |answers: &[PickState]| none.at_click(&ticks, [&ticks, &ready], answers);
+    assert_eq!(check(&[NotReady, Good]), Some(&ticks));
+    assert_eq!(check(&[Good, Changed]), Some(&ready));
+    for wrong in [
+        &[Good][..],
+        &[Good, Changed, Gone],
+        &[Changed, Good],
+        &[Changed, Changed],
+        &[Already, Changed],
+        &[Good, Good],
+        &[Good, Gone],
+    ] {
+        assert_eq!(check(wrong), None, "{wrong:?}");
+    }
+    let mut later = ticks.clone();
+    later.remove("b");
+    let gone = none.at_click(&ready, [&later; 2], &[NotReady, Gone]);
+    assert_eq!(gone, Some(&later));
+    assert_eq!(none.at_click(&ticks, [&later; 2], &[Good, Gone]), None);
+    let mut resized = ready.clone();
+    resized.get_mut("b").unwrap().0 += 1;
+    assert_eq!(none.at_click(&ready, [&resized; 2], &[Good, Good]), None);
+
+    let mut follow = Taken::default();
+    follow.follows.insert(String::new(), BTreeSet::new());
+    let came = follow.at_click(&ticks, [&ready; 2], &[Already, Changed]);
+    assert_eq!(came, Some(&ready));
+
     let clicked = Use {
         size: 1,
         hash: [1; 32],
@@ -330,6 +398,11 @@ fn what_was_clicked_can_come_in_a_newer_content() {
             uses: BTreeMap::from([("a".to_owned(), of)]),
             ..Taken::default()
         };
+        let same = taken.at_click(&ticks, [&ready; 2], &[Already, Changed]);
+        assert_eq!(same, Some(&ready));
+        let newer = list(2);
+        let again = taken.at_click(&ticks, [&newer; 2], &[Already, Good]);
+        assert_eq!(again.is_some(), !saved);
         taken.end(&[list(1), list(2)]);
         let come = if saved { 1..=1 } else { 1..=2 };
         let come = come.map(|content| [content; 32]);
@@ -718,10 +791,13 @@ impl Live<'_> {
             for p in &self.h.peers {
                 all_read(p).await;
             }
-            let all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
-            let Some(lacks) = all.filter_map(|(i, s)| self.lacks(i, s)).next() else {
+            let mut all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
+            let Some((i, s, lacks)) = all.find_map(|(i, s)| self.lacks(i, s).map(|l| (i, s, l)))
+            else {
                 break;
             };
+            let _peer = first::checking(i);
+            let _pending = first::waiting(|| format!("peer {i} to settle folder {s}"));
             changes.wait_for(&self.h.peers, lacks).await;
         }
         // A copy goes on for a moment after its path has gone from the list
@@ -738,6 +814,7 @@ impl Live<'_> {
     }
 
     fn check_folder(&mut self, i: usize, s: usize) {
+        let _peer = first::checking(i);
         let p = &self.h.peers[i];
         let is_shared = self.is_shared(s);
         // All devices have a Link with the first one only.
@@ -889,6 +966,7 @@ impl Live<'_> {
             }
         }
         let i = by % self.h.peers.len();
+        first::target(i, format_args!("folder {act:?}"));
         let shares = &self.folders.as_ref().unwrap().shares;
         let live: Vec<_> = (0..shares.len()).filter(|&s| self.is_shared(s)).collect();
         match act {
@@ -896,6 +974,7 @@ impl Live<'_> {
             Act::Change | Act::Plug | Act::Stop => {
                 let s = pick.of(&live).ok_or("no folder")?;
                 let i = self.at(shares[s].by).unwrap();
+                first::target(i, format_args!("owner {act:?} folder {s}"));
                 if !self.may_write(i, shares[s].chat) {
                     return Err("cannot write there");
                 }
@@ -925,6 +1004,7 @@ impl Live<'_> {
                     .find(|(_, fits)| !fits.is_empty())
                     .ok_or("no folder for this")?;
                 let s = pick.of(&fits).unwrap();
+                first::target(i, format_args!("{act:?} folder {s}"));
                 match act {
                     Act::Get => self.get_files(i, s, pick).await,
                     Act::Cancel => self.cancel_use(i, s, pick).await,
@@ -984,6 +1064,7 @@ impl Live<'_> {
         let sent = self.sent_files(i, a);
         let folders = self.folders.as_mut().unwrap();
         let s = folders.shares.len();
+        first::target(i, format_args!("share folder {s} in chat {chat}"));
         // Two of them have the same name.
         let root = folders.base().join(format!("disk {seed} {s}/Films"));
         folders.shares.push(Share {
@@ -1082,7 +1163,11 @@ impl Live<'_> {
             self.settle_folders().await;
         }
         let share = &self.folders.as_ref().unwrap().shares[s];
-        let known = known(&self.h.peers[i], &share.key)?;
+        Self::sent(share, known(&self.h.peers[i], &share.key))
+    }
+
+    fn sent(share: &Share, known: Option<KnownShare>) -> Option<Files> {
+        let known = known?;
         known.shown?;
         let shown = files_of(&known);
         // Between the names and the contents of one look some have none yet,
@@ -1147,44 +1232,58 @@ impl Live<'_> {
 
     /// The person gets these files, as the list shows them.
     async fn click(&mut self, i: usize, s: usize, ticked: Files) {
+        first::target(i, format_args!("click folder {s} count={}", ticked.len()));
         let p = &self.h.peers[i];
-        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
+        let share = &self.folders.as_ref().unwrap().shares[s];
         let clicks = ticked.iter().map(|(path, &(size, hash))| Click {
-            key: key.clone(),
+            key: share.key.clone(),
             path: path.clone(),
             size,
             hash: hash.map(BlobHash::from_bytes),
         });
-        let gets = p.node.get_folder_files(clicks.collect());
-        let answers = ends(p, "a click on files", gets).await;
+        // Get judges the ticks together before its first wait. A list
+        // arriving while it saves the choices must not explain the answer.
+        let mut gets = std::pin::pin!(p.node.get_folder_files(clicks.collect()));
+        let before = known(p, &share.key);
+        let first = n0_future::future::poll_once(&mut gets).await;
+        let after = known(p, &share.key);
+        let answers = match first {
+            Some(done) => done,
+            None => ends(p, "a click on files", gets).await,
+        };
         let answers = answers.unwrap_or_else(|error| {
             panic!("a click on what the device shows is refused: {error:#}, {ticked:?}")
         });
+        let before = Self::sent(share, before).unwrap_or_default();
+        let after = Self::sent(share, after).unwrap_or_default();
         let seed = p.seed;
         let folder = self.loaded(i, s).await;
         let folders = self.folders.as_mut().unwrap();
-        for ((path, (size, hash)), answer) in ticked.into_iter().zip(answers) {
-            let taken = folders.taken(seed, s);
-            taken.folders.extend(folder.clone());
-            let old = taken.uses.get(&path).cloned();
-            match answer {
-                // A newer list came just now. The person sees that.
-                PickState::Changed | PickState::Gone => continue,
+        for (index, ((size, hash), answer)) in ticked.values().zip(&answers).enumerate() {
+            first::note(format_args!(
+                "click {index} size={size} ready={} answer={answer:?}",
+                hash.is_some()
+            ));
+        }
+        let taken = folders.taken(seed, s);
+        let Some(list) = taken.at_click(&ticked, [&before, &after], &answers) else {
+            first::difference("one list explains all answers at Get", true, false);
+            panic!("Get {ticked:?} answered {answers:?}, before {before:?}, after {after:?}");
+        };
+        taken.folders.extend(folder);
+        for (n, path) in ticked.into_keys().enumerate() {
+            match answers[n] {
+                PickState::Changed | PickState::Gone | PickState::Taken => continue,
                 PickState::NotReady => {
                     folders.count("a click on what is not ready");
                     continue;
                 }
-                PickState::Taken => {
-                    let taken = taken.has(&path, hash) || taken.follows(&path);
-                    assert!(taken, "{path} was never taken");
-                    continue;
-                }
                 PickState::Good => {}
             }
-            let Some(hash) = hash else {
-                panic!("a click got {path}, which is not ready")
-            };
-            if old.is_some_and(|old| old.saved) {
+            let (size, hash) = list[&path];
+            let hash = hash.expect("Good needs a ready file at Get");
+            let taken = folders.taken(seed, s);
+            if taken.uses.get(&path).is_some_and(|old| old.saved) {
                 folders.count("a newer version beside the old one");
             }
             let taken = folders.taken(seed, s);
@@ -1448,9 +1547,16 @@ fn a_click_on_what_has_followed_its_owner() {
                 }
                 live.act_folder(0, Act::Plug, Pick(0)).await.unwrap();
                 live.newest_list(1, 0).await;
-                let shown = Files::from([("a.txt".to_owned(), file)]);
-                clicked.push(shown.clone());
-                live.click(1, 0, shown).await;
+                clicked.push(file);
+                // Simulate a tick from before the owner read the file,
+                // when the list could still show an earlier size.
+                let tick = if away { file } else { (1, None) };
+                let ticks = Files::from([("a.txt".into(), tick)]);
+                live.click(1, 0, ticks).await;
+                if !away {
+                    let of = &live.folders.as_ref().unwrap().taken[&(2, 0)].uses["a.txt"];
+                    assert_eq!((of.size, Some(of.hash)), file);
+                }
                 let key = &live.folders.as_ref().unwrap().shares[0].key;
                 let row = &rows(&live.h.peers[1], key)["a.txt"].0;
                 assert!(away || !is_saved(row), "it came without its owner");
@@ -1458,7 +1564,7 @@ fn a_click_on_what_has_followed_its_owner() {
             assert_ne!(clicked[0], clicked[1]);
             live.settle_folders().await;
             let of = &live.folders.as_ref().unwrap().taken[&(2, 0)].uses["a.txt"];
-            assert!(of.saved && Some(of.hash) == clicked[1]["a.txt"].1, "{of:?}");
+            assert!(of.saved && Some(of.hash) == clicked[1].1, "{of:?}");
             h.disconnect(&mut t).await;
             for p in &h.peers {
                 live::close(p).await;

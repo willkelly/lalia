@@ -42,6 +42,26 @@ pub(super) enum Step {
     Repeat(usize, usize),
 }
 
+impl Step {
+    pub(super) fn actor(self) -> Option<usize> {
+        match self {
+            Self::Apart => None,
+            Self::Copy(i)
+            | Self::PutBack(i)
+            | Self::Lose(i, ..)
+            | Self::Meet(i)
+            | Self::Post(i, ..)
+            | Self::Page(i, ..)
+            | Self::Naming(i, ..)
+            | Self::Edit(i, ..)
+            | Self::InPage(i, ..)
+            | Self::Resend(i, ..)
+            | Self::Late(i, ..)
+            | Self::Repeat(i, ..) => Some(i),
+        }
+    }
+}
+
 /// Copy a store and put it back later, up to twice. The steps of one round
 /// often follow each other at once, and otherwise fall anywhere into the
 /// schedule that was already there, from `from` on. `wrap` makes the steps.

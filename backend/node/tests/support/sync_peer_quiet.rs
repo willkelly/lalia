@@ -114,7 +114,14 @@ pub(super) async fn run(
     t: &mut Trace,
     totals: &mut Seen,
 ) {
-    for &change in changes {
+    for (index, &change) in changes.iter().enumerate() {
+        let (Change::Damage(i, ..)
+        | Change::Inclusion(i, ..)
+        | Change::Shown(i, ..)
+        | Change::Faulty(i, ..)
+        | Change::Outdated(i, ..)
+        | Change::Leave(i)) = change;
+        first::step("quiet", index, Some(i), format_args!("{change:?}"));
         eprintln!("peer-quiet {change:?}");
         h.heal().await;
         if matches!(change, Change::Damage(..)) {

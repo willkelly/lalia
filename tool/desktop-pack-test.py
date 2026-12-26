@@ -334,23 +334,30 @@ class Archive(unittest.TestCase):
     @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")
     def test_late_failure_keeps_the_archive_unchecked(self):
         private = importlib.import_module("private-linux")
-        for release in (True, False):
-            with self.subTest(release=release), tempfile.TemporaryDirectory() as folder:
+        for failed in [None, *sorted(private.BESIDE)]:
+            script = ["set -eo pipefail", "exec 3>&1 >&2"]
+            for name in sorted(private.BESIDE):
+                test = "false | cat" if name == failed else "true"
+                script += private.beside_step(name, ["(", test, "echo finished", ")"])
+            result = subprocess.run(["bash", "-c", "\n".join(script)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, int(failed is not None), result)
+            self.assertEqual(result.stdout, f"{failed}\n" if failed else "")
+        for release, failed in [(True, ""), (False, ""), *((False, name) for name in private.BESIDE)]:
+            with self.subTest(release=release, failed=failed), tempfile.TemporaryDirectory() as folder:
                 unchecked = Path(folder) / "not-checked.tar.gz"
                 unchecked.write_bytes(b"sample")
                 with self.assertRaises(SystemExit) as refused:
-                    private.finish_archive(packing, unchecked, release, build_ok=False)
+                    private.finish_archive(packing, unchecked, release, failed)
                 message = str(refused.exception)
                 self.assertIn(str(unchecked), message)
                 self.assertEqual(list(Path(folder).iterdir()), [unchecked])
-                if release:
-                    self.assertIn("release build process failed after returning the archive", message)
-                    self.assertNotIn("a test beside", message)
-                else:
+                if failed:
                     self.assertIn("a test beside", message)
-                    self.assertNotIn("release build", message)
+                else:
+                    kind = "release" if release else "trial"
+                    self.assertIn(f"{kind} build process failed after returning the archive", message)
                 for test in private.BESIDE:
-                    self.assertEqual(test in message, not release, message)
+                    self.assertEqual(test in message, test == failed, message)
 
     def test_marks_after_falling_back_across_9_and_10(self):
         starter = importlib.import_module("start.linux-app-test")
@@ -381,7 +388,7 @@ class Archive(unittest.TestCase):
                     version.mkdir(parents=True)
                     (version / "lalia").write_text("program")
                     (version / "lalia").chmod(0o777 & ~umask)
-                    packing.add_start(here / "built", version)
+                    packing.add_start(here / "built", version, [])
                     archive = here / "lalia-linux.tar.gz"
                     packing.archive_linux(here / "built", archive)
                     packing.write_sum(archive)

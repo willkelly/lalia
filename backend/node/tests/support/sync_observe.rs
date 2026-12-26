@@ -842,7 +842,7 @@ fn inspect(
             }
             if m.status(&m.saved[&id].post) != r.status {
                 assert!(
-                    ahead(Due::Recheck(a, d), id.as_bytes()),
+                    ahead(Due::Recheck(a, d), &m.recheck_key(id)),
                     "changed eligibility without a recheck ahead: {id:?}"
                 );
             }

@@ -9,6 +9,9 @@ use lalia_proto::ids::{BlobHash, DeviceId, EventId, MemberId};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 /// Devices 1 and 2 belong to the person who shares, 3 to somebody else. The
 /// folder lies on 1.
 const OWNER: u8 = 1;
@@ -61,12 +64,14 @@ impl Entry {
                 device: device(named),
             },
         };
+        let payload = encode(&payload).unwrap();
+        test_payload::written::<FoldersPayload>(&payload);
         Self {
             by,
             nr,
             stamp: stamp_ms,
             list,
-            payload: encode(&payload).unwrap(),
+            payload,
         }
     }
 

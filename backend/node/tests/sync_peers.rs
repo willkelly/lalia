@@ -166,6 +166,7 @@ use seen::Seen;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+use worker::first;
 use wrap_cut::Mode;
 
 const CHANNELS: [Room; 2] = [Channel, Bridged];
@@ -511,6 +512,46 @@ enum Change {
     Later(features::Pick),
     Closing(endpoint::Closing),
     Voice(usize, voice::Act),
+}
+
+impl Change {
+    fn actor(self) -> Option<usize> {
+        use Change::*;
+        match self {
+            AddPeer(i, ..)
+            | Roster(i, ..)
+            | RemoveWriter(i, ..)
+            | RestoreWriter(i)
+            | AwaitKey(i, ..)
+            | Resume(i, ..)
+            | DamageWrap(i, ..)
+            | RepairWrap(i, ..)
+            | Private(i, ..)
+            | Text(i, ..)
+            | Confirm(i, ..)
+            | Post(i, ..)
+            | Clock(i, ..)
+            | Interrupt(i, ..)
+            | Restart(i)
+            | Work(i)
+            | Only(i)
+            | File(i, ..)
+            | TakeFiles(i, ..)
+            | Play(i, ..)
+            | FileFault(i, ..)
+            | UnreadFile(i)
+            | FileLimit(i, ..)
+            | FreeRoom(i, ..)
+            | LoseFiles(i)
+            | OwnFile(i, ..)
+            | Voice(i, ..) => Some(i),
+            Fail(f) => Some(f.peer),
+            Outage(plan) => Some(plan.peer),
+            Restore(step) => step.actor(),
+            WrapCut(..) | SkippedTail(_) | RefreshRoster | Link | Drain | Full(_) | Idle
+            | Credit(_) | Tie(_) | Overtake(_) | Later(_) | Closing(_) => None,
+        }
+    }
 }
 
 const BOTH_FULL: &str = "two full disks each stopped a chat that the other one completed";
@@ -1156,6 +1197,7 @@ impl History {
         ask: Ask<'_>,
         totals: &mut Seen,
     ) -> Option<(EntryHash, features::Written, Key)> {
+        let _peer = first::checking(i);
         self.check_acks();
         self.read_chats(i).await;
         let p = &self.peers[i];
@@ -1169,6 +1211,10 @@ impl History {
         let made = event.is_none();
         let write = self.features.write(p, a, &rooms, name, ask, made);
         let written = write.await?;
+        first::note(format_args!(
+            "peer {i} {r:?}: saved {} {} item={:?} event={:?}",
+            written.feature, written.command, written.fact.item, written.fact.id.1.event_id
+        ));
         let event = written.fact.id.1.event_id;
         let all = std::slice::from_ref(&written);
         let (hash, key) = self.wrote((i, r), before, &readers, event, all, totals);
@@ -1499,11 +1545,18 @@ impl History {
         // Only a manual job step can advance a Recheck cursor. No such
         // step can run between these reads. Incoming records can add work.
         let jobs = p.node.jobs(0).unwrap();
+        let target = if kind == JobKind::Recheck && p.node.trust().unwrap().needs_seal(r.a(), d) {
+            let row = p.node.record(r.a(), hash).unwrap().unwrap();
+            let distance = lalia_proto::sync::Hour::MAX.value() - row.hour.unwrap().value();
+            [distance.to_be_bytes(), (i64::MAX - row.n).to_be_bytes()].concat()
+        } else {
+            hash.as_bytes().to_vec()
+        };
         assert!(
             jobs.iter().any(|j| {
                 let pos = &j.position;
                 (pos.kind, pos.audience, pos.signer) == (kind, Some(r.a()), Some(d))
-                    && pos.cursor.as_slice() < hash.as_bytes().as_slice()
+                    && pos.cursor < target
             }),
             "no {kind:?} ahead: peer={} room={r:?} sender={d:?} key={key:?} hash={hash:?} jobs={jobs:?}",
             p.seed
@@ -1518,6 +1571,7 @@ impl History {
             locked.map(|(&(r, device, event_id), _)| (r.a(), MessageRef { device, event_id }));
         let locked: BTreeSet<_> = locked.collect();
         for i in 0..self.peers.len() {
+            let _peer = first::checking(i);
             let p = &self.peers[i];
             let n = &p.node;
             assert_eq!(n.now_ms(), p.now);
@@ -1685,6 +1739,9 @@ impl History {
                 assert!(!blind || accepted.is_empty());
                 let (high, ready, rows) = n.inclusion_page(a, 0, 1000).unwrap();
                 self.check_inclusion(p, r, high, ready, rows.len(), &accepted);
+                if saved != unconfirmed {
+                    first::difference("unconfirmed", unconfirmed, saved);
+                }
                 assert_eq!(saved, unconfirmed, "peer={} room={r:?}", p.seed);
                 let view = self.view(p, r, high);
                 let readers = view.readers(r);
@@ -1973,6 +2030,15 @@ impl History {
         let mut resumed = None;
         let mut repair_cut = None;
         let mut awaiting = None;
+        first::step(
+            "setup",
+            0,
+            None,
+            format_args!(
+                "bridge={} first={first} early={} confirm={:?} files_only={}",
+                self.bridge, self.early, self.unconfirmed, self.only_files
+            ),
+        );
         self.check(false);
         let mut schedule = Schedule {
             changes,
@@ -1981,11 +2047,14 @@ impl History {
         };
         for (index, &change) in changes.iter().enumerate() {
             schedule.step = index;
+            first::step("main", index, change.actor(), format_args!("{change:?}"));
             if self.unconfirmed.is_some_and(|(at, _)| at == index) {
+                first::note(format_args!("confirm newcomer"));
                 self.confirm_joined().await;
             }
             let clicks = matches!(change, Change::Voice(..));
             if !self.begin(index, change).await {
+                first::note(format_args!("skipped: unknown chat"));
                 continue;
             }
             match change {
@@ -2058,10 +2127,12 @@ impl History {
                     self.interrupt(i, r, bytes, first, t, totals).await
                 }
                 Change::Link if self.connected.is_some() => {
+                    first::note(format_args!("disconnect"));
                     self.count_bridge(2, bridge::CUT, totals);
                     self.disconnect(t).await;
                 }
                 Change::Link => {
+                    first::note(format_args!("connect"));
                     if let Some(&Change::AwaitKey(i, r)) = changes.get(index + 1) {
                         let (hash, _, _) = self.last_post(0, r);
                         assert!(self.peers[i].node.record(r.a(), hash).unwrap().is_none());
@@ -2142,18 +2213,22 @@ impl History {
             self.voices(totals, clicks).await;
             self.named_again();
             for i in 0..self.peers.len() {
+                let _peer = first::checking(i);
                 self.look_at_films(i).await;
             }
         }
         schedule.step = changes.len();
+        first::step("main", changes.len(), None, format_args!("final drain"));
         if self.connected.is_none() {
             self.connect().await;
         }
         self.drain(first).await;
-        for (i, act) in std::mem::take(&mut self.call) {
+        for (index, (i, act)) in std::mem::take(&mut self.call).into_iter().enumerate() {
+            first::step("call", index, Some(i), format_args!("{act:?}"));
             self.act_voice(i, act, totals).await;
             self.voices(totals, true).await;
         }
+        first::step("finish", 0, None, format_args!("restore and upgrade"));
         if self.restored.any() {
             // Only a second contact confirms what the first one returned.
             self.disconnect(t).await;
@@ -2162,14 +2237,18 @@ impl History {
             self.replay(totals).await;
         }
         if let Some(i) = self.features.update() {
+            first::target(i, format_args!("learn"));
             self.learn(i, first, t, totals).await;
         }
+        first::step("finish", 1, None, format_args!("rebuild"));
         for p in &self.peers {
             p.node.barrier().await.unwrap();
         }
         self.rebuild(first).await;
+        first::step("finish", 2, None, format_args!("files and final checks"));
         self.settle_files(t).await;
         for i in 0..self.peers.len() {
+            let _peer = first::checking(i);
             self.look_at_films(i).await;
         }
         self.check(true);
@@ -2187,12 +2266,14 @@ impl History {
             self.count_pages(i, None, totals);
         }
         self.account(totals, &start);
+        first::step("finish", 3, None, format_args!("wire and shutdown"));
         wire::check(self, t);
         eprintln!("peer-shared {}", self.shared);
         self.stop_workers(first, t).await;
         let head = self.head.signed();
         self.features.older(&self.dir, &self.peers[0], head).await;
         if let Some(plan) = self.limits.take() {
+            first::step("limits", 0, None, format_args!("{plan:?}"));
             limits::run(self, &plan, t, totals).await;
         }
         let after = std::mem::take(&mut self.after);
@@ -2207,10 +2288,12 @@ impl History {
         // A drawn fault can still wait for more commits.
         self.heal().await;
         if let Some(plan) = self.gone.take() {
+            first::step("gone", 0, None, format_args!("{plan:?}"));
             gone::run(self, &plan, t, totals).await;
         } else {
             live::run(self, plan, first, totals).await;
         }
+        first::step("finish", 4, None, format_args!("ended links"));
         wire::check_ended(self, t);
     }
 }
@@ -2360,6 +2443,7 @@ fn commands_loss_and_restart() {
         let dir = tempfile::tempdir().unwrap();
         if let Some(steps) = helped {
             let clocks = [clocks[0], clocks[1], clock()];
+            first::note(format_args!("helper clocks={clocks:?} early={early}"));
             eprintln!("peer-helper {steps:?}");
             let mut kit = features::Kit::default();
             kit.draw(&tc);
@@ -2376,6 +2460,7 @@ fn commands_loss_and_restart() {
             return;
         }
         let run = auto::draw(&mut changes, &tc);
+        first::note(format_args!("clocks={clocks:?} early={early}"));
         eprintln!("peer-schedule first={first} clocks={clocks:?} early={early} {changes:?}");
         worker::run(async {
             let mut history = History::with(dir.path(), clocks, early, run).await;
@@ -2409,6 +2494,7 @@ fn commands_loss_and_restart() {
                 eprintln!("peer-confirmed {:?}", history.unconfirmed);
             }
             if let Some(i) = history.features.outdate(&mut history.peers) {
+                first::target(i, format_args!("outdated restart"));
                 history.restart(i, t).await;
             }
             history.run(&changes, &plan, first, t, totals).await;
@@ -2418,6 +2504,14 @@ fn commands_loss_and_restart() {
             totals.count(row.join(" "));
         }
     };
+    // These four outcomes have no directed setup yet (kit-verdicts.md B1).
+    // Check them when they occur and report even a zero count.
+    const OBSERVED: [&str; 4] = [
+        "delete of a post with a newer part",
+        "film deleted",
+        "folders a newer version beside the old one",
+        "voice another app chosen",
+    ];
     let seen = Seen::default();
     let required = |seen: &Seen| {
         let mut all = features::required(seen);
@@ -2428,11 +2522,16 @@ fn commands_loss_and_restart() {
         all.extend(endpoint::CELLS.map(str::to_owned));
         all.extend(quiet::faulty_cells());
         all.extend(owned().map(|row| row.join(" ")));
+        all.retain(|name| !OBSERVED.contains(&name.as_str()));
         all
     };
-    let bridges = evidence::side_by_side("peer-bridge", bridge::BATCHES, 8, |tc, t, totals| {
-        bridge::on_purpose(&tc, t, totals);
-    });
+    let bridges = evidence::side_by_side(
+        "peer-bridge",
+        bridge::BATCHES,
+        8,
+        first::start,
+        |tc, t, totals| bridge::on_purpose(&tc, t, totals),
+    );
     let whole = bridges.len() == bridge::BATCHES.count();
     let outside = Seen::default();
     bridges.iter().for_each(|own| outside.add(own));
@@ -2448,20 +2547,26 @@ fn commands_loss_and_restart() {
         seen.add_of(&outside, &cell);
     }
     let rows = overtake::OWNED.len() as u64;
-    for own in evidence::side_by_side("peer-overtake", 13..14, rows, |tc, t, totals| {
-        let row = overtake::OWNED[evidence::history()];
-        overtake::on_purpose(row, &tc, t, totals);
-    }) {
+    for own in evidence::side_by_side(
+        "peer-overtake",
+        13..14,
+        rows,
+        first::start,
+        |tc, t, totals| {
+            let row = overtake::OWNED[evidence::history()];
+            overtake::on_purpose(row, &tc, t, totals);
+        },
+    ) {
         for row in overtake::OWNED {
             seen.add_of(&own, &row.join(" "));
         }
     }
-    for own in evidence::side_by_side("peer-resume", 14..15, 4, disk::on_purpose) {
+    for own in evidence::side_by_side("peer-resume", 14..15, 4, first::start, disk::on_purpose) {
         seen.add_of(&own, &disk::ROWS[0].join(" "));
     }
     // The first history always goes that far. By chance only few do: it needs
     // a file, and a version that reads all that is here.
-    for own in evidence::side_by_side("peer-strays", 19..20, 24, |tc, t, totals| {
+    for own in evidence::side_by_side("peer-strays", 19..20, 24, first::start, |tc, t, totals| {
         files::strays_on_purpose(&tc, t, totals);
     }) {
         own.check(vec![files::STRAY_GONE.to_owned()]);
@@ -2471,7 +2576,7 @@ fn commands_loss_and_restart() {
     let mut first = None;
     for batches in [0..7, 7..10, 10..13] {
         let used = batches.end;
-        for own in evidence::side_by_side("peer-history", batches, 20, run) {
+        for own in evidence::side_by_side("peer-history", batches, 20, first::start, run) {
             // So a planted fault can run in one batch that would show it.
             let lacks = own.missing(required(&own));
             eprintln!("peer-history: batch {ran} of this run lacks {lacks:?}");
@@ -2487,6 +2592,9 @@ fn commands_loss_and_restart() {
         eprintln!("peer-history: not yet reached {missing:?}");
     }
     seen.print();
+    for name in OBSERVED {
+        eprintln!("peer-observed {} {name}", seen.of(name));
+    }
     // Only a whole run can be expected to reach every command.
     if std::env::var_os("LALIA_BATCH").is_none() {
         seen.check(required(&seen));

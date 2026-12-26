@@ -5,13 +5,14 @@ use crate::original::Kept;
 use crate::schema::read_u64;
 use lalia_proto::ids::KeyId;
 use lalia_proto::sender_keys::{PersistedKeyBook, SymmetricKey};
+use lalia_proto::sync::T;
 use lalia_proto::trust::{Control, Eligibility, EntryFacts, Hold, SyncScope, VerifiedEntry};
-use lalia_proto::wire::decode;
-use rusqlite::types::Value;
+use lalia_proto::wire::{MAX_RECORD_BYTES, decode};
 
 pub(super) const K: usize = 1000;
 // Bound the memory of an opening batch even when every envelope is B bytes.
 pub(super) const OPEN: usize = 16;
+const RECENT_CURSOR_LEN: usize = 2 * size_of::<i64>();
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Cause {
@@ -27,12 +28,50 @@ pub struct Work {
     pub seal: Vec<(EventId, EntryHash)>,
 }
 
+// The position increases as (hour, record_no) decreases. On disk leave
+// cursor empty so an older reader starts its id walk at the beginning.
+fn recent_cursor(distance: i64, n: i64) -> Vec<u8> {
+    [distance.to_be_bytes(), (i64::MAX - n).to_be_bytes()].concat()
+}
+
+fn recent_place(cursor: &[u8]) -> Result<(i64, i64)> {
+    let (distance, offset) = cursor.split_at_checked(8).context("short recheck cursor")?;
+    let distance = i64::from_be_bytes(distance.try_into()?);
+    let offset = i64::from_be_bytes(offset.try_into()?);
+    ensure!(
+        (0..=Hour::MAX.value() - Hour::MIN.value()).contains(&distance)
+            && (0..i64::MAX).contains(&offset),
+        "invalid recheck cursor"
+    );
+    Ok((distance, i64::MAX - offset))
+}
+
 fn read_job(r: &rusqlite::Row<'_>) -> Result<Job> {
     let a = r.get_ref(1)?.as_blob()?;
     let s = r.get_ref(2)?.as_blob()?;
+    let kind = r.get(0)?;
+    let mut cursor: Vec<u8> = r.get(4)?;
+    let partial = if kind == JobKind::Recheck {
+        // An older build can have advanced by id and left both numbers alone.
+        let n: i64 = r.get(5)?;
+        ensure!(
+            cursor.is_empty() || cursor.len() == EntryHash::LEN,
+            "bad recheck id"
+        );
+        ensure!(n >= 0, "bad recheck record number");
+        if cursor.is_empty() && n > 0 {
+            cursor = recent_cursor(r.get(6)?, n);
+        }
+        Charge::default()
+    } else {
+        Charge {
+            records: read_u64(r, 5)?,
+            bytes: read_u64(r, 6)?,
+        }
+    };
     Ok(Job {
         position: Position {
-            kind: r.get(0)?,
+            kind,
             audience: if a.is_empty() {
                 None
             } else {
@@ -44,12 +83,9 @@ fn read_job(r: &rusqlite::Row<'_>) -> Result<Job> {
                 Some(DeviceId::from_bytes(s.try_into()?))
             },
             generation: r.get(3)?,
-            cursor: r.get(4)?,
+            cursor,
         },
-        partial: Charge {
-            records: read_u64(r, 5)?,
-            bytes: read_u64(r, 6)?,
-        },
+        partial,
         proof: r
             .get::<_, Option<Vec<u8>>>(7)?
             .as_deref()
@@ -213,16 +249,45 @@ impl Read<'_> {
         Ok(self.external(position)?.work)
     }
 
+    // Seek each end of the index before comparing pairs. A NULL never
+    // compares, and a damaged high hour can sort above even the first page.
+    fn complete_hours(&self, a: AudienceId, signer: DeviceId) -> Result<bool> {
+        let (missing, invalid): (bool, bool) = self.db.query_row(
+            "WITH held(hour) AS NOT MATERIALIZED (
+                 SELECT hour FROM sync_records INDEXED BY sync_recent
+                 WHERE a=(SELECT short FROM names WHERE id=?1)
+                 AND signer=(SELECT short FROM names WHERE id=?2) AND status>1
+             )
+             SELECT EXISTS(SELECT 1 FROM held WHERE hour IS NULL),
+                    EXISTS(SELECT 1 FROM held WHERE hour<?3) OR EXISTS(SELECT 1 FROM held WHERE hour>?4)",
+            params![a.as_bytes(), signer.as_bytes(), Hour::MIN.value(), Hour::MAX.value()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(!invalid, "bad saved hour");
+        Ok(!missing)
+    }
+
     fn external(&self, p: &Position) -> Result<Page> {
         let mut page = Page::default();
+        // An id cursor keeps its order even after the missing hour leaves the list.
+        let newest = p.kind == JobKind::Recheck
+            && (p.cursor.len() == RECENT_CURSOR_LEN
+                || p.cursor.is_empty() && self.trust().needs_seal(p.audience()?, p.signer()?))
+            && self.complete_hours(p.audience()?, p.signer()?)?;
         let (sql, limit) = match p.kind {
             JobKind::Share => anyhow::bail!("stage share work with Read::share"),
             JobKind::Seals => (
                 "SELECT record_no,id FROM sync_records INDEXED BY sync_signer WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status=1 AND record_no>? ORDER BY record_no LIMIT ?",
                 K,
             ),
+            JobKind::Recheck if newest => (
+                "SELECT record_no,id FROM sync_records INDEXED BY sync_recent
+                 WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?)
+                 AND status>1 AND (hour,record_no)<(?,?) ORDER BY hour DESC,record_no DESC LIMIT ?",
+                T,
+            ),
             JobKind::Recheck => (
-                "SELECT record_no,id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status>1 AND id>? ORDER BY id LIMIT ?",
+                "SELECT record_no,id FROM sync_records INDEXED BY sync_recheck WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status>1 AND id>? ORDER BY id LIMIT ?",
                 OPEN,
             ),
             JobKind::Wraps => (
@@ -246,43 +311,54 @@ impl Read<'_> {
         if p.kind == JobKind::Wraps && !self.trust().rights(local, a).reads {
             return Ok(page);
         }
-        let after = if p.kind == JobKind::Seals {
-            Value::Integer(p.after()?)
+        let limit = i64::try_from(limit)?;
+        let mut stmt = self.db.prepare(sql)?;
+        let (chat, device) = (a.as_bytes(), signer.as_bytes());
+        let mut rows = if newest {
+            let (hour, n) = if p.cursor.is_empty() {
+                (Hour::MAX.value() + 1, 0)
+            } else {
+                let (distance, n) = recent_place(&p.cursor)?;
+                (Hour::MAX.value() - distance, n)
+            };
+            stmt.query(params![chat, device, hour, n, limit])?
+        } else if p.kind == JobKind::Seals {
+            stmt.query(params![chat, device, p.after()?, limit])?
         } else {
-            Value::Blob(p.cursor.clone())
+            // A position by hour says nothing about which ids we have visited.
+            let after = if p.kind == JobKind::Recheck && p.cursor.len() == RECENT_CURSOR_LEN {
+                &[][..]
+            } else {
+                p.cursor.as_slice()
+            };
+            stmt.query(params![chat, device, after, limit])?
         };
-        let ids = self
-            .db
-            .prepare(sql)?
-            .query_map(
-                params![
-                    a.as_bytes(),
-                    signer.as_bytes(),
-                    after,
-                    i64::try_from(limit)?
-                ],
-                |r| Ok((r.get(0)?, EntryHash::from_bytes(r.get(1)?))),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        if ids.len() == limit {
-            page.cursor = ids.last().map(|(n, id): &(i64, _)| {
-                if p.kind == JobKind::Seals {
-                    n.to_be_bytes().to_vec()
-                } else {
-                    id.as_bytes().to_vec()
-                }
-            });
-        }
         let mut messages = 0;
-        for (n, id) in ids {
-            if messages >= lalia_proto::sync::T {
+        let mut bytes = 0;
+        let mut last = None;
+        for _ in 0..limit {
+            let Some(r) = rows.next()? else {
+                return Ok(page);
+            };
+            let n = r.get(0)?;
+            let id = EntryHash::from_bytes(r.get(1)?);
+            let row = Record::read(self.db, n)?.context("missing work record")?;
+            if newest && last.is_some() && bytes + row.raw.len() > OPEN * MAX_RECORD_BYTES {
                 break;
             }
-            let row = Record::read(self.db, n)?.context("missing work record")?;
+            bytes += row.raw.len();
+            let previous = last;
+            last = Some((n, id, row.hour));
             if row.damage.is_some() {
                 continue;
             }
-            let (envelope, facts) = row.checked(self.trust(), a, id, self.trust().body(a))?;
+            let (envelope, facts) = row.check_original(
+                self.trust(),
+                a,
+                id,
+                self.trust().body(a),
+                p.kind == JobKind::Recheck && !newest,
+            )?;
             if p.kind == JobKind::Wraps {
                 let records::Facts::Control(c) = facts else {
                     anyhow::bail!("missing wrap metadata");
@@ -312,12 +388,13 @@ impl Read<'_> {
             }
             let (status, _) = self.classify(&entry, Some(row.status))?;
             if status == Status::Admitted {
-                page.work.open.push((id, envelope.clone()));
-                messages += lalia_proto::page::most(entry.feature());
-                // The next turn begins after this one.
-                if messages >= lalia_proto::sync::T {
-                    page.cursor = Some(id.as_bytes().to_vec());
+                let count = lalia_proto::page::most(entry.feature());
+                if newest && messages > 0 && messages + count > T {
+                    last = previous;
+                    break;
                 }
+                page.work.open.push((id, envelope.clone()));
+                messages += count;
             }
             if status != row.status {
                 page.candidates.push(Candidate {
@@ -330,7 +407,18 @@ impl Read<'_> {
                     charge: row.charge,
                 });
             }
+            if messages >= T {
+                break;
+            }
         }
+        let (n, id, hour) = last.context("empty work page")?;
+        page.cursor = Some(if newest {
+            recent_cursor(Hour::MAX.value() - hour.context("missing hour")?.value(), n)
+        } else if p.kind == JobKind::Seals {
+            n.to_be_bytes().to_vec()
+        } else {
+            id.as_bytes().to_vec()
+        });
         Ok(page)
     }
 }
@@ -601,9 +689,10 @@ impl Batch<'_, '_> {
                         0
                     };
                     self.adjust(a, s, n, charge, new)?;
+                    // Keeping the original in parts requires its signed hour.
                     self.tx.execute(
-                        "UPDATE sync_records SET status=?,unavailable=?,charge=? WHERE record_no=?",
-                        params![status as u8, unavailable, new, n],
+                        "UPDATE sync_records SET status=?,unavailable=?,charge=?,hour=? WHERE record_no=?",
+                        params![status as u8, unavailable, new, entry.hour().value(), n],
                     )?;
                     if let Some(payload) = payload {
                         self.keep(n, &Kept::parts(self.tx, &envelope, payload)?)?;
@@ -624,14 +713,20 @@ impl Batch<'_, '_> {
     pub(super) fn finish(&mut self, job: Job, next: Option<Vec<u8>>) -> Result<()> {
         let p = &job.position;
         if let Some(cursor) = next {
-            self.tx.execute(
-                "UPDATE sync_jobs SET cursor=?,n=?,bytes=? WHERE generation=?",
-                params![
+            let recent = p.kind == JobKind::Recheck && cursor.len() == RECENT_CURSOR_LEN;
+            let (cursor, n, bytes) = if recent {
+                let (distance, n) = recent_place(&cursor)?;
+                (Vec::new(), n, distance)
+            } else {
+                (
                     cursor,
                     i64::try_from(job.partial.records)?,
                     i64::try_from(job.partial.bytes)?,
-                    p.generation
-                ],
+                )
+            };
+            self.tx.execute(
+                "UPDATE sync_jobs SET cursor=?,n=?,bytes=? WHERE generation=?",
+                params![cursor, n, bytes, p.generation],
             )?;
             self.effects.work = true;
         } else {

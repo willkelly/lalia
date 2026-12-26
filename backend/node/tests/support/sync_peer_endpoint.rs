@@ -146,6 +146,7 @@ impl Peer {
 impl History {
     pub(super) async fn closing(&mut self, plan: Closing, t: &mut Trace, totals: &mut Seen) {
         let i = plan.peer;
+        first::target(i, format_args!("close endpoint"));
         let up = self.connected.is_some();
         for round in 0..=usize::from(plan.again.is_some()) {
             if round > 0 {

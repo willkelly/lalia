@@ -25,6 +25,14 @@
 		335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */; };
 		33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC10F02044A3C60003C045 /* AppDelegate.swift */; };
 		1A11F1012F0000000000A001 /* DesktopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A11F1002F0000000000A001 /* DesktopFiles.swift */; };
+		1A11A1002F0000000000B001 /* VoiceChannel.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A001 /* VoiceChannel.mm */; };
+		1A11A1002F0000000000B002 /* coreaudio_sound.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A002 /* coreaudio_sound.mm */; };
+		1A11A1002F0000000000B003 /* voice_runner.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A003 /* voice_runner.cc */; };
+		1A11A1002F0000000000B004 /* voice_worker.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A004 /* voice_worker.cc */; };
+		1A11A1002F0000000000B005 /* voice_devices.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A005 /* voice_devices.cc */; };
+		1A11A1002F0000000000B006 /* media_bus.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A006 /* media_bus.cc */; };
+		1A11A1002F0000000000B007 /* apm.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A007 /* apm.cc */; };
+		1A11A1002F0000000000B008 /* noise.cc in Sources */ = {isa = PBXBuildFile; fileRef = 1A11A1002F0000000000A008 /* noise.cc */; };
 		33CC10F32044A3C60003C045 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F22044A3C60003C045 /* Assets.xcassets */; };
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
@@ -68,6 +76,21 @@
 		33CC10ED2044A3C60003C045 /* Lalia.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Lalia.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		33CC10F02044A3C60003C045 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		1A11F1002F0000000000A001 /* DesktopFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopFiles.swift; sourceTree = "<group>"; };
+		1A11A1002F0000000000A001 /* VoiceChannel.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VoiceChannel.mm; sourceTree = "<group>"; };
+		1A11A1002F0000000000A002 /* coreaudio_sound.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = coreaudio_sound.mm; sourceTree = "<group>"; };
+		1A11A1002F0000000000A003 /* voice_runner.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../linux/runner/voice_runner.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A004 /* voice_worker.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../linux/runner/voice_worker.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A005 /* voice_devices.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../linux/runner/voice_devices.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A006 /* media_bus.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../linux/runner/media_bus.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A007 /* apm.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../backend/voice/apm.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A008 /* noise.cc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../backend/voice/noise.cc; sourceTree = SOURCE_ROOT; };
+		1A11A1002F0000000000A009 /* VoiceChannel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VoiceChannel.h; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00A /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00B /* VoiceDebugProfile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VoiceDebugProfile.entitlements; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00C /* VoiceRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VoiceRelease.entitlements; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00D /* coreaudio_sound.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = coreaudio_sound.h; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00E /* coreaudio_events.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = coreaudio_events.h; sourceTree = "<group>"; };
+		1A11A1002F0000000000A00F /* coreaudio_packets.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = coreaudio_packets.h; sourceTree = "<group>"; };
 		33CC10F22044A3C60003C045 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Runner/Assets.xcassets; sourceTree = "<group>"; };
 		33CC10F52044A3C60003C045 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.xib; name = Base; path = Base.lproj/MainMenu.xib; sourceTree = "<group>"; };
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
@@ -167,12 +190,35 @@
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				1A11F1002F0000000000A001 /* DesktopFiles.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				1A11A1002F0000000000C001 /* Voice */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
 				33BA886A226E78AF003329D5 /* Configs */,
 			);
 			path = Runner;
+			sourceTree = "<group>";
+		};
+		1A11A1002F0000000000C001 /* Voice */ = {
+			isa = PBXGroup;
+			children = (
+				1A11A1002F0000000000A00A /* Runner-Bridging-Header.h */,
+				1A11A1002F0000000000A009 /* VoiceChannel.h */,
+				1A11A1002F0000000000A001 /* VoiceChannel.mm */,
+				1A11A1002F0000000000A00D /* coreaudio_sound.h */,
+				1A11A1002F0000000000A002 /* coreaudio_sound.mm */,
+				1A11A1002F0000000000A00E /* coreaudio_events.h */,
+				1A11A1002F0000000000A00F /* coreaudio_packets.h */,
+				1A11A1002F0000000000A003 /* voice_runner.cc */,
+				1A11A1002F0000000000A004 /* voice_worker.cc */,
+				1A11A1002F0000000000A005 /* voice_devices.cc */,
+				1A11A1002F0000000000A006 /* media_bus.cc */,
+				1A11A1002F0000000000A007 /* apm.cc */,
+				1A11A1002F0000000000A008 /* noise.cc */,
+				1A11A1002F0000000000A00B /* VoiceDebugProfile.entitlements */,
+				1A11A1002F0000000000A00C /* VoiceRelease.entitlements */,
+			);
+			name = Voice;
 			sourceTree = "<group>";
 		};
 		D73912EC22F37F3D000D13A0 /* Frameworks */ = {
@@ -370,6 +416,14 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				1A11F1012F0000000000A001 /* DesktopFiles.swift in Sources */,
+				1A11A1002F0000000000B001 /* VoiceChannel.mm in Sources */,
+				1A11A1002F0000000000B002 /* coreaudio_sound.mm in Sources */,
+				1A11A1002F0000000000B003 /* voice_runner.cc in Sources */,
+				1A11A1002F0000000000B004 /* voice_worker.cc in Sources */,
+				1A11A1002F0000000000B005 /* voice_devices.cc in Sources */,
+				1A11A1002F0000000000B006 /* media_bus.cc in Sources */,
+				1A11A1002F0000000000B007 /* apm.cc in Sources */,
+				1A11A1002F0000000000B008 /* noise.cc in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -499,7 +553,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_ENTITLEMENTS = Runner/DebugProfile.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "Runner/$(LALIA_ENTITLEMENTS_PREFIX)DebugProfile.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -631,7 +685,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_ENTITLEMENTS = Runner/DebugProfile.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "Runner/$(LALIA_ENTITLEMENTS_PREFIX)DebugProfile.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;
@@ -651,7 +705,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_ENTITLEMENTS = Runner/Release.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "Runner/$(LALIA_ENTITLEMENTS_PREFIX)Release.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Runner/Info.plist;

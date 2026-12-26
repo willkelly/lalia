@@ -13,6 +13,7 @@ import 'core/sign_in.dart';
 import 'core/sign_in_io.dart';
 import 'core/version_notice.dart';
 import 'ui/app.dart';
+import 'ui/desktop_media.dart';
 import 'ui/devices.dart';
 import 'ui/key_fence.dart';
 import 'ui/licenses.dart';
@@ -118,7 +119,7 @@ class _LaliaStartState extends State<LaliaStart> {
       _store = Store(
         core,
         clientId: newClientId(),
-        player: ChannelPlayerDevice(),
+        player: DesktopMedia.current.films ? ChannelPlayerDevice() : null,
       )..addListener(_showDevices);
       _devices = switch (widget.devices(core)) {
         null => null,

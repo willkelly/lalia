@@ -1702,8 +1702,8 @@ No cloud audio processing or automatic downloads.
 ### Sound on Windows and Mac
 
 Designed on 2026-12-23, decided on 2026-12-25. The libraries build
-there. The rest of step 1 and everything after it is open. Until a
-system is proven a person there sees who is in voice and "This version
+there. The desktop trials are opt-in. In an ordinary build a person
+there sees who is in voice and "This version
 of Lalia cannot do voice yet.", and no button to join.
 
 The core and the sound worker share one process. See [Native runner
@@ -1830,6 +1830,45 @@ server's last answer.
 Steps 2 and 3 change the sound path on Linux, so they land after the first
 Linux release, with `tool/linux-voice.py` green on PulseAudio and PipeWire
 and the owner's ears on it once.
+
+#### Trying the Mac port
+
+On macOS 14 or later, `app/macos/Runner/coreaudio_sound.mm` opens two
+independent HAL output units. One plays and one records. Choosing the
+computer's microphone leaves the headset free to play in stereo. The
+callbacks share bounded queues with the worker. The worker converts
+microphone samples to 48 kHz and counts the sound held by the converter.
+After a break it discards that history along with the queued input.
+The microphone permission reply belongs to one opening. A reply after
+mute or leave cannot start a recording.
+
+From the source root, with `FLUTTER_MACOS` set to the full path of the
+cached `FlutterMacOS.framework`, these checks need neither the audio
+libraries nor a device, a window or permission:
+
+```sh
+cmake -S tool/parts/sound -B target/mac-port -DCOREAUDIO_ONLY=ON \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DFLUTTER_MACOS="$FLUTTER_MACOS"
+cmake --build target/mac-port --target coreaudio_check voice_channel_check
+target/mac-port/coreaudio_check
+target/mac-port/voice_channel_check
+```
+
+`coreaudio_check` also builds without Flutter. `voice_channel_check`
+uses Flutter's codec and an invented offer from an already loaded library.
+The real worker runs separately against invented devices in `rules_check`,
+beside `runner_check` and `settings_check` in `tool/parts/sound.sh`.
+
+For a private app build, prepare the usual Mac API library and set three
+absolute paths for the same architectures: `LALIA_VOICE_LIBS` to the
+prefix from `tool/voice-libs.sh`, `LALIA_VOICE_ARCHIVE` to the static
+`liblalia_voice.a` built with `opus,strong`, and `LALIA_NOISE_MODEL`
+to the directory holding the three ONNX files from `tool/noise-model.sh`.
+From `app`, `LALIA_MAC_VOICE=1 bash macos/build-voice.sh --release`
+enables the runner and Dart together. Only the trial includes the microphone
+usage text and audio-input entitlement. Device choices and gains last for
+the window. Its `MediaBus` is shared across joins; films and pictures have
+separate trials. The checks above cannot establish how a call sounds.
 
 On some versions of Windows a forbidden microphone may open and give
 silence. Then the screen would say "Listening", and the port has to ask

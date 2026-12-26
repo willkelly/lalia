@@ -2,7 +2,7 @@
 //! What a device writes, and what every other device must then show, come
 //! from the adapters and models of the kit for one device.
 use super::progress::Moves;
-use super::{Peer, Room, SCOPES, Seen, files, film};
+use super::{Peer, Room, SCOPES, Seen, files, film, first};
 use hegel::{TestCase, generators as gs};
 use lalia_contract::FeatureOps;
 use lalia_contract::ItemStatus;
@@ -965,6 +965,10 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         };
         let req = F::named(req, by);
         let command = F::command(&request.command);
+        first::note(format_args!(
+            "device {}: {} {command} chat={a:?} event={event_id:?} base={:?}",
+            peer.seed, self.name, request.base_nr
+        ));
         let files = F::brings(&before.tape, &req);
         let (drafts, _left) = files::choose(peer, kit.keeps, &kit.ways, a, F::LABEL, &files).await;
         // A reply targets an existing message but writes a new one. Only
@@ -1023,6 +1027,9 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 let (_, (all, _)) = answer(&then(nr - 1));
                 let seen = after.seen(a, then(nr - 1));
                 let (answer, fact) = answer(&seen);
+                if answer != model::Answer::Write {
+                    first::difference("command", answer, model::Answer::Write);
+                }
                 assert_eq!(answer, model::Answer::Write);
                 let mut entries = after.saved.entries.iter();
                 let entry = entries.find(|e| (e.chat, e.id) == id).unwrap();
@@ -1124,6 +1131,11 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 let Some(held) = held.find(|held| answer(held).0 == model::Answer::Refuse(why))
                 else {
                     let expected = answer(&then(after.tape.nr())).0;
+                    first::difference(
+                        "command at latest prefix",
+                        expected,
+                        model::Answer::Refuse(why),
+                    );
                     panic!(
                         "{} {command} on {:?}: {why:?}, not {expected:?}",
                         self.name, request.base_nr
@@ -2818,8 +2830,8 @@ impl Kit {
         let named = self.named(p, device);
         let after = p.node.file_table().unwrap();
         let judged = files::check(
-            self.files.get(&p.seed),
-            |hash| self.ways.borrow().on_disk(p.node.device_id(), hash),
+            self,
+            p,
             &named,
             |chat| device.ready(chat),
             |chat| {

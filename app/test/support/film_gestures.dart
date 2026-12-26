@@ -436,8 +436,16 @@ class FilmGestures extends ScreenFeature {
       await w.tester.runAsync(
         () => carrier
             ? file.writeAsBytes([
-                0, 0, 0, 20, ...'ftypisom'.codeUnits,
-                0, 0, 0, number, ...'isom'.codeUnits,
+                0,
+                0,
+                0,
+                20,
+                ...'ftypisom'.codeUnits,
+                0,
+                0,
+                0,
+                number,
+                ...'isom'.codeUnits,
               ])
             : file.writeAsString('fil$number'.padRight(20)),
       );

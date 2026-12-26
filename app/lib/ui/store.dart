@@ -20,6 +20,7 @@ import 'account.dart';
 import 'calendar_time.dart';
 import 'channel_choices.dart';
 import 'channel_file_io.dart';
+import 'desktop_media.dart';
 import 'drafts.dart';
 import 'drafts_io.dart';
 import 'film.dart';
@@ -609,7 +610,7 @@ class Store extends ChangeNotifier {
   MyFilm? get film => _film;
   MyFilm? _film;
 
-  bool get canPlayFilms => player is FilmDevice;
+  bool get canPlayFilms => DesktopMedia.current.films && player is FilmDevice;
 
   /// Opens a film for me alone, instead of the one before. Nobody is told.
   void playFilm(

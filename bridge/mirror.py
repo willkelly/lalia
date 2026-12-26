@@ -210,10 +210,17 @@ class Driver:
             raise MirrorError(self._end)
 
     async def close(self):
+        # Once we have asked the driver to finish, a stop must neither
+        # abandon its pipes nor replace the failure that brought us here.
         self.process.stdin.close()
-        await self.process.wait()
+        waits = [self.process.wait()]
         if self._reader:
-            await self._reader
+            waits.append(self._reader)
+        finished = asyncio.gather(*waits)
+        try:
+            await asyncio.shield(finished)
+        except asyncio.CancelledError:
+            await finished
 
 
 def named(answer):
@@ -412,8 +419,13 @@ async def run(binary, directory):
 async def stoppable(work):
     """Whether it ran to its end. Ctrl+C stops it in order, so the driver saves what it has."""
     task = asyncio.ensure_future(work)
+
+    def stop_once():
+        if not task.cancelling():
+            task.cancel()
+
     for stop in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(stop, task.cancel)
+        asyncio.get_running_loop().add_signal_handler(stop, stop_once)
     await asyncio.wait([task])
     if not task.cancelled():
         task.result()

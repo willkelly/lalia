@@ -12,3 +12,34 @@ PRODUCT_BUNDLE_IDENTIFIER = org.lalia.lalia
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 Will Kelly. AGPL-3.0-or-later.
+
+// Only build-voice.sh supplies the trial settings, for this build alone.
+LALIA_MAC_VOICE = 0
+LALIA_MAC_FILMS = 0
+LALIA_EXCLUDE_0 = VoiceChannel.mm coreaudio_sound.mm voice_runner.cc voice_worker.cc voice_devices.cc media_bus.cc apm.cc noise.cc
+EXCLUDED_SOURCE_FILE_NAMES = $(inherited) $(LALIA_EXCLUDE_$(LALIA_MAC_VOICE))
+
+LALIA_FLAG_1 = LALIA_MAC_VOICE
+LALIA_DEFINE_1 = LALIA_MAC_VOICE=1
+LALIA_BRIDGE_1 = Runner/Runner-Bridging-Header.h
+LALIA_FILM_FLAG_1 = LALIA_MAC_FILMS
+LALIA_FILM_DEFINE_1 = LALIA_MAC_FILMS=1
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(LALIA_FLAG_$(LALIA_MAC_VOICE)) $(LALIA_FILM_FLAG_$(LALIA_MAC_FILMS))
+SWIFT_OBJC_BRIDGING_HEADER = $(LALIA_BRIDGE_$(LALIA_MAC_VOICE))
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) $(LALIA_DEFINE_$(LALIA_MAC_VOICE)) $(LALIA_FILM_DEFINE_$(LALIA_MAC_FILMS))
+LALIA_CXX_0 = gnu++14
+LALIA_CXX_1 = c++17
+CLANG_CXX_LANGUAGE_STANDARD = $(LALIA_CXX_$(LALIA_MAC_VOICE))
+LALIA_HEADERS_1 = "$(SRCROOT)/../linux/runner" "$(SRCROOT)/../../backend/voice"
+HEADER_SEARCH_PATHS = $(inherited) $(LALIA_HEADERS_$(LALIA_MAC_VOICE))
+OTHER_CPLUSPLUSFLAGS = $(inherited) $(LALIA_VOICE_CFLAGS)
+LALIA_LINK_1 = "$(LALIA_VOICE_ARCHIVE)" $(LALIA_VOICE_LIBS_FLAGS) -framework CoreAudio -framework AudioToolbox -framework AudioUnit -framework AVFoundation
+OTHER_LDFLAGS = $(inherited) $(LALIA_LINK_$(LALIA_MAC_VOICE)) $(LALIA_FILM_LINK)
+
+// Merge the usage text into Runner/Info.plist only for the trial.
+LALIA_GENERATE_0 = NO
+LALIA_GENERATE_1 = YES
+GENERATE_INFOPLIST_FILE = $(LALIA_GENERATE_$(LALIA_MAC_VOICE))
+INFOPLIST_KEY_NSMicrophoneUsageDescription = Lalia uses your microphone so others can hear you in voice chats.
+LALIA_ENTITLEMENTS_1 = Voice
+LALIA_ENTITLEMENTS_PREFIX = $(LALIA_ENTITLEMENTS_$(LALIA_MAC_VOICE))

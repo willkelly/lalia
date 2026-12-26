@@ -29,8 +29,18 @@ struct LooseFiles {
 bool HasFiles(IDataObject* data);
 bool HasPicture(IDataObject* data);
 
-// The full paths of all files, or nothing.
-std::vector<std::wstring> ReadFiles(IDataObject* data);
+// For the clipboard trial. Never includes names or other clipboard contents.
+struct FileReadStatus {
+  const char* problem = nullptr;
+  DWORD error = ERROR_SUCCESS;
+  HRESULT get_data = S_OK;
+  DWORD sequence = 0;
+};
+
+// The full paths of all files, or nothing. An empty list for an offered
+// CF_HDROP refuses the selection in the app, for both paste and drop.
+std::vector<std::wstring> ReadFiles(IDataObject* data,
+                                    FileReadStatus* status = nullptr);
 
 // Takes hold of what |data| has that is no file: files that only exist there,
 // a PNG, or a bitmap. What the bytes are is found out by the core. A drop is

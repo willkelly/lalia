@@ -1,11 +1,8 @@
 //! A posted film between the app, which holds a number, and the player,
-//! which gets a socket for it (`backend/api/src/film.rs`).
+//! which gets a stream for it (`backend/api/src/film.rs`).
 #![cfg(unix)]
 use std::fs;
 use std::future::Future;
-use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixStream;
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -17,25 +14,9 @@ use lalia_api::api::*;
 use lalia_node::sync::folders::{FirstLook, Look};
 use tokio::runtime::Runtime;
 
-// As the player in the app calls it.
-unsafe extern "C" {
-    safe fn lalia_take_film(session: u64, film: u32) -> RawFd;
-}
-
-fn take(session: u64, film: u32) -> Option<UnixStream> {
-    let socket = lalia_take_film(session, film);
-    // SAFETY: a socket is given to its first caller only, which is this one.
-    let socket = (socket >= 0).then(|| unsafe { OwnedFd::from_raw_fd(socket) })?;
-    let player = UnixStream::from(socket);
-    player.set_nonblocking(false).unwrap();
-    Some(player)
-}
-
-fn read(player: &mut UnixStream, offset: u64, len: u32) -> std::io::Result<Vec<u8>> {
-    player.write_all(&[offset.to_le_bytes().as_slice(), &len.to_le_bytes()].concat())?;
-    let mut piece = vec![0; len as usize];
-    player.read_exact(&mut piece).map(|()| piece)
-}
+#[path = "support/player.rs"]
+mod player;
+use player::{read, take};
 
 fn waits<T>(future: Pin<&mut impl Future<Output = T>>) -> bool {
     let mut now = Context::from_waker(Waker::noop());

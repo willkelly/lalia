@@ -3,6 +3,12 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var windowChannel: FlutterMethodChannel?
+  #if LALIA_MAC_VOICE
+    private(set) var voice: LaliaVoiceChannel?
+    #if LALIA_MAC_FILMS
+      private var pictures: LaliaPictures?
+    #endif
+  #endif
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -18,6 +24,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    #if LALIA_MAC_VOICE
+      let engine = flutterViewController.engine
+      voice = LaliaVoiceChannel(messenger: engine.binaryMessenger)
+      #if LALIA_MAC_FILMS
+        voice?.attachFilms(messenger: engine.binaryMessenger, textures: engine)
+        pictures = LaliaPictures(messenger: engine.binaryMessenger, textures: engine)
+      #endif
+    #endif
     _ = DesktopFiles(
       over: flutterViewController.view,
       messenger: flutterViewController.engine.binaryMessenger)
@@ -27,11 +41,26 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       binaryMessenger: flutterViewController.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      #if LALIA_MAC_FILMS
+      case "awake":
+        guard let on = call.arguments as? Bool else {
+          result(FlutterError(code: "invalid", message: nil, details: nil))
+          return
+        }
+        self?.voice?.setFilmAwake(on)
+        result(nil)
+      #endif
       case "drain":
+        #if LALIA_MAC_VOICE
+          self?.voice?.drain()
+        #endif
         (NSApp.delegate as? AppDelegate)?.leaving = true
         self?.orderOut(nil)
         result(nil)
       case "show":
+        #if LALIA_MAC_VOICE
+          self?.voice?.show()
+        #endif
         (NSApp.delegate as? AppDelegate)?.leaving = false
         self?.makeKeyAndOrderFront(nil)
         result(nil)
@@ -50,4 +79,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     NSApp.terminate(nil)
     return false
   }
+
+  #if LALIA_MAC_VOICE
+    func finishMedia() {
+      #if LALIA_MAC_FILMS
+        pictures?.close()
+        pictures = nil
+      #endif
+      voice?.finish()
+      voice = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+      finishMedia()
+    }
+  #endif
 }

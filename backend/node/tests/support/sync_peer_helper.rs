@@ -244,6 +244,25 @@ pub(super) async fn run(
     run.h.check(false);
     for (index, &step) in steps.iter().enumerate() {
         progress.1 = index;
+        let actor = match step {
+            Step::Post(i, ..)
+            | Step::Confirm(i, ..)
+            | Step::Roster(i, ..)
+            | Step::Interrupt(i, ..)
+            | Step::Link(i, ..)
+            | Step::Restart(i)
+            | Step::Work(i)
+            | Step::Damage(i, ..) => Some(i),
+            Step::Fail(f) => Some(f.peer),
+            Step::Restore(step) => step.actor(),
+            Step::Drain => None,
+        };
+        first::step(
+            "helper",
+            index,
+            actor,
+            format_args!("{step:?} linked={:?}", run.linked),
+        );
         run.step(step, t).await;
         if run.failures().iter().any(|&n| n > 0) {
             // A later commit can release an offer that a fault stopped.
@@ -253,6 +272,7 @@ pub(super) async fn run(
         run.h.check(false);
     }
     progress.1 = steps.len();
+    first::step("helper", steps.len(), None, format_args!("finish"));
     run.finish(t).await;
     totals.count("helpers");
     h.count_pages(0, None, totals);

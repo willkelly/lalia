@@ -21,11 +21,13 @@
   variant lalia_test_fixtures::DiskCorruption::DropViewTables
   variant lalia_test_fixtures::DiskCorruption::HideDrafts(bool)
   variant lalia_test_fixtures::DiskCorruption::HidePage { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash }
+  variant lalia_test_fixtures::DiskCorruption::LoseHeldHour { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash }
   variant lalia_test_fixtures::DiskCorruption::LoseSyncRecord { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash }
   variant lalia_test_fixtures::DiskCorruption::LoseSyncSequence { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash }
   variant lalia_test_fixtures::DiskCorruption::MisdirectAttestation { audience_id: lalia_proto::ids::AudienceId, signer: lalia_proto::ids::DeviceId, id: lalia_proto::ids::EntryHash, other: lalia_proto::ids::EntryHash }
   variant lalia_test_fixtures::DiskCorruption::SetAuthorSeq { audience_id: lalia_proto::ids::AudienceId, device: lalia_proto::ids::DeviceId, count: u64 }
   variant lalia_test_fixtures::DiskCorruption::SetChatState { audience_id: Option<lalia_proto::ids::AudienceId>, version: Option<u32>, next: Option<Option<i64>> }
+  variant lalia_test_fixtures::DiskCorruption::SetHeldHour { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::ids::EntryHash, hour: i64 }
   variant lalia_test_fixtures::DiskCorruption::SetMessageCount { audience_id: lalia_proto::ids::AudienceId, id: lalia_proto::chat::MessageRef, count: Option<i64> }
   variant lalia_test_fixtures::DiskCorruption::WipeViews { audience_id: Option<lalia_proto::ids::AudienceId> }
   variant lalia_test_fixtures::IncompatibleSetting::AutoVacuumFull

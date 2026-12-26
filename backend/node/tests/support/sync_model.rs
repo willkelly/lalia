@@ -14,6 +14,11 @@ pub(super) fn device(d: u8) -> DeviceId {
 
 pub(super) type Slot = (AudienceId, DeviceId, EventId);
 
+pub(super) fn recent_key(post: &Post, n: i64) -> Vec<u8> {
+    let distance = lalia_proto::sync::Hour::MAX.value() - post.rank.0.unwrap();
+    [distance.to_be_bytes(), (i64::MAX - n).to_be_bytes()].concat()
+}
+
 #[derive(Clone)]
 pub(super) struct Saved {
     pub post: Post,
@@ -462,6 +467,15 @@ impl Model {
         n > cursor && through.is_none_or(|end| n <= end)
     }
 
+    pub fn recheck_key(&self, id: EntryHash) -> Vec<u8> {
+        let post = &self.saved[&id].post;
+        if self.distrusted(post.input.chat, post.input.device) {
+            recent_key(post, self.rows[&id])
+        } else {
+            id.as_bytes().to_vec()
+        }
+    }
+
     pub fn seal_page(
         &self,
         a: AudienceId,
@@ -799,19 +813,19 @@ impl Model {
                 }
             }
             Due::Recheck(a, d) => {
-                let ids: Vec<_> = self
+                let mut ids: Vec<_> = self
                     .saved
                     .iter()
-                    .filter(|(id, r)| {
-                        r.slot().0 == a
-                            && r.slot().1 == d
-                            && r.status != Status::Admitted
-                            && id.as_bytes().as_slice() > cursor
-                            && through.is_none_or(|end| id.as_bytes().as_slice() <= end)
+                    .filter(|(_, r)| {
+                        r.slot().0 == a && r.slot().1 == d && r.status != Status::Admitted
                     })
-                    .map(|(&id, _)| id)
+                    .map(|(&id, _)| (self.recheck_key(id), id))
+                    .filter(|(key, _)| {
+                        key.as_slice() > cursor && through.is_none_or(|end| key.as_slice() <= end)
+                    })
                     .collect();
-                for id in ids {
+                ids.sort_unstable();
+                for (_, id) in ids {
                     let r = &self.saved[&id];
                     if r.damaged {
                         continue;

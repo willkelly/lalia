@@ -1,0 +1,264 @@
+"""Embed the film SDK after linking the runner and before Xcode signs it.
+
+    python3 embed-player.py PREFIX EXECUTABLE FRAMEWORKS MODULES
+
+PREFIX is from tool/parts/player-libs.sh. MODULES lists the plugins selected
+by Films.cmake, one filename per line. Never run the runner or load a plugin.
+"""
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+PLAYER = "LaliaPlayer"
+PLUGINS = "gstreamer-1.0"
+FROM_RUNNER = f"@executable_path/../Frameworks/{PLAYER}/"
+DYLIB = re.compile(r"lib[A-Za-z0-9_.+-]+\.dylib")
+# Only the direct links in Films.cmake belong to us in the runner.
+DIRECT = re.compile(r"lib((gst(app|pbutils|audio|video|base)|gstreamer)-1\.0"
+                    r"|(gobject|glib)-2\.0)(\.\d+)*\.dylib")
+
+
+def refuse(message):
+    raise SystemExit(f"error: embedding {PLAYER}: {message}")
+
+
+def apple(tool, *args):
+    return subprocess.check_output([f"/usr/bin/{tool}", *args], text=True)
+
+
+def archs(path):
+    return set(apple("lipo", "-archs", path).split())
+
+
+def commands(path, arch, kinds):
+    """Read one slice. Unlike otool -L, -l distinguishes IDs from loads."""
+    text = apple("otool", "-arch", arch, "-hv", "-l", path)
+    header, *blocks = re.split(r"(?m)^Load command \d+\n", text)
+    kind = re.search(r"\bMH_MAGIC_64\b.*?\b(EXECUTE|DYLIB|BUNDLE)\s+(\d+)\b", header)
+    if not kind or kind[1] not in kinds:
+        refuse(f"{path} ({arch}): expected Mach-O {' or '.join(kinds)}")
+    if len(blocks) != int(kind[2]):
+        refuse(f"{path} ({arch}): expected {kind[2]} load commands, found {len(blocks)}")
+
+    result = []
+    minimum = None
+    for block in blocks:
+        def field(pattern):
+            match = re.search(r"(?m)^\s*" + pattern + r"\s*$", block)
+            if not match:
+                refuse(f"{path} ({arch}): unexpected load command:\n{block}")
+            return match[1]
+
+        cmd = field(r"cmd (\S+)")
+        if cmd == "LC_BUILD_VERSION":
+            if field(r"platform (\S+)").lower() not in ("1", "macos", "macosx"):
+                refuse(f"{path} ({arch}): expected macOS")
+            minimum = field(r"minos ([\d.]+)")
+        elif cmd == "LC_VERSION_MIN_MACOSX":
+            minimum = field(r"version ([\d.]+)")
+        elif cmd == "LC_DYLD_ENVIRONMENT":
+            refuse(f"{path} ({arch}): unexpected {cmd}")
+        elif cmd == "LC_LOAD_DYLINKER":
+            if field(r"name (.+) \(offset \d+\)") != "/usr/lib/dyld":
+                refuse(f"{path} ({arch}): unexpected dynamic linker")
+        elif cmd == "LC_RPATH":
+            result.append((cmd, field(r"path (.+) \(offset \d+\)")))
+        elif cmd.endswith("_DYLIB"):
+            result.append((cmd, field(r"name (.+) \(offset \d+\)")))
+        elif not cmd.startswith("LC_") or ("DYLIB" in cmd and cmd != "LC_DYLIB_CODE_SIGN_DRS"):
+            refuse(f"{path} ({arch}): unrecognized load command {cmd}")
+    if not minimum or tuple(map(int, minimum.split("."))) > (14, 0, 0):
+        refuse(f"{path} ({arch}): expected macOS 14.0 or earlier, got {minimum}")
+    ids = sum(cmd == "LC_ID_DYLIB" for cmd, _ in result)
+    if ids != int(kind[1] == "DYLIB") or not any(cmd.startswith("LC_LOAD_") for cmd, _ in result):
+        refuse(f"{path} ({arch}): missing or inconsistent dylib commands")
+    return result
+
+
+def sdk_file(folder, name):
+    if not DYLIB.fullmatch(name):
+        refuse(f"invalid SDK library name: {name!r}")
+    source = (folder / name).resolve(strict=True)
+    if source.parent != folder or not DYLIB.fullmatch(source.name) or not source.is_file():
+        refuse(f"{folder / name} is not a library inside {folder}")
+    return source
+
+
+def dependency(old, origin, base, sdk_dirs):
+    """Return an SDK basename, or None for a load we must leave alone."""
+    name = Path(old).name
+    runner = base == FROM_RUNNER
+    direct = DIRECT.fullmatch(name)
+    if "GStreamer.framework" in Path(old).parts:
+        refuse(f"{origin}: unexpected GStreamer framework reference {old}")
+    if not direct and old.startswith(("/System/Library/", "/usr/lib/")) and ".." not in Path(old).parts:
+        return None
+    if runner and not direct:
+        # Flutter, Swift, the Rust core and other runner links are independent
+        # of the SDK. Don't look them up, even if a basename happens to match.
+        if (not name.startswith("libgst") and not old.startswith(FROM_RUNNER)
+                and os.path.dirname(old) not in sdk_dirs):
+            return None
+    else:
+        # The runner may already be relocated on an incremental build.
+        if old in ("@rpath/" + name, base + name) or os.path.dirname(old) in sdk_dirs:
+            return name
+        if not runner and old == base + "../lib/" + name:
+            return name
+    refuse(f"{origin}: unexpected load path {old}")
+
+
+def relocate(path, targets, sdk_dirs, enqueue, *, runner=False, plugin=False):
+    if runner:
+        kinds, base = ("EXECUTE",), FROM_RUNNER
+    elif plugin:
+        kinds, base = ("DYLIB", "BUNDLE"), "@loader_path/../"
+    else:
+        kinds, base = ("DYLIB",), "@loader_path/"
+    edits = set()
+    expected = {}
+    for arch in sorted(targets):
+        expected[arch] = []
+        linked = False
+        for cmd, old in commands(path, arch, kinds):
+            new = old
+            if cmd == "LC_RPATH":
+                if not runner or os.path.normpath(old) in sdk_dirs:
+                    edits.add(("-delete_rpath", old))
+                    continue
+                if "GStreamer.framework" in Path(old).parts:
+                    refuse(f"{path} ({arch}): unexpected GStreamer run path {old}")
+            elif cmd == "LC_ID_DYLIB":
+                new = "@loader_path/" + path.name
+                if new != old:
+                    edits.add(("-id", new))
+            else:
+                name = dependency(old, path, base, sdk_dirs)
+                if name:
+                    new = base + enqueue(name)
+                    if new != old:
+                        edits.add(("-change", old, new))
+                    if name.startswith("libgstreamer-1.0"):
+                        linked = True
+            expected[arch].append((cmd, new))
+        if runner and not linked:
+            refuse(f"{path} ({arch}): runner does not link GStreamer")
+    if edits:
+        args = [arg for edit in sorted(edits) for arg in edit]
+        apple("install_name_tool", *args, path)
+    if not runner:
+        apple("codesign", "--force", "--sign", "-", "--timestamp=none", path)
+        apple("codesign", "--verify", "--strict", path)
+    # -change can silently do nothing. Check every edge after signing,
+    # including the unrelated runner commands that must not change.
+    for arch, wanted in expected.items():
+        actual = commands(path, arch, kinds)
+        if actual != wanted:
+            refuse(f"{path} ({arch}): expected {wanted} after relocation, found {actual}")
+    return bool(edits)
+
+
+def embed(prefix, executable, frameworks, modules):
+    if not all(path.is_absolute() for path in (prefix, executable, frameworks, modules)):
+        refuse("use absolute paths for the SDK, executable, Frameworks and module list")
+    root = prefix.resolve(strict=True)
+    lib = root / "lib"
+    plugins = lib / PLUGINS
+    if plugins.resolve(strict=True) != plugins:
+        refuse(f"expected real SDK directories: {plugins}")
+    # Extraction checks the package digests. Catch a different prefix here
+    # without invoking pkg-config or following any paths in its metadata.
+    pc = lib / "pkgconfig/gstreamer-1.0.pc"
+    if pc.resolve(strict=True) != pc or not re.search(
+            r"(?m)^Version:\s*1\.28\.9\s*$", pc.read_text(encoding="utf-8")):
+        refuse(f"expected the extracted GStreamer 1.28.9 SDK at {prefix}")
+    contents = executable.parent.parent
+    if (executable.parent.name != "MacOS" or frameworks != contents / "Frameworks"
+            or any(p.is_symlink() for p in (contents, executable, executable.parent, frameworks))
+            or not executable.is_file()):
+        refuse(f"expected a staged MacOS executable and sibling Frameworks: {executable}, {frameworks}")
+    bundle = contents.resolve(strict=True)
+    if root == bundle or root in bundle.parents or bundle in root.parents:
+        refuse("the app and SDK must be separate")
+    destination = frameworks / PLAYER
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        refuse(f"unsafe player destination: {destination}")
+
+    names = modules.read_text(encoding="utf-8").splitlines()
+    if not names or len(set(names)) != len(names) or any(
+            not re.fullmatch(r"libgst[A-Za-z0-9_]+\.dylib", name) for name in names):
+        refuse(f"expected distinct plugin filenames in {modules}")
+    pending = {Path(PLUGINS, name): sdk_file(plugins, name) for name in names}
+    targets = archs(executable)
+    if not targets or not targets <= {"arm64", "x86_64"}:
+        refuse(f"{executable}: unsupported architectures {sorted(targets)}")
+    if "ARCHS" in os.environ and set(os.environ["ARCHS"].split()) != targets:
+        refuse(f"{executable}: found {sorted(targets)}, expected ARCHS={os.environ['ARCHS']}")
+
+    # Collapse version symlinks so the process gets one GLib, etc.
+    sdk_dirs = {str(prefix / "lib"), str(lib)}
+    seen = set()
+
+    def enqueue(name):
+        source = sdk_file(lib, name)
+        relative = Path(source.name)
+        if relative not in seen:
+            pending[relative] = source
+        return source.name
+
+    frameworks.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=frameworks) as work:
+        stage = Path(work) / PLAYER
+        (stage / PLUGINS).mkdir(parents=True)
+        runner = Path(work) / "runner"
+        shutil.copy(executable, runner)
+        changed = relocate(runner, targets, sdk_dirs, enqueue, runner=True)
+        while pending:
+            relative, source = pending.popitem()
+            seen.add(relative)
+            copy = stage / relative
+            if copy.exists():
+                refuse(f"colliding SDK names at {copy}")
+            available = archs(source)
+            if not targets <= available:
+                refuse(f"{source}: missing architectures {sorted(targets - available)}")
+            if targets == available:
+                shutil.copyfile(source, copy)
+            elif len(targets) == 1:
+                apple("lipo", source, "-thin", *targets, "-output", copy)
+            else:
+                refuse(f"{source}: unexpected SDK architectures {sorted(available)}")
+            copy.chmod(0o755)
+            relocate(copy, targets, sdk_dirs, enqueue, plugin=relative.parent.name == PLUGINS)
+
+        # Replace the whole private runtime: a removed plugin must disappear
+        # on the next build. Keep the last build intact until checks pass.
+        previous = Path(work) / "previous"
+        if destination.exists():
+            destination.rename(previous)
+        try:
+            stage.rename(destination)
+            if changed:
+                runner.replace(executable)
+        except OSError:
+            if destination.exists():
+                destination.rename(stage)
+            if previous.exists():
+                previous.rename(destination)
+            raise
+    print(f"Embedded {len(seen)} player libraries including {len(names)} plugins for {sorted(targets)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5:
+        refuse("usage: embed-player.py PREFIX EXECUTABLE FRAMEWORKS MODULES")
+    try:
+        embed(*map(Path, sys.argv[1:]))
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
+        refuse(error)

@@ -669,6 +669,7 @@ impl History {
 
     pub(super) async fn act_voice(&mut self, i: usize, act: Act, seen: &mut Seen) {
         if i >= self.peers.len() {
+            first::note(format_args!("skipped: no peer {i}"));
             return;
         }
         let node = self.peers[i].node.clone();
@@ -676,6 +677,7 @@ impl History {
         if let Act::Join(r) = act {
             // A person cannot join a DM that is still unknown here.
             if !self.learned(&self.peers[i], r.0) {
+                first::note(format_args!("skipped: unknown chat"));
                 return;
             }
             send(Command::Join(place(r)));

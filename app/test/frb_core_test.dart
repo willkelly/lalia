@@ -1469,7 +1469,16 @@ void main() {
     // Clipboard bytes need not be pixels. No path or ending tells the app
     // about this film, and Send precedes even the first progress report.
     final film = Uint8List.fromList([
-      0, 0, 0, 20, ...'ftypisom'.codeUnits, 0, 0, 0, 0, ...'isom'.codeUnits,
+      0,
+      0,
+      0,
+      20,
+      ...'ftypisom'.codeUnits,
+      0,
+      0,
+      0,
+      0,
+      ...'isom'.codeUnits,
     ]);
     final add = answer(Command.addPicture(chat, 'Clip', film), 5);
     final back = await answer(

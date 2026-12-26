@@ -59,19 +59,32 @@ case "$*" in
 esac
 '''
 
-# Answers everything, and says when its input ends or a signal comes.
+# Hold the store question open until the bridge stops. In the failure
+# case let the bridge try to save the answer, then wait for the signal.
 DRIVER = r'''
-import signal, socket, sys
+import pathlib, signal, socket, sqlite3, sys
 said = socket.socket(socket.AF_UNIX)
 said.connect(sys.argv[2] + "/said")
 def note(what):
     said.sendall(what.encode() + b"\n")
 signal.signal(signal.SIGINT, lambda *_: note("interrupted"))
 note("begins")
+folder = pathlib.Path(sys.argv[2])
+fail = (folder / "fail").exists()
 for line in sys.stdin:
-    print("room 100\nok" if line == "room\n" else "ok", flush=True)
-    if line == "back\n":
+    if line == "store\n":
         note("is up")
+        if not fail:
+            continue
+        with sqlite3.connect(folder / "spool/spool.sqlite3") as db:
+            db.execute("CREATE TRIGGER IF NOT EXISTS fail BEFORE INSERT ON store "
+                       "BEGIN SELECT RAISE(ABORT, 'full'); END")
+        print("store synthetic 0\nok", flush=True)
+    else:
+        print("room 100\nok" if line == "room\n" else "ok", flush=True)
+if fail:
+    note("closing")
+    assert said.recv(1) == b"x"
 note("ends in order")
 '''
 
@@ -277,10 +290,18 @@ class BridgeScript(unittest.TestCase):
                 "flags": 0, "last_message_id": None, "permission_overwrites": []}),))
 
     def test_the_bridge_stops_in_order_and_goes_on(self):
+        self.stop_bridge(fail=False)
+
+    def test_a_stop_while_closing_does_not_hide_a_store_failure(self):
+        self.stop_bridge(fail=True)
+
+    def stop_bridge(self, fail):
         directory = self.root / "bridge"
         directory.mkdir(mode=0o700)
         copy = self.root / "copy.sqlite3"
         self.history(copy, guild="1")
+        if fail:
+            (directory / "fail").touch()
         # Without a token it never asks Discord.
         for name, text in (("server", "1"), ("saved", str(copy))):
             (directory / name).write_text(text)
@@ -302,14 +323,23 @@ class BridgeScript(unittest.TestCase):
                     connection.settimeout(30)
                     lines = connection.makefile()
                     self.assertEqual([next(lines), next(lines)], ["begins\n", "is up\n"])
+                    if fail:
+                        self.assertEqual(next(lines), "closing\n")
                     # As the terminal does it: to every process of the group.
                     os.killpg(running.pid, sent)
+                    if fail:
+                        connection.sendall(b"x")
                     out, errors = running.communicate(timeout=30)
                 except BaseException:
                     running.kill()
                     self.fail("".join(running.communicate()))
-                self.assertEqual((running.returncode, errors), (0, ""))
-                self.assertIn("Stopped. Nothing is lost", out)
+                if fail:
+                    self.assertEqual(running.returncode, 1, (out, errors))
+                    self.assertRegex(errors, r"^IntegrityError in places.py, line \d+\n\Z")
+                    self.assertNotIn("Stopped. Nothing is lost", out)
+                else:
+                    self.assertEqual((running.returncode, errors), (0, ""))
+                    self.assertIn("Stopped. Nothing is lost", out)
                 self.assertEqual(lines.read(), "ends in order\n")
 
 

@@ -130,9 +130,10 @@ impl Films {
         }
     }
 
-    pub fn is_open(&self, seed: u8, key: &FileKey) -> bool {
-        let mut open = self.open.iter();
-        open.any(|film| film.seed == seed && film.key == *key)
+    pub fn is_open(&self, seed: u8, key: &FileKey, hash: BlobHash) -> bool {
+        self.open.iter().any(|film| {
+            film.seed == seed && film.key == *key && film.file == hash && !film.cancelled
+        })
     }
 
     /// The person stopped this download before it was here.
@@ -281,6 +282,7 @@ impl History {
     /// Play, and sometimes Cancel before the screen shows the download.
     pub(super) async fn play_film(&mut self, i: usize, mut pick: Pick) {
         if i >= self.peers.len() {
+            first::note(format_args!("skipped: no peer {i}"));
             return;
         }
         let mut named = self.features.shown_files(&self.peers[i]);
@@ -294,8 +296,10 @@ impl History {
             .collect();
         let cancel = pick.next(3) == 0;
         let Some((key, file)) = pick.of(&all) else {
+            first::note(format_args!("skipped: no film"));
             return;
         };
+        first::target(i, format_args!("play {key:?} cancel={cancel}"));
         let p = &self.peers[i];
         let node = p.node.clone();
         let mut changed = node.watch_files();

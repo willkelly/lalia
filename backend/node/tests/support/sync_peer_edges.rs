@@ -122,6 +122,7 @@ struct Open {
     room: Option<Room>,
     /// Only the preparing of a chat has a wait of its own.
     rebuild: bool,
+    blocked: Option<&'static str>,
     // Only shown.
     _what: String,
 }
@@ -131,6 +132,7 @@ fn open(at: &[usize], room: Option<Room>, what: impl std::fmt::Debug) -> Open {
         at: at.to_vec(),
         room,
         rebuild: false,
+        blocked: None,
         _what: format!("{what:?}"),
     }
 }
@@ -226,7 +228,10 @@ impl History {
                 found.push(open(&[i], None, format!("file: {what}")));
             }
             let blockers = p.blockers();
-            found.extend(blockers.iter().map(|b| open(&[i], b.room, b)));
+            found.extend(blockers.iter().map(|b| Open {
+                blocked: Some(b.kind),
+                ..open(&[i], b.room, b)
+            }));
             if p.auto || goal.run.contains(&i) {
                 found.extend(self.due(i));
             }
@@ -370,6 +375,17 @@ impl History {
                 return false;
             }
             let missing = || format!("nothing can run: {found:?}{}", self.state());
+            let _pending = first::waiting(|| {
+                let open: Vec<_> = found
+                    .iter()
+                    .map(|o| {
+                        // A blocker also has a disk error, which can name a path.
+                        let reason = o.blocked.unwrap_or(&o._what);
+                        format!("peers {:?} {:?}: {reason}", o.at, o.room)
+                    })
+                    .collect();
+                format!("settle {}", open.join("; "))
+            });
             worker::waits_or("a step of any device", missing, moves.changed()).await;
         }
     }

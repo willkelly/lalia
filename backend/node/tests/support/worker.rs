@@ -21,6 +21,10 @@ use std::sync::{Arc, Mutex, Once, Weak, mpsc};
 use std::time::Duration;
 use tokio::sync::watch;
 
+#[path = "sync_first.rs"]
+#[allow(dead_code, reason = "only the peer history records its actions")]
+pub mod first;
+
 /// Limits count beats and not time, so a computer that slept breaks none.
 const BEAT: Duration = Duration::from_secs(1);
 /// A device that has not moved for so long is asked.
@@ -134,6 +138,7 @@ impl Device {
 }
 
 struct Watch {
+    case: Option<Mutex<first::Case>>,
     panics: watch::Sender<()>,
     beats: watch::Sender<u64>,
     verdict: watch::Sender<Option<Verdict>>,
@@ -148,6 +153,7 @@ struct Watch {
 impl Watch {
     fn new() -> Self {
         Self {
+            case: None,
             panics: watch::Sender::new(()),
             beats: watch::Sender::new(0),
             verdict: watch::Sender::new(None),
@@ -222,6 +228,7 @@ impl Watch {
                 Some((verdict, at)) if beat - at >= FAILS => {
                     // Its thread is stuck, so only the process can end. What
                     // the tests print would be lost with it.
+                    self.record(&format!("{:?}", verdict.word), None);
                     let says = verdict.says(&self.waits_for());
                     let seed = std::env::var("HEGEL_SEED").unwrap_or("not given".into());
                     let text = format!(
@@ -259,6 +266,7 @@ impl Watch {
 
     /// Ends the test with the verdict, in the words of the wait that it ends.
     fn fail(&self, verdict: &Verdict, wait: &str, missing: impl FnOnce() -> String) -> ! {
+        self.record(&format!("{:?}", verdict.word), None);
         // Whatever holds a device would hold these questions too.
         let locked = verdict.word == Word::Locked;
         let mut text = verdict.says(wait);
@@ -437,12 +445,14 @@ pub fn all_answered(since: u64) -> bool {
     devices.iter().all(|d| d.answered > since)
 }
 
-/// The tests of the watch itself have shorter beats.
-pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
+fn install_hook() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            if let Some(message) = info.payload_as_str() {
+                first::panic_at(info.location(), message);
+            }
             previous(info);
             // Hegel keeps the message of a panic on its own thread to itself.
             eprintln!("{info}\n{}", Backtrace::force_capture());
@@ -456,7 +466,13 @@ pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
             }
         }));
     });
-    let owner = Arc::new(Watch::new());
+}
+
+/// The tests of the watch itself have shorter beats.
+pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
+    install_hook();
+    let owner = OWNER.with_borrow(|owner| owner.as_ref().filter(|w| w.case.is_some()).cloned());
+    let owner = owner.unwrap_or_else(|| Arc::new(Watch::new()));
     let mut panics = owner.panics.subscribe();
     OWNER.set(Some(owner.clone()));
     // The watch ends when this is dropped, last of all.

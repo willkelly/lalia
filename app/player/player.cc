@@ -77,6 +77,11 @@ bool init_media([[maybe_unused]] const char* folder) {
   g_unlink(cache);
   g_rmdir(dir);
   if (!ready) return false;
+#ifdef LALIA_MAC_FILMS
+  guint major, minor, micro, nano;
+  gst_version(&major, &minor, &micro, &nano);
+  if (major != 1 || minor != 28 || micro != 9 || nano != 0) return false;
+#endif
   // The package may lie in any folder, and may be moved.
   g_auto(GStrv) modules = g_strsplit(LALIA_GST_PLUGINS, ":", -1);
   for (auto p = modules; *p; ++p) {
@@ -84,8 +89,17 @@ bool init_media([[maybe_unused]] const char* folder) {
     g_autoptr(GstPlugin) plugin = gst_plugin_load_file(path, nullptr);
     if (!plugin) {
       g_message("Cannot load %s", *p);
+#ifdef LALIA_MAC_FILMS
+      // Acceleration is optional. The same formats must play in libav.
+      if (g_str_equal(*p, "libgstapplemedia.dylib") ||
+          g_str_equal(*p, "libgstvideoparsersbad.dylib"))
+        continue;
+#endif
       return false;
     }
+#ifdef LALIA_MAC_FILMS
+    if (!g_str_equal(gst_plugin_get_version(plugin), "1.28.9")) return false;
+#endif
   }
 #else
   if (!gst_init_check(nullptr, nullptr, nullptr)) return false;
@@ -256,6 +270,21 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   if (!g_object_replace_data(G_OBJECT(demuxer), name, nullptr, demuxer,
                              nullptr, nullptr))
     return;
+#ifdef LALIA_MAC_FILMS
+  // Flutter 3.41.4 renders NV12 with a fixed BT.601 matrix, even for
+  // BT.709. Let VideoToolbox convert to BGRA or retry with libav.
+  if (video && !g_object_get_data(G_OBJECT(demuxer), "lalia-software")) {
+    const char* native = nullptr;
+    if (gst_structure_has_name(format, "video/x-h264"))
+      native = "h264parse ! vtdec";
+    if (gst_structure_has_name(format, "video/x-h265"))
+      native = "h265parse ! vtdec";
+    if (native && all_exist(native)) {
+      decoder = native;
+      g_object_set_data(G_OBJECT(demuxer), "lalia-vt", demuxer);
+    }
+  }
+#endif
   if (!decoder) {
     GST_ELEMENT_ERROR_WITH_DETAILS(
         pipeline, STREAM, WRONG_TYPE, ("Unsupported track"), (nullptr),
@@ -278,10 +307,14 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   // before the first picture, including after every accurate seek.
   if (video && g_str_has_prefix(decoder, "avdec_"))
     description += " max-threads=2";
-  if (video)
-    description += " ! capsfilter caps=\"video/x-raw,width=(int)[1,4096],"
-                   "height=(int)[1,4096]\"";
-  else
+  if (video) {
+    description += " ! capsfilter caps=\"video/x-raw,";
+#ifdef LALIA_MAC_FILMS
+    if (g_object_get_data(G_OBJECT(demuxer), "lalia-vt"))
+      description += "format=BGRA,";
+#endif
+    description += "width=(int)[1,4096],height=(int)[1,4096]\"";
+  } else
     description += " ! audioconvert ! audioresample ! laliatempo"
                    " ! audioconvert ! volume name=gain"
                    " ! autoaudiosink name=output";
@@ -477,6 +510,10 @@ struct Player {
   bool routing = false;
   bool aligned_once = false;
   int64_t duration = 0;
+#ifdef LALIA_MAC_FILMS
+  bool software = false;
+  bool retry_video();
+#endif
 #ifdef LALIA_PLAYER_CHECK
   gulong starvation = 0;
 #endif
@@ -651,7 +688,11 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   std::string description = media->stream ? "appsrc" : "filesrc";
   description += std::string(" name=input ! ") + demux +
       " name=demux multiqueue name=tracks max-size-time=0 "
+#ifdef LALIA_MAC_FILMS
+      "identity name=video ! video/x-raw,"
+#else
       "videoconvert name=video ! video/x-raw,format=RGBA,"
+#endif
       "width=(int)[1,4096],height=(int)[1,4096] ! "
       "appsink name=frames sync=true qos=true max-lateness=100000000 "
       "max-buffers=1 enable-last-sample=false";
@@ -662,6 +703,9 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
       gst_bin_get_by_name(GST_BIN(pipeline), "input");
   g_autoptr(GstElement) demuxer =
       gst_bin_get_by_name(GST_BIN(pipeline), "demux");
+#ifdef LALIA_MAC_FILMS
+  if (software) g_object_set_data(G_OBJECT(demuxer), "lalia-software", demuxer);
+#endif
   g_autoptr(GstElement) tracks =
       gst_bin_get_by_name(GST_BIN(pipeline), "tracks");
   g_signal_connect(tracks, "overrun", G_CALLBACK(overrun), nullptr);
@@ -713,6 +757,11 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
     auto* player = static_cast<Player*>(data);
     if (player->handle(message)) return G_SOURCE_CONTINUE;
     player->watch = nullptr;
+#ifdef LALIA_MAC_FILMS
+    if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && player->opening &&
+        !player->sound_broke && player->retry_video())
+      return G_SOURCE_REMOVE;
+#endif
     player->fail(player->opening ? player->refusal() : "playback");
     return G_SOURCE_REMOVE;
   };
@@ -725,6 +774,56 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
     return "unreadable";
   return nullptr;
 }
+
+#ifdef LALIA_MAC_FILMS
+// Retry only the first preroll. Never take a second endpoint, and never
+// let pipelines ask questions concurrently. Close or sleep can destroy
+// this source and interrupt the stream even during the asynchronous stop.
+bool Player::retry_video() {
+  g_autoptr(GstElement) demuxer =
+      gst_bin_get_by_name(GST_BIN(media->pipeline), "demux");
+  if (software || !g_object_get_data(G_OBJECT(demuxer), "lalia-vt"))
+    return false;
+  software = true;
+  media->stream->retire();
+  static GSourceFuncs functions = {
+      nullptr, nullptr,
+      [](GSource*, GSourceFunc run, gpointer data) { return run(data); },
+      nullptr, nullptr, nullptr};
+  g_autoptr(GSource) source = g_source_new(&functions, sizeof(GSource));
+  g_source_set_callback(
+      source,
+      [](gpointer data) -> gboolean {
+        auto& player = *static_cast<Player*>(data);
+        player.watch = nullptr;
+        GstState state;
+        if (gst_element_get_state(player.media->pipeline, &state, nullptr, 0) !=
+                GST_STATE_CHANGE_SUCCESS ||
+            state != GST_STATE_NULL) {
+          player.fail(player.refusal());
+          return G_SOURCE_REMOVE;
+        }
+        auto next = std::make_shared<Playback>();
+        next->stream = player.media->stream->reopen();
+        player.media = std::move(next);
+        player.missing = false;
+        player.format.clear();
+        if (auto* error = player.preroll(player.media->stream->header(),
+                                         sizeof(FilmStream::header)))
+          player.fail(error);
+        return G_SOURCE_REMOVE;
+      },
+      this, nullptr);
+  g_source_attach(source, g_main_context_get_thread_default());
+  watch = source;
+  owner->run([old = media, ready = g_source_ref(source)] {
+    gst_element_set_state(old->pipeline, GST_STATE_NULL);
+    g_source_set_ready_time(ready, 0);
+    g_source_unref(ready);
+  });
+  return true;
+}
+#endif
 
 bool Player::emit(const char* event, const char* kind) {
   if (!owner->listening) return true;

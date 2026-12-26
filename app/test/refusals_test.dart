@@ -302,14 +302,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Edit message'));
     await tester.pumpAndSettle();
-    final edit = store.state.conv(chat).editing!.msg;
-    store.dispatch(DraftChanged(chat, 'my words', 8, 8, edit: edit));
+    await tester.enterText(composer(chat), 'my words');
     node.list(lines: [_line(mine: true, newer: true, textNewer: true)]);
-    store.dispatch(Submit(chat));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     expect(node.wire.seqs('edit_post'), hasLength(1));
     node.refuse('edit_post', RefusalKindDto.feature, why);
     await tester.pumpAndSettle();
     expect(find.textContaining(why), findsOneWidget);
+    expect(find.text('my words'), findsOneWidget);
     expect(store.state.conv(chat).editing!.draft.text, 'my words');
   });
 

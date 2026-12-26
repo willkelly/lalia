@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "flat_map.h"
-#include "windows_film.h"
+#include "memory_film.h"
 
 namespace {
 
@@ -60,7 +60,7 @@ class Library final : public PlayerSystem {
   }
   void hold(bool) override {}  // The window owns the sleep notification.
   std::unique_ptr<FilmStream> take(int64_t session, int64_t film) override {
-    return WindowsFilm::take(take_, session, film);
+    return MemoryFilm::take(take_, session, film);
   }
 
  private:

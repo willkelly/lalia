@@ -47,7 +47,7 @@ fn replacement_seeks_drain_whole_answers_and_keep_the_film() {
     let endpoint = films.take(id).unwrap();
     assert!(films.take(id).is_none());
     // On Unix, connect the same callbacks to the real socket server.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
     let endpoint = {
         let mut socket = tokio::net::UnixStream::from_std(endpoint).unwrap();
         let (client, mut peer) = duplex(64 * 1024);

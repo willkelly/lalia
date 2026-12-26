@@ -175,10 +175,11 @@ pub fn owning(
 /// repeat it many times, because nodes never run twice in the same way, and
 /// each time takes about a minute.
 #[allow(dead_code, reason = "only the main history is long enough")]
-pub fn side_by_side<S: Default + Send>(
+pub fn side_by_side<S: Default + Send, G>(
     name: &str,
     batches: std::ops::Range<u64>,
     draws: u64,
+    begin: impl Fn(u64, u64, usize) -> G + Sync,
     run: impl Fn(TestCase, &mut Trace, &mut S) + Sync,
 ) -> Vec<S> {
     let only = std::env::var("LALIA_BATCH").ok();
@@ -192,7 +193,7 @@ pub fn side_by_side<S: Default + Send>(
         let running: Vec<_> = batches
             .filter(|n| only.as_ref().is_none_or(|o| o.contains(n)))
             .map(|n| {
-                let (run, red) = (&run, &red);
+                let (begin, run, red) = (&begin, &run, &red);
                 let work = move || {
                     let (mut own, mut failure) = (S::default(), None);
                     let seed = Some(base.wrapping_add(n));
@@ -200,6 +201,7 @@ pub fn side_by_side<S: Default + Send>(
                         if red.load(Ordering::Relaxed) {
                             return;
                         }
+                        let _case = begin(base, n, history());
                         let end = catch_unwind(AssertUnwindSafe(|| run(tc, t, &mut own)));
                         let Err(why) = end else { return };
                         // Hegel itself ends a draw with other payloads.

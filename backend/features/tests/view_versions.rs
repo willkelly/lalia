@@ -2,8 +2,10 @@
 //! It is the digest of what fixed inputs become, so two branches that change a
 //! view differ in that line, and what is merged from them has its own.
 //!
-//! A rule that no input here touches can change without the digest. Then add an
-//! input that shows it: that changes the digest too.
+//! If a rule can change a saved view of existing data, include an input that
+//! shows it. No Lalia or bridge writer sent null for an empty optional map
+//! field, so the stricter null check changes no such view. Keep those cases
+//! in the wire, feature and peer tests, outside the digest.
 //!
 //! The digest is taken over Debug text. A new compiler or library, or a renamed
 //! field, can change it with no rule changed: then too every store is rebuilt

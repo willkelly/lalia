@@ -90,18 +90,44 @@ final _library = DynamicLibrary.open(
 );
 
 /// Without relays the two cannot find each other, also after a restart.
-void connect(FrbCore a, FrbCore b) {
+void connect(FrbCore a, FrbCore b) => connectSessions(a.opened, b.opened);
+
+void connectSessions(SessionOpenDto a, SessionOpenDto b) {
   final connect = _library
       .lookupFunction<Bool Function(Uint64, Uint64), bool Function(int, int)>(
         'lalia_test_connect_sessions',
       );
-  if (!connect(a.opened.sessionId.toInt(), b.opened.sessionId.toInt())) {
+  if (!connect(a.sessionId.toInt(), b.sessionId.toInt())) {
     throw StateError('could not connect');
   }
 }
 
+// backend/api/film.h. These tests only hold the film open.
+typedef _Ask = Bool Function(Pointer<Void>, Uint64, Uint32);
+typedef _Receive = Bool Function(Pointer<Void>, Pointer<Uint8>, Uint32);
+typedef _Stop = Void Function(Pointer<Void>);
+
+final class _FilmStream extends Struct {
+  external Pointer<Void> state;
+  external Pointer<NativeFunction<_Ask>> request;
+  external Pointer<NativeFunction<_Receive>> receiveExact;
+  external Pointer<NativeFunction<_Stop>> interrupt;
+  external Pointer<NativeFunction<_Stop>> release;
+}
+
 /// Takes a film as the player of the runner does. The answer lets it go.
 void Function() takeFilm(int session, int id) {
+  if (Platform.isMacOS && _library.providesSymbol('lalia_take_film_stream')) {
+    final take = _library
+        .lookupFunction<
+          _FilmStream Function(Uint64, Uint32),
+          _FilmStream Function(int, int)
+        >('lalia_take_film_stream');
+    final stream = take(session, id);
+    if (stream.state == nullptr) throw StateError('The film is gone.');
+    final release = stream.release.asFunction<void Function(Pointer<Void>)>();
+    return () => release(stream.state);
+  }
   final socket = _library
       .lookupFunction<Int32 Function(Uint64, Uint32), int Function(int, int)>(
         'lalia_take_film',

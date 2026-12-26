@@ -388,15 +388,7 @@ class _FilesPaneState extends State<FilesPane> {
         final panel = details == null ? null : _details(details);
         final list = Stack(
           children: [
-            Positioned.fill(
-              child: _list(
-                view,
-                room,
-                // What the details beside it leave.
-                width: width - (panel != null && room == _Room.wide ? 290 : 0),
-                pinned: pinned,
-              ),
-            ),
+            Positioned.fill(child: _list(view, room, pinned: pinned)),
             if (panel != null && room != _Room.wide)
               Positioned(
                 top: 0,
@@ -454,16 +446,11 @@ class _FilesPaneState extends State<FilesPane> {
     null => 'Its owner',
   };
 
-  Widget _list(
-    FilesView view,
-    _Room room, {
-    required double width,
-    required bool pinned,
-  }) {
+  Widget _list(FilesView view, _Room room, {required bool pinned}) {
     final top = ColoredBox(
       key: _top,
       color: s.activeChat == id ? Lalia.bg : Lalia.inactivePane,
-      child: _head(view, room, width),
+      child: _head(view, room),
     );
     final side = room.isNarrow ? 6.0 : 14.0;
     return CustomScrollView(
@@ -577,7 +564,7 @@ class _FilesPaneState extends State<FilesPane> {
     );
   }
 
-  Widget _head(FilesView view, _Room room, double width) {
+  Widget _head(FilesView view, _Room room) {
     final at = folderAt(id), answer = view.answer;
     final folder = at == null ? null : _folder(at.share);
     final gone = answer?.gone ?? false;
@@ -642,7 +629,8 @@ class _FilesPaneState extends State<FilesPane> {
                       : words,
                   style: _small,
                 ),
-            if (width >= 1000)
+            // Closing the details must not move the filters to another line.
+            if (room == _Room.wide)
               Row(
                 spacing: 12,
                 children: [

@@ -30,6 +30,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
 impl History {
     pub(super) async fn later(&mut self, mut pick: Pick, totals: &mut Seen) {
         let i = pick.next(self.peers.len());
+        first::target(i, format_args!("later version"));
         let p = &self.peers[i];
         let able = ROOMS.into_iter().filter(|r| p.model.writes(*r, p.seed));
         let Some(r) = pick.of(&able.collect::<Vec<_>>()) else {
@@ -130,6 +131,7 @@ impl History {
                 continue;
             }
             let r = able[room % able.len()];
+            first::note(format_args!("tie peers {pair:?} room {r:?} now {now}"));
             for label in self.features.common(pair.map(|i| &self.peers[i]), home) {
                 let [i, other] = pair;
                 let q = &self.peers[other];

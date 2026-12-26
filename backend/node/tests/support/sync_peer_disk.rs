@@ -58,6 +58,7 @@ pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) 
         totals.add(&history.features.seen);
     });
     let row = ROWS[0];
+    first::step("resume", 0, Some(2), format_args!("check {row:?}"));
     assert!(t.rows().any(|&seen| seen == row), "never reached {row:?}");
     totals.count(row.join(" "));
 }

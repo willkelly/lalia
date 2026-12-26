@@ -2,20 +2,20 @@
 //! reads. The app holds only a number: a stream is given to the player once,
 //! and a second answer to the same number is "nothing".
 use std::collections::BTreeMap;
-#[cfg(unix)]
+#[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
 use std::os::fd::{IntoRawFd, RawFd};
-#[cfg(unix)]
+#[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
 pub(crate) use std::os::unix::net::UnixStream as Endpoint;
 use std::sync::Mutex;
 
 use lalia_node::FileKey;
-use lalia_node::film::{FilmSource, Loaded, serve};
+use lalia_node::film::{FilmSource, Loaded};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, all(target_os = "macos", feature = "mac-films")))]
 mod stream;
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]
 pub(crate) use stream::Endpoint;
 
 struct Film {
@@ -40,8 +40,11 @@ impl Films {
     /// Call this inside the runtime.
     pub fn add(&self, key: FileKey, source: impl FilmSource) -> std::io::Result<u32> {
         let (loaded, size) = (source.loaded(), source.size());
-        let (endpoint, read) = serve(source)?;
-        #[cfg(windows)]
+        #[cfg(all(target_os = "macos", feature = "mac-films"))]
+        let (endpoint, read) = lalia_node::film::serve_in_memory(source);
+        #[cfg(not(all(target_os = "macos", feature = "mac-films")))]
+        let (endpoint, read) = lalia_node::film::serve(source)?;
+        #[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]
         let endpoint = Endpoint::new(endpoint, read.abort_handle());
         Ok(self.with(|last, open| {
             *last += 1;
@@ -80,7 +83,7 @@ impl Films {
 
 /// The player in the app takes the socket of a film. It is the player's from
 /// here on. -1 if it is gone already.
-#[cfg(unix)]
+#[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
 #[unsafe(no_mangle)]
 pub extern "C" fn lalia_take_film(session: u64, film: u32) -> RawFd {
     crate::api::files::take_film(session, film).map_or(-1, IntoRawFd::into_raw_fd)

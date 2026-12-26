@@ -4,6 +4,7 @@
 #include <opus.h>
 #include <poll.h>
 #include <pulse/pulseaudio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -668,6 +669,12 @@ static void unreadable_settings(const char* file, VoiceMenu menu) {
   g_assert_false(wanted.output || wanted.input);
 }
 
+static void private_settings(const char* file) {
+  GStatBuf info;
+  g_assert_cmpint(g_stat(file, &info), ==, 0);
+  g_assert_cmpuint(info.st_mode & 0777, ==, 0600);
+}
+
 static void other_settings(const char* file, VoiceMenu menu) {
   g_assert_true(g_file_set_contents(
       file,
@@ -683,7 +690,10 @@ static void other_settings(const char* file, VoiceMenu menu) {
   menu.inputs[4].name = "耳 = [x]";
   menu.inputs[4].label = "Écouteurs";
   panel.publish(menu);
+  const auto mask = umask(0022);
   g_assert_true(panel.apply(1, panel.read().revision, 2, 4));
+  umask(mask);
+  private_settings(file);
   VoiceChoice wanted;
   g_assert_true(panel.take(wanted));
   VoicePanel next;
@@ -713,9 +723,7 @@ static void other_settings(const char* file, VoiceMenu menu) {
   g_assert_nonnull(std::strstr(contents, "near=7"));
   for (const char* key : {"\nname=", "\nlabel=", "\nheadset="})
     g_assert_null(std::strstr(contents, key));
-  GStatBuf info;
-  g_assert_cmpint(g_stat(file, &info), ==, 0);
-  g_assert_cmpuint(info.st_mode & 0777, ==, 0600);
+  private_settings(file);
 }
 
 // What was learned of a microphone comes back after a start of the app.
@@ -734,7 +742,10 @@ static void gains() {
     panel.learned(odd, 21.5f);
     panel.learned("far", 48);
     panel.learned("far", NAN);
+    const auto mask = umask(0022);
     panel.write_down(file);
+    umask(mask);
+    private_settings(file);
     GStatBuf info;
     g_assert_cmpint(g_stat(inner, &info), ==, 0);
     g_assert_cmpuint(info.st_mode & 0777, ==, 0700);

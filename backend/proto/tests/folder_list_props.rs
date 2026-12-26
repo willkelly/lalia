@@ -9,6 +9,9 @@ use lalia_proto::files::{
 use lalia_proto::ids::BlobHash;
 use lalia_proto::wire::encode;
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 fn below(tc: &TestCase, n: usize) -> usize {
     tc.draw(gs::integers::<usize>().max_value(n - 1))
 }
@@ -61,6 +64,8 @@ fn a_list_reads_back_and_drops_only_bad_paths() {
         let bytes = write_list(&files).unwrap();
         let mut good = BTreeMap::new();
         for file in &files {
+            let sent = encode(file).unwrap();
+            assert_eq!(test_payload::written::<FolderFile>(&sent), *file);
             assert_eq!(is_shareable_path(&file.path), may_be_shared(&file.path));
             if may_be_shared(&file.path) {
                 good.entry(file.path.clone()).or_insert(file.clone());
@@ -108,11 +113,18 @@ fn a_later_part_of_one_file_does_not_touch_the_others() {
         hash: None,
         date_ms: None,
     };
-    for (key, newer) in [(3_u8, true), (31, true), (32 + 1, false)] {
+    for (key, value, newer) in [
+        (3_u8, 0xf5, true),
+        (31, 0xf5, true),
+        (33, 0xf5, false),
+        (2, 0xf6, true),
+        (31, 0xf6, true),
+        (33, 0xf6, false),
+    ] {
         let mut later = encode(&plain("b")).unwrap();
         later[0] += 1;
         later.extend(encode(&key).unwrap());
-        later.push(0xf5);
+        later.push(value);
         let mut bytes = vec![0xa1, 0x00, 0x82];
         bytes.extend(encode(&plain("a")).unwrap());
         bytes.extend(later);

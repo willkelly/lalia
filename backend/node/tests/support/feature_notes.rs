@@ -11,6 +11,8 @@ use note_model::Model;
 
 #[path = "../../../test_common/note_model.rs"]
 mod note_model;
+#[path = "../../../test_common/test_payload.rs"]
+mod test_payload;
 
 #[derive(Clone)]
 pub struct Request {
@@ -477,6 +479,8 @@ impl Exchange for NotesFeature {
             }
         };
         let item = key((req.chat, note.unwrap_or(id)));
+        let value = encode(&payload).unwrap();
+        test_payload::written::<NotePayload>(&value);
         Proposal {
             key: match note {
                 Some(_) => item.clone(),
@@ -498,7 +502,7 @@ impl Exchange for NotesFeature {
             write: Fact {
                 id: (req.chat, id),
                 item: Some(item),
-                value: encode(&payload).unwrap(),
+                value,
             },
             stamp: stamp_ms,
             write_error: next.is_none().then_some(saved::Refusal::StampOverflow),

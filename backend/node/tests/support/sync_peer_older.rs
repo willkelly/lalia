@@ -260,6 +260,7 @@ impl Kit {
     pub async fn older(&mut self, dir: &std::path::Path, source: &Peer, head: SignedEnvelope) {
         let feature = &self.features[self.older.next(self.features.len())];
         let (name, label) = (feature.name(), feature.ops().label);
+        first::step("older", 0, Some(0), format_args!("without {name}"));
         eprintln!("peer-older without {name}");
         let node = &source.node;
         let keys = node.observe_snapshot().unwrap().key_book().unwrap();

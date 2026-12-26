@@ -286,7 +286,7 @@ fn texts(tape: &Inputs, chat: AudienceId, message: MessageRef) -> Vec<(String, b
     let entries = tape.winners().into_iter().filter(|((c, _), _)| *c == chat);
     let text = |((_, id), e): (&Id, &Fact<Payload>)| {
         // An unknown field of a post belongs to the post, not to its text.
-        let half = e.value.ends_with(plain::MUST_KNOW);
+        let half = plain::half_edit(&e.value);
         let (of, text, newer) = match decode(&e.value).ok()? {
             ChatPayload::Post {
                 text, link_preview, ..

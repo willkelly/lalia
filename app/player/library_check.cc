@@ -17,7 +17,7 @@
 #include "../linux/runner/media_bus.h"
 #include "flat_map.h"
 #include "stream_input.h"
-#include "windows_film.h"
+#include "memory_film.h"
 
 namespace {
 
@@ -234,7 +234,7 @@ void openings() {
 void probe() {
   g_autoptr(GMainContext) context = g_main_context_new();
   g_main_context_push_thread_default(context);
-  auto film = WindowsFilm::take(lalia_take_film_stream, session, 9);
+  auto film = MemoryFilm::take(lalia_take_film_stream, session, 9);
   bool answered = false;
   auto* source = film->probe([&](bool ok) {
     check(ok && !answered && g_main_context_is_owner(context), "probe callback");
@@ -253,7 +253,7 @@ void probe() {
 void pulls() {
   auto& film = films[8];
   film.held = true;
-  StreamInput input(WindowsFilm::take(lalia_take_film_stream, session, 8), 4096);
+  StreamInput input(MemoryFilm::take(lalia_take_film_stream, session, 8), 4096);
   g_autoptr(GstAppSrc) src =
       GST_APP_SRC(g_object_new(GST_TYPE_APP_SRC, nullptr));
   input.attach(src);

@@ -25,6 +25,7 @@ import '../core/protocol.dart'
 import 'calendar_time.dart' show relativeTime, restOfDay;
 import 'desktop_alerts.dart';
 import 'desktop_files.dart';
+import 'desktop_media.dart';
 import 'dialogs.dart';
 import 'file_browser.dart';
 import 'file_card.dart' show byteSize;
@@ -1115,7 +1116,8 @@ class ShellState extends State<Shell> {
               if (state.voice?.mine != null)
                 ScreenTiles(
                   store: store,
-                  pictures: core.pictures,
+                  pictures: DesktopMedia.current.screens ? core.pictures : null,
+                  appSound: DesktopMedia.current.appSound,
                   height: box.maxHeight * .3,
                   soundMenu: _soundMenu,
                 ),

@@ -27,6 +27,8 @@ CREATE INDEX IF NOT EXISTS sync_control ON sync_records(a,signer) WHERE kind IN 
 -- What a start looks through (whole_again).
 CREATE INDEX IF NOT EXISTS sync_damaged ON sync_records(a) WHERE damage IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_recheck ON sync_records(a,signer,id) WHERE status>1;
+-- Scan backwards, including the rowid (record_no) at the end of each hour.
+CREATE INDEX IF NOT EXISTS sync_recent ON sync_records(a,signer,hour) WHERE status>1;
 CREATE INDEX IF NOT EXISTS sync_held ON sync_records(a,signer,event,author_seq DESC,id) WHERE status=2;
 CREATE INDEX IF NOT EXISTS sync_key_wait ON sync_records(a,sender,key_id,id) WHERE status=3;
 CREATE INDEX IF NOT EXISTS sync_wraps ON sync_records(a,sender,key_id,id) WHERE kind=1;
@@ -93,6 +95,8 @@ CREATE TABLE IF NOT EXISTS sync_installed (
 -- JobKind: 0 enumerate, 1 inclusion, 2 recount, 3 recheck, 4 wraps, 5 seals,
 -- 6 proof, 7 share. A share with n=1 replaces a lost wrap, and no session
 -- of A opens before it ends. meta.sync_generation survives deleting any job.
+-- Newest-first rechecks keep the id cursor empty for older readers. n is the
+-- last record_no and bytes is its distance in hours from Hour::MAX.
 CREATE TABLE IF NOT EXISTS sync_jobs (
     kind INTEGER NOT NULL, a BLOB NOT NULL, signer BLOB NOT NULL,
     generation INTEGER NOT NULL, cursor BLOB NOT NULL,

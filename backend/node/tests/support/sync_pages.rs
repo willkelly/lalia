@@ -4,6 +4,7 @@
 use super::*;
 use lalia_core::CommitPlanResult;
 use lalia_core::sync::{Job, JobKind, Record};
+use lalia_proto::sync::Hour;
 use std::cmp::Reverse;
 
 pub(super) const OPEN: usize = 16;
@@ -593,6 +594,240 @@ fn wraps_and_openings_have_independent_id_cursors() {
         "opening-pages",
         [i64::try_from(posts.len() + wraps.len()).unwrap(), 0],
     );
+}
+
+fn openings(open: &[Post]) -> External<'_> {
+    External {
+        open,
+        ..Default::default()
+    }
+}
+
+fn held_for_recheck(mid_walk: bool) -> (Pages, Vec<Post>) {
+    let (mut p, h) = Pages::new();
+    let a = rooms()[1];
+    let due = Due::Recheck(a, seed_dev(2));
+    p.commit(&key_plan(&p.store, h.with_group_keys(&h.model)));
+    let mut posts = (1..=33)
+        .map(|n| Post::new(&h.writers, a, n, n, 0))
+        .collect::<Vec<_>>();
+    posts.sort_by_key(Post::id);
+    if mid_walk {
+        posts.extend((34..=289).map(|n| Post::new(&h.writers, a, n, n, Hour::MAX.placement())));
+    }
+    p.posts(&posts, true);
+    let pairs = posts
+        .iter()
+        .map(|post| (post.input.event_id, post.id()))
+        .collect();
+    let signed = seal(a, 4, pairs, 42);
+    p.records(a, vec![control(&signed.env)], Outcome::Stored);
+    if mid_walk {
+        // A full turn at the largest valid hour, including its last record.
+        let mut newest = posts.split_off(33);
+        newest.reverse();
+        let last = newest.last().unwrap();
+        let cursor = model::recent_key(last, p.row(a, last.id()).n);
+        let result = p.page(due, openings(&newest), Some(&cursor), false);
+        assert_eq!(result.assigned_nrs.len(), newest.len());
+    }
+    (p, posts)
+}
+
+#[test]
+fn a_missing_hour_cannot_hide_a_held_entry() {
+    let a = rooms()[1];
+    let d = seed_dev(2);
+    let due = Due::Recheck(a, d);
+    for mid_walk in [false, true] {
+        let (mut p, posts) = held_for_recheck(mid_walk);
+        // The missing hour leaves the held set on the first id page. The
+        // next page must continue by id even though all hours are present.
+        let fault = DiskCorruption::LoseHeldHour {
+            audience_id: a,
+            id: posts[1].id(),
+        };
+        let path = p.core.path.as_ref().unwrap();
+        assert_eq!(
+            lalia_test_fixtures::corrupt_open_store(path, fault).unwrap(),
+            1
+        );
+        if mid_walk {
+            p = p.reopen(due);
+        }
+        let plan = p.stage(due, openings(&posts[..OPEN]));
+        p.commit(&plan);
+        assert_eq!(
+            p.job(due).unwrap().position.cursor,
+            posts[OPEN - 1].id().as_bytes().as_slice()
+        );
+        p = p.reopen(due);
+        let end = posts[2 * OPEN - 1].id();
+        p.page(
+            due,
+            openings(&posts[OPEN..2 * OPEN]),
+            Some(end.as_bytes()),
+            false,
+        );
+        p.page(due, openings(&posts[2 * OPEN..]), None, false);
+        for post in &posts {
+            let row = p.row(a, post.id());
+            assert_eq!(row.status, Status::Admitted);
+            assert_eq!(row.charge, 0);
+            assert_eq!(row.raw, post.envelope.as_bytes());
+        }
+        assert_eq!(
+            p.store.sync().unwrap().charge(a, d).unwrap(),
+            Charge::default()
+        );
+    }
+}
+
+#[test]
+fn an_invalid_hour_cannot_hide_a_held_entry() {
+    let a = rooms()[1];
+    let due = Due::Recheck(a, seed_dev(2));
+    for mid_walk in [false, true] {
+        let (p, posts) = held_for_recheck(mid_walk);
+        let job = p.job(due).unwrap();
+        for (hour, expected) in [
+            (Hour::MAX.value() + 1, "bad saved hour"),
+            (Hour::MIN.value() - 1, "bad saved hour"),
+            (1, "inconsistent saved entry metadata"),
+        ] {
+            let fault = DiskCorruption::SetHeldHour {
+                audience_id: a,
+                id: posts[1].id(),
+                hour,
+            };
+            let path = p.core.path.as_ref().unwrap();
+            assert_eq!(
+                lalia_test_fixtures::corrupt_open_store(path, fault).unwrap(),
+                1
+            );
+            let Err(error) = p.store.sync().unwrap().work(&job.position) else {
+                panic!("accepted saved hour {hour} with mid_walk={mid_walk}");
+            };
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(p.job(due).unwrap(), job);
+        }
+    }
+}
+
+// The small generated histories check the order of every opening, but do
+// not fill a turn with held entries or put a packed page across its edge.
+#[test]
+fn newest_hours_first_after_removal() {
+    use lalia_proto::page::{Message, pack};
+
+    let (mut p, h) = Pages::new();
+    let a = rooms()[1];
+    let d = seed_dev(2);
+    let due = Due::Recheck(a, d);
+    assert!(p.store.sync().unwrap().trust().needs_seal(a, d));
+    p.commit(&key_plan(&p.store, h.with_group_keys(&h.model)));
+
+    // The newest hour arrives first. The middle hour crosses the cut,
+    // with a still unsealed post exactly at the cursor.
+    let mut posts = vec![Post::new(&h.writers, a, 1, 1, 3_600_000)];
+    posts.extend((2..=258).map(|n| Post::new(&h.writers, a, n, n, 0)));
+    let mut packed = Post::new(&h.writers, a, 261, 261, -1);
+    let messages = [259, 260].map(|sequence| Message {
+        event: seed_event(sequence),
+        sequence,
+        feature: FeatureLabel::Chat,
+        payload: Post::new(&h.writers, a, sequence, sequence, -1)
+            .input
+            .payload,
+    });
+    packed.input.payload = pack(&messages).unwrap();
+    let writer = &h.writers[&d];
+    let entry = writer.entry(FeatureLabel::Page, &packed.input, packed.sequence);
+    let mut body: EncryptedEntryBody = decode(&entry.envelope.payload).unwrap();
+    body.hour = Some(-1);
+    packed.envelope = sign_encrypted_entry(&writer.signer, &body).unwrap();
+    packed.rank = (body.hour, *record_id(&packed.envelope).as_bytes());
+    posts.push(packed);
+    // Sixteen of the oldest posts fit in the byte budget, seventeen do not.
+    for n in 262..=278 {
+        let mut input = Post::new(&h.writers, a, n, n, -3_600_001).input;
+        let mut payload: ChatPayload = decode(&input.payload).unwrap();
+        let ChatPayload::Post { text, .. } = &mut payload else {
+            unreachable!()
+        };
+        *text = "x".repeat(248 * 1024);
+        input.payload = encode(&payload).unwrap();
+        posts.push(Post::signed(&h.writers, input, n));
+    }
+    p.posts(&posts, true);
+    for post in &posts {
+        assert_eq!(p.row(a, post.id()).status, Status::HeldSeal);
+    }
+    // Reverse arrival order for ties, most recent signed hour first.
+    posts.reverse();
+    posts.sort_by_key(|post| Reverse(post.rank.0));
+    let pair = |post: &Post| (post.input.event_id, post.id());
+    let waiting = posts.remove(255);
+    let covered = Post::new(&h.writers, a, 279, 279, 7_200_000);
+    let late = Post::new(&h.writers, a, 280, 280, 10_800_000);
+    let pairs = posts.iter().chain([&covered]).map(pair).collect();
+    let first = seal(a, 4, pairs, 42);
+    p.records(a, vec![control(&first.env)], Outcome::Stored);
+
+    let cursor = |post: &Post, p: &Pages| model::recent_key(post, p.row(a, post.id()).n);
+    let (newest, rest) = posts.split_at(255);
+    let (singles, rest) = rest.split_at(2);
+    let (packed, large) = rest.split_at(1);
+    let position = p.job(due).unwrap().position;
+    let work = p.store.sync().unwrap().work(&position).unwrap();
+    assert_eq!(
+        work.open.first().map(|(id, _)| *id),
+        Some(newest[0].id()),
+        "the newest sealed hour waited for an older one"
+    );
+    assert_eq!(work.open.len(), 255, "a turn stopped before its limit");
+    let end = cursor(&waiting, &p);
+    let first = p.page(due, openings(newest), Some(&end), false);
+    assert_eq!(first.assigned_nrs.len(), 255);
+    assert_eq!(p.row(a, newest[0].id()).status, Status::Admitted);
+    let window = p.store.window::<ChatFeature>(a, None, 50).unwrap();
+    assert!(matches!(
+        window.rows.last(),
+        Some(WindowRow::Item { view, .. }) if view.text.as_deref() == Some("post 1")
+    ));
+    assert_eq!(p.row(a, waiting.id()).status, Status::HeldSeal);
+    assert_eq!(p.row(a, singles[0].id()).status, Status::HeldSeal);
+    p = p.reopen(due);
+    // Both arrive on the already visited side. Arrival itself classifies
+    // them; only the later seal needs to restart the walk.
+    let before = p.job(due);
+    p.posts(&[covered.clone(), late.clone()], true);
+    assert_eq!(p.row(a, covered.id()).status, Status::Admitted);
+    assert_eq!(p.row(a, late.id()).status, Status::HeldSeal);
+    assert_eq!(p.job(due), before);
+    // Two singles before a packed page, then that page alone.
+    let end = cursor(&singles[1], &p);
+    p.page(due, openings(singles), Some(&end), true);
+    let end = cursor(&packed[0], &p);
+    let page = p.page(due, openings(packed), Some(&end), false);
+    assert_eq!(page.assigned_nrs.len(), 2);
+
+    let stale = p.stage(due, openings(&large[..16]));
+    let last = seal(a, 4, vec![pair(&waiting), pair(&late)], 43);
+    p.records(a, vec![control(&last.env)], Outcome::Stored);
+    p.stale(due, &stale);
+    let end = cursor(&large[15], &p);
+    let mut remaining = posts.split_off(258);
+    remaining.insert(0, waiting);
+    remaining.insert(0, late);
+    p.page(due, openings(&remaining[..18]), Some(&end), false);
+    assert_eq!(p.row(a, remaining[0].id()).status, Status::Admitted);
+    p.page(due, openings(&remaining[18..]), None, false);
+    assert_eq!(
+        p.store.sync().unwrap().charge(a, d).unwrap(),
+        Charge::default()
+    );
+    p.finish("newest-after-removal", [0, 280]);
 }
 
 #[test]

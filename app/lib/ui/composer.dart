@@ -54,7 +54,9 @@ class ComposerBar extends StatelessWidget {
       child: id == null
           ? text
           : m.Row(
-              key: reading == null ? null : ValueKey(('reading', reading.number)),
+              key: reading == null
+                  ? null
+                  : ValueKey(('reading', reading.number)),
               children: [
                 Flexible(child: _withWarning(text, reading?.mayHavePlace)),
                 IconButton(

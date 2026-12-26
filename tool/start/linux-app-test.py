@@ -3,8 +3,7 @@
 
     python3 tool/start/linux-app-test.py ARCHIVE PROFILE_TOOL OUT
 
-It needs DISPLAY, openbox, xdotool, wmctrl and ImageMagick, and a system without
-GStreamer, whose libraries would stand in for missing ones of ours. ARCHIVE is lalia-linux.tar.gz.
+It needs DISPLAY, openbox, xdotool, wmctrl and ImageMagick. ARCHIVE is lalia-linux.tar.gz.
 OUT is a new folder: it gets the pictures and the output. The profiles are made
 up here and local only, so nothing is contacted. linux-test.py has the rules of the starter alone.
 """
@@ -120,13 +119,14 @@ def same(what, found, wanted):
     print(f"{what}: {found}", flush=True)
 
 
-def advises(trial, version, what, wanted, change):
+def advises(trial, version, what, wanted, change, **env):
     """What start.sh says about a version after CHANGE, on the screen and in the log."""
     broken = trial.out / "broken"
     shutil.copytree(trial.versions / str(version), broken)
     change(broken)
     trial.said.write_text("")
-    done = subprocess.run(["sh", broken / "start.sh"], env=trial.env, stdout=subprocess.DEVNULL,
+    print(f"Trying {what}", flush=True)
+    done = subprocess.run(["sh", broken / "start.sh"], cwd=trial.out, env=trial.env | env, stdout=subprocess.DEVNULL,
                           stderr=subprocess.PIPE, text=True, timeout=60)
     shutil.rmtree(broken)
     log = (trial.profile.parent / "default-log.txt").read_text()
@@ -181,11 +181,31 @@ def main(trial):
     names = own_libraries(trial.versions / str(first))
     if not {"libflutter_linux_gtk.so", "libgstreamer-1.0.so.0"} <= {*names}:
         raise SystemExit(f"FAILED: the app needs other libraries of ours now: {names}")
-    for name in [*names, "liblalia_api.so"]:
-        advises(trial, first, f"no {name}", ours, lambda app: (app / "lib" / name).unlink())
+    # Even libraries first opened later must be in the download.
+    version = trial.versions / str(first)
+    shipped = sorted(p.relative_to(version) for p in version.rglob("*.so*") if p.is_file())
+    for path in shipped:
+        advises(trial, first, f"no {path}", ours, lambda app: (app / path).unlink())
+    # A system copy can stand in even when ours is present. Use another
+    # file with the same name, so this works on a bare system too.
+    other = trial.out / "other libraries"
+    other.mkdir()
+    plugin = "liburl_launcher_linux_plugin.so"
+    shutil.copy(version / "lib" / plugin, other)
+    advises(trial, first, f"another {plugin}", ours, lambda app: None, LD_LIBRARY_PATH=str(other))
+    advises(trial, first, "relative library path", ours, lambda app: None,
+            LD_LIBRARY_PATH=other.name)
+    # A preload can satisfy a dependency by its SONAME alone. LD_PRELOAD
+    # splits on spaces, so use a relative name in the controlled test folder.
+    alias = trial.out / "another-name.so"
+    shutil.copy(version / "lib/libgstreamer-1.0.so.0", alias)
+    advises(trial, first, "renamed preload", ours, lambda app: shutil.copy(alias, app),
+            LD_PRELOAD="./another-name.so")
     advises(trial, first, "neither GTK 3 nor Flutter", ours,
             lambda app: (without_gtk(app), (app / "lib/libflutter_linux_gtk.so").unlink()))
     advises(trial, first, "a program cut short", ours, cut_short)
+    advises(trial, first, "the Rust library cut short", ours,
+            lambda app: os.truncate(app / "lib/liblalia_api.so", 16))
     trial.said.unlink()
 
     trial.copy(first, second)

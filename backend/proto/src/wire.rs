@@ -124,7 +124,7 @@ fn same_keys(
     known: &mut Decoder<'_>,
     sent: &mut Decoder<'_>,
 ) -> Result<bool, minicbor::decode::Error> {
-    use minicbor::data::Type::{Array, ArrayIndef, Map, MapIndef, Null};
+    use minicbor::data::Type::{Array, ArrayIndef, Map, MapIndef};
     match (known.datatype()?, sent.datatype()?) {
         (Map | MapIndef, Map | MapIndef) => {
             let here = fields(known)?;
@@ -135,8 +135,7 @@ fn same_keys(
                     // deep, and ends here.
                     Some(&known) if known == sent => true,
                     Some(known) => same_keys(&mut Decoder::new(known), &mut value)?,
-                    // An empty known field is not written again.
-                    None => key >= FIRST_IGNORABLE_KEY || value.datatype()? == Null,
+                    None => key >= FIRST_IGNORABLE_KEY,
                 };
                 if !same {
                     return Ok(false);

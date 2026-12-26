@@ -202,7 +202,7 @@ impl Asked {
         self.played.contains(key)
             && !self.wanted.borrow().contains_key(key)
             && !matches!(
-                self.why(&item, key, disk.at_start),
+                self.why(&item, key, disk.at_start, false),
                 Some(Why::Sent | Why::OnDisk)
             )
     }
@@ -256,12 +256,16 @@ impl Asked {
 
     /// Why this device may have the file, from what was drawn and never from
     /// its rows. The table with these reasons is in `files.md`, section 3.
-    fn why(&self, item: &Key, key: &FileKey, on_disk: bool) -> Option<Why> {
+    fn why(&self, item: &Key, key: &FileKey, on_disk: bool, playing: bool) -> Option<Why> {
         let sent = [&self.sent, &self.sent_and_lost, &self.sent_later];
         if self.wanted.borrow().contains_key(key) || self.cancelled.contains(key) {
             Some(Why::Clicked)
         } else if sent.iter().any(|sent| sent.contains(item)) {
             Some(Why::Sent)
+        } else if playing {
+            // The same bytes might have been on this disk at a previous
+            // start. Only a current Play can ask for them again on its own.
+            Some(Why::Clicked)
         } else if on_disk {
             Some(Why::OnDisk)
         } else {
@@ -661,14 +665,15 @@ pub(super) fn known(db: &std::path::Path, held: &BTreeMap<BlobHash, u64>) -> BTr
 /// store, and a click. The last ones are excused only because the store had the
 /// content without a row when an older table came back.
 pub fn check(
-    asked: Option<&Asked>,
-    on_disk: impl Fn(BlobHash) -> OnDisk,
+    kit: &features::Kit,
+    peer: &Peer,
     named: &Named,
     ready: impl Fn(AudienceId) -> bool,
     reads: impl Fn(AudienceId) -> bool,
     before: &[FileRow],
     after: &[FileRow],
 ) -> [usize; 7] {
+    let on_disk = |hash| kit.ways.borrow().on_disk(peer.node.device_id(), hash);
     let mut seen = [0; 7];
     let of = |row: &FileRow| (row.file.hash, row.file.size);
     for row in after.iter().filter(|row| row.bytes != Bytes::Draft) {
@@ -680,7 +685,7 @@ pub fn check(
         assert!(!held.contains(&of(row)), "waits for what is here: {row:?}");
     }
     let none = Asked::default();
-    let asked = asked.unwrap_or(&none);
+    let asked = kit.files.get(&peer.seed).unwrap_or(&none);
     // The same part can later name another file, or even the original
     // again. Only an observed change of the message ends the old click.
     asked.wanted.borrow_mut().retain(|key, click| {
@@ -713,7 +718,8 @@ pub fn check(
         );
         let hash = file.blob_hash;
         let disk = on_disk(hash);
-        let why = asked.why(&item, &row.key, disk.at_start);
+        let playing = kit.films.is_open(peer.seed, &row.key, hash);
+        let why = asked.why(&item, &row.key, disk.at_start, playing);
         let why = why.unwrap_or_else(|| panic!("nobody asked for {row:?}"));
         if why == Why::OnDisk {
             // It fetches nothing. Only what was shown and is gone comes again.
@@ -1349,6 +1355,7 @@ impl History {
 
     pub(super) async fn click_file(&mut self, i: usize, mut pick: Pick) {
         if i >= self.peers.len() {
+            first::note(format_args!("skipped: no peer {i}"));
             return;
         }
         let mut named = self.features.shown_files(&self.peers[i]);
@@ -1358,7 +1365,11 @@ impl History {
             .flat_map(|(item, files)| (0..files.len()).map(|part| key(item, part)))
             .collect();
         let act = pick.next(4);
-        let Some(key) = pick.of(&all) else { return };
+        let Some(key) = pick.of(&all) else {
+            first::note(format_args!("skipped: no file"));
+            return;
+        };
+        first::target(i, format_args!("file {key:?} action={act}"));
         if act == 3 {
             return self.cancel_file(i, key).await;
         }
@@ -1802,7 +1813,7 @@ impl History {
                 let asked = self.features.files.get(&p.seed);
                 if row.bytes == Bytes::Wanted
                     && asked.is_some_and(|asked| asked.only_played(&row.key, &disk))
-                    && !self.features.films.is_open(p.seed, &row.key)
+                    && !self.features.films.is_open(p.seed, &row.key, file.1)
                 {
                     // Its wish ends in a moment.
                     return false;

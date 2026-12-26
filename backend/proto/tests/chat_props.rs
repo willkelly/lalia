@@ -27,6 +27,9 @@ use lalia_proto::roster::{
 use lalia_proto::sender_keys::X25519Secret;
 use lalia_proto::wire::{decode, encode, field, fields, understood};
 
+#[path = "../../test_common/test_payload.rs"]
+mod test_payload;
+
 fn net_id() -> NetworkId {
     NetworkId::from_bytes([7; 32])
 }
@@ -306,6 +309,7 @@ impl FoldChat {
             .cloned()
             .unwrap_or(FoldedMsg::Absent);
         let payload_cbor = encode(&payload).unwrap();
+        test_payload::written::<ChatPayload>(&payload_cbor);
         let list = self.events.entry((audience_id, target)).or_default();
         list.push(TestEvent {
             author_device,
@@ -405,6 +409,12 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     let half = [&[0x81][..], &encode(&count.now).unwrap()].concat();
     assert!(decode::<Count>(&half).is_err());
     let whole = encode(&count).unwrap();
+    let preview = |summary| LinkPreview {
+        url: "https://example.org".to_owned(),
+        host: "example.org".to_owned(),
+        title: Some("Example".to_owned()),
+        summary,
+    };
     let variants = vec![
         ChatPayload::Post {
             posted_time_ms: ts,
@@ -422,12 +432,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
                 width: Some(3),
                 height: Some(2),
             }]),
-            link_preview: Some(LinkPreview {
-                url: "https://example.org".to_owned(),
-                host: "example.org".to_owned(),
-                title: Some("Example".to_owned()),
-                summary: None,
-            }),
+            link_preview: Some(preview(None)),
             mentioned_member_ids: Some(vec![mem_id(2)]),
             origin: Some(Box::new(Origin {
                 fixed: draw_fixed(&tc),
@@ -441,7 +446,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             posted_time_ms: ts,
             target,
             text: txt.clone(),
-            link_preview: None,
+            link_preview: Some(preview(Some(txt.clone()))),
             origin: Some(Box::new(Changing {
                 edited_ms: Some(ts),
                 fixed: Some(draw_fixed(&tc)),
@@ -465,7 +470,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     ];
     for payload in variants {
         let bytes = encode(&payload).unwrap();
-        let decoded: ChatPayload = decode(&bytes).unwrap();
+        let decoded: ChatPayload = test_payload::written(&bytes);
         assert_eq!(decoded, payload);
         if let ChatPayload::Post { origin, .. } = &payload {
             // `origin` stands behind the count.
@@ -485,15 +490,10 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     for setting in [
         Setting::Mute(aud_id(1), tc.draw(gs::booleans())),
         Setting::Dim(aud_id(1), tc.draw(gs::booleans())),
-        Setting::Alert(
-            aud_id(1),
-            [
-                None,
-                Some(AlertLevel::Nothing),
-                Some(AlertLevel::Mentions),
-                Some(AlertLevel::Everything),
-            ][tc.draw(gs::integers::<usize>().max_value(3))],
-        ),
+        Setting::Alert(aud_id(1), None),
+        Setting::Alert(aud_id(1), Some(AlertLevel::Nothing)),
+        Setting::Alert(aud_id(1), Some(AlertLevel::Mentions)),
+        Setting::Alert(aud_id(1), Some(AlertLevel::Everything)),
         Setting::Read(
             aud_id(1),
             dev_id(1),
@@ -505,7 +505,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             setting,
         };
         let bytes = encode(&pref).unwrap();
-        assert_eq!(decode::<PersonalPayload>(&bytes).unwrap(), pref);
+        assert_eq!(test_payload::written::<PersonalPayload>(&bytes), pref);
         assert_eq!(
             decode::<PersonalPayload>(&inject_unknown_field_in_map(&bytes)).unwrap(),
             pref
@@ -672,12 +672,11 @@ fn what_a_message_keeps_of_discord_survives_with_fields_of_a_newer_bridge(tc: Te
         },
     };
     let bytes = encode(&sent).unwrap();
-    let read: Origin = decode(&bytes).unwrap();
+    let read: Origin = test_payload::written(&bytes);
     assert_eq!(read, sent);
-    assert!(understood(&read, &bytes));
     // An edit holds the same changing part under the same numbers.
     let edit = encode(&sent.now).unwrap();
-    assert_eq!(decode::<Changing>(&edit).unwrap(), sent.now);
+    assert_eq!(test_payload::written::<Changing>(&edit), sent.now);
     let mut d = minicbor::Decoder::new(&edit);
     for (key, value) in fields(&mut d).unwrap() {
         assert!(key >= 32, "an edit holds the fixed field {key}");
@@ -746,6 +745,9 @@ fn the_bytes_of_what_a_message_keeps_of_discord_stay() {
     let left_out = |s: &str| !understood(&read(s).unwrap(), &hex(s));
     assert!(left_out("a20007181ff5"));
     assert!(!left_out("a200071828f5"));
+    // Field 35 is known, so its own map must be checked too.
+    assert!(left_out("a200071823a20007181ff6"));
+    assert!(!left_out("a200071823a200071820f6"));
 }
 
 /// The first writer that could be read stays, and the newest content holds.

@@ -43,7 +43,8 @@ class PlayerScreen {
   virtual ~PlayerScreen() = default;
   // The texture. Asked once.
   virtual int64_t id() = 0;
-  // RGBA, borrowed. Null shows nothing. False if it cannot be shown.
+  // Borrowed raw video (RGBA, or native decoder output on macOS).
+  // Null shows nothing. False if it cannot be shown.
   virtual bool show(GstSample* sample) = 0;
   // For the checks: which picture is seen, and since when.
   virtual void evidence(PlayerMap&) {}

@@ -51,7 +51,7 @@ LEFT_OUT = {
 # Everything in doc/ and every Markdown file is refused until somebody has read it for the public and adds
 # it here. A private note looks like any other text, so no pattern finds it.
 DOCUMENTS = set("""
-    README.md app/README.md app/fonts/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
+    README.md app/README.md app/fonts/README.md app/macos/FilmChecks/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
     app/tool/toolchain/README.md backend/release/vectors/README.md backend/vendor/moq-video/LALIA.md
     backend/vendor/moq-video/README.md backend/vendor/netwatch/LALIA.md
     backend/vendor/netwatch/README.md backend/vendor/noq-proto/LALIA.md bridge/README.md

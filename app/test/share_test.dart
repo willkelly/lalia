@@ -10,6 +10,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, sampled;
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/core/voice.dart';
+import 'package:lalia/ui/desktop_media.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/share.dart';
 
@@ -28,7 +29,11 @@ void main() {
       final core = StagedVoice()
         ..apps = ['Web', 'Game']
         ..ofWindow = {'Game'};
-      await pumpApp(tester, core: core, size: const Size(1280, 800));
+      final store = await pumpApp(
+        tester,
+        core: core,
+        size: const Size(1280, 800),
+      );
       final chat = generalChannel.id;
       core.out.add(network({chat: 'General'}));
       core.told.add(
@@ -53,6 +58,25 @@ void main() {
         )),
       );
       await tester.pumpAndSettle();
+      if (!const bool.fromEnvironment('LALIA_WINDOWS_VOICE')) {
+        expect(core.askedFor, isNull);
+        expect(find.text('Add sound'), findsNothing);
+        // Exercise the trial's consent menu even in an ordinary test run.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ScreenTiles(
+                store: store,
+                pictures: core.pictures,
+                appSound: AppCapture.tree,
+                height: 400,
+                soundMenu: MenuController(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
       expect(core.askedFor, 7);
       expect(core.done, isEmpty);
       expect(find.text('No sound'), findsOneWidget);
